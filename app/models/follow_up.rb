@@ -1,0 +1,55 @@
+# Follow-up prompts for re-engaging users across chat and digest.
+#
+# State Machine:
+#
+#                         ┌─ surfaced_in_chat ──┐
+#     pending ────────────┤                     ├──→ resolved
+#                         └─ surfaced_in_digest ┘
+#                                 │
+#                                 └──────────────→ expired
+#
+class FollowUp < ApplicationRecord
+  STATUSES = %w[pending surfaced_in_chat surfaced_in_digest resolved expired].freeze
+  TOPIC_CATEGORIES = %w[issue politician commitment relationship personal civic product].freeze
+
+  belongs_to :user
+  belongs_to :chat_conversation, optional: true
+  belongs_to :user_reply, class_name: "UserReply", optional: true
+  belongs_to :resolved_by_memory, class_name: "UserMemory", optional: true
+
+  validates :status, presence: true, inclusion: { in: STATUSES }
+  validates :prompt, presence: true
+  validates :topic_category, inclusion: { in: TOPIC_CATEGORIES }, allow_nil: true
+
+  scope :pending, -> { where(status: "pending") }
+  scope :active, -> { where(status: %w[pending surfaced_in_chat surfaced_in_digest]) }
+  scope :not_expired, -> { where("expires_at IS NULL OR expires_at > ?", Time.current) }
+  scope :by_priority, -> { order(priority: :desc, created_at: :desc) }
+  scope :for_chat, -> { pending.not_expired.by_priority }
+  scope :for_digest, -> { pending.not_expired.by_priority }
+
+  def surface_in_chat!
+    update!(status: "surfaced_in_chat", surfaced_at: Time.current)
+  end
+
+  def surface_in_digest!
+    update!(status: "surfaced_in_digest", surfaced_at: Time.current)
+  end
+
+  def resolve!(memory: nil)
+    update!(
+      status: "resolved",
+      resolved_at: Time.current,
+      resolved_by_memory: memory
+    )
+  end
+
+  def expired?
+    expires_at.present? && expires_at < Time.current
+  end
+
+  def to_context_string
+    prefix = topic_category ? "[#{topic_category}] " : ""
+    "#{prefix}#{prompt}"
+  end
+end

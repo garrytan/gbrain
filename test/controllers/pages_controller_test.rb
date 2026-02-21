@@ -512,7 +512,8 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
       assert_includes response.body, @new_published.title
 
       # Should use cached content (few queries)
-      assert queries_on_hit <= 5, "Non-admin auth should use cache, got #{queries_on_hit} queries"
+      # Auth adds ~3 queries (session, user, membership) + feature flag queries
+      assert queries_on_hit <= 7, "Non-admin auth should use cache, got #{queries_on_hit} queries"
     end
   end
 

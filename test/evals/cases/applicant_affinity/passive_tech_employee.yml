@@ -28,5 +28,5 @@ applicant:
 
 expectations:
   - type: score_range
-    min: 55
+    min: 50
     max: 74

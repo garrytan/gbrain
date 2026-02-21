@@ -2,6 +2,62 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 
+// ─── restyleBlocksOnAnswerStart Tests ──────────────────────────
+
+describe('restyleBlocksOnAnswerStart', () => {
+  let restyleBlocksOnAnswerStart: typeof import('../ChatApp').restyleBlocksOnAnswerStart;
+  type StreamingBlock = import('../ChatApp').StreamingBlock;
+
+  beforeEach(async () => {
+    const mod = await import('../ChatApp');
+    restyleBlocksOnAnswerStart = mod.restyleBlocksOnAnswerStart;
+  });
+
+  it('converts single thinking block to answer', () => {
+    const blocks: StreamingBlock[] = [{ type: 'thinking', content: 'Let me think...' }];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result).toHaveLength(1);
+    expect(result[0].type).toBe('answer');
+    expect((result[0] as { content: string }).content).toBe('Let me think...');
+  });
+
+  it('only converts last thinking block after last tool', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'First thought' },
+      { type: 'tool', tool: { name: 'search', displayName: 'Searching', status: 'done' } },
+      { type: 'thinking', content: 'Based on results...' },
+    ];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result[0].type).toBe('thinking');
+    expect(result[1].type).toBe('tool');
+    expect(result[2].type).toBe('answer');
+    expect((result[2] as { content: string }).content).toBe('Based on results...');
+  });
+
+  it('returns blocks unchanged when no thinking blocks exist', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'tool', tool: { name: 'search', displayName: 'Searching', status: 'done' } },
+    ];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result).toEqual(blocks);
+  });
+
+  it('returns empty array unchanged', () => {
+    const result = restyleBlocksOnAnswerStart([]);
+    expect(result).toEqual([]);
+  });
+
+  it('does not restyle thinking before a tool (last block is tool)', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'Reasoning...' },
+      { type: 'tool', tool: { name: 'search', displayName: 'Searching', status: 'running' } },
+    ];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result[0].type).toBe('thinking');
+    expect(result[1].type).toBe('tool');
+  });
+});
+
 // ─── SSE Parser Tests ─────────────────────────────────────────
 
 describe('parseSSEChunk', () => {
@@ -657,5 +713,165 @@ describe('ChatApp', () => {
         expect.objectContaining({ method: 'DELETE' })
       );
     });
+  });
+});
+
+// ─── StreamingMessage Component Tests ────────────────────────────
+
+describe('StreamingMessage', () => {
+  let StreamingMessage: typeof import('../ChatApp').StreamingMessage;
+  type StreamingBlock = import('../ChatApp').StreamingBlock;
+
+  beforeEach(async () => {
+    const mod = await import('../ChatApp');
+    StreamingMessage = mod.StreamingMessage;
+  });
+
+  it('renders thinking blocks inline with spinner when no answer exists', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'Let me search for that...' },
+      { type: 'tool', tool: { name: 'search_knowledge', displayName: 'Searching knowledge base', status: 'done', durationMs: 250 } },
+      { type: 'thinking', content: 'Now checking another source...' },
+    ];
+
+    const { container } = render(<StreamingMessage blocks={blocks} mode="thinking" />);
+
+    // Should show "Thinking..." label with spinner
+    expect(screen.getByText('Thinking...')).toBeInTheDocument();
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+    // Should NOT have a <details> toggle
+    expect(container.querySelector('details')).toBeNull();
+
+    // Should show thinking text inline
+    expect(screen.getByText(/Let me search for that/)).toBeInTheDocument();
+    expect(screen.getByText(/Now checking another source/)).toBeInTheDocument();
+
+    // Should show tool card
+    expect(screen.getByText('Searching knowledge base')).toBeInTheDocument();
+    expect(screen.getByText('250ms')).toBeInTheDocument();
+  });
+
+  it('collapses thinking into details toggle when answer exists', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'Let me search for that...' },
+      { type: 'tool', tool: { name: 'search_knowledge', displayName: 'Searching knowledge base', status: 'done', durationMs: 321 } },
+      { type: 'answer', content: 'Here is what I found about the topic.' },
+    ];
+
+    const { container } = render(<StreamingMessage blocks={blocks} mode="answer" />);
+
+    // Should NOT show "Thinking..." spinner
+    expect(screen.queryByText('Thinking...')).toBeNull();
+
+    // Should have a <details> toggle with "Show reasoning" summary
+    const details = container.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(screen.getByText('Show reasoning')).toBeInTheDocument();
+
+    // Thinking text should be inside the toggle
+    // (details is collapsed by default, but content is in the DOM)
+    expect(details!.textContent).toContain('Let me search for that');
+    expect(details!.textContent).toContain('Searching knowledge base');
+    expect(details!.textContent).toContain('321ms');
+
+    // Answer should be visible outside the toggle
+    expect(screen.getByText(/Here is what I found about the topic/)).toBeInTheDocument();
+  });
+
+  it('renders only answer text when there are no thinking blocks', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'answer', content: 'Direct answer without reasoning.' },
+    ];
+
+    const { container } = render(<StreamingMessage blocks={blocks} mode="answer" />);
+
+    // No toggle, no spinner
+    expect(container.querySelector('details')).toBeNull();
+    expect(screen.queryByText('Thinking...')).toBeNull();
+    expect(screen.queryByText('Show reasoning')).toBeNull();
+
+    // Answer should render
+    expect(screen.getByText(/Direct answer without reasoning/)).toBeInTheDocument();
+  });
+
+  it('renders nothing visible for empty blocks', () => {
+    const { container } = render(<StreamingMessage blocks={[]} mode="thinking" />);
+
+    // No text content, no spinner, no toggle
+    expect(container.querySelector('details')).toBeNull();
+    expect(screen.queryByText('Thinking...')).toBeNull();
+    expect(container.textContent?.trim()).toBe('');
+  });
+
+  it('renders mixed blocks with multiple thinking and tools inside toggle', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'First reasoning step...' },
+      { type: 'tool', tool: { name: 'search_knowledge', displayName: 'Searching knowledge base', status: 'done', durationMs: 100 } },
+      { type: 'thinking', content: 'Second reasoning step...' },
+      { type: 'tool', tool: { name: 'lookup_candidate', displayName: 'Looking up candidate', status: 'done', durationMs: 200 } },
+      { type: 'answer', content: 'The final answer after all research.' },
+    ];
+
+    const { container } = render(<StreamingMessage blocks={blocks} mode="answer" />);
+
+    // Toggle should exist
+    const details = container.querySelector('details');
+    expect(details).not.toBeNull();
+
+    // All thinking and tool content inside toggle
+    expect(details!.textContent).toContain('First reasoning step');
+    expect(details!.textContent).toContain('Searching knowledge base');
+    expect(details!.textContent).toContain('100ms');
+    expect(details!.textContent).toContain('Second reasoning step');
+    expect(details!.textContent).toContain('Looking up candidate');
+    expect(details!.textContent).toContain('200ms');
+
+    // Answer outside toggle
+    const answerDiv = container.querySelector('.chat-message');
+    expect(answerDiv).not.toBeNull();
+    expect(answerDiv!.textContent).toContain('The final answer after all research');
+  });
+
+  it('matches _message.html.erb toggle class names for visual consistency', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'Some reasoning...' },
+      { type: 'answer', content: 'The answer.' },
+    ];
+
+    const { container } = render(<StreamingMessage blocks={blocks} mode="answer" />);
+
+    // Verify class names match _message.html.erb lines 13-36
+    const details = container.querySelector('details');
+    expect(details?.className).toContain('mb-2');
+    expect(details?.className).toContain('text-xs');
+    expect(details?.className).toContain('group');
+
+    const summary = container.querySelector('summary');
+    expect(summary?.className).toContain('cursor-pointer');
+    expect(summary?.className).toContain('text-hills');
+    expect(summary?.className).toContain('select-none');
+
+    const innerDiv = details?.querySelector('div');
+    expect(innerDiv?.className).toContain('mt-1.5');
+    expect(innerDiv?.className).toContain('pl-3');
+    expect(innerDiv?.className).toContain('border-l');
+    expect(innerDiv?.className).toContain('border-fog-dark');
+    expect(innerDiv?.className).toContain('space-y-1.5');
+  });
+
+  it('shows running tool card with spinner during thinking', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'Searching...' },
+      { type: 'tool', tool: { name: 'search_knowledge', displayName: 'Searching knowledge base', status: 'running' } },
+    ];
+
+    const { container } = render(<StreamingMessage blocks={blocks} mode="thinking" />);
+
+    // Should show the tool with a spinner (running status)
+    expect(screen.getByText('Searching knowledge base')).toBeInTheDocument();
+    // Two spinners: one for "Thinking..." and one for the running tool
+    const spinners = container.querySelectorAll('.animate-spin');
+    expect(spinners.length).toBe(2);
   });
 });

@@ -10,6 +10,7 @@ class User < ApplicationRecord
   has_many :sessions, dependent: :destroy
   has_many :posts, foreign_key: :author_id, dependent: :destroy
   has_many :comments, dependent: :destroy
+  has_many :comment_subscriptions, dependent: :destroy
   has_many :chat_conversations, dependent: :destroy
   has_one :membership, dependent: :destroy
   has_many :stripe_payments, dependent: :destroy
@@ -28,10 +29,13 @@ class User < ApplicationRecord
   has_many :user_emails, dependent: :destroy
   has_many :user_replies, dependent: :destroy
   has_many :event_invitations, dependent: :destroy
+  has_many :action_group_memberships, dependent: :destroy
+  has_many :action_groups, through: :action_group_memberships
   has_many :digest_emails, -> { where(email_type: "digest") }, class_name: "UserEmail"
   has_many :welcome_emails, -> { where(email_type: "welcome") }, class_name: "UserEmail"
   has_many :response_emails, -> { where(email_type: "response") }, class_name: "UserEmail"
   has_many :digest_replies, class_name: "UserReply"
+  has_many :follow_ups, dependent: :destroy
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days
@@ -50,6 +54,11 @@ class User < ApplicationRecord
   scope :legacy_subscribers, -> { where("signup_metadata->>'signup_source' = ?", "legacy_subscriber") }
   scope :blocked, -> { where.not(blocked_at: nil) }
   scope :not_blocked, -> { where(blocked_at: nil) }
+  # Users with social connections that have profile images, but no avatar attached yet
+  scope :avatar_scrapable, -> {
+    where.not(id: ActiveStorage::Attachment.where(record_type: "User", name: "avatar").select(:record_id))
+      .where(id: SocialConnection.active.where.not(profile_image_url: [nil, ""]).select(:user_id))
+  }
   scope :discovered, -> { where.not(discovered_via: nil) }
   scope :real, -> { where(discovered_via: nil) }
 
@@ -146,6 +155,27 @@ class User < ApplicationRecord
 
   def ensure_political_profile
     political_profile || create_political_profile!
+  end
+
+  # Apply geocode result from AddressGeocodeService to user fields.
+  # Single source of truth for "geocode result → user fields".
+  def update_from_geocode_result(result)
+    sf_supervisor = result[:districts]["sf_supervisor"]&.to_i
+    sf_supervisor = nil if sf_supervisor == 0
+
+    update!(
+      address_1: result[:address_1],
+      city: result[:city],
+      state: result[:state],
+      country: result[:country] || "US",
+      county: result[:county],
+      latitude: result[:lat],
+      longitude: result[:lng],
+      districts: result[:districts],
+      primary_district_type: result[:primary_district_type],
+      primary_district_code: result[:primary_district_code],
+      supervisor_district: sf_supervisor
+    )
   end
 
   # Returns the casual first name for greeting.

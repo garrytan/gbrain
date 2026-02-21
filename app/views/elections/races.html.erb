@@ -1,0 +1,41 @@
+<% content_for :title, "Races — #{@election.name} — Garry's List" %>
+
+<%
+  level_order = %w[municipal county state federal regional judicial other]
+  level_labels = {
+    "municipal" => "Local Races",
+    "county" => "County Races",
+    "state" => "State Races",
+    "federal" => "Federal Races",
+    "regional" => "Regional Races",
+    "judicial" => "Judicial Races",
+    "other" => "Other Races"
+  }
+%>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <div class="mb-6">
+    <%= link_to "← Elections", elections_path, class: "text-sm text-hills hover:text-bridge" %>
+  </div>
+
+  <%= render "elections/countdown_banner", election: @election %>
+
+  <% level_order.each do |level| %>
+    <% races = @races_by_level[level] %>
+    <% next unless races.present? %>
+
+    <div class="mt-10">
+      <div class="border-t-[3px] border-hills/30 pt-2">
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4"><%= level_labels[level] || level.titleize %></h2>
+      </div>
+
+      <div class="divide-y divide-fog-dark/60">
+        <% races.each do |race| %>
+          <%= render "elections/race_summary", race: race %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+</div>

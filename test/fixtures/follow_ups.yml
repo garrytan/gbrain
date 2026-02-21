@@ -1,0 +1,27 @@
+pending_follow_up:
+  user: verified_user
+  chat_conversation: one
+  status: pending
+  prompt: "You mentioned wanting to attend a board of supervisors meeting. Did you end up going?"
+  context: "User expressed interest in attending meetings"
+  topic_category: civic
+  priority: 1
+  expires_at: <%= 25.days.from_now.to_fs(:db) %>
+
+surfaced_follow_up:
+  user: verified_user
+  chat_conversation: one
+  status: surfaced_in_chat
+  prompt: "Last time we talked, you were looking into housing policy. Any updates?"
+  topic_category: issue
+  priority: 0
+  surfaced_at: <%= 2.days.ago.to_fs(:db) %>
+  expires_at: <%= 20.days.from_now.to_fs(:db) %>
+
+expired_follow_up:
+  user: verified_user
+  status: expired
+  prompt: "You said you'd contact your supervisor about the pothole. How did that go?"
+  topic_category: commitment
+  priority: 2
+  expires_at: <%= 5.days.ago.to_fs(:db) %>

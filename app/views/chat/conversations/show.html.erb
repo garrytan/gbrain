@@ -7,5 +7,7 @@
      data-csrf-token="<%= form_authenticity_token %>"
      data-user-initial="<%= current_user.name&.first&.upcase || 'U' %>"
      data-is-admin="<%= current_user.admin? %>"
-     data-needs-greeting="<%= @needs_greeting %>">
+     data-needs-greeting="<%= @needs_greeting %>"
+     data-needs-retry="<%= @needs_retry %>"
+     data-retry-content="<%= @messages.last&.user? ? @messages.last.content : '' %>">
 </div>

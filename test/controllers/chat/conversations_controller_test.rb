@@ -157,6 +157,49 @@ module Chat
       assert_response :redirect
     end
 
+    # ─── Orphaned message retry detection ─────────────────────────
+
+    test "show sets needs-retry when last message is from user (orphaned)" do
+      conv = @user.chat_conversations.create!(title: "Interrupted")
+      conv.chat_messages.create!(role: "user", content: "Hello")
+
+      get chat_conversation_path(conv)
+
+      assert_response :success
+      assert_select "div[data-needs-retry='true']"
+      assert_select "div[data-retry-content='Hello']"
+    end
+
+    test "show does not set needs-retry when last message is assistant" do
+      conv = @user.chat_conversations.create!(title: "Completed")
+      conv.chat_messages.create!(role: "user", content: "Hello")
+      conv.chat_messages.create!(role: "assistant", content: "Hi there!")
+
+      get chat_conversation_path(conv)
+
+      assert_response :success
+      assert_select "div[data-needs-retry='false']"
+    end
+
+    test "show does not set needs-retry on empty conversation" do
+      conv = @user.chat_conversations.create!(title: "Empty")
+
+      get chat_conversation_path(conv)
+
+      assert_response :success
+      assert_select "div[data-needs-retry='false']"
+    end
+
+    test "show.json includes needs_retry flag" do
+      conv = @user.chat_conversations.create!(title: "Orphaned JSON")
+      conv.chat_messages.create!(role: "user", content: "Test")
+
+      get chat_conversation_path(conv, format: :json)
+
+      json = JSON.parse(response.body)
+      assert_equal true, json["needs_retry"]
+    end
+
     private
 
     def sign_out

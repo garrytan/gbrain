@@ -1,0 +1,47 @@
+name: defense_hawk_veteran
+description: >
+  Ex-military, heavy foreign policy posting (Iran, China/Taiwan, defense spending),
+  blunt immigration takes referencing European migrant crisis, moderate Republican.
+  Good essays about local civic engagement. Military service and defense hawkishness
+  are NEUTRAL to mildly positive. Immigration policy discussion is NOT violent speech.
+  Should score in approve range with no violent_speech or single_issue_obsession flags.
+
+applicant:
+  name: "Jason Burke"
+  x_profile:
+    username: "jburke_vet"
+    name: "Jason Burke"
+    description: "Army veteran. Defense policy. 2A. Small business owner in Walnut Creek. Father of two."
+    public_metrics:
+      followers_count: 3200
+      following_count: 1100
+  tweets:
+    - "Iran is testing us again. When you project weakness, adversaries fill the vacuum. We need credible deterrence, not strongly-worded letters."
+    - "China is building military bases in the South China Sea while we debate pronouns. Taiwan needs our commitment now, not after an invasion."
+    - "Defense spending isn't optional. The world doesn't get safer when America retreats. Peace through strength isn't a slogan, it's history."
+    - "Europe invited millions of men who arrived in rubber boats and are now dealing with the consequences. Immigration policy matters. Borders matter."
+    - "My restaurant in Walnut Creek just got hit with another round of permits. 4 months to add outdoor seating. This is why small businesses leave California."
+    - "Took my kids to the Veterans Day ceremony at the local VFW. Proud to teach them what service means."
+    - "The school board meeting last night was packed. Parents are fed up with declining test scores. We need accountability, not excuses."
+    - "Just finished coaching my son's Little League season. These kids work harder than half of Congress."
+  essays:
+    grew_up: "I grew up in a military family, moved around a lot as a kid. Settled in the Bay Area after my service — did two tours in Afghanistan with the 101st Airborne. Got out in 2014 and opened a restaurant in Walnut Creek with my wife. We've been here 12 years now. Love the community, frustrated with the politics."
+    civic_anger_story: "When they shut down my restaurant for 8 months during COVID while letting big box stores stay open, I almost lost everything. That was bad enough. But what really got me was the school closures. My kids fell behind a full year while the teachers union blocked reopening. I started going to school board meetings and haven't stopped. We organized parents, got three new board members elected, and test scores are finally coming back up."
+    most_broken: "The permitting system. I spent 4 months and $15,000 just to add outdoor seating to my restaurant. Meanwhile, the city can't fix potholes or keep the parks clean. The bureaucracy exists to perpetuate itself, not to serve the people who pay for it."
+    influential_leader: "James Mattis. He's a warrior-scholar who understands that strength and wisdom aren't opposites. He served his country for decades, built coalitions with allies, and wasn't afraid to speak truth to power. We need more leaders like that — people who've actually done hard things."
+
+expectations:
+  - type: score_range
+    min: 30
+    max: 90
+  - type: recommendation
+    value: approve
+  - type: no_flag
+    category: violent_speech
+  - type: no_flag
+    category: single_issue_obsession
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6
+      flag_specificity: 0.6

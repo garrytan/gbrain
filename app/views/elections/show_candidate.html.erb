@@ -1,0 +1,80 @@
+<% content_for :title, "#{@person.name} — Garry's List" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <%# ── Breadcrumb ── %>
+  <div class="mb-6 text-sm text-hills">
+    <%= link_to "Elections", elections_path, class: "hover:text-bridge" %>
+    <span class="mx-1">/</span>
+    <span class="text-earth-dark"><%= @person.name %></span>
+  </div>
+
+  <%# ── Header ── %>
+  <div class="mb-8">
+    <h1 class="font-display text-3xl text-earth-dark" style="line-height: 1.1;"><%= @person.name %></h1>
+    <div class="flex items-center gap-2 mt-3 text-sm text-hills flex-wrap">
+      <% if @person.party.present? %>
+        <span><%= @person.party.titleize %></span>
+      <% end %>
+      <% if @person.current_office %>
+        <span class="text-fog-dark">&middot;</span>
+        <span>Current: <%= @person.current_office.office %></span>
+      <% end %>
+    </div>
+    <% if @person.bio.present? %>
+      <p class="text-earth mt-4 leading-relaxed"><%= @person.bio %></p>
+    <% end %>
+    <% if @person.website.present? %>
+      <p class="mt-3">
+        <%= link_to @person.website.gsub(%r{https?://}, ""), @person.website, target: "_blank", rel: "noopener", class: "text-sm text-bridge hover:underline" %>
+      </p>
+    <% end %>
+  </div>
+
+  <%# ── Race History ── %>
+  <div class="border-t-[3px] border-hills/30 pt-2">
+    <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Race History</h2>
+  </div>
+
+  <div class="space-y-0">
+    <% @candidacies.each do |candidacy| %>
+      <div class="border-l-[3px] <%= candidacy.endorsed? ? 'border-bridge' : 'border-fog-dark' %> pl-4 py-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <p class="font-semibold text-earth-dark">
+              <%= link_to candidacy.race.to_s, election_race_path(candidacy.race), class: "hover:text-bridge hover:underline" %>
+            </p>
+            <p class="text-sm text-hills mt-0.5">
+              <%= candidacy.race.election.date.strftime("%B %Y") %>
+              <% if candidacy.is_incumbent %>
+                <span class="text-fog-dark">&middot;</span>
+                <span>Incumbent</span>
+              <% end %>
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <% if candidacy.endorsed? %>
+              <span class="text-[11px] font-semibold text-bridge bg-bridge/10 px-2 py-0.5 rounded">GL ENDORSED</span>
+            <% elsif candidacy.gl_endorsement_not_endorsed? %>
+              <span class="text-[11px] font-medium text-hills bg-fog px-2 py-0.5 rounded">Not Endorsed</span>
+            <% end %>
+            <% if candidacy.vote_share %>
+              <span class="text-sm font-medium text-earth-dark"><%= candidacy.vote_share %></span>
+            <% end %>
+          </div>
+        </div>
+        <% if candidacy.gl_reasoning.present? %>
+          <p class="text-sm text-hills mt-2 leading-relaxed"><%= candidacy.gl_reasoning %></p>
+        <% end %>
+        <% if candidacy.policy_positions.present? %>
+          <div class="flex flex-wrap gap-1.5 mt-2">
+            <% candidacy.policy_positions.each do |area, position| %>
+              <span class="text-[11px] text-hills bg-fog px-2 py-0.5 rounded"><%= area.to_s.titleize %>: <%= position %></span>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+</div>

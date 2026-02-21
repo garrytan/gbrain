@@ -1,0 +1,68 @@
+{
+  "bio": {
+    "candidate": {
+      "candidateId": "15723",
+      "firstName": "Gavin",
+      "nickName": "",
+      "middleName": "C.",
+      "lastName": "Newsom",
+      "suffix": "",
+      "birthDate": "10/10/1967",
+      "birthPlace": "San Francisco, CA",
+      "pronunciation": "",
+      "gender": "Male",
+      "family": "Wife: Jennifer Siebel Newsom; 4 Children",
+      "photo": "https://static.votesmart.org/canphoto/15723.jpg",
+      "homeCity": "Sacramento",
+      "homeState": "CA",
+      "education": [
+        {
+          "degree": "B.S.",
+          "field": "Political Science",
+          "school": "Santa Clara University",
+          "span": "1985-1989",
+          "gpa": "",
+          "fullText": "B.S., Political Science, Santa Clara University, 1989"
+        }
+      ],
+      "profession": [
+        {
+          "title": "Governor",
+          "organization": "State of California",
+          "span": "2019-present",
+          "special": "",
+          "district": "",
+          "fullText": "Governor, State of California, 2019-present"
+        }
+      ],
+      "political": [
+        {
+          "title": "Governor",
+          "organization": "State of California",
+          "span": "2019-present",
+          "special": "",
+          "district": "",
+          "fullText": "Governor, State of California, 2019-present"
+        },
+        {
+          "title": "Lieutenant Governor",
+          "organization": "State of California",
+          "span": "2011-2019",
+          "special": "",
+          "district": "",
+          "fullText": "Lieutenant Governor, State of California, 2011-2019"
+        },
+        {
+          "title": "Mayor",
+          "organization": "City and County of San Francisco",
+          "span": "2004-2011",
+          "special": "",
+          "district": "",
+          "fullText": "Mayor, City and County of San Francisco, 2004-2011"
+        }
+      ],
+      "congMembership": [],
+      "orgMembership": []
+    }
+  }
+}

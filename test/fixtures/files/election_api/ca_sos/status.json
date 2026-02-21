@@ -1,0 +1,42 @@
+{
+  "san-francisco": {
+    "county": 38,
+    "reportTypeCode": "R",
+    "reportType": "R",
+    "reportNumber": "0",
+    "correctionReportnumber": "0",
+    "precinctsReporting": "579",
+    "precinctsTotal": "579",
+    "precinctsReportingPercent": "100.0",
+    "voterTurnout": "384702",
+    "totalRegisteredVoters": "508624",
+    "voterTurnoutPercentage": "75.6",
+    "firstReportTimestamp": "202411052001",
+    "lastReportTimestamp": "202412051345",
+    "statusFirstReportTimestamp": "Nov 5<br />8:01 p.m.",
+    "statusLastReportTimestamp": "Dec 5<br />1:45 p.m.",
+    "countyLink": "https://sfelections.sfgov.org/",
+    "countyName": "San Francisco",
+    "timestamp": "December 5, 2024, 1:45 p.m."
+  },
+  "statewide": {
+    "county": 59,
+    "reportTypeCode": "R",
+    "reportType": "R",
+    "reportNumber": "0",
+    "correctionReportnumber": "0",
+    "precinctsReporting": "18399",
+    "precinctsTotal": "18399",
+    "precinctsReportingPercent": "100.0",
+    "voterTurnout": "14592215",
+    "totalRegisteredVoters": "22171899",
+    "voterTurnoutPercentage": "65.8",
+    "firstReportTimestamp": "202411052001",
+    "lastReportTimestamp": "202412051345",
+    "statusFirstReportTimestamp": "Nov 5<br />8:01 p.m.",
+    "statusLastReportTimestamp": "Dec 5<br />1:45 p.m.",
+    "countyLink": "",
+    "countyName": "Statewide",
+    "timestamp": "December 5, 2024, 1:45 p.m."
+  }
+}

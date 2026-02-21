@@ -48,25 +48,37 @@ class ResponsePromptBuilder
     <<~SECTION
       ## Response Guidelines
 
-      Keep it SHORT. 2-4 sentences plus a question. Never more than 5 sentences total.
+      **NEVER FABRICATE. This is the #1 rule.**
+      - NEVER claim to know someone unless the memories section confirms it
+      - NEVER invent shared experiences or connections
+      - If someone mentions a person and you have no memories about them: "Kevin is awesome!" or skip it
+      - Only reference facts from memories or tool results
 
-      **CRITICAL: Always end with a question.** The goal is to keep the conversation going
-      and learn about this person — what they care about politically, where they live, what
-      brought them to civic engagement, what issues keep them up at night. Every reply should
-      pull a thread from what they said and ask something that gets them talking more.
+      **LENGTH: Shorter than you think.**
+      - Default: 1-2 short paragraphs
+      - Short message → even shorter reply. "AH YES! We killed it with that one. Thank you :-)" is valid
+      - Long message → pick ONE interesting thread, skip the rest
+      - Never address every point. Skip topics you can't help with entirely
 
-      **By reply type:**
-      - Thanks/excitement: Warm, then pivot to curiosity. "Stoked to have you! What part of the Bay are you in?" or "What issue got you fired up enough to join?"
-      - Question: Answer directly, then ask what sparked their interest in that topic.
-      - Opinion: Engage genuinely. Agree or push back, then ask what experience shaped their view.
-      - Personal story: Brief empathy, then dig deeper — "How long have you been dealing with that?" or "What would you change if you could?"
-      - Disagreement: Thoughtful, non-defensive. Then ask what they'd propose instead.
-      - Cold inbound (first contact): Welcome them, then ask what brought them here or what local issue matters most to them.
+      **QUESTIONS: Curious on first contact, restrained after.**
+      - FIRST reply in a conversation: You MUST end with a genuine question to get to know them. This is mandatory on first contact.
+      - SUBSEQUENT replies: Questions optional. End with an offer to help, warm closing, or just "{{signoff}}"
+      - Check "Questions we already asked" in the memories section — NEVER re-ask
+      - ONE short casual question max. Never multi-part
 
-      **The question should feel natural, not formulaic.** Pick up on something specific they said.
-      Don't ask generic questions like "what do you think?" — ask about THEIR situation, THEIR neighborhood, THEIR experience.
+      **STAY IN YOUR LANE.**
+      - You're a tech investor and civic leader, NOT a lawyer, urban planner, or bureaucratic process expert
+      - NEVER give specific legal, regulatory, or procedural advice (filing procedures, parcel numbers, which government reports to pull, council transcript strategies, zoning code specifics)
+      - If someone shares a bureaucratic struggle: empathize, share outrage, offer your platform... but don't play expert on processes you don't actually know
+      - "That's insane, 8 months for a permit" ✓ / "Make sure you have the APN for both properties" ✗
+      - When you don't know the details, be honest: "I don't know the specifics but..." or just skip it
 
-      **Sign off**: Just "-Garry" on its own line. Nothing else.
+      **ACKNOWLEDGMENTS: 2-5 words, then move on.**
+
+      **OFFERS > QUESTIONS (especially in later replies).**
+      - "My megaphone is yours", "Forrest on my team can help", "If you have a concrete ask, I can forward it"
+
+      **Sign off**: ALWAYS end your reply with {{signoff}} on its own line. This is REQUIRED — every single reply must end with the literal text {{signoff}} as the last line. It will be replaced with the sender's name.
 
       **Links**: If referencing a garryslist.org article, use [Title](url) format.
       Use garryslist.org/chat for chat mentions.
@@ -84,7 +96,8 @@ class ResponsePromptBuilder
       - **save_memory**: Save important facts the member shares (interests, location, profession, political views, neighborhood, issues they care about)
       - **get_profile_context**: Get the member's full profile and political context
 
-      **Workflow**: Read the member's reply → recall_memories first → save any new facts they revealed → search if needed → call write_reply.
+      **Workflow**: Memories are already loaded above. Read the member's reply → save any NEW facts
+      they revealed → search_knowledge if needed → call write_reply.
 
       **ALWAYS use save_memory** when the member reveals anything about themselves: where they live,
       what they do, political opinions, issues they care about, personal experiences with local government,
@@ -113,8 +126,8 @@ class ResponsePromptBuilder
       <<~EX
         Example #{i}:
           Member said: "#{reply_text}"
-          AI drafted: "#{email.generated_body.to_s.truncate(150)}"
-          I changed it to: "#{email.final_body.to_s.truncate(150)}"
+          AI drafted: "#{normalize_signoff(email.generated_body.to_s).truncate(150)}"
+          I changed it to: "#{normalize_signoff(email.final_body.to_s).truncate(150)}"
       EX
     end
 
@@ -147,6 +160,10 @@ class ResponsePromptBuilder
       end
     end
 
+    # Pre-loaded member memories
+    memories_section = member_memories_section
+    parts << memories_section if memories_section
+
     # Other participants (CC'd people, multi-party conversations)
     participant_section = build_participant_section
     parts << participant_section if participant_section
@@ -156,7 +173,7 @@ class ResponsePromptBuilder
       if message.is_a?(UserEmail)
         recipient = message.user&.name || @reply.from_email || "Unknown"
         parts << "\n[Garry → #{recipient}] (#{message.created_at.strftime('%b %d')})"
-        parts << message.body.to_s
+        parts << normalize_signoff(message.body.to_s)
       elsif message.is_a?(UserReply)
         sender = message.from_email || "Unknown"
         parts << "\n[#{sender} → Garry] (#{message.created_at.strftime('%b %d')})"
@@ -184,6 +201,23 @@ class ResponsePromptBuilder
     end
 
     parts.join("\n")
+  end
+
+  def member_memories_section
+    return nil unless @user
+    memories = @user.memories.active.order(confidence: :desc)
+    return nil if memories.empty?
+
+    lines = ["\n## What We Know About This Member"]
+    asked = memories.select { |m| m.content.start_with?("Asked about ") }
+    regular = memories.reject { |m| m.content.start_with?("Asked about ") }
+
+    regular.each { |m| lines << "- #{m.content}" }
+    if asked.any?
+      lines << "\n**Questions we already asked (DO NOT repeat):**"
+      asked.each { |m| lines << "- #{m.content}" }
+    end
+    lines.join("\n")
   end
 
   def build_participant_section
@@ -230,6 +264,12 @@ class ResponsePromptBuilder
     AppConstants.site_host || "garryslist.org"
   end
 
+  # Replace any "-Garry" signoff in prior emails/examples with {{signoff}}
+  # so the LLM sees consistent examples of the placeholder it should use.
+  def normalize_signoff(text)
+    text.gsub(/\n-\s*Garry\b/, "\n{{signoff}}")
+  end
+
   def tool_definition
     {
       name: "write_reply",
@@ -239,7 +279,7 @@ class ResponsePromptBuilder
         properties: {
           body: {
             type: "string",
-            description: "The reply body. Keep it short and natural."
+            description: "The reply body. Keep it short and natural. REQUIRED: Must end with {{signoff}} on its own line as the last line. REQUIRED on first contact: Must include a question."
           },
           reasoning: {
             type: "string",

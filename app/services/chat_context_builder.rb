@@ -91,7 +91,7 @@ class ChatContextBuilder
 
   def build_profile_context
     profile = @user.political_profile
-    memories = @user.memories.active.recent.limit(10)
+    memories = @user.memories.active.order(confidence: :desc, created_at: :desc)
 
     parts = ["\n## Political Profile"]
 
@@ -138,6 +138,14 @@ class ChatContextBuilder
       end
     else
       parts << "\nNo memories stored yet - save insights as you learn about them."
+    end
+
+    # Follow-up prompts from previous conversations
+    follow_ups = @user.follow_ups.for_chat.limit(3)
+    if follow_ups.any?
+      parts << "\nFollow-up questions from previous conversations (weave one in naturally):"
+      follow_ups.each { |f| parts << "- #{f.to_context_string}" }
+      follow_ups.update_all(status: "surfaced_in_chat", surfaced_at: Time.current)
     end
 
     # Suggest next profile question if incomplete

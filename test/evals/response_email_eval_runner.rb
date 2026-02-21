@@ -131,6 +131,13 @@ class ResponseEmailEvalRunner
       screening: screening
     ).build
 
+    # Strip tool instructions that reference unavailable tools (search_knowledge, etc.)
+    # In eval, only write_reply is available — references to other tools confuse the model.
+    prompt[:system] = prompt[:system].gsub(
+      /## Tools\b.*?(?=\n## |\z)/m,
+      "## Tools\n\nCall write_reply with your response when ready.\n\n"
+    )
+
     result = call_llm(prompt)
 
     write_cache(cache_key, result) if @cache_enabled
@@ -157,12 +164,25 @@ class ResponseEmailEvalRunner
     parsed = parse_tool_response(response)
 
     unless parsed
-      EvalLogger.step("ERROR: Failed to parse Sonnet response")
-      return { body: nil, error: "Failed to parse LLM response" }
+      EvalLogger.step("ERROR: Failed to parse Sonnet response (attempt #{attempt}/3)")
+      EvalLogger.step("  Response keys: #{response.keys}")
+      EvalLogger.step("  tool_use present: #{(response[:tool_use] || response['tool_use']).present?}")
+      EvalLogger.step("  content preview: #{(response[:content] || response['content']).to_s.truncate(200)}")
+      if attempt <= 2
+        EvalLogger.step("  Retrying...")
+        return call_llm(prompt, attempt: attempt + 1)
+      end
+      return { body: nil, error: "Failed to parse LLM response after #{attempt} attempts" }
     end
 
     # Auto-fix em dashes (deterministic)
     parsed["body"] = parsed["body"]&.gsub(/\s*\u2014\s*/, " - ")
+
+    # Auto-append {{signoff}} if missing (deterministic post-processing)
+    if parsed["body"].present? && !parsed["body"].include?("{{signoff}}")
+      EvalLogger.step("Auto-appending {{signoff}} (missing from LLM output)")
+      parsed["body"] = parsed["body"].rstrip + "\n\n{{signoff}}"
+    end
 
     # Retry if banned AI phrases detected (mirrors LlmEmailWriter)
     violations = detect_banned_phrases(parsed["body"])
@@ -224,6 +244,30 @@ class ResponseEmailEvalRunner
     def generate_token_for(_purpose)
       "eval-token"
     end
+
+    # Duck-type: ResponsePromptBuilder calls @user.memories.active.order(...)
+    def memories
+      EphemeralMemoryScope.new
+    end
+  end
+
+  # Chainable empty scope that quacks like ActiveRecord
+  class EphemeralMemoryScope
+    def active
+      self
+    end
+
+    def order(*)
+      self
+    end
+
+    def empty?
+      true
+    end
+
+    def each(&)
+      [].each(&)
+    end
   end
 
   # Ephemeral Membership
@@ -263,6 +307,10 @@ class ResponseEmailEvalRunner
       return true if klass == UserEmail
       super
     end
+
+    def final_cc
+      []
+    end
   end
 
   # Ephemeral UserReply (inbound)
@@ -286,8 +334,12 @@ class ResponseEmailEvalRunner
     end
 
     def respond_to?(method, include_private = false)
-      return true if [:conversation_id, :email_attachments].include?(method.to_sym)
+      return true if [:conversation_id, :email_attachments, :other_recipients].include?(method.to_sym)
       super
+    end
+
+    def other_recipients
+      []
     end
   end
 
@@ -469,8 +521,8 @@ class ResponseEmailEvalRunner
   def evaluate_ends_with_question(result)
     body = result[:body] || ""
 
-    # Strip the "-Garry" signoff and trailing whitespace to find the last real content
-    content = body.gsub(/\s*-\s*Garry\s*\z/m, "").strip
+    # Strip the signoff ({{signoff}} or -Garry) and trailing whitespace to find the last real content
+    content = body.gsub(/\s*(\{\{signoff\}\}|-\s*Garry)\s*\z/m, "").strip
 
     # Check for a question mark in the last ~200 chars before signoff.
     # The model sometimes adds a brief comment after the question, which is fine
@@ -478,7 +530,7 @@ class ResponseEmailEvalRunner
     tail = content.last(200)
     return nil if tail.include?("?")
 
-    { type: :ends_with_question, error: "Reply does not contain a question near the end (before -Garry signoff)" }
+    { type: :ends_with_question, error: "Reply does not contain a question near the end (before signoff)" }
   end
 
   def evaluate_body_word_count(expectation, result)

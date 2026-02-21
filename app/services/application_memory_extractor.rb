@@ -18,6 +18,7 @@
 #
 class ApplicationMemoryExtractor
   include VerboseLogging
+  include MemoryExtractionConcern
 
   SYSTEM_PROMPT = <<~SYSTEM.freeze
     Extract facts, preferences, opinions, and personal context from this membership application.
@@ -86,16 +87,7 @@ class ApplicationMemoryExtractor
 
     text = response[:content] || ""
     log "[ApplicationMemoryExtractor:#{@user.id}].call_llm - response length: #{text.length}"
-    match = text.match(/\[.*\]/m)
-    unless match
-      log "[ApplicationMemoryExtractor:#{@user.id}].call_llm - no JSON array found in response"
-      return []
-    end
-
-    JSON.parse(match[0])
-  rescue JSON::ParserError => e
-    log "[ApplicationMemoryExtractor:#{@user.id}].call_llm - JSON parse error: #{e.message}"
-    []
+    parse_memory_json(text)
   end
 
   def build_user_message

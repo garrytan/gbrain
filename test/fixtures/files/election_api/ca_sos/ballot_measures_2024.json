@@ -1,0 +1,31 @@
+{
+  "raceTitle": "Ballot Measures - Statewide Results",
+  "Reporting": "100.0% (18,399 of 18,399) precincts reporting",
+  "ReportingTime": "December 5, 2024, 1:45 p.m.",
+  "ballot-measures": [
+    {
+      "Name": "Authorizes Bonds for Public School and Community College Facilities",
+      "Number": "2",
+      "yesVotes": "8234891",
+      "yesPercent": "59.1",
+      "noVotes": "5694322",
+      "noPercent": "40.9"
+    },
+    {
+      "Name": "Prohibits Forced Labor, Including for Incarcerated Persons",
+      "Number": "6",
+      "yesVotes": "8842516",
+      "yesPercent": "62.0",
+      "noVotes": "5424711",
+      "noPercent": "38.0"
+    },
+    {
+      "Name": "Increases Penalties for Certain Drug and Theft Crimes",
+      "Number": "36",
+      "yesVotes": "10282394",
+      "yesPercent": "71.5",
+      "noVotes": "4100839",
+      "noPercent": "28.5"
+    }
+  ]
+}

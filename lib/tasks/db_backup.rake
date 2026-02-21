@@ -52,13 +52,8 @@ namespace :db do
       # Upload to S3
       puts "[#{Time.current.strftime('%H:%M:%S')}] Uploading to S3..."
 
-      s3 = Aws::S3::Client.new(
-        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
-        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
-        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
-      )
-
-      bucket = Rails.application.credentials.dig(:aws, :bucket)
+      s3 = backup_s3_client
+      bucket = backup_s3_bucket
       s3_key = "#{BACKUP_PREFIX.call}/#{filename}"
 
       File.open(local_path, "rb") do |file|
@@ -96,13 +91,8 @@ namespace :db do
       source_env = args[:env] || (Rails.env.production? ? "prod" : "dev")
       prefix = "db_backups/#{source_env}"
 
-      s3 = Aws::S3::Client.new(
-        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
-        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
-        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
-      )
-
-      bucket = Rails.application.credentials.dig(:aws, :bucket)
+      s3 = backup_s3_client
+      bucket = backup_s3_bucket
 
       puts "Backups in s3://#{bucket}/#{prefix}/"
       puts "Retention: #{DAILY_RETENTION} daily, #{WEEKLY_RETENTION} weekly, #{MONTHLY_RETENTION} monthly"
@@ -139,13 +129,8 @@ namespace :db do
       puts "[#{Time.current.strftime('%H:%M:%S')}] Applying retention policy..."
       puts "  Keep: #{DAILY_RETENTION} daily, #{WEEKLY_RETENTION} weekly, #{MONTHLY_RETENTION} monthly"
 
-      s3 = Aws::S3::Client.new(
-        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
-        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
-        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
-      )
-
-      bucket = Rails.application.credentials.dig(:aws, :bucket)
+      s3 = backup_s3_client
+      bucket = backup_s3_bucket
 
       response = s3.list_objects_v2(bucket: bucket, prefix: "#{BACKUP_PREFIX.call}/")
 
@@ -177,6 +162,7 @@ namespace :db do
     desc "Download and restore a backup from S3 (use env=prod to restore from production)"
     task :restore, [:filename, :env] => :environment do |_t, args|
       require "aws-sdk-s3"
+      require_relative "../backup_cache"
 
       filename = args[:filename]
       source_env = args[:env] || (Rails.env.production? ? "prod" : "dev")
@@ -189,14 +175,11 @@ namespace :db do
         exit 1
       end
 
+      s3 = backup_s3_client
+      bucket = backup_s3_bucket
+
       # Resolve "latest" to actual filename
       if filename.downcase == "latest"
-        s3 = Aws::S3::Client.new(
-          region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
-          access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
-          secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
-        )
-        bucket = Rails.application.credentials.dig(:aws, :bucket)
         response = s3.list_objects_v2(bucket: bucket, prefix: "#{prefix}/")
 
         if response.contents.empty?
@@ -215,32 +198,21 @@ namespace :db do
         exit 1
       end
 
-      local_path = Rails.root.join("tmp", filename)
-
-      puts "[#{Time.current.strftime('%H:%M:%S')}] Downloading #{filename} from #{source_env} backups..."
-
-      s3 = Aws::S3::Client.new(
-        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
-        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
-        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
-      )
-
-      bucket = Rails.application.credentials.dig(:aws, :bucket)
       s3_key = "#{prefix}/#{filename}"
 
+      # Download (or use cached copy) and place in tmp/
       begin
-        File.open(local_path, "wb") do |file|
-          s3.get_object(bucket: bucket, key: s3_key) do |chunk|
-            file.write(chunk)
-          end
-        end
+        local_path = BackupCache.fetch(
+          s3_client: s3,
+          bucket: bucket,
+          s3_key: s3_key,
+          filename: filename,
+          local_dir: Rails.root.join("tmp")
+        )
       rescue Aws::S3::Errors::NoSuchKey
         puts "ERROR: Backup not found: #{s3_key}"
         exit 1
       end
-
-      file_size = File.size(local_path)
-      puts "[#{Time.current.strftime('%H:%M:%S')}] Downloaded: #{(file_size / 1024.0 / 1024.0).round(2)} MB"
 
       # Get database config
       db_config = ActiveRecord::Base.connection_db_config.configuration_hash
@@ -296,8 +268,8 @@ namespace :db do
         local_path.to_s
       )
 
-      # Cleanup
-      File.delete(local_path)
+      # Cleanup workspace-local copy (cached copy stays in ~/.garryslist_cache/)
+      File.delete(local_path) if File.exist?(local_path)
 
       if success
         puts "[#{Time.current.strftime('%H:%M:%S')}] Restore complete!"
@@ -315,7 +287,65 @@ namespace :db do
       end
     end
 
+    namespace :cache do
+      desc "List cached backup files in ~/.garryslist_cache/prod_db_cache/"
+      task list: :environment do
+        require_relative "../backup_cache"
+
+        entries = BackupCache.list
+
+        if entries.empty?
+          puts "No cached backups."
+          puts "Cache dir: #{BackupCache.cache_dir}"
+          next
+        end
+
+        puts "Cached backups in #{BackupCache.cache_dir}/"
+        puts ""
+
+        total_bytes = 0
+        entries.each do |entry|
+          size_mb = (entry[:size_bytes] / 1024.0 / 1024.0).round(2)
+          age = time_ago_in_words(entry[:cached_at])
+          total_bytes += entry[:size_bytes]
+          puts "  #{entry[:filename]}  (#{size_mb} MB, cached #{age} ago)"
+        end
+
+        total_mb = (total_bytes / 1024.0 / 1024.0).round(2)
+        puts ""
+        puts "#{entries.size} file(s), #{total_mb} MB total"
+        puts "To clear: bin/rails db:backup:cache:clear"
+      end
+
+      desc "Clear all cached backup files"
+      task clear: :environment do
+        require_relative "../backup_cache"
+
+        freed = BackupCache.clear
+        freed_mb = (freed / 1024.0 / 1024.0).round(2)
+
+        if freed > 0
+          puts "Cleared #{freed_mb} MB from #{BackupCache.cache_dir}"
+        else
+          puts "Cache already empty."
+        end
+      end
+    end
+
     private
+
+    def backup_s3_client
+      require "aws-sdk-s3"
+      Aws::S3::Client.new(
+        region: Rails.application.credentials.dig(:aws, :region) || "us-east-1",
+        access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+        secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+      )
+    end
+
+    def backup_s3_bucket
+      Rails.application.credentials.dig(:aws, :bucket)
+    end
 
     # Analyze which backups to keep based on retention policy
     # Returns hash of { s3_key => "daily"|"weekly"|"monthly"|"delete" }

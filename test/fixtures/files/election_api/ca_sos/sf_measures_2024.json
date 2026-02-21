@@ -1,0 +1,23 @@
+{
+  "raceTitle": "Ballot Measures - San Francisco Results",
+  "Reporting": "100.0% (579 of 579) precincts reporting",
+  "ReportingTime": "December 5, 2024, 1:45 p.m.",
+  "ballot-measures": [
+    {
+      "Name": "Affordable Housing Bond",
+      "Number": "A",
+      "yesVotes": "271350",
+      "yesPercent": "73.2",
+      "noVotes": "99301",
+      "noPercent": "26.8"
+    },
+    {
+      "Name": "Police Staffing Minimum",
+      "Number": "B",
+      "yesVotes": "245000",
+      "yesPercent": "66.1",
+      "noVotes": "125600",
+      "noPercent": "33.9"
+    }
+  ]
+}

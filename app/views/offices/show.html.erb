@@ -1,0 +1,91 @@
+<% content_for :title, "#{@office.full_title} — Garry's List" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <%# ── Breadcrumb ── %>
+  <div class="mb-6 text-sm text-hills">
+    <%= link_to "Offices", offices_path, class: "hover:text-bridge" %>
+    <span class="mx-1">/</span>
+    <span class="text-earth-dark"><%= @office.title %></span>
+  </div>
+
+  <%# ── Header ── %>
+  <div class="mb-8">
+    <h1 class="font-display text-3xl text-earth-dark" style="line-height: 1.1;"><%= @office.full_title %></h1>
+    <div class="flex items-center gap-2 mt-3 text-sm text-hills flex-wrap">
+      <% if @office.term_years.present? %>
+        <span><%= @office.term_years %>-year term</span>
+      <% end %>
+      <% if @office.term_limit.present? %>
+        <span class="text-fog-dark">&middot;</span>
+        <span><%= @office.term_limit %>-term limit</span>
+      <% end %>
+      <% if @office.voting_method.present? %>
+        <span class="text-fog-dark">&middot;</span>
+        <span><%= @office.voting_method.titleize %></span>
+      <% end %>
+      <% if @office.nonpartisan %>
+        <span class="text-[11px] font-medium text-hills bg-fog px-1.5 py-0.5 rounded">Nonpartisan</span>
+      <% end %>
+    </div>
+  </div>
+
+  <%# ── Current Incumbent(s) ── %>
+  <div class="border-t-[3px] border-hills/30 pt-2">
+    <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">
+      <%= @office.is_districted ? "Current Members" : "Current Officeholder" %>
+    </h2>
+  </div>
+
+  <% if @current_incumbents.any? %>
+    <div class="divide-y divide-fog-dark/60">
+      <% @current_incumbents.each do |inc| %>
+        <div class="py-3">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <p class="font-semibold text-earth-dark">
+                <%= link_to inc.person.name, candidate_path(inc.person.slug),
+                    class: "hover:text-bridge hover:underline" %>
+              </p>
+              <p class="text-sm text-hills mt-0.5">
+                <% if inc.district %>
+                  <%= inc.district %>
+                  <span class="text-fog-dark">&middot;</span>
+                <% end %>
+                <% if inc.term_end %>
+                  Term ends <%= inc.term_end.strftime("%B %Y") %>
+                <% end %>
+                <% if inc.appointed %>
+                  <span class="text-fog-dark">&middot;</span>
+                  <span class="text-[11px] font-medium text-hills bg-fog px-1.5 py-0.5 rounded">Appointed</span>
+                <% end %>
+              </p>
+            </div>
+            <% if inc.person.party.present? %>
+              <span class="text-sm text-hills"><%= inc.person.party.titleize %></span>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% else %>
+    <p class="text-hills py-4">No current officeholder on record.</p>
+  <% end %>
+
+  <%# ── Upcoming Race ── %>
+  <% if @next_race %>
+    <div class="mt-10">
+      <div class="border-t-[3px] border-hills/30 pt-2">
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Upcoming Race</h2>
+      </div>
+      <%= render "elections/race_summary", race: @next_race %>
+    </div>
+  <% end %>
+
+  <%# ── Race History Link ── %>
+  <div class="mt-8">
+    <%= link_to "View race history →", races_office_path(@office),
+        class: "text-sm text-bridge hover:text-bridge-dark hover:underline" %>
+  </div>
+
+</div>

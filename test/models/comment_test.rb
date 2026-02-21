@@ -1,6 +1,7 @@
 require "test_helper"
 
 class CommentTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
   setup do
     @admin = users(:admin_user)
     @verified_user = users(:verified_user)
@@ -10,6 +11,16 @@ class CommentTest < ActiveSupport::TestCase
       status: "published",
       visibility: "public"
     )
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # ProcessCommentJob enqueue
+  # ─────────────────────────────────────────────────────────
+
+  test "enqueues ProcessCommentJob on create" do
+    assert_enqueued_with(job: ProcessCommentJob) do
+      Comment.create!(body: "Test enqueue", user: @verified_user, post: @post)
+    end
   end
 
   # ─────────────────────────────────────────────────────────

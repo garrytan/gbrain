@@ -331,4 +331,91 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
     assert_equal [EchoTool.to_tool_definition], call[:tools]
     assert_equal 2048, call[:max_tokens]
   end
+
+  # ============================================
+  # Iteration boundary events
+  # ============================================
+
+  test "emits iteration_start and iteration_end for single iteration (no tools)" do
+    client = StubLlmClient.new([
+      { content: "Hello!", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    events = []
+    runner.run_tool_loop([{ role: "user", content: "Hi" }]) do |event|
+      events << event
+    end
+
+    start_events = events.select { |e| e[:type] == :iteration_start }
+    end_events = events.select { |e| e[:type] == :iteration_end }
+
+    assert_equal 1, start_events.length
+    assert_equal 1, start_events.first[:iteration]
+    assert_equal 1, end_events.length
+    assert_equal 1, end_events.first[:iteration]
+    assert_equal false, end_events.first[:has_tool_use]
+  end
+
+  test "emits iteration_start and iteration_end for multi-iteration (with tools)" do
+    client = StubLlmClient.new([
+      { content: "Let me check...", tool_use: [{ id: "tu_1", name: "echo", input: { text: "test" } }] },
+      { content: "Done!", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    events = []
+    runner.run_tool_loop([{ role: "user", content: "Check" }]) do |event|
+      events << event
+    end
+
+    start_events = events.select { |e| e[:type] == :iteration_start }
+    end_events = events.select { |e| e[:type] == :iteration_end }
+
+    # Two iterations: one with tool_use, one without
+    assert_equal 2, start_events.length
+    assert_equal 2, end_events.length
+
+    # First iteration had tool_use
+    assert_equal 1, end_events[0][:iteration]
+    assert_equal true, end_events[0][:has_tool_use]
+
+    # Second iteration had no tool_use (final answer)
+    assert_equal 2, end_events[1][:iteration]
+    assert_equal false, end_events[1][:has_tool_use]
+  end
+
+  test "iteration_start fires before LLM call and iteration_end fires after" do
+    client = StubLlmClient.new([
+      { content: "Response", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    event_order = []
+    runner.run_tool_loop([{ role: "user", content: "Test" }]) do |event|
+      event_order << event[:type]
+    end
+
+    # iteration_start should come first, then iteration_end
+    start_idx = event_order.index(:iteration_start)
+    end_idx = event_order.index(:iteration_end)
+    assert_operator start_idx, :<, end_idx
+  end
+
+  test "no legacy :iteration event emitted" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "echo", input: { text: "test" } }] },
+      { content: "Done", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    events = []
+    runner.run_tool_loop([{ role: "user", content: "Test" }]) do |event|
+      events << event
+    end
+
+    # The old { type: :iteration } event should NOT be emitted
+    legacy_events = events.select { |e| e[:type] == :iteration }
+    assert_equal 0, legacy_events.length
+  end
 end

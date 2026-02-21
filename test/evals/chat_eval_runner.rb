@@ -145,7 +145,7 @@ class ChatEvalRunner
   def fixture_email(fixture_name)
     case fixture_name.to_s
     when "verified_user" then "verified@example.com"
-    when "admin_user" then "admin@example.com"
+    when "admin_user" then "admin@garryslist.org"
     when "regular_user" then "regular@example.com"
     when "one" then "one@example.com"
     when "two" then "two@example.com"

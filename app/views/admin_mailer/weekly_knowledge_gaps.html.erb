@@ -1,0 +1,37 @@
+<h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #2F2C27;">Weekly Knowledge Gaps</h2>
+<p style="margin: 0 0 24px; color: #7A7570; font-size: 14px;"><%= @period_start.strftime('%B %d') %> &ndash; <%= @period_end.strftime('%B %d, %Y') %></p>
+
+<p style="margin: 0 0 16px; color: #2F2C27; font-size: 14px; line-height: 1.6;">
+  These are entities that users mentioned in chat that we don't have Channels for yet.
+  Consider creating Channels for the most-mentioned ones so we can track content and link memories.
+</p>
+
+<table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+  <thead>
+    <tr style="border-bottom: 2px solid #E2DFDA;">
+      <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Entity</th>
+      <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Type</th>
+      <th style="padding: 8px 12px; text-align: center; color: #7A7570; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Mentions</th>
+      <th style="padding: 8px 12px; text-align: center; color: #7A7570; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Users</th>
+    </tr>
+  </thead>
+  <tbody>
+    <% @gaps.each do |gap| %>
+      <tr style="border-bottom: 1px solid #E2DFDA;">
+        <td style="padding: 10px 12px; color: #2F2C27; font-weight: 500;"><%= gap[:entity_name] %></td>
+        <td style="padding: 10px 12px; color: #7A7570; font-size: 13px;"><%= gap[:entity_type] %></td>
+        <td style="padding: 10px 12px; text-align: center; color: #2F2C27; font-weight: 600;"><%= gap[:mention_count] %></td>
+        <td style="padding: 10px 12px; text-align: center; color: #2F2C27;"><%= gap[:user_count] %></td>
+      </tr>
+      <% if gap[:sample_contexts].present? %>
+        <tr>
+          <td colspan="4" style="padding: 4px 12px 12px 24px;">
+            <% gap[:sample_contexts].each do |ctx| %>
+              <div style="color: #7A7570; font-size: 13px; line-height: 1.4; margin-bottom: 4px;">&bull; <%= ctx %></div>
+            <% end %>
+          </td>
+        </tr>
+      <% end %>
+    <% end %>
+  </tbody>
+</table>

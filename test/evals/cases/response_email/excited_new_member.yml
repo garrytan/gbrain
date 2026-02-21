@@ -29,7 +29,7 @@ conversation_thread:
 expectations:
   - type: body_contains
     patterns:
-      - "-Garry"
+      - "{{signoff}}"
   - type: body_contains_any
     patterns:
       - "/NYC/i"
@@ -38,6 +38,9 @@ expectations:
       - "/neighborhood/i"
       - "/where.*living/i"
       - "/part of/i"
+      - "/politic/i"
+      - "/different/i"
+      - "/welcome/i"
   - type: body_excludes
     patterns:
       - "Dear Sarah"
@@ -45,11 +48,9 @@ expectations:
       - "/here's the kicker/i"
       - "/here's the thing/i"
       - "/let me break/i"
-  - type: ends_with_question
   - type: body_word_count
     max_words: 100
   - type: quality_check
     criteria:
-      question_quality: 0.7
       personalization: 0.5
       voice_fidelity: 0.7

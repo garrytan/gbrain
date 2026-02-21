@@ -33,6 +33,30 @@ Rails.application.routes.draw do
     get :set_password, on: :member
   end
 
+  # Elections (voter guide + personalized ballot + race detail)
+  scope "/elections" do
+    get "/", to: "elections#index", as: :elections
+    post "/lookup_address", to: "elections#lookup_address", as: :elections_lookup_address
+    get "/races/:id", to: "elections#show_race", as: :election_race
+    get "/ballot", to: redirect("/elections", status: 301)
+  end
+
+  # Offices (permanent civic reference)
+  resources :offices, only: [:index, :show], param: :slug do
+    get :races, on: :member
+  end
+
+  # Candidates (person profiles)
+  get "/candidates/:slug", to: "candidates#show", as: :candidate
+
+  # Ballot measures
+  get "/ballots", to: "ballots#index", as: :ballots
+
+  # Redirects from old election URLs
+  get "/elections/races", to: redirect("/offices", status: 301)
+  get "/elections/candidates/:slug", to: redirect("/candidates/%{slug}", status: 301)
+  get "/elections/measures", to: redirect("/ballots", status: 301)
+
   # Event RSVP (token-based, no login required)
   get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp
   post "rsvp/:token", to: "event_rsvps#update"
@@ -82,6 +106,10 @@ Rails.application.routes.draw do
   # OG image redirect (for social crawlers that need .jpg extension)
   get "og/:id.jpg", to: "og_images#show", as: :og_image, constraints: { id: /\d+/ }
 
+  # Comment unsubscribe (token-based, no auth required)
+  get "comments/unsubscribe/:token", to: "comments#unsubscribe_page", as: :comment_unsubscribe
+  post "comments/unsubscribe/:token", to: "comments#unsubscribe", as: :comment_do_unsubscribe
+
   # Blog
   resources :posts, only: %i[index show] do
     collection do
@@ -89,6 +117,11 @@ Rails.application.routes.draw do
       get :feed, defaults: { format: :rss }
     end
     resources :comments, only: %i[create destroy]
+  end
+
+  # Action Groups
+  resources :action_groups, only: [:index] do
+    post :join, on: :member
   end
 
   # Channels (Browse by Topic)
@@ -137,6 +170,7 @@ Rails.application.routes.draw do
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
+    resources :chats, only: %i[index show]
     resources :posts do
       member do
         patch :approve
@@ -194,6 +228,7 @@ Rails.application.routes.draw do
       member do
         post :approve
         post :reject
+        post :unreject
         post :unapprove
         post :grant_lifetime
         post :resync_x
@@ -304,6 +339,7 @@ Rails.application.routes.draw do
         post :set_thumbnail
       end
     end
+    resources :action_groups
     resources :events do
       member do
         post :invite
@@ -312,6 +348,10 @@ Rails.application.routes.draw do
         patch :update_drip_templates
         post :batch_invite_above_threshold
       end
+    end
+    resources :elections, only: [:index, :show] do
+      resources :candidacies, only: [:update]
+      resources :ballot_measures, only: [:update]
     end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create, :destroy] do

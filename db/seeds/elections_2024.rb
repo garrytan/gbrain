@@ -36,8 +36,6 @@ ElectionImportService.import_candidacy(
   party: "Democrat",
   votes: 182364,
   pct: 55.02,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Daniel Lurie brings a fresh perspective and genuine commitment to solving SF's problems. He's not a career politician, which means he's not captured by the special interests that have kept this city stuck. His track record with Tipping Point shows he knows how to actually get things done on homelessness and poverty - not just talk about it. The thing people miss is that sometimes you need someone from outside the system to fix a broken system.",
   positions: { "housing" => "pro-building", "public_safety" => "strong", "homelessness" => "pragmatic" }
 )
 
@@ -48,12 +46,10 @@ ElectionImportService.import_candidacy(
   incumbent: true,
   votes: 149113,
   pct: 44.98,
-  gl_endorsement: :not_endorsed,
-  gl_reasoning: "Look, London Breed has had her shot. Eight years is a long time, and let's look at what actually happened - housing production is still way below what we need, the downtown is emptier than ever, and the city's response to the fentanyl crisis has been inconsistent at best. There are some things she got right, but the question voters need to ask is: do we want four more years of the same approach?",
   positions: { "housing" => "moderate", "public_safety" => "moderate", "homelessness" => "status-quo" }
 )
 
-ElectionImportService.import_candidacy(race: mayor_race, name: "Mark Farrell", party: "Democrat", gl_endorsement: :no_position)
+ElectionImportService.import_candidacy(race: mayor_race, name: "Mark Farrell", party: "Democrat")
 ElectionImportService.import_candidacy(race: mayor_race, name: "Aaron Peskin", party: "Democrat")
 ElectionImportService.import_candidacy(race: mayor_race, name: "Ahsha Safaí", party: "Democrat")
 
@@ -73,9 +69,7 @@ ElectionImportService.import_candidacy(
   party: "Democrat",
   incumbent: true,
   votes: 228999,
-  pct: 65.92,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Brooke Jenkins has restored sanity to the DA's office. After the disaster of Chesa Boudin, we needed someone who understands that the criminal justice system has to actually hold people accountable. She's not perfect, but she's brought a balanced approach that takes public safety seriously while still pursuing reform where it makes sense."
+  pct: 65.92
 )
 
 ElectionImportService.import_candidacy(race: da_race, name: "Ryan Khojasteh", party: "Democrat", votes: 118375, pct: 34.08)
@@ -104,9 +98,7 @@ ElectionImportService.import_candidacy(
   name: "Marjan Philhour",
   party: "Democrat",
   votes: 16499,
-  pct: 48.10,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Marjan Philhour is the change D1 needs. Connie Chan has been reliably on the wrong side of housing and public safety issues. Philhour brings real-world experience and a pragmatic approach to neighborhood concerns."
+  pct: 48.10
 )
 ElectionImportService.set_winner(race: d1_race, winner_name: "Connie Chan")
 
@@ -123,9 +115,7 @@ ElectionImportService.import_candidacy(
   name: "Danny Sauter",
   party: "Democrat",
   votes: 14056,
-  pct: 54.97,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Danny Sauter represents a new generation of D3 leadership. He's pro-housing, pragmatic on public safety, and understands that North Beach and Chinatown need a supervisor who will actually work to solve problems rather than grandstand."
+  pct: 54.97
 )
 ElectionImportService.import_candidacy(race: d3_race, name: "Sharon Lai", party: "Democrat", votes: 11512, pct: 45.03)
 ElectionImportService.set_winner(race: d3_race, winner_name: "Danny Sauter")
@@ -143,18 +133,14 @@ ElectionImportService.import_candidacy(
   party: "Democrat",
   incumbent: true,
   votes: 13077,
-  pct: 47.01,
-  gl_endorsement: :not_endorsed,
-  gl_reasoning: "Dean Preston has been one of the most anti-housing supervisors on the board. He's consistently blocked development, sided with NIMBYs, and his tenure has been marked by progressive posturing over practical results."
+  pct: 47.01
 )
 ElectionImportService.import_candidacy(
   race: d5_race,
   name: "Bilal Mahmood",
   party: "Democrat",
   votes: 14741,
-  pct: 52.99,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Bilal Mahmood is exactly what D5 needs. He's a scientist who believes in data-driven policy, he's strongly pro-housing, and he understands that the Haight and Western Addition deserve a supervisor who will fight for residents, not ideology."
+  pct: 52.99
 )
 ElectionImportService.set_winner(race: d5_race, winner_name: "Bilal Mahmood")
 
@@ -178,9 +164,7 @@ ElectionImportService.import_candidacy(
   name: "Matt Boschetto",
   party: "Democrat",
   votes: 16496,
-  pct: 46.58,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Matt Boschetto is a small business owner who understands what the Sunset needs. He's focused on public safety, supporting local businesses, and bringing practical solutions to D7."
+  pct: 46.58
 )
 ElectionImportService.set_winner(race: d7_race, winner_name: "Myrna Melgar")
 
@@ -226,9 +210,7 @@ ElectionImportService.import_candidacy(
   name: "Michael Lai",
   party: "Democrat",
   votes: 11803,
-  pct: 49.58,
-  gl_endorsement: :endorsed,
-  gl_reasoning: "Michael Lai is a community leader who will bring practical, results-oriented governance to D11. He's focused on public safety, economic development, and making sure the OMI and Excelsior get the attention they deserve."
+  pct: 49.58
 )
 ElectionImportService.set_winner(race: d11_race, winner_name: "Chyanne Chen")
 
@@ -240,8 +222,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop A",
   title: "Schools Improvement and Safety Bond",
   summary: "Authorizes the San Francisco Unified School District to issue $790 million in bonds for school facility improvements.",
-  gl_position: :yes,
-  gl_reasoning: "Our schools need investment. The buildings are aging, and good facilities matter for student outcomes. This is what bonds are for - long-term infrastructure that benefits multiple generations. Vote YES.",
   result: "passed",
   yes_votes: 282968,
   no_votes: 94329,
@@ -256,8 +236,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop B",
   title: "Community Health and Medical Facilities Bond",
   summary: "Authorizes $390 million in bonds for health and safety infrastructure.",
-  gl_position: :yes,
-  gl_reasoning: "This funds critical infrastructure including a new psychiatric facility and emergency services. Mental health treatment capacity is desperately needed. YES.",
   result: "passed",
   yes_votes: 274187,
   no_votes: 102450,
@@ -272,8 +250,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop C",
   title: "Inspector General for Homelessness",
   summary: "Creates an independent Inspector General to oversee homelessness spending.",
-  gl_position: :yes,
-  gl_reasoning: "Here's what I find interesting: we spend over $1 billion on homelessness annually with limited accountability. An independent watchdog is basic good governance. The people opposing this don't want transparency, which tells you everything you need to know. YES.",
   result: "passed",
   yes_votes: 225704,
   no_votes: 144662,
@@ -288,8 +264,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop D",
   title: "City Commissions and Mayoral Authority",
   summary: "Modifies the structure and powers of city commissions and mayoral authority.",
-  gl_position: :no,
-  gl_reasoning: "This measure has problematic governance implications. The devil is in the details here. NO.",
   result: "failed",
   yes_votes: 158723,
   no_votes: 207604,
@@ -304,8 +278,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop E",
   title: "Commission Task Force",
   summary: "Creates a task force to review city commissions.",
-  gl_position: :no_position,
-  gl_reasoning: "A task force to study commissions is a modest proposal. We're not taking a strong position.",
   result: "passed",
   yes_votes: 192540,
   no_votes: 171314,
@@ -320,8 +292,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop F",
   title: "Police Staffing and Deferred Retirement",
   summary: "Changes police staffing requirements and retirement policies.",
-  gl_position: :yes,
-  gl_reasoning: "SFPD is understaffed and we need policies that help retain experienced officers. This measure aims to address staffing challenges.",
   result: "failed",
   yes_votes: 163835,
   no_votes: 197836,
@@ -336,8 +306,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop G",
   title: "Rental Subsidies for Affordable Housing",
   summary: "Expands rental subsidy programs for affordable housing.",
-  gl_position: :yes,
-  gl_reasoning: "Supporting affordable housing subsidies helps keep residents housed. YES.",
   result: "passed",
   yes_votes: 217807,
   no_votes: 153017,
@@ -352,8 +320,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop H",
   title: "Firefighter Retirement Benefits",
   summary: "Modifies retirement benefits for firefighters.",
-  gl_position: :no_position,
-  gl_reasoning: "Pension policy for firefighters. We're not taking a position.",
   result: "passed",
   yes_votes: 192601,
   no_votes: 173341,
@@ -368,8 +334,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop I",
   title: "Nurse and 911 Operator Benefits",
   summary: "Modifies retirement benefits for nurses and 911 operators.",
-  gl_position: :no_position,
-  gl_reasoning: "Supporting benefits for essential workers. We're not taking a strong position.",
   result: "passed",
   yes_votes: 261318,
   no_votes: 102141,
@@ -384,8 +348,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop J",
   title: "Children, Youth, and Families Programs",
   summary: "Continues funding for children, youth, and families programs.",
-  gl_position: :yes,
-  gl_reasoning: "Investing in youth programs is investing in our future. YES.",
   result: "passed",
   yes_votes: 297972,
   no_votes: 64813,
@@ -400,8 +362,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop K",
   title: "Closing Upper Great Highway",
   summary: "Permanently closes the upper Great Highway to cars, converting it to a park.",
-  gl_position: :no_position,
-  gl_reasoning: "This is one where reasonable people can disagree. The Great Highway closure question is really about how we want to use our public space. We're not taking a position.",
   result: "passed",
   yes_votes: 206042,
   no_votes: 170447,
@@ -416,8 +376,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop L",
   title: "Transportation Network Company Tax",
   summary: "Imposes a tax on transportation network companies (rideshare).",
-  gl_position: :yes,
-  gl_reasoning: "Muni needs stable funding. This helps fund transit. YES.",
   result: "passed",
   yes_votes: 210375,
   no_votes: 159200,
@@ -432,8 +390,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop M",
   title: "Business Tax Changes",
   summary: "Changes business taxes to a simplified payroll-based system.",
-  gl_position: :yes,
-  gl_reasoning: "Our current business tax system is byzantine and drives companies away. This simplifies things and makes SF more competitive. YES.",
   result: "passed",
   yes_votes: 237930,
   no_votes: 104380,
@@ -448,8 +404,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop N",
   title: "First Responder Student Loan Fund",
   summary: "Creates a fund to help first responders with student loan repayment.",
-  gl_position: :no_position,
-  gl_reasoning: "Helping first responders with student loans is a reasonable goal. We're not taking a strong position.",
   result: "passed",
   yes_votes: 187979,
   no_votes: 175453,
@@ -464,8 +418,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "Prop O",
   title: "Reproductive Rights",
   summary: "Affirms San Francisco's support for reproductive rights.",
-  gl_position: :yes,
-  gl_reasoning: "Reproductive rights are fundamental. YES.",
   result: "passed",
   yes_votes: 312914,
   no_votes: 60335,
@@ -481,8 +433,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "State Prop 33",
   title: "Expand Local Rent Control",
   summary: "Repeals Costa-Hawkins, allowing cities to expand rent control to newer buildings.",
-  gl_position: :no,
-  gl_reasoning: "We've seen this before and it failed for good reason. Rent control expansion will reduce housing supply, which is the opposite of what we need. The data is clear: we need to build more housing, not make it harder to build. NO.",
   result: "failed",
   yes_votes: 161551,
   no_votes: 217308,
@@ -496,8 +446,6 @@ ElectionImportService.import_ballot_measure(
   identifier: "State Prop 36",
   title: "Drug and Theft Felony Charges",
   summary: "Increases penalties for certain theft and drug crimes, partially rolling back Prop 47.",
-  gl_position: :yes,
-  gl_reasoning: "Prop 47 went too far. The consequences are visible on every street corner. This brings back reasonable accountability for repeat offenders and drug dealers. YES.",
   result: "passed",
   yes_votes: 241916,
   no_votes: 136902,

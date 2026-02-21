@@ -1,0 +1,140 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold"><%= @conversation.title || "Untitled Conversation" %></h1>
+      <div class="text-sm text-muted mt-1">
+        <% if @conversation.user %>
+          <%= link_to @conversation.user.name || @conversation.user.email_address, admin_user_path(@conversation.user), class: "link" %>
+        <% else %>
+          <span class="text-light">Deleted user</span>
+        <% end %>
+        &middot; <%= @conversation.message_count %> messages
+        <% if @messages.any? %>
+          &middot; <%= @messages.first.created_at.strftime("%b %d") %> &ndash; <%= @messages.last.created_at.strftime("%b %d, %H:%M") %>
+        <% end %>
+        <% if @conversation.user_deleted? %>
+          <span class="badge badge-danger ml-2">User deleted this conversation</span>
+        <% end %>
+      </div>
+    </div>
+    <div>
+      <%= link_to "Back to Chats", admin_chats_path, class: "btn btn-secondary" %>
+    </div>
+  </div>
+
+  <%# Message Thread %>
+  <div class="space-y-3">
+    <% @messages.each do |msg| %>
+      <% is_user = msg.role == "user" %>
+      <% meta = msg.metadata.is_a?(Hash) ? msg.metadata : {} %>
+      <% has_error = meta.dig("error").present? %>
+      <div class="card p-4 <%= is_user ? 'ml-4 md:ml-12' : '' %>"
+           style="<%= has_error ? 'border-left: 3px solid #ef4444;' : is_user ? 'border-left: 3px solid #3b82f6;' : '' %>">
+
+        <%# Message header %>
+        <div class="flex justify-between items-center mb-2">
+          <span class="text-xs font-semibold" style="color: <%= is_user ? '#1565C0' : 'var(--hills)' %>;">
+            <%= is_user ? "User" : msg.role == "system" ? "System" : "Agent" %>
+          </span>
+          <span class="text-xs text-light"><%= msg.created_at.strftime("%b %d, %H:%M:%S") %></span>
+        </div>
+
+        <%# Message content (full, no truncation) %>
+        <div class="text-sm" style="white-space: pre-wrap; word-break: break-word;"><%= msg.content %></div>
+
+        <%# Error details %>
+        <% if has_error %>
+          <div class="mt-2 p-2 rounded" style="background: #fef2f2; border: 1px solid #fecaca;">
+            <div class="text-xs font-semibold" style="color: #dc2626;">
+              <%= meta.dig("error") %>
+            </div>
+            <% if meta.dig("error_message").present? %>
+              <div class="text-xs mt-1"><%= meta.dig("error_message") %></div>
+            <% end %>
+          </div>
+        <% end %>
+
+        <%# Tool calls (assistant messages only) %>
+        <% tool_calls = meta.dig("tool_calls") %>
+        <% if tool_calls.present? %>
+          <div class="mt-2 pt-2" style="border-top: 1px solid var(--fog);">
+            <div class="text-xs text-muted mb-1">Tools called:</div>
+            <div class="flex flex-wrap gap-1">
+              <% Array(tool_calls).each do |tc| %>
+                <span class="badge badge-neutral" style="font-size: 10px; padding: 2px 6px;">
+                  <%= tc&.dig("name") || "unknown" %>
+                  <% if tc&.dig("duration_ms") %>
+                    <span class="text-light">(<%= tc["duration_ms"] %>ms)</span>
+                  <% end %>
+                </span>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <%# Reasoning traces (assistant messages only) %>
+        <% traces = meta.dig("reasoning_traces") %>
+        <% if traces.present? %>
+          <details class="mt-2 pt-2" style="border-top: 1px solid var(--fog);">
+            <summary class="text-xs text-muted cursor-pointer">Reasoning traces (<%= Array(traces).size %>)</summary>
+            <div class="mt-1 space-y-1">
+              <% Array(traces).each do |trace| %>
+                <div class="text-xs p-2 rounded" style="background: var(--fog); opacity: 0.8;">
+                  <span class="font-semibold"><%= trace&.dig("type") || "unknown" %></span>
+                  <% if trace&.dig("name") %>
+                    &middot; <span class="text-muted"><%= trace["name"] %></span>
+                    <% if trace["duration_ms"] %>(<%= trace["duration_ms"] %>ms)<% end %>
+                  <% end %>
+                  <% if trace&.dig("summary") %>
+                    <div class="mt-1"><%= trace["summary"] %></div>
+                  <% end %>
+                  <% if trace&.dig("content").present? %>
+                    <details class="mt-1">
+                      <summary class="cursor-pointer text-muted">Content</summary>
+                      <div class="mt-1" style="white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow-y: auto;"><%= trace["content"] %></div>
+                    </details>
+                  <% end %>
+                </div>
+              <% end %>
+            </div>
+          </details>
+        <% end %>
+
+        <%# Agent meta (gaps, wished_for, confused_by) %>
+        <% agent_meta = meta.dig("agent_meta") %>
+        <% if agent_meta.present? %>
+          <div class="mt-2 p-2 rounded" style="background: #fffbeb; border: 1px solid #fde68a;">
+            <div class="text-xs font-semibold text-muted mb-1">Agent Meta</div>
+            <% if agent_meta["wished_for"].present? %>
+              <div class="text-xs"><span class="font-medium">Wished for:</span> <%= agent_meta["wished_for"] %></div>
+            <% end %>
+            <% if agent_meta["gaps"].present? %>
+              <div class="text-xs"><span class="font-medium">Gaps:</span> <%= Array(agent_meta["gaps"]).join(", ") %></div>
+            <% end %>
+            <% if agent_meta["confused_by"].present? %>
+              <div class="text-xs"><span class="font-medium">Confused by:</span> <%= agent_meta["confused_by"] %></div>
+            <% end %>
+          </div>
+        <% end %>
+
+        <%# Cited sources %>
+        <% source_ids = Array(msg.cited_source_ids).compact %>
+        <% if source_ids.any? %>
+          <div class="mt-2 pt-2" style="border-top: 1px solid var(--fog);">
+            <div class="text-xs text-muted mb-1">Cited sources:</div>
+            <% source_ids.each_with_index do |sid, idx| %>
+              <% source = @sources_by_id[sid] %>
+              <% if source %>
+                <%= link_to admin_content_source_path(source), class: "link text-xs" do %>
+                  [<%= idx + 1 %>] <%= source.title&.truncate(80) || "Source ##{source.id}" %>
+                <% end %>
+                <br>
+              <% end %>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+</div>

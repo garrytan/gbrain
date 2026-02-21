@@ -4,12 +4,21 @@
 #
 #   TOOL-CALLING LOOP
 #
-#   ┌──────────────────┐
-#   │  LLM call        │◄──────────────────────┐
-#   └────────┬─────────┘                       │
-#            │                                  │
-#      ┌─────▼──────┐    YES   ┌────────────┐  │
-#      │ tool_use?  ├─────────►│ execute    │──┘
+#   ┌──────────────────────┐
+#   │  iteration_start     │◄───────────────────────┐
+#   └────────┬─────────────┘                        │
+#            ▼                                      │
+#   ┌──────────────────┐                            │
+#   │  LLM call        │                            │
+#   └────────┬─────────┘                            │
+#            ▼                                      │
+#   ┌──────────────────────┐                        │
+#   │  iteration_end       │                        │
+#   │  (has_tool_use: T/F) │                        │
+#   └────────┬─────────────┘                        │
+#            │                                      │
+#      ┌─────▼──────┐    YES   ┌────────────┐      │
+#      │ tool_use?  ├─────────►│ execute    │──────┘
 #      └─────┬──────┘          │ tools      │
 #            │ NO              └────────────┘
 #            ▼
@@ -49,6 +58,8 @@ module ToolCallingLoop
       iterations += 1
       break if iterations > max_iterations
 
+      block&.call({ type: :iteration_start, iteration: iterations })
+
       response = if stream && block_given?
         loop_llm_client.chat(
           messages: current_messages,
@@ -68,12 +79,13 @@ module ToolCallingLoop
         )
       end
 
+      block&.call({ type: :iteration_end, iteration: iterations, has_tool_use: response[:tool_use].present? })
+
       # Accumulate any text content from this response
       accumulated_content += response[:content] if response[:content].present?
 
       # Check if we need to handle tool calls
       if response[:tool_use].present?
-        block&.call({ type: :iteration, iteration: iterations })
         tool_results = execute_tool_calls(response[:tool_use], tool_call_log, &block)
 
         # Build assistant content with both text and tool_use blocks

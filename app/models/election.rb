@@ -1,4 +1,6 @@
 class Election < ApplicationRecord
+  include ElectionPromptable
+
   belongs_to :jurisdiction_record, class_name: "Jurisdiction", foreign_key: :jurisdiction_id, optional: true
   has_many :races, dependent: :destroy
   has_many :ballot_measures, dependent: :destroy

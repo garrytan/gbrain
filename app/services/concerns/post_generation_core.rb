@@ -44,6 +44,9 @@ module PostGenerationCore
         "Research returned #{research.class} instead of Hash: #{research.to_s.truncate(200)}"
     end
 
+    # Normalize outline: LLM sometimes returns it as a JSON string instead of a Hash
+    research[:outline] = normalize_outline(research[:outline])
+
     # Log research results
     prior_takes_count = research[:prior_takes]&.length || 0
     context_count = research[:related_context]&.length || 0
@@ -217,6 +220,21 @@ module PostGenerationCore
     end
 
     log_info "Materialized #{created_count} rag_discovered items (#{rag_items.count} total)"
+  end
+
+  # Normalize outline from research: parse JSON strings, pass through Hashes, nil otherwise
+  def normalize_outline(outline)
+    case outline
+    when Hash
+      outline
+    when String
+      JSON.parse(outline)
+    else
+      outline
+    end
+  rescue JSON::ParserError
+    log_warn "Outline was a non-JSON string, discarding"
+    nil
   end
 
   def log_info(message)

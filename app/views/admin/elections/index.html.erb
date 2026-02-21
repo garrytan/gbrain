@@ -1,0 +1,50 @@
+<div class="admin-panel min-h-screen p-6">
+  <h1 class="text-xl font-semibold mb-4">Elections</h1>
+
+  <% if @elections.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No elections found.</p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Election</th>
+            <th>Date</th>
+            <th>Jurisdiction</th>
+            <th>Races</th>
+            <th>Measures</th>
+            <th>Endorsed</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @elections.each do |election| %>
+            <tr onclick="window.location='<%= admin_election_path(election) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
+              <td>
+                <span class="font-medium text-primary"><%= election.name %></span>
+                <% if election.election_type.present? %>
+                  <span class="badge badge-neutral ml-1"><%= election.election_type.titleize %></span>
+                <% end %>
+              </td>
+              <td class="text-light"><%= election.date.strftime("%b %-d, %Y") %></td>
+              <td class="text-light"><%= election.jurisdiction %></td>
+              <td><span class="font-medium"><%= @race_counts[election.id] || 0 %></span></td>
+              <td><span class="font-medium"><%= @measure_counts[election.id] || 0 %></span></td>
+              <td>
+                <% count = @endorsement_counts[election.id] || 0 %>
+                <% if count > 0 %>
+                  <span class="badge badge-success"><%= count %> endorsed</span>
+                <% else %>
+                  <span class="text-light">—</span>
+                <% end %>
+              </td>
+              <td style="text-align: right; color: var(--earth-mid);">›</td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

@@ -1,0 +1,87 @@
+<% content_for :title, "#{@election.name} — Garry's List Voter Guide" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <%= render "elections/countdown_banner", election: @election %>
+
+  <%# ── Your Ballot ── %>
+  <div class="mt-10">
+    <div class="border-t-[3px] border-hills/30 pt-2">
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
+    </div>
+
+    <% has_districts = authenticated? && current_user.districts.present? %>
+    <% prefilled_address = has_districts ?
+         [current_user.address_1, current_user.city, current_user.state].compact_blank.join(", ") : "" %>
+    <% user_location = has_districts ? {
+         city: current_user.city,
+         state: current_user.state,
+         primary_district_type: current_user.primary_district_type,
+         primary_district_code: current_user.primary_district_code
+       } : nil %>
+
+    <% unless has_districts %>
+      <div class="mb-6" data-controller="address-lookup">
+        <p class="text-sm text-hills mb-2">Enter your address to see your personalized ballot.</p>
+        <%= form_with url: elections_lookup_address_path, method: :post, data: { turbo_stream: true } do |f| %>
+          <div class="flex gap-2">
+            <%= f.text_field :address,
+              value: prefilled_address,
+              placeholder: "e.g. 123 Main St, San Francisco, CA",
+              class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
+              required: true,
+              data: { address_lookup_target: "input", action: "input->address-lookup#inputChanged" } %>
+            <%= f.submit "Look up",
+              class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
+              data: { address_lookup_target: "submit", turbo_submits_with: "Looking up..." } %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <div id="ballot-content">
+      <%= render "elections/ballot_content", races: @races, measures: @all_measures, location: user_location, election: @election %>
+    </div>
+  </div>
+
+  <%# ── All Endorsements ── %>
+  <% if @endorsed.any? %>
+    <div class="mt-10">
+      <div class="border-t-[3px] border-hills/30 pt-2">
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">All Endorsements</h2>
+      </div>
+
+      <div class="space-y-0 divide-y divide-fog-dark/60">
+        <% @endorsed.each do |candidacy| %>
+          <%= render "elections/endorsement_item", candidacy: candidacy %>
+        <% end %>
+      </div>
+
+      <%= link_to "See all races →", offices_path, class: "inline-block mt-4 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
+    </div>
+  <% end %>
+
+  <%# ── Key Dates ── %>
+  <div class="mt-10">
+    <div class="border-t-[3px] border-hills/30 pt-2">
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Key Dates</h2>
+    </div>
+    <div class="space-y-2 text-sm">
+      <div class="flex justify-between py-2 border-b border-fog-dark/40">
+        <span class="text-hills">Election Day</span>
+        <span class="font-medium text-earth-dark"><%= @election.date.strftime("%A, %B %-d, %Y") %></span>
+      </div>
+      <% reg_deadline = @election.date - 15.days %>
+      <div class="flex justify-between py-2 border-b border-fog-dark/40">
+        <span class="text-hills">Registration Deadline</span>
+        <span class="font-medium text-earth-dark"><%= reg_deadline.strftime("%B %-d, %Y") %></span>
+      </div>
+      <% early_voting = @election.date - 29.days %>
+      <div class="flex justify-between py-2">
+        <span class="text-hills">Early Voting Begins</span>
+        <span class="font-medium text-earth-dark"><%= early_voting.strftime("%B %-d, %Y") %></span>
+      </div>
+    </div>
+  </div>
+
+</div>

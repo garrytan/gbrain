@@ -78,3 +78,36 @@ product_feedback:
   reinforcement_count: 1
   last_reinforced_at: <%= Time.current %>
   superseded: false
+
+transit_expertise:
+  user: verified_user
+  memory_type: fact
+  category: expertise
+  content: "Has encyclopedic knowledge of international transit systems, can compare BART to Berlin S-Bahn"
+  source_context: "Detailed transit discussion in chat"
+  confidence: 85
+  reinforcement_count: 1
+  last_reinforced_at: <%= Time.current %>
+  superseded: false
+
+contact_supervisor_commitment:
+  user: verified_user
+  memory_type: fact
+  category: commitment
+  content: "Said they'll contact their supervisor about sidewalk maintenance within 2 weeks"
+  source_context: "Chat about local infrastructure"
+  confidence: 80
+  reinforcement_count: 1
+  last_reinforced_at: <%= Time.current %>
+  superseded: false
+
+growsf_relationship:
+  user: verified_user
+  memory_type: fact
+  category: relationship
+  content: "Follows GrowSF on X and has DMed the founder about ESA policy"
+  source_context: "Chat about local organizations"
+  confidence: 75
+  reinforcement_count: 1
+  last_reinforced_at: <%= Time.current %>
+  superseded: false

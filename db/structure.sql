@@ -220,6 +220,74 @@ $$;
 
 
 --
+-- Name: action_group_memberships; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.action_group_memberships (
+    id bigint NOT NULL,
+    action_group_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: action_group_memberships_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.action_group_memberships_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: action_group_memberships_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.action_group_memberships_id_seq OWNED BY public.action_group_memberships.id;
+
+
+--
+-- Name: action_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.action_groups (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    description text,
+    join_info text,
+    emoji character varying,
+    "position" integer DEFAULT 0 NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: action_groups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.action_groups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: action_groups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.action_groups_id_seq OWNED BY public.action_groups.id;
+
+
+--
 -- Name: action_text_rich_texts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -895,6 +963,38 @@ ALTER SEQUENCE public.chat_messages_id_seq OWNED BY public.chat_messages.id;
 
 
 --
+-- Name: comment_subscriptions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.comment_subscriptions (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: comment_subscriptions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.comment_subscriptions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: comment_subscriptions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.comment_subscriptions_id_seq OWNED BY public.comment_subscriptions.id;
+
+
+--
 -- Name: comments; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1293,7 +1393,10 @@ CREATE TABLE public.elections (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    ca_sos_race_ids jsonb DEFAULT '{}'::jsonb,
+    reporting_pct numeric(5,2),
+    last_synced_at timestamp(6) without time zone
 );
 
 
@@ -1586,6 +1689,48 @@ ALTER SEQUENCE public.figures_id_seq OWNED BY public.figures.id;
 
 
 --
+-- Name: follow_ups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.follow_ups (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    chat_conversation_id bigint,
+    user_reply_id bigint,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    prompt text NOT NULL,
+    context text,
+    topic_category character varying,
+    priority integer DEFAULT 0,
+    surfaced_at timestamp(6) without time zone,
+    resolved_at timestamp(6) without time zone,
+    expires_at timestamp(6) without time zone,
+    resolved_by_memory_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: follow_ups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.follow_ups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: follow_ups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.follow_ups_id_seq OWNED BY public.follow_ups.id;
+
+
+--
 -- Name: highlight_sets; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1809,7 +1954,8 @@ CREATE TABLE public.offices (
     term_years integer,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    voting_method character varying
+    voting_method character varying,
+    slug character varying
 );
 
 
@@ -1961,7 +2107,9 @@ CREATE TABLE public.people (
     slug character varying NOT NULL,
     social_links jsonb DEFAULT '{}'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL,
-    website character varying
+    website character varying,
+    vote_smart_id integer,
+    interest_group_ratings jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -2348,7 +2496,6 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
-    gl_endorsed_candidate_id bigint,
     is_recall boolean DEFAULT false,
     is_runoff boolean DEFAULT false,
     is_special boolean DEFAULT false,
@@ -2755,7 +2902,8 @@ CREATE TABLE public.user_emails (
     final_to jsonb DEFAULT '[]'::jsonb,
     final_cc jsonb DEFAULT '[]'::jsonb,
     final_bcc jsonb DEFAULT '[]'::jsonb,
-    retry_count integer DEFAULT 0 NOT NULL
+    retry_count integer DEFAULT 0 NOT NULL,
+    edited_by_id bigint
 );
 
 
@@ -2987,7 +3135,8 @@ CREATE TABLE public.users (
     blocked_by_id bigint,
     discovered_via character varying,
     discovered_at timestamp(6) without time zone,
-    force_password_reset boolean DEFAULT false NOT NULL
+    force_password_reset boolean DEFAULT false NOT NULL,
+    comment_notifications boolean DEFAULT true NOT NULL
 );
 
 
@@ -3143,6 +3292,20 @@ ALTER SEQUENCE public.x_posts_id_seq OWNED BY public.x_posts.id;
 
 
 --
+-- Name: action_group_memberships id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships ALTER COLUMN id SET DEFAULT nextval('public.action_group_memberships_id_seq'::regclass);
+
+
+--
+-- Name: action_groups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_groups ALTER COLUMN id SET DEFAULT nextval('public.action_groups_id_seq'::regclass);
+
+
+--
 -- Name: action_text_rich_texts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3259,6 +3422,13 @@ ALTER TABLE ONLY public.chat_conversations ALTER COLUMN id SET DEFAULT nextval('
 --
 
 ALTER TABLE ONLY public.chat_messages ALTER COLUMN id SET DEFAULT nextval('public.chat_messages_id_seq'::regclass);
+
+
+--
+-- Name: comment_subscriptions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions ALTER COLUMN id SET DEFAULT nextval('public.comment_subscriptions_id_seq'::regclass);
 
 
 --
@@ -3385,6 +3555,13 @@ ALTER TABLE ONLY public.feature_flags ALTER COLUMN id SET DEFAULT nextval('publi
 --
 
 ALTER TABLE ONLY public.figures ALTER COLUMN id SET DEFAULT nextval('public.figures_id_seq'::regclass);
+
+
+--
+-- Name: follow_ups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.follow_ups ALTER COLUMN id SET DEFAULT nextval('public.follow_ups_id_seq'::regclass);
 
 
 --
@@ -3654,6 +3831,22 @@ ALTER TABLE ONLY public.x_posts ALTER COLUMN id SET DEFAULT nextval('public.x_po
 
 
 --
+-- Name: action_group_memberships action_group_memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships
+    ADD CONSTRAINT action_group_memberships_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: action_groups action_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_groups
+    ADD CONSTRAINT action_groups_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: action_text_rich_texts action_text_rich_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3798,6 +3991,14 @@ ALTER TABLE ONLY public.chat_messages
 
 
 --
+-- Name: comment_subscriptions comment_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions
+    ADD CONSTRAINT comment_subscriptions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: comments comments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3939,6 +4140,14 @@ ALTER TABLE ONLY public.feature_flags
 
 ALTER TABLE ONLY public.figures
     ADD CONSTRAINT figures_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: follow_ups follow_ups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.follow_ups
+    ADD CONSTRAINT follow_ups_pkey PRIMARY KEY (id);
 
 
 --
@@ -4366,6 +4575,27 @@ CREATE INDEX idx_worthy_needs_bundle ON public.x_posts USING btree (garrylist_wo
 
 
 --
+-- Name: index_action_group_memberships_on_action_group_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_action_group_memberships_on_action_group_id ON public.action_group_memberships USING btree (action_group_id);
+
+
+--
+-- Name: index_action_group_memberships_on_action_group_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_action_group_memberships_on_action_group_id_and_user_id ON public.action_group_memberships USING btree (action_group_id, user_id);
+
+
+--
+-- Name: index_action_group_memberships_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_action_group_memberships_on_user_id ON public.action_group_memberships USING btree (user_id);
+
+
+--
 -- Name: index_action_text_rich_texts_uniqueness; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4660,6 +4890,13 @@ CREATE UNIQUE INDEX index_channels_on_name ON public.channels USING btree (name)
 
 
 --
+-- Name: index_chat_conversations_on_updated_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_chat_conversations_on_updated_at ON public.chat_conversations USING btree (updated_at);
+
+
+--
 -- Name: index_chat_conversations_on_user_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4671,6 +4908,27 @@ CREATE INDEX index_chat_conversations_on_user_id ON public.chat_conversations US
 --
 
 CREATE INDEX index_chat_messages_on_chat_conversation_id ON public.chat_messages USING btree (chat_conversation_id);
+
+
+--
+-- Name: index_comment_subscriptions_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_comment_subscriptions_on_post_id ON public.comment_subscriptions USING btree (post_id);
+
+
+--
+-- Name: index_comment_subscriptions_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_comment_subscriptions_on_user_id ON public.comment_subscriptions USING btree (user_id);
+
+
+--
+-- Name: index_comment_subscriptions_on_user_id_and_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_comment_subscriptions_on_user_id_and_post_id ON public.comment_subscriptions USING btree (user_id, post_id);
 
 
 --
@@ -5150,6 +5408,55 @@ CREATE UNIQUE INDEX index_figures_on_slug ON public.figures USING btree (slug);
 
 
 --
+-- Name: index_follow_ups_on_chat_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_follow_ups_on_chat_conversation_id ON public.follow_ups USING btree (chat_conversation_id);
+
+
+--
+-- Name: index_follow_ups_on_resolved_by_memory_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_follow_ups_on_resolved_by_memory_id ON public.follow_ups USING btree (resolved_by_memory_id);
+
+
+--
+-- Name: index_follow_ups_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_follow_ups_on_status ON public.follow_ups USING btree (status);
+
+
+--
+-- Name: index_follow_ups_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_follow_ups_on_user_id ON public.follow_ups USING btree (user_id);
+
+
+--
+-- Name: index_follow_ups_on_user_id_and_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_follow_ups_on_user_id_and_expires_at ON public.follow_ups USING btree (user_id, expires_at);
+
+
+--
+-- Name: index_follow_ups_on_user_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_follow_ups_on_user_id_and_status ON public.follow_ups USING btree (user_id, status);
+
+
+--
+-- Name: index_follow_ups_on_user_reply_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_follow_ups_on_user_reply_id ON public.follow_ups USING btree (user_reply_id);
+
+
+--
 -- Name: index_highlight_sets_on_content_media_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5304,6 +5611,13 @@ CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices
 
 
 --
+-- Name: index_offices_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_offices_on_slug ON public.offices USING btree (slug);
+
+
+--
 -- Name: index_organizations_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5378,6 +5692,13 @@ CREATE INDEX index_pdf_hosted_files_on_source_url ON public.pdf_hosted_files USI
 --
 
 CREATE UNIQUE INDEX index_people_on_slug ON public.people USING btree (slug);
+
+
+--
+-- Name: index_people_on_vote_smart_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_people_on_vote_smart_id ON public.people USING btree (vote_smart_id);
 
 
 --
@@ -5703,13 +6024,6 @@ CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON 
 
 
 --
--- Name: index_races_on_gl_endorsed_candidate_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_races_on_gl_endorsed_candidate_id ON public.races USING btree (gl_endorsed_candidate_id);
-
-
---
 -- Name: index_races_on_office_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5875,6 +6189,13 @@ CREATE INDEX index_user_emails_on_digest_run_id ON public.user_emails USING btre
 --
 
 CREATE UNIQUE INDEX index_user_emails_on_digest_run_id_and_user_id ON public.user_emails USING btree (digest_run_id, user_id) WHERE (digest_run_id IS NOT NULL);
+
+
+--
+-- Name: index_user_emails_on_edited_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_edited_by_id ON public.user_emails USING btree (edited_by_id);
 
 
 --
@@ -6274,6 +6595,14 @@ ALTER TABLE ONLY public.elections
 
 
 --
+-- Name: action_group_memberships fk_rails_0307dc9595; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships
+    ADD CONSTRAINT fk_rails_0307dc9595 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: x_posts fk_rails_031c9f1f2c; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6295,6 +6624,14 @@ ALTER TABLE ONLY public.comments
 
 ALTER TABLE ONLY public.article_crawls
     ADD CONSTRAINT fk_rails_04587f8995 FOREIGN KEY (crawl_run_id) REFERENCES public.crawl_runs(id);
+
+
+--
+-- Name: action_group_memberships fk_rails_04c468dbee; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_group_memberships
+    ADD CONSTRAINT fk_rails_04c468dbee FOREIGN KEY (action_group_id) REFERENCES public.action_groups(id);
 
 
 --
@@ -6402,6 +6739,14 @@ ALTER TABLE ONLY public.crawl_runs
 
 
 --
+-- Name: comment_subscriptions fk_rails_2ccaecbb0a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions
+    ADD CONSTRAINT fk_rails_2ccaecbb0a FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: candidacies fk_rails_2ef571e910; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6498,14 +6843,6 @@ ALTER TABLE ONLY public.publications
 
 
 --
--- Name: races fk_rails_39c618632e; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.races
-    ADD CONSTRAINT fk_rails_39c618632e FOREIGN KEY (gl_endorsed_candidate_id) REFERENCES public.candidates(id);
-
-
---
 -- Name: publication_insights fk_rails_3bc2ce27eb; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6527,6 +6864,14 @@ ALTER TABLE ONLY public.content_sources
 
 ALTER TABLE ONLY public.article_views
     ADD CONSTRAINT fk_rails_40ea717882 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: follow_ups fk_rails_47d5d3d390; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.follow_ups
+    ADD CONSTRAINT fk_rails_47d5d3d390 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -6794,6 +7139,14 @@ ALTER TABLE ONLY public.highlight_sets
 
 
 --
+-- Name: user_emails fk_rails_a1c8de960c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_a1c8de960c FOREIGN KEY (edited_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: content_sources fk_rails_a45f8190c7; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6823,6 +7176,14 @@ ALTER TABLE ONLY public.user_political_profiles
 
 ALTER TABLE ONLY public.chat_conversations
     ADD CONSTRAINT fk_rails_a871e7129c FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: comment_subscriptions fk_rails_ac47d62ac7; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions
+    ADD CONSTRAINT fk_rails_ac47d62ac7 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -6898,6 +7259,14 @@ ALTER TABLE ONLY public.post_classifications
 
 
 --
+-- Name: follow_ups fk_rails_cee94259f6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.follow_ups
+    ADD CONSTRAINT fk_rails_cee94259f6 FOREIGN KEY (resolved_by_memory_id) REFERENCES public.user_memories(id);
+
+
+--
 -- Name: processing_runs fk_rails_cf03d8b3b6; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6943,6 +7312,14 @@ ALTER TABLE ONLY public.applicant_screenings
 
 ALTER TABLE ONLY public.post_classifications
     ADD CONSTRAINT fk_rails_d66c1b662a FOREIGN KEY (channel_id) REFERENCES public.channels(id) ON DELETE CASCADE;
+
+
+--
+-- Name: follow_ups fk_rails_da8fd334aa; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.follow_ups
+    ADD CONSTRAINT fk_rails_da8fd334aa FOREIGN KEY (chat_conversation_id) REFERENCES public.chat_conversations(id);
 
 
 --
@@ -7090,6 +7467,14 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: follow_ups fk_rails_f9ebc5bc07; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.follow_ups
+    ADD CONSTRAINT fk_rails_f9ebc5bc07 FOREIGN KEY (user_reply_id) REFERENCES public.user_replies(id);
+
+
+--
 -- Name: races fk_rails_fb2a4df63e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7128,11 +7513,17 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260221155207'),
+('20260221033334'),
+('20260221022940'),
+('20260221022816'),
 ('20260220050722'),
 ('20260220045502'),
 ('20260220045413'),
 ('20260220035224'),
 ('20260220032152'),
+('20260220012852'),
+('20260220012843'),
 ('20260219214306'),
 ('20260219201656'),
 ('20260219130000'),
@@ -7161,10 +7552,13 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260218200001'),
 ('20260218200000'),
 ('20260218160502'),
+('20260218155643'),
 ('20260218150433'),
 ('20260218150000'),
 ('20260218100000'),
 ('20260218045559'),
+('20260218044002'),
+('20260218043957'),
 ('20260217055148'),
 ('20260216161721'),
 ('20260216090951'),

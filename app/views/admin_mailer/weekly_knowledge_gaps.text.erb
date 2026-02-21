@@ -1,0 +1,15 @@
+Weekly Knowledge Gaps (<%= @period_start.strftime('%B %d') %> - <%= @period_end.strftime('%B %d, %Y') %>)
+================================================================================
+
+Entities users mentioned in chat that we don't have Channels for yet.
+
+<% @gaps.each_with_index do |gap, i| %>
+<%= i + 1 %>. <%= gap[:entity_name] %> (<%= gap[:entity_type] %>)
+   Mentions: <%= gap[:mention_count] %> | Users: <%= gap[:user_count] %>
+<% if gap[:sample_contexts].present? %>
+<% gap[:sample_contexts].each do |ctx| %>
+   - <%= ctx %>
+<% end %>
+<% end %>
+
+<% end %>

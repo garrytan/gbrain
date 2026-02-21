@@ -84,5 +84,119 @@ module Chat
       assert_includes body, "event: error"
       assert_includes body, "Something went wrong"
     end
+
+    # ─── Silent tools ────────────────────────────────────────────
+
+    test "silent_tool? returns true for user profiling tools" do
+      controller = Chat::MessagesController.new
+      %w[save_memory update_user_profile recall_memories get_profile_context].each do |name|
+        assert controller.send(:silent_tool?, name), "#{name} should be silent"
+      end
+    end
+
+    test "silent_tool? returns false for visible tools" do
+      controller = Chat::MessagesController.new
+      %w[search_knowledge browse_news lookup_candidate lookup_measure get_endorsements].each do |name|
+        refute controller.send(:silent_tool?, name), "#{name} should NOT be silent"
+      end
+    end
+
+    test "stream suppresses SSE events for silent tools but emits visible tools" do
+      # Simulate a service.call that yields both silent and visible tool events
+      ChatResponderService.any_instance.stubs(:call).with(stream: true).multiple_yields(
+        [{ type: :iteration_start, iteration: 1 }],
+        [{ type: :text, content: "Let me look that up." }],
+        [{ type: :tool_start, name: "search_knowledge" }],
+        [{ type: :tool_result, name: "search_knowledge", result: "[Source 1] Housing", duration_ms: 100 }],
+        [{ type: :tool_start, name: "save_memory" }],
+        [{ type: :tool_result, name: "save_memory", result: "saved", duration_ms: 50 }],
+        [{ type: :tool_start, name: "recall_memories" }],
+        [{ type: :tool_result, name: "recall_memories", result: "memories", duration_ms: 30 }],
+        [{ type: :iteration_end, iteration: 1, has_tool_use: true }],
+        [{ type: :iteration_start, iteration: 2 }],
+        [{ type: :text, content: "Here is the answer." }],
+        [{ type: :iteration_end, iteration: 2, has_tool_use: false }]
+      ).returns({
+        content: "Here is the answer.",
+        metadata: {},
+        title_updated: false
+      })
+
+      # Need an assistant message for the done event to render
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Here is the answer.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+
+      # Visible tool: search_knowledge SSE events SHOULD be emitted
+      assert_includes body, "search_knowledge", "search_knowledge should appear in SSE stream"
+
+      # Silent tools: save_memory and recall_memories SSE events should NOT be emitted
+      refute_includes body, "save_memory", "save_memory should NOT appear in SSE stream"
+      refute_includes body, "recall_memories", "recall_memories should NOT appear in SSE stream"
+    end
+
+    # ─── Stream retry (interrupted streaming recovery) ────────────
+
+    test "stream with retry=1 skips user_message SSE event" do
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Recovered response.",
+        metadata: {},
+        title_updated: false
+      })
+
+      # Pre-existing user message (from the interrupted stream)
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Recovered response.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello", retry: "1" }
+
+      body = response.body
+      assert_equal "text/event-stream", response.headers["Content-Type"]
+      refute_includes body, "event: user_message", "retry should not emit user_message event"
+      assert_includes body, "event: done"
+    end
+
+    test "stream with retry=1 passes skip_user_message to service" do
+      # Verify the service is constructed with skip_user_message: true
+      ChatResponderService.expects(:new).with(
+        conversation: @conversation,
+        user_message: "Hello",
+        skip_user_message: true
+      ).returns(stub(call: {
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      }))
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Response")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello", retry: "1" }
+
+      assert_equal "text/event-stream", response.headers["Content-Type"]
+    end
+
+    test "stream without retry=1 emits user_message event normally" do
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Normal response.",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Normal response.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      assert_includes body, "event: user_message", "normal stream should emit user_message event"
+    end
   end
 end

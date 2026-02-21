@@ -51,17 +51,22 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     ProcessUserReplyJob.perform_now(processed.id)
   end
 
-  test "marks reply as failed on database error during memory creation" do
+  test "defaults invalid category to personal instead of failing" do
     mock_response = {
       content: '[{"content":"Test memory","category":"invalid_category","confidence":50}]'
     }
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
 
-    # "invalid_category" is not in UserMemory::CATEGORIES, so create! will raise
-    ProcessUserReplyJob.perform_now(@reply.id)
+    assert_difference "UserMemory.count", 1 do
+      ProcessUserReplyJob.perform_now(@reply.id)
+    end
 
     @reply.reload
-    assert_equal "failed", @reply.processing_status
+    assert_equal "processed", @reply.processing_status
+
+    memory = UserMemory.order(:created_at).last
+    assert_equal "personal", memory.category
+    assert_equal "Test memory", memory.content
   end
 
   test "handles malformed JSON response gracefully" do

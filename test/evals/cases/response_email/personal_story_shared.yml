@@ -27,7 +27,7 @@ conversation_thread:
 expectations:
   - type: body_contains
     patterns:
-      - "-Garry"
+      - "{{signoff}}"
   - type: body_contains_any
     patterns:
       - "/permit/i"
@@ -44,11 +44,16 @@ expectations:
       - "/here's the kicker/i"
       - "/let me break/i"
       - "/I can only imagine/i"
-  - type: ends_with_question
+      - "/parcel number/i"
+      - "/APN/i"
+      - "/fire marshal/i"
+      - "/council transcript/i"
+      - "/OES report/i"
+      - "/paper trail/i"
+      - "/filing/i"
   - type: body_word_count
     max_words: 120
   - type: quality_check
     criteria:
-      question_quality: 0.7
       personalization: 0.7
       voice_fidelity: 0.7

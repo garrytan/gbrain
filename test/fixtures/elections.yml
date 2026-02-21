@@ -20,3 +20,10 @@ november_2022:
   jurisdiction: San Francisco
   registration_deadline: 2022-10-24
   early_voting_start: 2022-10-10
+
+november_2026:
+  date: 2026-11-03
+  name: November 2026 General Election
+  jurisdiction: San Francisco
+  registration_deadline: 2026-10-19
+  early_voting_start: 2026-10-05

@@ -99,16 +99,16 @@ module ChatTools
 
       endorsed = race.endorsed_candidate
       if endorsed
-        lines << "**Garry's List endorses: #{endorsed.name}**"
-        lines << endorsed.endorsement_reasoning.truncate(200) if endorsed.endorsement_reasoning.present?
+        lines << "**Garry's List endorses: #{endorsed.person.name}**"
+        lines << endorsed.gl_reasoning.truncate(200) if endorsed.gl_reasoning.present?
       else
         lines << "No endorsement in this race"
       end
 
-      other_candidates = race.candidates.where.not(id: endorsed&.id).by_name
-      if other_candidates.any?
+      other_candidacies = race.candidacies.includes(:person).where.not(id: endorsed&.id)
+      if other_candidacies.any?
         lines << ""
-        lines << "Other candidates: #{other_candidates.map(&:name).join(', ')}"
+        lines << "Other candidates: #{other_candidacies.sort_by { |c| c.person.name }.map { |c| c.person.name }.join(', ')}"
       end
 
       lines.join("\n")

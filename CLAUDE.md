@@ -438,8 +438,9 @@ in the corresponding eval runner.
 
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
-**When to Run Evals (MANDATORY):**
-- **Any change to prompts, eval tests, eval fixtures, eval YAML cases, or eval judges** — you MUST run the affected evals before considering the task complete. Don't wait for approval to run them — just kick them off in the background as soon as the code changes are done. They must pass at least once before committing.
+**When to Run Evals (MANDATORY — NO EXCEPTIONS):**
+- **ANY change to prompts, prompt workflow, tools, tool definitions, prompt builders, eval tests, eval fixtures, eval YAML cases, or eval judges** — you MUST run the affected evals before considering the task complete. This includes changes to: system prompts, tool descriptions, tool input schemas, conversation thread formatting, voice concerns, or anything that affects what the LLM sees. Don't wait for approval to run them — just kick them off in the background as soon as the code changes are done. They must pass at least once before committing.
+- **Prompt changes are NOT verified by unit tests alone.** Unit tests verify code paths and method signatures. Only evals verify that the LLM actually follows the prompt instructions. Both must pass.
 - Before/after prompt changes - verify you didn't break existing behavior
 - Adding new behavior - write the eval first, then update the prompt
 - Debugging agent issues - add a case that reproduces the bug
@@ -603,6 +604,12 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 3. Update VERSION + CHANGELOG together
 4. THEN ask "Ready to commit and push?" — WAIT for explicit "yes"
 
+**All tests must pass before PR (MANDATORY):** Do NOT create a PR unless ALL of these pass:
+- `bin/test-lane` (Rails unit/integration tests)
+- `npm run test` (Vitest/React tests)
+- `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/<suite>.rb` (all relevant eval suites)
+- `API_SMOKE=1 bin/test-lane test/smoke/` (smoke tests, if applicable)
+
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
 
 ### Database
@@ -642,6 +649,12 @@ bin/rails "db:backup:restore[FILENAME,prod]" # Specific backup
 ```bash
 bin/rails db:backup:create   # Manual backup
 bin/rails db:backup:cron     # Backup + rotation
+```
+
+**Local S3 cache:** Backups are cached in `~/.garryslist_cache/prod_db_cache/` so restoring the same backup across multiple worktrees only downloads from S3 once.
+```bash
+bin/rails db:backup:cache:list    # Show cached files
+bin/rails db:backup:cache:clear   # Free disk space
 ```
 
 **Retention:** 7 daily, 3 weekly, 12 monthly.
@@ -950,6 +963,8 @@ OUTPUT:
 
 **Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS.**
 
+**All new rake tasks MUST be documented in MAINTENANCE.md.** Add the command under the appropriate section with a one-line description.
+
 Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. This has happened repeatedly — services that "work in tests" but crash on the first real API call because the test stubs masked broken method signatures, wrong kwargs, or swallowed errors. The rake task is the LAST place you discover the bug, after it's already failed on real user data.
 
 **The fundamental problem:** Mocha stubs silently accept ANY kwargs. Your test passes. Production explodes. The ONLY defense is writing service tests that verify the actual method signatures and response shapes you depend on. If you skip testing the service thoroughly because "it's just called from a rake task," you are shipping untested code.
@@ -1116,6 +1131,10 @@ workers:
       - high
       - default
 ```
+
+### Test Failure Investigation (MANDATORY)
+
+**Always investigate EVERY test failure and error in the full suite.** Never assume a failure is "pre-existing" or "unrelated to our changes" without reading the test code and understanding exactly why it fails. Fixtures, routes, layouts, and model changes can have non-obvious ripple effects across the test suite (e.g., adding fixtures can break unrelated tests that scan all records). After running the full suite, read every failure/error, trace it to root cause, and fix any that our branch introduced — even indirectly.
 
 ### Test Commands
 | Command | What it runs |

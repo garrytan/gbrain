@@ -55,6 +55,12 @@ class MembershipsController < ApplicationController
     }
 
     if @membership.save
+      # Geocode location into districts for personalized ballot
+      if @membership.location.present? && current_user.districts.blank?
+        geo_result = AddressGeocodeService.geocode(@membership.location)
+        current_user.update_from_geocode_result(geo_result) if geo_result
+      end
+
       ApplicantScreeningJob.perform_later(current_user.id)
       redirect_to membership_path, notice: "Your application has been submitted! We'll review it shortly."
     else

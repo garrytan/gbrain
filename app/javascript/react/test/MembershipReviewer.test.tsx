@@ -89,6 +89,22 @@ const defaultProps: MembershipReviewerProps = {
   csrfToken: 'test-csrf-token',
 };
 
+// ─── matchMedia mock (jsdom doesn't implement it) ────────────────
+
+function mockMatchMedia(matches = false) {
+  const listeners: ((e: MediaQueryListEvent) => void)[] = [];
+  const mql = {
+    matches,
+    addEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => listeners.push(fn),
+    removeEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => {
+      const idx = listeners.indexOf(fn);
+      if (idx >= 0) listeners.splice(idx, 1);
+    },
+  };
+  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue(mql));
+  return { mql, listeners };
+}
+
 // ─── Fetch Mock ──────────────────────────────────────────────────
 
 function createFetchMock() {
@@ -98,6 +114,9 @@ function createFetchMock() {
     }
     if (url.includes('/approve')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
+    }
+    if (url.includes('/unreject')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
     }
     if (url.includes('/reject')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'rejected' }) });
@@ -115,6 +134,7 @@ describe('MembershipReviewer', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    mockMatchMedia(false); // desktop by default
     fetchMock = createFetchMock();
     vi.stubGlobal('fetch', fetchMock);
     // Clear URL hash so tests don't bleed state into each other
@@ -123,6 +143,7 @@ describe('MembershipReviewer', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('renders loading state initially', () => {
@@ -1510,5 +1531,151 @@ describe('MembershipReviewer', () => {
       expect(screen.getByText(/Delivered/)).toBeInTheDocument();
       expect(screen.getByText(/Opened/)).toBeInTheDocument();
     });
+  });
+
+  // ─── Reject / Unreject ──────────────────────────────────────────
+
+  it('reject calls API and removes applicant from list', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Reject')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Reject'));
+
+    await waitFor(() => {
+      const rejectCalls = fetchMock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/1/reject')
+      );
+      expect(rejectCalls.length).toBe(1);
+      // Jane should be removed from the list
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Jane Chen');
+    });
+  });
+
+  it('rejected membership shows Unreject button instead of approve/reject', async () => {
+    const rejectedData: MembershipData[] = [{
+      ...mockMemberships[0],
+      status: 'rejected',
+    }];
+    const rejectedFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(rejectedData) });
+      }
+      if (url.includes('/unreject')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', rejectedFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    // Switch to "Skipped" tab where rejected members appear
+    await waitFor(() => {
+      expect(screen.getByText('Skipped')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Skipped'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+    });
+
+    // Select Jane
+    const sidebar = document.querySelector('.w-60');
+    const entries = sidebar!.querySelectorAll('.overflow-y-auto > div');
+    fireEvent.click(entries[0]);
+
+    await waitFor(() => {
+      // Should show Unreject button
+      expect(screen.getByText('Unreject')).toBeInTheDocument();
+      // Should NOT show normal action buttons
+      expect(screen.queryByText('Reject')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Approve/)).not.toBeInTheDocument();
+    });
+  });
+
+  it('unreject calls API and updates membership status optimistically', async () => {
+    const rejectedData: MembershipData[] = [{
+      ...mockMemberships[0],
+      status: 'rejected',
+    }];
+    const unrejectFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/review.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(rejectedData) });
+      }
+      if (url.includes('/unreject')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', unrejectFetch);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    // Switch to "Skipped" tab where rejected members appear
+    await waitFor(() => {
+      expect(screen.getByText('Skipped')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Skipped'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+    });
+
+    // Select Jane
+    const sidebar = document.querySelector('.w-60');
+    const entries = sidebar!.querySelectorAll('.overflow-y-auto > div');
+    fireEvent.click(entries[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Unreject')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Unreject'));
+
+    await waitFor(() => {
+      const unrejectCalls = unrejectFetch.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/1/unreject')
+      );
+      expect(unrejectCalls.length).toBe(1);
+    });
+  });
+
+  // ─── Mobile layout ───────────────────────────────────────────
+
+  it('mobile: shows hamburger + info buttons, sidebar not inline', async () => {
+    mockMatchMedia(true); // mobile viewport
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    });
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+      this.dispatchEvent(new Event('close'));
+    });
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Jane Chen').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // MobileHeaderBar should be present
+    expect(screen.getByTestId('mobile-hamburger')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-info')).toBeInTheDocument();
+
+    // Inline sidebar (w-60) should NOT exist on mobile
+    expect(document.querySelector('.w-60')).toBeNull();
+
+    // Status bar should be hidden on mobile
+    expect(screen.queryByText(/j\/k nav/)).not.toBeInTheDocument();
+
+    // Clicking hamburger opens sidebar drawer
+    fireEvent.click(screen.getByTestId('mobile-hamburger'));
+    const dialog = document.querySelector('dialog[open]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain('Jane Chen');
   });
 });

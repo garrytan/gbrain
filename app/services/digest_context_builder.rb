@@ -73,6 +73,9 @@ class DigestContextBuilder
       # Previous digest replies
       recent_replies: build_recent_replies,
 
+      # Follow-ups from previous chats
+      follow_ups: build_follow_ups,
+
       # Personalization history (what personal touches we already used)
       personalization_history: build_personalization_history
     }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
@@ -153,6 +156,15 @@ class DigestContextBuilder
       .order(created_at: :desc)
       .limit(3)
       .map { |r| { body: r.extracted_body || r.raw_body, date: r.created_at.strftime("%b %d") } }
+  end
+
+  def build_follow_ups
+    follow_ups = @user.follow_ups.for_digest.limit(3)
+    return [] if follow_ups.empty?
+
+    result = follow_ups.map(&:to_context_string)
+    follow_ups.update_all(status: "surfaced_in_digest", surfaced_at: Time.current)
+    result
   end
 
   def build_personalization_history

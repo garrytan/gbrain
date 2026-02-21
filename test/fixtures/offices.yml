@@ -1,0 +1,52 @@
+# Office fixtures for testing
+
+sf_mayor:
+  jurisdiction: san_francisco
+  title: Mayor
+  slug: sf-mayor
+  level: municipal
+  term_years: 4
+  term_limit: 2
+  voting_method: ranked_choice
+  is_districted: false
+  nonpartisan: true
+
+sf_board_of_supervisors:
+  jurisdiction: san_francisco
+  title: Board of Supervisors
+  slug: sf-board-of-supervisors
+  level: municipal
+  term_years: 4
+  term_limit: 2
+  voting_method: ranked_choice
+  is_districted: true
+  district_count: 11
+  nonpartisan: true
+
+sf_district_attorney:
+  jurisdiction: san_francisco
+  title: District Attorney
+  slug: sf-district-attorney
+  level: municipal
+  term_years: 4
+  voting_method: ranked_choice
+  is_districted: false
+  nonpartisan: true
+
+ca_governor:
+  jurisdiction: california
+  title: Governor
+  slug: ca-governor
+  level: state
+  term_years: 4
+  term_limit: 2
+  voting_method: top_two
+
+us_president:
+  jurisdiction: united_states
+  title: President
+  slug: us-president
+  level: federal
+  term_years: 4
+  term_limit: 2
+  voting_method: electoral_college

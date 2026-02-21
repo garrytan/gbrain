@@ -13,4 +13,16 @@ class AdminMailer < ApplicationMailer
       subject: "New applicant: #{@user.name} (score: #{@screening&.affinity_score})"
     )
   end
+
+  def weekly_knowledge_gaps(gaps, period_start:, period_end:)
+    @gaps = gaps
+    @period_start = period_start
+    @period_end = period_end
+
+    admins = User.where(admin: true).where.not(email_address: "admin@garryslist.org")
+    mail(
+      to: admins.pluck(:email_address),
+      subject: "Knowledge gaps: #{gaps.size} entities users discuss that we don't track (#{period_start.strftime('%b %d')} - #{period_end.strftime('%b %d')})"
+    )
+  end
 end

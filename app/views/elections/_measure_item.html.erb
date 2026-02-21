@@ -1,0 +1,21 @@
+<div class="py-4">
+  <p class="font-display text-lg font-bold text-earth-dark">
+    <%= measure.identifier %>: <%= measure.title %>
+    <% if measure.gl_position_yes? %>
+      <span class="text-sm font-bold text-white bg-bridge px-2 py-0.5 rounded align-middle">YES</span>
+    <% elsif measure.gl_position_no? %>
+      <span class="text-sm font-bold text-white bg-earth-dark px-2 py-0.5 rounded align-middle">NO</span>
+    <% end %>
+  </p>
+  <% if measure.plain_english_summary.present? %>
+    <p class="text-sm text-earth mt-1.5"><%= measure.plain_english_summary %></p>
+  <% end %>
+  <% if measure.gl_reasoning.present? %>
+    <div class="border-l-[3px] border-bridge pl-3 mt-2">
+      <div data-controller="text-clamp" data-text-clamp-lines-value="8">
+        <p class="text-sm text-hills line-clamp-[8]" data-text-clamp-target="text"><%= measure.gl_reasoning %></p>
+        <button class="text-sm text-bridge hover:underline mt-1 hidden" data-text-clamp-target="toggle" data-action="text-clamp#toggle">Read more</button>
+      </div>
+    </div>
+  <% end %>
+</div>

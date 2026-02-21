@@ -3,7 +3,7 @@ pending_reply:
   user: admin_user
   raw_body: "Thanks Garry, I totally agree about the housing bill. I've been following Wiener's work for years."
   extracted_body: "Thanks Garry, I totally agree about the housing bill. I've been following Wiener's work for years."
-  from_email: admin@example.com
+  from_email: admin@garryslist.org
   subject: "Re: This week on Garry's List"
   message_id: "<abc123@mail.example.com>"
   in_reply_to: "<digest-sent_email@reply.garryslist.org>"

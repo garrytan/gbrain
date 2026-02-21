@@ -282,6 +282,146 @@ class ResponsePromptBuilderTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # Member memories section
+  # ============================================
+
+  test "includes member memories in user message" do
+    @user.memories.create!(
+      memory_type: "fact", category: "personal",
+      content: "Lives in the Sunset district",
+      confidence: 80
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    assert_includes user_message, "## What We Know About This Member"
+    assert_includes user_message, "Lives in the Sunset district"
+  end
+
+  test "separates asked-about memories into do-not-repeat section" do
+    @user.memories.create!(
+      memory_type: "fact", category: "behavior",
+      content: "Asked about what neighborhood they live in",
+      confidence: 80
+    )
+    @user.memories.create!(
+      memory_type: "fact", category: "personal",
+      content: "Cares about housing policy",
+      confidence: 70
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    assert_includes user_message, "Questions we already asked (DO NOT repeat)"
+    assert_includes user_message, "Asked about what neighborhood they live in"
+    assert_includes user_message, "Cares about housing policy"
+  end
+
+  test "omits memories section when no memories" do
+    @user.memories.destroy_all
+
+    result = build
+    user_message = result[:user_message]
+
+    refute_includes user_message, "## What We Know About This Member"
+  end
+
+  test "memories appear before conversation thread in user message" do
+    @user.memories.create!(
+      memory_type: "fact", category: "personal",
+      content: "Lives in Oakland",
+      confidence: 80
+    )
+
+    result = build
+    user_message = result[:user_message]
+
+    memories_pos = user_message.index("## What We Know About This Member")
+    thread_pos = user_message.index("## Conversation Thread")
+
+    assert memories_pos.present?, "Memories section should be in user message"
+    assert thread_pos.present?, "Conversation Thread section should be in user message"
+    assert_operator memories_pos, :<, thread_pos, "Memories should appear before Conversation Thread"
+  end
+
+  # ============================================
+  # Guidelines section
+  # ============================================
+
+  test "system prompt has anti-fabrication rule" do
+    result = build
+    system_prompt = result[:system]
+
+    assert_includes system_prompt, "NEVER FABRICATE"
+    assert_includes system_prompt, "NEVER claim to know someone unless the memories section confirms it"
+  end
+
+  test "system prompt has length guidance" do
+    result = build
+    system_prompt = result[:system]
+
+    assert_includes system_prompt, "Shorter than you think"
+    assert_includes system_prompt, "1-2 short paragraphs"
+  end
+
+  test "system prompt has first-contact question guidance" do
+    result = build
+    system_prompt = result[:system]
+
+    assert_includes system_prompt, "FIRST reply in a conversation: You MUST end with a genuine question"
+    assert_includes system_prompt, "SUBSEQUENT replies: Questions optional"
+  end
+
+  test "system prompt has stay-in-your-lane guidance" do
+    result = build
+    system_prompt = result[:system]
+
+    assert_includes system_prompt, "STAY IN YOUR LANE"
+    assert_includes system_prompt, "NOT a lawyer"
+    assert_includes system_prompt, "NEVER give specific legal"
+  end
+
+  test "old always-end-with-a-question guideline is gone" do
+    result = build
+    system_prompt = result[:system]
+
+    refute_includes system_prompt, "CRITICAL: Always end with a question"
+  end
+
+  # ============================================
+  # Tool instructions section
+  # ============================================
+
+  test "tool instructions mention memories are already loaded" do
+    result = build
+    system_prompt = result[:system]
+
+    assert_includes system_prompt, "Memories are already loaded above"
+  end
+
+  # ============================================
+  # Signoff placeholder
+  # ============================================
+
+  test "system prompt uses signoff placeholder not hardcoded Garry" do
+    result = build
+    system_prompt = result[:system]
+
+    assert_includes system_prompt, '{{signoff}}'
+    refute_includes system_prompt, 'Just "-Garry"'
+  end
+
+  test "tool definition body description mentions signoff placeholder" do
+    result = build
+    body_desc = result[:tool][:input_schema][:properties][:body][:description]
+
+    assert_includes body_desc, "{{signoff}}"
+    refute_includes body_desc, "-Garry"
+  end
+
+  # ============================================
   # Handles nil bodies gracefully
   # ============================================
 

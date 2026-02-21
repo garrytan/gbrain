@@ -4,61 +4,62 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
   setup do
     @user = users(:verified_user)
     @tool = ChatTools::SetAddressTool.new(user: @user)
+    @geocode_service = AddressGeocodeService.new
   end
 
-  # Address normalization tests
+  # Address normalization tests (moved to AddressGeocodeService)
   test "normalizes SF abbreviation with comma" do
-    normalized = @tool.send(:normalize_address, "560 20th St, SF")
+    normalized = @geocode_service.send(:normalize_address, "560 20th St, SF")
     assert_equal "560 20th St, San Francisco, CA", normalized
   end
 
   test "normalizes SF abbreviation without comma" do
-    normalized = @tool.send(:normalize_address, "560 20th St SF")
+    normalized = @geocode_service.send(:normalize_address, "560 20th St SF")
     assert_equal "560 20th St, San Francisco, CA", normalized
   end
 
   test "normalizes lowercase sf abbreviation" do
-    normalized = @tool.send(:normalize_address, "123 Main St, sf")
+    normalized = @geocode_service.send(:normalize_address, "123 Main St, sf")
     assert_equal "123 Main St, San Francisco, CA", normalized
   end
 
   test "preserves full San Francisco address" do
-    normalized = @tool.send(:normalize_address, "456 Market St, San Francisco")
+    normalized = @geocode_service.send(:normalize_address, "456 Market St, San Francisco")
     assert_equal "456 Market St, San Francisco", normalized
   end
 
   test "adds San Francisco to bare street address" do
-    normalized = @tool.send(:normalize_address, "789 Valencia St")
+    normalized = @geocode_service.send(:normalize_address, "789 Valencia St")
     assert_equal "789 Valencia St, San Francisco, CA", normalized
   end
 
   test "handles address with extra whitespace" do
-    normalized = @tool.send(:normalize_address, "  100 Main St, SF  ")
+    normalized = @geocode_service.send(:normalize_address, "  100 Main St, SF  ")
     assert_equal "100 Main St, San Francisco, CA", normalized
   end
 
   test "preserves non-SF addresses with state" do
-    normalized = @tool.send(:normalize_address, "123 Congress Ave, Austin, TX")
+    normalized = @geocode_service.send(:normalize_address, "123 Congress Ave, Austin, TX")
     assert_equal "123 Congress Ave, Austin, TX", normalized
   end
 
-  # Address parsing tests
+  # Address parsing tests (moved to AddressGeocodeService)
   test "parses full address with city and state" do
-    parsed = @tool.send(:parse_address_parts, "123 Main St, San Francisco, CA 94102")
+    parsed = @geocode_service.send(:parse_address_parts, "123 Main St, San Francisco, CA 94102")
     assert_equal "123 Main St", parsed[:street]
     assert_equal "San Francisco", parsed[:city]
     assert_equal "CA", parsed[:state]
   end
 
   test "parses address with just city and state" do
-    parsed = @tool.send(:parse_address_parts, "456 Market St, Oakland, CA")
+    parsed = @geocode_service.send(:parse_address_parts, "456 Market St, Oakland, CA")
     assert_equal "456 Market St", parsed[:street]
     assert_equal "Oakland", parsed[:city]
     assert_equal "CA", parsed[:state]
   end
 
   test "parses address with state only" do
-    parsed = @tool.send(:parse_address_parts, "789 Valencia St, CA")
+    parsed = @geocode_service.send(:parse_address_parts, "789 Valencia St, CA")
     assert_equal "789 Valencia St", parsed[:street]
     assert_equal "CA", parsed[:state]
   end
@@ -68,7 +69,7 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     input = { address: "123 Test St" }
 
     assert_nothing_raised do
-      @tool.send(:normalize_address, input[:address])
+      @geocode_service.send(:normalize_address, input[:address])
     end
   end
 
@@ -76,7 +77,7 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     input = { "address" => "123 Test St" }
 
     assert_nothing_raised do
-      @tool.send(:normalize_address, input["address"])
+      @geocode_service.send(:normalize_address, input["address"])
     end
   end
 
@@ -236,18 +237,18 @@ class ChatTools::SetAddressToolTest < ActiveSupport::TestCase
     refute @tool.send(:address_changed?, result)
   end
 
-  # SF bounding box tests
+  # SF bounding box tests (moved to AddressGeocodeService)
   test "recognizes coordinates inside San Francisco" do
     # Mission District coordinates
-    assert @tool.send(:in_san_francisco?, 37.7599, -122.4148)
+    assert @geocode_service.send(:in_san_francisco?, 37.7599, -122.4148)
   end
 
   test "rejects coordinates outside San Francisco" do
     # Oakland coordinates
-    refute @tool.send(:in_san_francisco?, 37.8044, -122.2712)
+    refute @geocode_service.send(:in_san_francisco?, 37.8044, -122.2712)
 
     # Los Angeles
-    refute @tool.send(:in_san_francisco?, 34.0522, -118.2437)
+    refute @geocode_service.send(:in_san_francisco?, 34.0522, -118.2437)
   end
 
   # District label formatting tests

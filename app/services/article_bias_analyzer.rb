@@ -388,7 +388,7 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
               sentiment: { type: "string", enum: %w[positive negative neutral], description: "Article's sentiment toward this person" },
               intensity: { type: "integer", description: "1 (mild) to 5 (extreme)" },
               evidence: { type: "string", description: "Key sentence(s) showing this sentiment" },
-              framing: { type: "string", enum: %w[protagonist villain neutral_subject], description: "Narrative role in the article" }
+              framing: { type: "string", enum: ArticleFigureMention::FRAMINGS, description: "Narrative role in the article" }
             },
             required: %w[name sentiment intensity evidence framing]
           },
@@ -403,7 +403,7 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
               sentiment: { type: "string", enum: %w[positive negative neutral], description: "Article's sentiment toward this organization" },
               intensity: { type: "integer", description: "1 (mild) to 5 (extreme)" },
               evidence: { type: "string", description: "Key sentence(s) showing this sentiment" },
-              framing: { type: "string", enum: %w[praised criticized neutral_subject], description: "Editorial treatment: praised (favorable), criticized (unfavorable), neutral_subject (factual)" }
+              framing: { type: "string", enum: ArticleEntityMention::FRAMINGS, description: "Editorial treatment: praised (favorable), criticized (unfavorable), neutral_subject (factual)" }
             },
             required: %w[name sentiment intensity evidence framing]
           },

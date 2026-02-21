@@ -184,11 +184,12 @@ class Admin::InboxController < Admin::BaseController
         # Attach response draft if exists
         if reply.response_email
           resp = reply.response_email
+          admin_name = current_user.first_name
           messages << {
             direction: "draft",
-            body: resp.body,
-            generated_body: resp.generated_body,
-            final_body: resp.final_body,
+            body: UserEmail.resolve_signoff_in(resp.body, admin_name),
+            generated_body: UserEmail.resolve_signoff_in(resp.generated_body, admin_name),
+            final_body: resp.final_body.present? ? UserEmail.resolve_signoff_in(resp.final_body, admin_name) : nil,
             status: resp.status,
             response_id: resp.id,
             default_to: [ reply.from_email ].compact,
