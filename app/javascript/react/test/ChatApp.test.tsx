@@ -58,6 +58,212 @@ describe('restyleBlocksOnAnswerStart', () => {
   });
 });
 
+// ─── Streaming Reducer Tests ─────────────────────────────────
+
+describe('streamingReducer', () => {
+  let streamingReducer: typeof import('../ChatApp').streamingReducer;
+  let INITIAL_STREAMING_STATE: typeof import('../ChatApp').INITIAL_STREAMING_STATE;
+  type StreamingState = import('../ChatApp').StreamingState;
+  type StreamingAction = import('../ChatApp').StreamingAction;
+
+  beforeEach(async () => {
+    const mod = await import('../ChatApp');
+    streamingReducer = mod.streamingReducer;
+    INITIAL_STREAMING_STATE = mod.INITIAL_STREAMING_STATE;
+  });
+
+  it('STREAM_START resets state and sets isStreaming', () => {
+    const dirty: StreamingState = {
+      isStreaming: false,
+      blocks: [{ type: 'thinking', content: 'old' }],
+      mode: 'answer',
+      doneHtml: '<p>old</p>',
+      error: 'old error',
+    };
+    const result = streamingReducer(dirty, { type: 'STREAM_START' });
+    expect(result.isStreaming).toBe(true);
+    expect(result.blocks).toEqual([]);
+    expect(result.mode).toBe('thinking');
+    expect(result.doneHtml).toBeNull();
+    expect(result.error).toBeNull();
+  });
+
+  it('CHUNK appends to last block of same mode', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [{ type: 'thinking', content: 'Hello' }],
+    };
+    const result = streamingReducer(state, { type: 'CHUNK', content: ' world' });
+    expect(result.blocks).toHaveLength(1);
+    expect((result.blocks[0] as { content: string }).content).toBe('Hello world');
+  });
+
+  it('CHUNK creates new block when no matching block exists', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'CHUNK', content: 'First' });
+    expect(result.blocks).toHaveLength(1);
+    expect(result.blocks[0].type).toBe('thinking');
+    expect((result.blocks[0] as { content: string }).content).toBe('First');
+  });
+
+  it('consecutive CHUNKs accumulate into one block', () => {
+    let state: StreamingState = streamingReducer(INITIAL_STREAMING_STATE, { type: 'STREAM_START' });
+    state = streamingReducer(state, { type: 'CHUNK', content: 'a' });
+    state = streamingReducer(state, { type: 'CHUNK', content: 'b' });
+    state = streamingReducer(state, { type: 'CHUNK', content: 'c' });
+    expect(state.blocks).toHaveLength(1);
+    expect((state.blocks[0] as { content: string }).content).toBe('abc');
+  });
+
+  it('CHUNK after ANSWER_START creates answer-type block', () => {
+    let state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [{ type: 'thinking', content: 'Reasoning...' }],
+    };
+    state = streamingReducer(state, { type: 'ANSWER_START' });
+    state = streamingReducer(state, { type: 'CHUNK', content: 'The answer is' });
+    // answer_start restyles last thinking → answer, then CHUNK appends to it
+    expect(state.blocks).toHaveLength(1);
+    expect(state.blocks[0].type).toBe('answer');
+    expect((state.blocks[0] as { content: string }).content).toBe('Reasoning...The answer is');
+  });
+
+  it('ANSWER_START restyles blocks and sets mode to answer', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [{ type: 'thinking', content: 'Let me think...' }],
+    };
+    const result = streamingReducer(state, { type: 'ANSWER_START' });
+    expect(result.mode).toBe('answer');
+    expect(result.blocks[0].type).toBe('answer');
+    expect((result.blocks[0] as { content: string }).content).toBe('Let me think...');
+  });
+
+  it('THINKING_END returns state unchanged', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'THINKING_END' });
+    expect(result).toBe(state);
+  });
+
+  it('TOOL_START adds running tool block', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'TOOL_START', name: 'search', displayName: 'Searching' });
+    expect(result.blocks).toHaveLength(1);
+    expect(result.blocks[0].type).toBe('tool');
+    const tool = (result.blocks[0] as { tool: { name: string; status: string } }).tool;
+    expect(tool.name).toBe('search');
+    expect(tool.status).toBe('running');
+  });
+
+  it('TOOL_RESULT marks matching tool as done', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [{ type: 'tool', tool: { name: 'search', displayName: 'Searching', status: 'running' } }],
+    };
+    const result = streamingReducer(state, { type: 'TOOL_RESULT', name: 'search', summary: 'Found 5', durationMs: 120 });
+    const tool = (result.blocks[0] as { tool: { status: string; summary: string; durationMs: number } }).tool;
+    expect(tool.status).toBe('done');
+    expect(tool.summary).toBe('Found 5');
+    expect(tool.durationMs).toBe(120);
+  });
+
+  it('TOOL_RESULT with no matching tool returns blocks unchanged', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [{ type: 'thinking', content: 'hello' }],
+    };
+    const result = streamingReducer(state, { type: 'TOOL_RESULT', name: 'unknown' });
+    expect(result.blocks).toHaveLength(1);
+    expect(result.blocks[0].type).toBe('thinking');
+  });
+
+  it('DONE stores html', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'DONE', html: '<p>Response</p>' });
+    expect(result.doneHtml).toBe('<p>Response</p>');
+  });
+
+  it('DONE with no html sets doneHtml to null', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'DONE' });
+    expect(result.doneHtml).toBeNull();
+  });
+
+  it('DONE_FETCHED clears doneHtml', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, doneHtml: '<p>html</p>' };
+    const result = streamingReducer(state, { type: 'DONE_FETCHED' });
+    expect(result.doneHtml).toBeNull();
+  });
+
+  it('ERROR sets error message', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'ERROR', message: 'Something broke' });
+    expect(result.error).toBe('Something broke');
+  });
+
+  it('STREAM_END sets isStreaming false', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'STREAM_END' });
+    expect(result.isStreaming).toBe(false);
+  });
+
+  it('RESET returns initial state', () => {
+    const dirty: StreamingState = {
+      isStreaming: true,
+      blocks: [{ type: 'answer', content: 'stuff' }],
+      mode: 'answer',
+      doneHtml: '<p>done</p>',
+      error: 'err',
+    };
+    const result = streamingReducer(dirty, { type: 'RESET' });
+    expect(result).toEqual(INITIAL_STREAMING_STATE);
+  });
+
+  it('full SSE sequence produces correct final state', () => {
+    let s: StreamingState = streamingReducer(INITIAL_STREAMING_STATE, { type: 'STREAM_START' });
+    expect(s.isStreaming).toBe(true);
+
+    // Thinking phase
+    s = streamingReducer(s, { type: 'CHUNK', content: 'Let me think' });
+    expect(s.blocks).toHaveLength(1);
+    expect(s.blocks[0].type).toBe('thinking');
+
+    s = streamingReducer(s, { type: 'THINKING_END' });
+
+    // Tool use
+    s = streamingReducer(s, { type: 'TOOL_START', name: 'search', displayName: 'Searching' });
+    expect(s.blocks).toHaveLength(2);
+
+    s = streamingReducer(s, { type: 'TOOL_RESULT', name: 'search', summary: 'Done', durationMs: 50 });
+    const tool = (s.blocks[1] as { tool: { status: string } }).tool;
+    expect(tool.status).toBe('done');
+
+    // Answer phase
+    s = streamingReducer(s, { type: 'ANSWER_START' });
+    expect(s.mode).toBe('answer');
+
+    s = streamingReducer(s, { type: 'CHUNK', content: 'The answer' });
+    expect(s.blocks).toHaveLength(3);
+    expect(s.blocks[2].type).toBe('answer');
+
+    // Done
+    s = streamingReducer(s, { type: 'DONE', html: '<p>rendered</p>' });
+    expect(s.doneHtml).toBe('<p>rendered</p>');
+
+    s = streamingReducer(s, { type: 'DONE_FETCHED' });
+    expect(s.doneHtml).toBeNull();
+
+    s = streamingReducer(s, { type: 'STREAM_END' });
+    expect(s.isStreaming).toBe(false);
+    expect(s.blocks).toHaveLength(3);
+  });
+});
+
 // ─── SSE Parser Tests ─────────────────────────────────────────
 
 describe('parseSSEChunk', () => {

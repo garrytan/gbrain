@@ -30,6 +30,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Headlines specific and conflictual ("UESF's Strike Is Political Theater That Hurts Kids")
 - 15/16 eval cases passing, 0 errors
 
+## [1.4.4.0] - 2026-02-21
+
+### Fixed
+- **MemoryExtractionConcern markdown fence stripping** — `parse_memory_json` now strips ` ```json ``` ` code fences before regex extraction, fixing parsing failures for 4 services that use this concern.
+
+### Changed
+- **Chat streaming state extracted to useReducer** — Replaced 5 coordinated `useState` calls and mutable local variables in the SSE handler with a single `useReducer`. State transitions are now explicit, immutable, and independently testable (16 new tests).
+- **Chat greeting uses Haiku for faster initial load** — New conversation greetings now use Claude Haiku instead of Sonnet, significantly reducing the time users wait for the welcome message.
+
+## [1.4.3.0] - 2026-02-21
+
+### Fixed
+- **Image generation broken by markdown code fences** — `ImageConceptService` crashed when the LLM wrapped JSON in ` ```json ``` ` code blocks. Now uses `LlmResponseParser#strip_markdown_code_block` before parsing.
+- **Inconsistent LLM JSON parsing across 4 services** — `XPostClassifierService`, `FollowUpExtractionService`, `KnowledgeGapService`, and `MemoryExtractionService` now strip markdown code fences via `LlmResponseParser` before parsing LLM responses.
+- **MemoryExtractionService model kwarg misplacement** — Moved `model:` from `adapter.chat()` to `AnthropicAdapter.new()` to match codebase convention.
+
+## [1.4.2.0] - 2026-02-21
+
+### Fixed
+- **Recurring queue_structure.sql diffs** — Stopped `pg_dump` from regenerating `queue_structure.sql` on every `db:migrate` by setting `schema_dump: false` on all queue database blocks in `database.yml`. Replaced `queue_schema.rb` and `queue_structure.sql` with an idempotent migration in `db/queue_migrate/` that creates Solid Queue tables (safe for existing databases that already have them).
+- **Test lane queue DB setup** — Added explicit `db:migrate:queue` step to `bin/test-lane` since `db:test:prepare` can't load queue schema when `schema_dump: false` is set.
+
+### Changed
+- **Gitignore .DS_Store files** — Added `.DS_Store` to `.gitignore` to stop tracking macOS metadata files.
+
 ## [1.4.1.0] - 2026-02-21
 
 ### Added

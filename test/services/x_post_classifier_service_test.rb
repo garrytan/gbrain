@@ -112,6 +112,16 @@ class XPostClassifierServiceTest < ActiveSupport::TestCase
     assert_equal "housing", results[2][:channel_name], "Index 3 should be at position 2"
   end
 
+  test "parse_results handles JSON wrapped in markdown code fences" do
+    response = {
+      content: "```json\n[{\"index\": 1, \"channel\": \"housing\", \"confidence\": \"high\", \"reasoning\": \"about policy\"}]\n```"
+    }
+
+    results = @service.send(:parse_results, response, 1)
+
+    assert_equal "housing", results[0][:channel_name]
+  end
+
   # ─────────────────────────────────────────────────────────
   # Prompt Structure
   # ─────────────────────────────────────────────────────────
