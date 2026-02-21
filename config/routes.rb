@@ -36,8 +36,9 @@ Rails.application.routes.draw do
   # Elections (voter guide + personalized ballot + race detail)
   scope "/elections" do
     get "/", to: "elections#index", as: :elections
+    post "/lookup_address", to: "elections#lookup_address", as: :elections_lookup_address
     get "/races/:id", to: "elections#show_race", as: :election_race
-    get "/ballot", to: "elections#ballot", as: :election_ballot
+    get "/ballot", to: redirect("/elections", status: 301)
   end
 
   # Offices (permanent civic reference)
@@ -341,6 +342,10 @@ Rails.application.routes.draw do
         patch :update_drip_templates
         post :batch_invite_above_threshold
       end
+    end
+    resources :elections, only: [:index, :show] do
+      resources :candidacies, only: [:update]
+      resources :ballot_measures, only: [:update]
     end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create, :destroy] do

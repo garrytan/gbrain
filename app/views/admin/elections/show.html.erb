@@ -1,0 +1,82 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="mb-4">
+    <%= link_to "← Elections", admin_elections_path, style: "font-size: 13px; color: var(--earth-mid); text-decoration: none;" %>
+  </div>
+
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold"><%= @election.name %></h1>
+    <p class="text-light text-sm mt-1">
+      <%= @election.date.strftime("%B %-d, %Y") %> · <%= @election.jurisdiction %>
+      <% if @election.election_type.present? %>
+        · <span class="badge badge-neutral"><%= @election.election_type.titleize %></span>
+      <% end %>
+    </p>
+  </div>
+
+  <%# ── Races & Candidacy Endorsements ── %>
+  <% if @races.any? %>
+    <h2 class="text-lg font-semibold mb-3">Races</h2>
+
+    <% @races.each do |race| %>
+      <div class="card mb-4">
+        <div style="padding: 10px 12px; background: var(--fog); border-bottom: 1px solid var(--fog-dark);">
+          <span class="font-medium text-primary"><%= race.to_s %></span>
+          <% if race.status.present? %>
+            <span class="badge badge-neutral ml-2"><%= race.status %></span>
+          <% end %>
+          <% endorsed = race.endorsed_candidate %>
+          <% if endorsed %>
+            <span class="badge badge-success ml-2">GL: <%= endorsed.person.name %></span>
+          <% end %>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 25%;">Candidate</th>
+              <th style="width: 20%;">GL Endorsement</th>
+              <th>Reasoning</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] }.each do |candidacy| %>
+              <%= render "admin/elections/candidacy_row", candidacy: candidacy %>
+            <% end %>
+            <% if race.candidacies.empty? %>
+              <tr><td colspan="3" class="text-light" style="text-align: center; padding: 16px;">No candidates</td></tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% end %>
+  <% end %>
+
+  <%# ── Ballot Measures ── %>
+  <% if @ballot_measures.any? %>
+    <h2 class="text-lg font-semibold mb-3 mt-6">Ballot Measures</h2>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 10%;">Measure</th>
+            <th style="width: 25%;">Title</th>
+            <th style="width: 20%;">GL Position</th>
+            <th>Reasoning</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @ballot_measures.each do |measure| %>
+            <%= render "admin/elections/ballot_measure_row", ballot_measure: measure, election: @election %>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <% if @races.empty? && @ballot_measures.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No races or ballot measures for this election yet.</p>
+    </div>
+  <% end %>
+</div>

@@ -1,0 +1,46 @@
+<tr id="candidacy_<%= candidacy.id %>">
+  <td>
+    <span class="font-medium text-primary"><%= candidacy.person.name %></span>
+    <% if candidacy.person.party.present? %>
+      <span class="text-light text-xs ml-1">(<%= candidacy.person.party.titleize %>)</span>
+    <% end %>
+    <% if candidacy.is_incumbent %>
+      <span class="badge badge-info ml-1">Incumbent</span>
+    <% end %>
+    <% if candidacy.withdrew %>
+      <span class="badge badge-neutral ml-1">Withdrew</span>
+    <% end %>
+  </td>
+  <td>
+    <% color = case candidacy.gl_endorsement
+       when "endorsed" then "#2E7D32"
+       when "not_endorsed" then "#C62828"
+       else "var(--hills)"
+       end %>
+    <%= form_with model: candidacy, url: admin_election_candidacy_path(candidacy.race.election, candidacy), method: :patch do |f| %>
+      <select name="candidacy[gl_endorsement]" onchange="this.form.requestSubmit()" style="padding: 4px 8px; font-size: 12px; font-weight: 500; color: <%= color %>; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer;">
+        <option value="no_position" <%= "selected" if candidacy.gl_endorsement_no_position? %>>No Position</option>
+        <option value="endorsed" <%= "selected" if candidacy.gl_endorsement_endorsed? %>>Endorsed</option>
+        <option value="not_endorsed" <%= "selected" if candidacy.gl_endorsement_not_endorsed? %>>Not Endorsed</option>
+      </select>
+    <% end %>
+  </td>
+  <td data-controller="inline-edit">
+    <div data-inline-edit-target="display" style="display: flex; align-items: baseline; gap: 8px;">
+      <% if candidacy.gl_reasoning.present? %>
+        <span class="text-muted text-xs" style="flex: 1;"><%= truncate(candidacy.gl_reasoning, length: 120) %></span>
+      <% else %>
+        <span class="text-light text-xs" style="flex: 1;">—</span>
+      <% end %>
+      <button type="button" data-action="inline-edit#toggle" style="font-size: 11px; color: var(--earth-mid); background: none; border: none; cursor: pointer; white-space: nowrap;">Edit</button>
+    </div>
+    <div data-inline-edit-target="form" hidden>
+      <%= form_with model: candidacy, url: admin_election_candidacy_path(candidacy.race.election, candidacy), method: :patch, style: "font-size: 12px;" do |f| %>
+        <textarea name="candidacy[gl_reasoning]" rows="3" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
+        <div style="margin-top: 4px; text-align: right;">
+          <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
+        </div>
+      <% end %>
+    </div>
+  </td>
+</tr>

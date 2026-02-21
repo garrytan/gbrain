@@ -22,16 +22,16 @@ Garry's List is adding election coverage so members can see who's running, what'
 
 All pages are public (no auth required). Gated by `election_data` feature flag in the navbar.
 
-| URL | Controller | What it shows |
-|-----|-----------|---------------|
-| `/elections` | `ElectionsController#index` | Voter guide landing — GL endorsements, ballot measures, personalized ballot CTA |
-| `/elections/ballot` | `ElectionsController#ballot` | Personalized ballot filtered by user's districts |
-| `/elections/races/:id` | `ElectionsController#show_race` | Race detail with all candidates |
-| `/offices` | `OfficesController#index` | All offices grouped by level (federal/state/local) with current incumbents |
-| `/offices/:slug` | `OfficesController#show` | Office detail (description, jurisdiction, current incumbent) |
-| `/offices/:slug/races` | `OfficesController#races` | Race history timeline for an office |
-| `/candidates/:slug` | `CandidatesController#show` | Person profile with race history and endorsement badges |
-| `/ballots` | `BallotsController#index` | Ballot measures for upcoming election |
+| URL                    | Controller                      | What it shows                                                                   |
+| ---------------------- | ------------------------------- | ------------------------------------------------------------------------------- |
+| `/elections`           | `ElectionsController#index`     | Voter guide landing — GL endorsements, ballot measures, personalized ballot CTA |
+| `/elections/ballot`    | `ElectionsController#ballot`    | Personalized ballot filtered by user's districts                                |
+| `/elections/races/:id` | `ElectionsController#show_race` | Race detail with all candidates                                                 |
+| `/offices`             | `OfficesController#index`       | All offices grouped by level (federal/state/local) with current incumbents      |
+| `/offices/:slug`       | `OfficesController#show`        | Office detail (description, jurisdiction, current incumbent)                    |
+| `/offices/:slug/races` | `OfficesController#races`       | Race history timeline for an office                                             |
+| `/candidates/:slug`    | `CandidatesController#show`     | Person profile with race history and endorsement badges                         |
+| `/ballots`             | `BallotsController#index`       | Ballot measures for upcoming election                                           |
 
 301 redirects exist from old URLs (`/elections/races` -> `/offices`, etc.).
 
@@ -46,13 +46,14 @@ Parse Services          ElectionImportService       DB
 
 **Parse services** (read-only, no DB writes):
 
-| Service | API | Status | What it does |
-|---------|-----|--------|-------------|
-| `VoteSmartService` | Vote Smart REST API | Needs API key | Candidate bios, interest group ratings, candidate search |
-| `CaSosService` | CA Secretary of State | Working (public) | Statewide election status, SF ballot measures |
-| `SfElectionsService` | SF Elections SODA | Working (public) | SF ballot propositions with vote counts |
+| Service              | API                   | Status           | What it does                                             |
+| -------------------- | --------------------- | ---------------- | -------------------------------------------------------- |
+| `VoteSmartService`   | Vote Smart REST API   | Needs API key    | Candidate bios, interest group ratings, candidate search |
+| `CaSosService`       | CA Secretary of State | Working (public) | Statewide election status, SF ballot measures            |
+| `SfElectionsService` | SF Elections SODA     | Working (public) | SF ballot propositions with vote counts                  |
 
 **Orchestrator:** `ElectionSyncService` ties it all together:
+
 - Auto-detects sync mode based on election proximity (`SyncModeResolver`)
 - Calls parse services, feeds results to `ElectionImportService`
 - Vote Smart enrichment: searches by last name + office to match `vote_smart_id`, then fetches bios and interest group ratings
@@ -91,6 +92,28 @@ All 3869 tests pass. Test files for election features:
 
 Service tests use frozen JSON fixtures in `test/fixtures/api/` — run `bin/rails election_fixtures:verify` to check fixture integrity.
 
+## Completed Remaining Tasks
+
+### Admin UI for endorsements
+
+Right now endorsements (`Candidacy.gl_endorsement`) can only be set via rails console or seeds. There should be an admin interface to:
+
+- Set GL endorsement (endorsed / opposed / no_position) per candidacy
+- Set GL reasoning text
+- Set GL position on ballot measures (support / oppose / no_position)
+
+This is important because Garry was upset when bogus endorsements appeared from seed data. Endorsements should ONLY come from admin input.
+
+### Migrate chat tools from legacy Candidate to Person/Candidacy
+
+The chat system has a `CandidateLookupTool` that references the old `Candidate` model (which still exists but is being replaced by `Person` + `Candidacy`). This needs to be updated to use the new models.
+
+**Files to check:**
+
+- `app/services/chat_tools/` — look for any tools referencing `Candidate`
+- The tool should query `Person` and `Candidacy` instead
+- Include race history, endorsement status, and bio from Vote Smart data
+
 ## What needs to be done next
 
 ### 1. Vote Smart API key
@@ -102,6 +125,7 @@ bin/rails credentials:edit
 ```
 
 Add:
+
 ```yaml
 vote_smart:
   api_key: YOUR_KEY_HERE
@@ -111,34 +135,18 @@ Then `SYNC_MODE=force bin/rails election_data:sync` will enrich all candidates i
 
 **Note:** Garry tried to get a key and said it wasn't straightforward. The registration page may require follow-up. This is not blocking other work.
 
-### 2. Migrate chat tools from legacy Candidate to Person/Candidacy
-
-The chat system has a `CandidateLookupTool` that references the old `Candidate` model (which still exists but is being replaced by `Person` + `Candidacy`). This needs to be updated to use the new models.
-
-**Files to check:**
-- `app/services/chat_tools/` — look for any tools referencing `Candidate`
-- The tool should query `Person` and `Candidacy` instead
-- Include race history, endorsement status, and bio from Vote Smart data
-
 ### 3. Add election context to chat + digest systems
 
 The chat agent and email digest should know about elections. This means:
+
 - Adding election data to the chat system prompt or making it available via tools
 - `ElectionPromptable` concern already exists (generates LLM-friendly election context)
 - The digest emails could mention upcoming elections and GL endorsements
 
-### 4. Admin UI for endorsements
-
-Right now endorsements (`Candidacy.gl_endorsement`) can only be set via rails console or seeds. There should be an admin interface to:
-- Set GL endorsement (endorsed / opposed / no_position) per candidacy
-- Set GL reasoning text
-- Set GL position on ballot measures (support / oppose / no_position)
-
-This is important because Garry was upset when bogus endorsements appeared from seed data. Endorsements should ONLY come from admin input.
-
 ### 5. Populate more candidate data
 
 The current DB has candidates from the prod backup but many are sparse (no bio, no photo, no policy positions). Options:
+
 - **Vote Smart** (free, once API key works) — bios, ratings, photos
 - **BallotReady** (~$5k/yr) — comprehensive local race data down to school board level
 - **Manual admin entry** — for candidates Vote Smart doesn't cover
@@ -148,6 +156,7 @@ See `docs/RACES_AND_CAMPAIGNS.md` for the full data source analysis and API comp
 ### 6. District / address lookup for personalized ballot
 
 `/elections/ballot` shows a personalized ballot based on the user's districts, but the district data (`User#districts` jsonb field) is sparsely populated. To make this useful:
+
 - Need address -> district lookup (Google Civic API or Cicero API)
 - Build UI for users to enter their address on `/elections`
 - Map address to districts and store on user
@@ -182,6 +191,7 @@ lib/tasks/election_data.rake             Rake tasks
 **Controllers:** `OfficesController`, `CandidatesController`, `BallotsController`, `ElectionsController`
 
 **Key models:**
+
 - `Election` — has_many races, ballot_measures. Scopes: `upcoming`, `past`
 - `Office` — has slug (e.g., "sf-mayor"), belongs_to jurisdiction
 - `Race` — belongs_to election + office, has_many candidacies
@@ -191,24 +201,24 @@ lib/tasks/election_data.rake             Rake tasks
 
 ## Key files
 
-| File | What it does |
-|------|-------------|
-| `config/routes.rb:35-56` | All election routes |
-| `app/controllers/offices_controller.rb` | Office pages |
-| `app/controllers/candidates_controller.rb` | Candidate profiles |
-| `app/controllers/ballots_controller.rb` | Ballot measures |
-| `app/controllers/elections_controller.rb` | Voter guide + ballot |
-| `app/services/election_import_service.rb` | Idempotent DB import |
-| `app/services/election_sync_service.rb` | Sync orchestrator |
-| `app/services/vote_smart_service.rb` | Vote Smart API client |
-| `app/services/ca_sos_service.rb` | CA Secretary of State client |
-| `app/services/sf_elections_service.rb` | SF Elections SODA client |
-| `app/services/sync_mode_resolver.rb` | Auto-detect sync frequency |
-| `app/models/concerns/election_promptable.rb` | LLM context for elections |
-| `lib/tasks/election_data.rake` | Rake tasks |
-| `db/seeds/elections_2024.rb` | 2024 election seed data |
-| `db/seeds/elections_2026.rb` | 2026 upcoming election seed data |
-| `docs/RACES_AND_CAMPAIGNS.md` | Full design doc with data source analysis |
+| File                                         | What it does                              |
+| -------------------------------------------- | ----------------------------------------- |
+| `config/routes.rb:35-56`                     | All election routes                       |
+| `app/controllers/offices_controller.rb`      | Office pages                              |
+| `app/controllers/candidates_controller.rb`   | Candidate profiles                        |
+| `app/controllers/ballots_controller.rb`      | Ballot measures                           |
+| `app/controllers/elections_controller.rb`    | Voter guide + ballot                      |
+| `app/services/election_import_service.rb`    | Idempotent DB import                      |
+| `app/services/election_sync_service.rb`      | Sync orchestrator                         |
+| `app/services/vote_smart_service.rb`         | Vote Smart API client                     |
+| `app/services/ca_sos_service.rb`             | CA Secretary of State client              |
+| `app/services/sf_elections_service.rb`       | SF Elections SODA client                  |
+| `app/services/sync_mode_resolver.rb`         | Auto-detect sync frequency                |
+| `app/models/concerns/election_promptable.rb` | LLM context for elections                 |
+| `lib/tasks/election_data.rake`               | Rake tasks                                |
+| `db/seeds/elections_2024.rb`                 | 2024 election seed data                   |
+| `db/seeds/elections_2026.rb`                 | 2026 upcoming election seed data          |
+| `docs/RACES_AND_CAMPAIGNS.md`                | Full design doc with data source analysis |
 
 ## Running things locally
 

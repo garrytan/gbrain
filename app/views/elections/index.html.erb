@@ -4,11 +4,53 @@
 
   <%= render "elections/countdown_banner", election: @election %>
 
-  <%# ── Our Endorsements ── %>
+  <%# ── Your Ballot ── %>
+  <div class="mt-10">
+    <div class="border-t-[3px] border-hills/30 pt-2">
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
+    </div>
+
+    <% has_districts = authenticated? && current_user.districts.present? %>
+
+    <% if has_districts %>
+      <p class="text-sm text-hills mb-6">
+        <span class="inline-flex items-center gap-1 bg-fog px-2 py-1 rounded text-earth-dark">
+          <%= current_user.city %><%= ", #{current_user.state}" if current_user.state.present? %>
+          <% if current_user.primary_district_type.present? && current_user.primary_district_code.present? %>
+            &middot; <%= current_user.primary_district_type.titleize %> <%= current_user.primary_district_code %>
+          <% elsif current_user.supervisor_district.present? %>
+            &middot; District <%= current_user.supervisor_district %>
+          <% end %>
+        </span>
+      </p>
+    <% else %>
+      <%# Address prompt for users without districts %>
+      <div class="mb-6">
+        <p class="text-sm text-hills mb-2">Enter your address to see your personalized ballot.</p>
+        <%= form_with url: elections_lookup_address_path, method: :post, data: { turbo_stream: true } do |f| %>
+          <div class="flex gap-2">
+            <%= f.text_field :address,
+              placeholder: "e.g. 123 Main St, San Francisco, CA",
+              class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
+              required: true %>
+            <%= f.submit "Look up",
+              class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
+              data: { turbo_submits_with: "Looking up..." } %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <div id="ballot-content">
+      <%= render "elections/ballot_content", races: @races, measures: @all_measures, location: nil, election: @election %>
+    </div>
+  </div>
+
+  <%# ── All Endorsements ── %>
   <% if @endorsed.any? %>
     <div class="mt-10">
       <div class="border-t-[3px] border-hills/30 pt-2">
-        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Our Endorsements</h2>
+        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">All Endorsements</h2>
       </div>
 
       <div class="space-y-0 divide-y divide-fog-dark/60">
@@ -21,41 +63,26 @@
     </div>
   <% end %>
 
-  <%# ── Ballot Measures ── %>
-  <% if @measures.any? %>
-    <div class="mt-10">
-      <div class="border-t-[3px] border-hills/30 pt-2">
-        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Ballot Measures</h2>
-      </div>
-
-      <div class="divide-y divide-fog-dark/60">
-        <% @measures.each do |measure| %>
-          <%= render "elections/measure_item", measure: measure %>
-        <% end %>
-      </div>
-
-      <% if @all_measures_count > @measures.size %>
-        <%= link_to "See all #{@all_measures_count} measures →", ballots_path, class: "inline-block mt-4 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
-      <% end %>
-    </div>
-  <% end %>
-
-  <%# ── Your Ballot CTA ── %>
+  <%# ── Key Dates ── %>
   <div class="mt-10">
     <div class="border-t-[3px] border-hills/30 pt-2">
-      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Key Dates</h2>
     </div>
-
-    <div class="bg-fog/50 rounded-lg p-6">
-      <% if authenticated? %>
-        <p class="text-earth-dark font-semibold">See what's on your ballot</p>
-        <p class="text-sm text-hills mt-1">View races and measures personalized to your district.</p>
-        <%= link_to "View your ballot →", election_ballot_path, class: "inline-block mt-3 text-sm font-semibold text-bridge hover:text-bridge-dark hover:underline" %>
-      <% else %>
-        <p class="text-earth-dark font-semibold">See what's on your ballot</p>
-        <p class="text-sm text-hills mt-1">Sign in to see races and measures personalized to your district.</p>
-        <%= link_to "Sign in →", new_session_path, class: "inline-block mt-3 text-sm font-semibold text-bridge hover:text-bridge-dark hover:underline" %>
-      <% end %>
+    <div class="space-y-2 text-sm">
+      <div class="flex justify-between py-2 border-b border-fog-dark/40">
+        <span class="text-hills">Election Day</span>
+        <span class="font-medium text-earth-dark"><%= @election.date.strftime("%A, %B %-d, %Y") %></span>
+      </div>
+      <% reg_deadline = @election.date - 15.days %>
+      <div class="flex justify-between py-2 border-b border-fog-dark/40">
+        <span class="text-hills">Registration Deadline</span>
+        <span class="font-medium text-earth-dark"><%= reg_deadline.strftime("%B %-d, %Y") %></span>
+      </div>
+      <% early_voting = @election.date - 29.days %>
+      <div class="flex justify-between py-2">
+        <span class="text-hills">Early Voting Begins</span>
+        <span class="font-medium text-earth-dark"><%= early_voting.strftime("%B %-d, %Y") %></span>
+      </div>
     </div>
   </div>
 
