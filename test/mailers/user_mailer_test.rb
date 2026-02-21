@@ -114,4 +114,84 @@ class UserMailerTest < ActionMailer::TestCase
     mail = UserMailer.response(response)
     assert_equal [@user.email_address], mail.to
   end
+
+  # ─── Dynamic from-address ─────────────────────────────────────────
+
+  test "from-address uses edited_by admin with garryslist email" do
+    admin = users(:admin_user)
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      edited_by: admin
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal "#{admin.name} <#{admin.email_address}>", mail[:from].to_s
+  end
+
+  test "from-address falls back to Garry when no edited_by" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+  end
+
+  test "from-address falls back to Garry when admin has non-garryslist email" do
+    non_garryslist_admin = User.create!(
+      email_address: "admin@gmail.com",
+      password: "password",
+      name: "Outside Admin",
+      admin: true,
+      accepted_tos_at: Time.current
+    )
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to have you.", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      edited_by: non_garryslist_admin
+    )
+
+    mail = UserMailer.response(response)
+    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+  end
+
+  # ─── Signoff resolution safety net ────────────────────────────────
+
+  test "mailer resolves remaining signoff placeholder in body" do
+    admin = users(:admin_user)
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great question.\n\n{{signoff}}",
+      in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      edited_by: admin
+    )
+
+    mail = UserMailer.response(response)
+    body_text = mail.text_part.body.to_s
+    refute_includes body_text, "{{signoff}}"
+    assert_includes body_text, "-#{admin.first_name}"
+  end
+
+  test "mailer passes through already-resolved signoff unchanged" do
+    admin = users(:admin_user)
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Draft.\n\n{{signoff}}",
+      final_body: "Final.\n\n-#{admin.first_name}",
+      in_response_to_reply: @reply,
+      conversation_id: @thread_root.id,
+      edited_by: admin
+    )
+
+    mail = UserMailer.response(response)
+    body_text = mail.text_part.body.to_s
+    assert_includes body_text, "-#{admin.first_name}"
+    refute_includes body_text, "{{signoff}}"
+  end
 end

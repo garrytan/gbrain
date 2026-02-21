@@ -35,13 +35,8 @@ class AdminMailerTest < ActionMailer::TestCase
   end
 
   test "sends to all admins except admin@garryslist.org" do
-    # Create an admin that should be excluded
-    excluded_admin = User.create!(
-      email_address: "admin@garryslist.org",
-      password: "password",
-      name: "System Admin",
-      admin: true
-    )
+    # admin_user fixture already has admin@garryslist.org — use it as the excluded admin
+    excluded_admin = users(:admin_user)
 
     email = AdminMailer.new_applicant_screened(@user)
 

@@ -23,7 +23,10 @@ class UserMailer < ApplicationMailer
   def response(user_email)
     @user_email = user_email
     @magic_link_urls = user_email.user ? build_magic_link_urls(user_email.user) : {}
-    @body = user_email.body
+    admin = user_email.edited_by
+
+    # Safety net: resolve any remaining {{signoff}} placeholder
+    @body = UserEmail.resolve_signoff_in(user_email.body, admin&.first_name || "Garry")
 
     # Recipient: admin-edited final_to, or derive from user/reply
     default_recipient = [user_email.user&.email_address ||
@@ -50,11 +53,17 @@ class UserMailer < ApplicationMailer
     subj = user_email.final_subject.presence ||
            "Re: #{thread_root&.subject || inbound_reply&.subject || user_email.subject}"
 
+    from_addr = if admin&.email_address&.ends_with?("@garryslist.org")
+      "#{admin.name} <#{admin.email_address}>"
+    else
+      "Garry Tan <garry@garryslist.org>"
+    end
+
     mail(
       to: recipient,
       cc: cc_list,
       bcc: bcc_list,
-      from: "Garry Tan <garry@garryslist.org>",
+      from: from_addr,
       reply_to: (thread_root || user_email).reply_to_address,
       subject: subj,
       **headers

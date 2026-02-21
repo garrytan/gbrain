@@ -27,7 +27,7 @@ verified_user:
   accepted_tos_at: <%= Time.current %>
 
 admin_user:
-  email_address: admin@example.com
+  email_address: admin@garryslist.org
   password_digest: <%= password_digest %>
   name: Admin User
   admin: true
