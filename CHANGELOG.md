@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.2.0] - 2026-02-20
+
+### Added
+- **StreamingMessage collapse-into-toggle** — When answer_start arrives during streaming, thinking blocks collapse into a "Show reasoning" `<details>` toggle instead of vanishing. Prevents perceived content loss on stream completion.
+- **Silent tool suppression** — Memory/profile tools (`save_memory`, `update_user_profile`, `recall_memories`, `get_profile_context`) are suppressed server-side: no SSE events emitted, no reasoning traces saved. Users never see profiling activity.
+- **Stream retry on page reload** — If a page reload interrupts an SSE stream, the orphaned user message is detected on next load and the response is automatically regenerated without creating a duplicate message.
+- **Diagnostic content logging** — Compares streamed vs saved content lengths in development/admin mode to detect content mismatches.
+
+### Fixed
+- **Chat paragraph spacing** — Fixed `.chat-message.prose p` CSS selector that never matched (chat messages don't have `prose` class). Changed to `.chat-message p` and doubled spacing from 0.75rem to 1.5rem.
+- **Follow-up extraction resilience** — Wrapped `FollowUpExtractionService` call in `ProcessUserReplyJob` with rescue so extraction failures don't mark replies as "failed".
+
 ## [1.3.1.0] - 2026-02-20
 
 ### Added
