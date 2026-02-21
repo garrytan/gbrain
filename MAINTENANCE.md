@@ -686,6 +686,9 @@ bin/rails users:backfill_first_names
 
 # Backfill channel preferences from membership applications
 bin/rails channels:backfill_users
+
+# Scrape avatars from social connections for users without avatars
+bin/rails avatars:scrape
 ```
 
 ### Manual Digest Generation
