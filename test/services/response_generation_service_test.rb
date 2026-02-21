@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ResponseGenerationServiceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     @reply = user_replies(:pending_reply)
   end
@@ -16,7 +18,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
         id: "tu_1",
         name: "write_reply",
         input: {
-          body: "Glad to have you! Housing is one of the biggest issues right now.\n\n-Garry",
+          body: "Glad to have you! Housing is one of the biggest issues right now.\n\n{{signoff}}",
           reasoning: "Brief warm response to thanks + housing engagement"
         }
       }],
@@ -24,7 +26,10 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     })
 
     service = ResponseGenerationService.new(@reply)
-    response_email = service.generate!
+    response_email = nil
+    assert_enqueued_with(job: SaveAskedQuestionsJob) do
+      response_email = service.generate!
+    end
 
     assert_not_nil response_email
     assert_equal "response", response_email.email_type
@@ -65,7 +70,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
             id: "tu_reply",
             name: "write_reply",
             input: {
-              body: "Great question about housing. We covered this recently.\n\n-Garry",
+              body: "Great question about housing. We covered this recently.\n\n{{signoff}}",
               reasoning: "Reference the article found via search"
             }
           }]
@@ -100,7 +105,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
           tool_use: [{
             name: "write_reply",
             input: {
-              body: "Fallback response body.\n\n-Garry",
+              body: "Fallback response body.\n\n{{signoff}}",
               reasoning: "Generated via fallback"
             }
           }],
@@ -109,7 +114,10 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
       )
 
     service = ResponseGenerationService.new(@reply)
-    response_email = service.generate!
+    response_email = nil
+    assert_enqueued_with(job: SaveAskedQuestionsJob) do
+      response_email = service.generate!
+    end
 
     assert_not_nil response_email
     assert_includes response_email.generated_body, "Fallback response body"
@@ -151,7 +159,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
       tool_use: [{
         id: "tu_1",
         name: "write_reply",
-        input: { body: "Test.\n\n-Garry", reasoning: "test" }
+        input: { body: "Test.\n\n{{signoff}}", reasoning: "test" }
       }],
       usage: { input_tokens: 100, output_tokens: 50 }
     })
@@ -238,7 +246,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
         id: "tu_1",
         name: "write_reply",
         input: {
-          body: "Great question about housing.\n\n-Garry",
+          body: "Great question about housing.\n\n{{signoff}}",
           reasoning: "Brief helpful response"
         }
       }],

@@ -1194,6 +1194,166 @@ describe('InboxQueue', () => {
     vi.useRealTimers();
   });
 
+  it('regenerate keeps polling when server has no draft yet (race condition)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    // Server response after regenerate: old draft destroyed, no new one yet → "pending"
+    const noDraftConvs: Conversation[] = [{
+      ...mockConversations[0],
+      messages: mockConversations[0].messages.filter(m => m.direction !== 'draft'),
+    }];
+
+    // Server response after job completes: new draft arrives → "generated"
+    const newDraftConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'generated',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'draft' ? {
+          ...m,
+          body: 'Freshly regenerated draft',
+          generated_body: 'Freshly regenerated draft',
+          final_body: null,
+          status: 'generated',
+          response_id: 201,
+        } : m
+      ),
+    }];
+
+    let loadCount = 0;
+    const raceMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        loadCount++;
+        if (loadCount <= 1) {
+          // Initial load: normal conversation with draft
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(mockConversations) });
+        }
+        if (loadCount <= 3) {
+          // Polls 2-3: draft destroyed, no new one yet (the race condition window)
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(noDraftConvs) });
+        }
+        // Poll 4+: new draft arrived
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(newDraftConvs) });
+      }
+      if (url.includes('/regenerate')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'regenerating' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', raceMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await vi.waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Trigger regenerate
+    fireEvent.keyDown(window, { key: 'r' });
+
+    // First poll: server has no draft (pending) — should NOT stop polling
+    await vi.advanceTimersByTimeAsync(3500);
+
+    // Verify we're still in generating state (not reverted to pending)
+    await vi.waitFor(() => {
+      // The generating spinner/indicator should still be present
+      expect(screen.getByText(/Generating/i)).toBeInTheDocument();
+    });
+
+    // Second poll: still no draft
+    await vi.advanceTimersByTimeAsync(3500);
+
+    // Third poll: new draft arrives
+    await vi.advanceTimersByTimeAsync(3500);
+
+    // Now the new draft should be displayed
+    await vi.waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      if (ta) {
+        expect(ta.value).toBe('Freshly regenerated draft');
+      }
+    });
+
+    // Verify polling made multiple inbox fetches (initial + at least 3 polls)
+    const inboxFetches = raceMock.mock.calls.filter((c: any[]) =>
+      c[0]?.includes('/inbox.json') || c[0]?.includes('/inbox/index.json')
+    );
+    expect(inboxFetches.length).toBeGreaterThanOrEqual(4);
+
+    vi.useRealTimers();
+  });
+
+  it('generate (no prior draft) keeps polling when job has not finished', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    // Start with a conversation that has no draft (only inbound reply)
+    const noDraftConv: Conversation[] = [mockConversations[1]]; // Mike Torres, no draft
+
+    // After job completes: server returns conversation with new draft
+    const withDraftConv: Conversation[] = [{
+      ...mockConversations[1],
+      status: 'generated',
+      messages: [
+        ...mockConversations[1].messages,
+        {
+          direction: 'draft' as const,
+          body: 'AI-generated response to Mike',
+          generated_body: 'AI-generated response to Mike',
+          final_body: null,
+          status: 'generated',
+          response_id: 300,
+          default_to: ['mike@example.com'],
+          default_cc: [],
+          default_subject: 'Re: Re: Weekly digest',
+          final_to: null,
+          final_cc: null,
+          final_bcc: null,
+          final_subject: null,
+        },
+      ],
+    }];
+
+    let loadCount = 0;
+    const genMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        loadCount++;
+        if (loadCount <= 2) {
+          // Initial load + first poll: still no draft
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(noDraftConv) });
+        }
+        // Subsequent polls: draft arrived
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(withDraftConv) });
+      }
+      if (url.includes('/generate_response')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'generating' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', genMock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await vi.waitFor(() => {
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Trigger generate via keyboard
+    fireEvent.keyDown(window, { key: 'r' });
+
+    // First poll: still no draft — should keep polling
+    await vi.advanceTimersByTimeAsync(3500);
+
+    // Second poll: draft arrives
+    await vi.advanceTimersByTimeAsync(3500);
+
+    // New draft should appear
+    await vi.waitFor(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement;
+      if (ta) {
+        expect(ta.value).toBe('AI-generated response to Mike');
+      }
+    });
+
+    vi.useRealTimers();
+  });
+
   // ─── Unapprove ────────────────────────────────────────────────
 
   it('a key on approved conversation calls unapprove API', async () => {

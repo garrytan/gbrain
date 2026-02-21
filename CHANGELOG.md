@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.6.0] - 2026-02-21
+
+### Added
+- **Multi-admin signoff resolution** — Response emails use `{{signoff}}` placeholder resolved to the approving admin's name (Shaudi, Forrest, etc.) instead of hardcoded `-Garry`
+- **Admin edit memory extraction** — System learns from admin edits to AI drafts, improving future responses
+- **Asked questions tracking** — Tracks questions asked in responses to avoid re-asking members the same thing
+- **Stay-in-your-lane prompt guideline** — AI no longer gives procedural/legal advice outside Garry's domain (parcel numbers, filing procedures, etc.)
+- **Conversation participant context** — Response prompt includes memories about CC'd participants
+- **Member memories in response prompt** — Pre-loaded member memories with "do not re-ask" section
+
+### Fixed
+- **Regenerate polling race condition** — Polling no longer stops when server has no draft yet during regeneration
+- **Signoff in conversation history** — `normalize_signoff` prevents LLM from copying `-Garry` from prior emails instead of using `{{signoff}}`
+
 ## [1.2.5.0] - 2026-02-20
 
 ### Added

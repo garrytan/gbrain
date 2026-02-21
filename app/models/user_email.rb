@@ -3,10 +3,12 @@ class UserEmail < ApplicationRecord
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced].freeze
   EMAIL_TYPES = %w[digest welcome response].freeze
+  SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
   belongs_to :digest_run, optional: true
   belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
+  belongs_to :edited_by, class_name: "User", optional: true
   has_many :user_replies, dependent: :destroy
   has_many :digest_replies, class_name: "UserReply", foreign_key: :user_email_id
 
@@ -118,6 +120,27 @@ class UserEmail < ApplicationRecord
     emails = UserEmail.where(conversation_id: root_id).order(:created_at)
     replies = UserReply.where(conversation_id: root_id).includes(:email_attachments).order(:created_at)
     (emails + replies).sort_by(&:created_at)
+  end
+
+  # Replace {{signoff}} placeholder in arbitrary text.
+  # Single place for the gsub logic — used by controller, mailer, and instance methods.
+  def self.resolve_signoff_in(text, admin_name)
+    name = admin_name.presence || "Garry"
+    text.to_s.gsub(SIGNOFF_PLACEHOLDER, "-#{name}")
+  end
+
+  # Replace {{signoff}} with the admin's first name. Returns a new string.
+  def resolve_signoff(admin = nil)
+    name = admin&.first_name || edited_by&.first_name || "Garry"
+    self.class.resolve_signoff_in(body, name)
+  end
+
+  # Resolve {{signoff}} and persist to final_body.
+  # Preserves generated_body as the raw LLM output for audit.
+  def resolve_signoff!(admin)
+    name = admin&.first_name || "Garry"
+    resolved = self.class.resolve_signoff_in(final_body.presence || generated_body, name)
+    update!(final_body: resolved) if resolved != final_body
   end
 
   private

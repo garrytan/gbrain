@@ -12,7 +12,8 @@
 #
 #   ┌──────────────────────────────────────┐
 #   │ Build system prompt + messages       │
-#   │ (conversation thread, user context)  │
+#   │ (conversation thread, user context,  │
+#   │  PRE-LOADED MEMBER MEMORIES)         │
 #   └──────────────┬───────────────────────┘
 #                  │
 #   ┌──────────────▼───────────────────────┐
@@ -34,6 +35,11 @@
 #                  │
 #   ┌──────────────▼───────────────────────┐
 #   │ Create UserEmail (status: generated) │
+#   └──────────────┬───────────────────────┘
+#                  │
+#   ┌──────────────▼───────────────────────┐
+#   │ SaveAskedQuestionsJob.perform_later  │
+#   │ (extract questions → UserMemory)     │
 #   └──────────────────────────────────────┘
 #
 # Usage:
@@ -150,6 +156,10 @@ class ResponseGenerationService
 
     # Group reply and response in the same conversation
     @reply.update!(conversation_id: response_email.conversation_id, inbox_status: "needs_review")
+
+    # Async: extract questions asked in the generated response
+    SaveAskedQuestionsJob.perform_later(response_email.id)
+
     response_email
   rescue StandardError => e
     Rails.logger.warn "[ResponseGenerationService] Error generating response for reply #{@reply.id}: #{e.class}: #{e.message}"

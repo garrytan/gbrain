@@ -19,7 +19,7 @@ module ChatTools
         properties: {
           body: {
             type: "string",
-            description: "The reply body. Keep it short and natural. Sign off with just '-Garry'."
+            description: "The reply body. Keep it short and natural. End with {{signoff}} on its own line."
           },
           reasoning: {
             type: "string",

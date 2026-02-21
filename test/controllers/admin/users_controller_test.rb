@@ -272,10 +272,10 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "search returns matching users by email" do
-    get search_admin_users_path(format: :json), params: { q: "admin@example" }
+    get search_admin_users_path(format: :json), params: { q: "admin@garryslist" }
     assert_response :success
     data = JSON.parse(response.body)
-    assert data["results"].any? { |r| r["email"] == "admin@example.com" }
+    assert data["results"].any? { |r| r["email"] == "admin@garryslist.org" }
   end
 
   test "search is case insensitive" do
