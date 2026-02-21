@@ -362,10 +362,10 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # all_bundle_images excludes rag_discovered media
+  # rag_discovered sources: 1 best photo per source, no videos/charts
   # ─────────────────────────────────────────────────────────
 
-  test "all_bundle_images excludes media from rag_discovered sources" do
+  test "all_bundle_images excludes pdf_charts from rag_discovered sources" do
     rag_pdf = ContentSource.create!(
       source_url: "https://example.com/rag-pdf-img-#{SecureRandom.hex(4)}",
       source_type: :pdf_document,

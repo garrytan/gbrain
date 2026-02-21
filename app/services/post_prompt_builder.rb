@@ -208,9 +208,10 @@ class PostPromptBuilder
       - Provide CONTEXT, ANALYSIS, or REACTION around the embed
 
       **HANDLING LONG TWEETS:**
-      When embedding a LONG tweet, readers only see ~200 chars before "Show more".
-      IMMEDIATELY after the embed, naturally continue with the key points from the rest.
-      Don't mention truncation - just seamlessly continue the thought.
+      When embedding a LONG tweet, readers see ~200 chars before "Show more". After the embed,
+      ADD NEW CONTEXT that the tweet doesn't contain — your analysis, supporting evidence, or
+      implications. Do NOT restate the tweet's remaining points. The reader can click "Show more"
+      to see the full tweet. Your job is to add value BEYOND what the tweet says.
 
       **WHICH TWEETS TO EMBED:**
       - **If outline has tweet_embeds planned, use those exact tweets and modes**
@@ -416,11 +417,14 @@ class PostPromptBuilder
       - When embedding your own tweet, the surrounding prose should flow as ONE CONTINUOUS ARGUMENT
       - Treat your embedded tweets as part of your writing, not as external quotes to comment on
 
-      **IMPORTANT - PERSONAL EXPERIENCES USE FIRST PERSON:**
-      When Garry's tweets share personal experiences or memories, PRESERVE the first-person voice:
+      **HARD RULE - PERSONAL EXPERIENCES USE FIRST PERSON (applies to ALL personal content):**
+      When Garry's tweets share personal experiences or memories, PRESERVE the first-person voice.
+      This applies to ALL personal references, not just explicit "I" statements:
       - If the tweet says "my journalism teacher" → write "my journalism teacher" (NOT "a journalism teacher")
       - If the tweet says "I never forgot" → write "I never forgot" (NOT "Garry never forgot" or "he never forgot")
       - If the tweet says "my wife and I" → write "my wife and I" (NOT "Garry and his wife")
+      - If the tweet says "one never forgets" → write "I never forgot" (convert "one" to "I")
+      - If the tweet says "Garry's company" / "his fund" → write "my company" / "my fund"
       - Personal stories, memories, and experiences stay in first person because YOU are the author
 
       **BAD (commenting on your own content from outside):**
@@ -429,6 +433,8 @@ class PostPromptBuilder
       - "The frustration is palpable:"
       - "A journalism teacher killed a story" (was "my journalism teacher killed my story")
       - "Garry's wife experienced" (was "my wife experienced")
+      - "One investor recalls" (was "I remember")
+      - "Garry's fund invested" (was "my fund invested" / "we invested")
 
       **GOOD (continuing your own argument naturally):**
       - [embed tweet] → "This is the real class war playing out..."
@@ -436,6 +442,8 @@ class PostPromptBuilder
       - Just flow naturally from your tweet into elaboration
       - "In high school, my journalism teacher killed my story..." (preserves personal experience)
       - "I never forgot that lesson" (preserves first-person memory)
+      - "My fund invested early in..." (preserves ownership)
+      - "When my wife and I moved to SF..." (preserves personal narrative)
 
       **NO SELF-QUOTING (HARD RULE):**
       The byline is "Garry Tan". You CANNOT quote yourself in your own blog post.
@@ -733,13 +741,12 @@ class PostPromptBuilder
       data = {
         username: username,
         url: tweet.source_url,
-        text: full_text,
         char_count: char_count
       }
       data[:is_long] = true if is_long
       data[:type] = "quote_tweet" if is_quote
       data[:type] = "reply" if is_reply && !is_quote
-      data[:embed_warning] = "embed will truncate after ~200 chars" if is_long
+      data[:embed_note] = "LONG — embed truncates at ~200 chars. See Source Content for full text." if is_long
 
       # Add age indicator for @garrytan tweets (helps LLM decide on embed usage)
       if username == "garrytan"
@@ -974,30 +981,41 @@ class PostPromptBuilder
     media = []
     pdf_charts = []
 
-    # rag_discovered sources contribute text/summary only, not media
+    # rag_discovered sources: 1 best photo per source (must be a banger)
     rag_source_ids = all_bundles.flat_map { |b|
       b.content_bundle_items.where(role: :rag_discovered).pluck(:content_source_id)
     }.to_set
 
     all_bundles.each do |bundle|
       bundle.content_sources.each do |source|
-        next if rag_source_ids.include?(source.id)
+        is_rag = rag_source_ids.include?(source.id)
+
         # Photos (excluding video thumbnails)
-        source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
-          media << m
+        source_photos = source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail")
+        if is_rag
+          # 1 best photo per discovered source — pick largest
+          best = source_photos.order(Arel.sql("COALESCE((metadata->>'width')::int, 0) DESC")).first
+          media << best if best
+        else
+          source_photos.each { |m| media << m }
         end
 
-        # Videos
-        source.content_media.videos.each do |m|
-          media << m
+        # Videos (skip for rag_discovered — only 1 photo allowed)
+        unless is_rag
+          source.content_media.videos.each do |m|
+            media << m
+          end
         end
 
-        # PDF charts/graphs - collect separately to limit
-        source.content_media.pdf_charts.each do |m|
-          pdf_charts << m
+        # PDF charts/graphs - collect separately to limit (skip for rag_discovered)
+        unless is_rag
+          source.content_media.pdf_charts.each do |m|
+            pdf_charts << m
+          end
         end
 
-        # Media from linked articles
+        # Media from linked articles (skip for rag_discovered)
+        next if is_rag
         source.linked_articles.each do |article|
           article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
             media << m
@@ -1079,22 +1097,19 @@ class PostPromptBuilder
       GUIDANCE
     elsif stats[:total_words] < 100 && !stats[:has_article]
       <<~GUIDANCE
-        **THIN SOURCE (#{stats[:total_words]} words, no article) - BE SHORT AND DENSE**
-        This is a short tweet with no linked article. You have VERY LITTLE source material.
-        1. Target 150-250 words MAX. A short tweet does NOT justify a long essay.
-        2. Do NOT pad with platitudes, motivational filler, or generic wisdom. Every sentence
-           must contain a SPECIFIC fact, name, number, or original insight.
-        3. No headers unless there are 2+ genuinely distinct themes.
-        4. If you can't fill 150 words with SUBSTANCE, write fewer words. A tight 120-word
-           post is better than a bloated 400-word post padded with rhetoric.
-        5. The PG test: if you removed every sentence that doesn't contain actual information
-           or original thinking, would anything remain? If not, you're padding.
+        **LIMITED SOURCE (#{stats[:total_words]} words, no article) - DEVELOP WITH RESEARCH CONTEXT**
+        The source tweet is short, but Phase 1 may have found rich context via RAG.
+        1. If research context is rich, target 300-500 words with 2-3 headers.
+        2. If research context is moderate, target 200-400 words.
+        3. Only target 150-200 words if Phase 1 found truly nothing.
+        4. Every sentence must contain substance, but don't sacrifice interesting connections
+           just to hit a low word count.
       GUIDANCE
     else
       <<~GUIDANCE
-        **MODERATE CONTENT - Keep it tight**
-        For shorter content (just tweets, no substantial article), keep it at 150-400 words, 3-6 paragraphs.
-        Only use headers if there are clearly distinct themes to cover.
+        **MODERATE CONTENT - Develop the interesting threads**
+        Target 300-600 words depending on how much interesting material Phase 1 found.
+        Use headers if there are 2+ distinct themes. Add generalizing examples where possible.
       GUIDANCE
     end
   end
@@ -1240,8 +1255,9 @@ class PostPromptBuilder
     if @outline[:source_density].present?
       parts << "**Source Density: #{@outline[:source_density].upcase}**"
       if @outline[:source_density] == "thin"
-        parts << "Phase 1 flagged this as THIN source material. Keep the post SHORT and DENSE."
-        parts << "Do NOT pad. Do NOT restate. Every sentence must carry information."
+        parts << "Phase 1 found limited source material. Focus on the strongest evidence you have,"
+        parts << "but develop each point fully with examples and connections. Don't pad with rhetoric,"
+        parts << "but don't cut interesting ideas just to be brief either."
         parts << ""
       end
     end
@@ -1327,8 +1343,11 @@ class PostPromptBuilder
 
     # Experimental ideas for Phase 2 to consider
     if @outline[:experimental_ideas].present?
-      parts << "### Experimental Ideas (OPTIONAL - use if they fit)"
-      parts << "Phase 1 brainstormed these angles. Consider weaving in if they strengthen the argument:"
+      parts << "### Experimental Ideas (STRONGLY RECOMMENDED)"
+      parts << "Phase 1 found these cross-domain connections and angles. Develop AT LEAST 1-2 into"
+      parts << "full paragraphs if they add a distinct concept the reader wouldn't get from the source alone."
+      parts << "These are often the BEST parts of the article — the unexpected connections that make"
+      parts << "a reader think 'I never would have thought of it that way.'"
       @outline[:experimental_ideas].each { |idea| parts << "- #{idea}" }
       parts << ""
     end
@@ -1350,6 +1369,14 @@ class PostPromptBuilder
     end
 
     parts << "**Every paragraph must add something new.** If two outline points say the same thing differently, pick the stronger one. Merge sections that don't have enough new material to stand alone. Drop a header if the section underneath is just restating what the reader already knows. Density over coverage — a tight 500-word post beats a padded 700-word one. BUILD TO THE CRESCENDO."
+    parts << ""
+    parts << "**CONCEPT RICHNESS (CRITICAL):**"
+    parts << "A great article has a HOOK, develops AT LEAST 2-3 distinct ideas or concepts,"
+    parts << "and builds to a CRESCENDO. If you have material for 4-8 concepts, USE IT."
+    parts << "Err on the side of MORE concepts, not fewer."
+    parts << ""
+    parts << "**Every paragraph must add something new** — but 'new' includes new CONNECTIONS,"
+    parts << "new EXAMPLES, and new IMPLICATIONS, not just new facts. Don't sacrifice depth for brevity."
     parts << ""
 
     parts.join("\n")

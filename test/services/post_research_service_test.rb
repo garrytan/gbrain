@@ -127,11 +127,10 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert_includes hint2, "MODERATE CONTENT"
   end
 
-  test "returns thin source hint for short content" do
+  test "returns moderate source hint for short content" do
     hint = @service.send(:content_complexity_hint, { article_words: 0, total_words: 100, thread_length: 1 })
-    assert_includes hint, "THIN SOURCE"
-    assert_includes hint, "HARD RULES FOR THIN SOURCES"
-    assert_includes hint, "evidence_inventory"
+    assert_includes hint, "MODERATE SOURCE"
+    assert_includes hint, "EXPAND using what your searches found"
   end
 
   # ─────────────────────────────────────────────────────────
