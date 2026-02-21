@@ -36,6 +36,33 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "index review links use membership-ID anchor format" do
+    get admin_memberships_path
+    assert_response :success
+    assert_select "a[href*='membership-#{@membership.id}']"
+    assert_no_match(/anchor=m\d/, response.body)
+  end
+
+  test "index shows affinity score when screening exists" do
+    screening = ApplicantScreening.create!(
+      user: @user,
+      affinity_score: 72,
+      affinity_reasoning: "Strong YIMBY founder with civic engagement",
+      screening_status: "completed",
+      screened_at: Time.current
+    )
+    get admin_memberships_path
+    assert_response :success
+    assert_select "span", text: "72"
+  end
+
+  test "index shows dash when no screening exists" do
+    get admin_memberships_path
+    assert_response :success
+    # The em-dash for missing screening
+    assert_match(/mdash/, response.body)
+  end
+
   # ============================================
   # Show
   # ============================================
@@ -43,6 +70,19 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   test "show renders membership details" do
     get admin_membership_path(@membership)
     assert_response :success
+  end
+
+  test "show review link uses membership-ID anchor format" do
+    get admin_membership_path(@membership)
+    assert_response :success
+    assert_select "a[href*='membership-#{@membership.id}']"
+  end
+
+  test "show displays unreject button for rejected membership" do
+    @membership.reject!
+    get admin_membership_path(@membership)
+    assert_response :success
+    assert_select "button", text: "Unreject"
   end
 
   # ============================================
@@ -88,6 +128,47 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_membership_path(@membership)
     assert_match(/cannot unapprove/i, flash[:alert])
     assert_equal "applied", @membership.reload.status
+  end
+
+  # ============================================
+  # Unreject
+  # ============================================
+
+  test "unreject reverts rejected to applied" do
+    @membership.reject!
+    assert_equal "rejected", @membership.reload.status
+
+    post unreject_admin_membership_path(@membership)
+    assert_redirected_to admin_membership_path(@membership)
+    @membership.reload
+    assert_equal "applied", @membership.status
+    assert_nil @membership.rejected_at
+  end
+
+  test "unreject on non-rejected membership redirects with alert" do
+    assert_equal "applied", @membership.status
+
+    post unreject_admin_membership_path(@membership)
+    assert_redirected_to admin_membership_path(@membership)
+    assert_match(/cannot unreject/i, flash[:alert])
+    assert_equal "applied", @membership.reload.status
+  end
+
+  test "unreject via JSON returns status" do
+    @membership.reject!
+    post unreject_admin_membership_path(@membership), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "applied", data["status"]
+  end
+
+  test "unreject via JSON on non-rejected returns error" do
+    post unreject_admin_membership_path(@membership), as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert_match(/cannot unreject/i, data["error"])
   end
 
   # ============================================
