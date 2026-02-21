@@ -1226,7 +1226,13 @@ class PostResearchService
 
     # Return format for LLM conversation
     if name == "complete_research"
-      { id: tool_use[:id], name: name, result: result_text, parsed_input: input.deep_symbolize_keys, raw_json: JSON.pretty_generate(input) }
+      # Defensive: ensure input is a Hash (API sometimes returns stringified JSON)
+      parsed = if input.is_a?(Hash)
+        input.deep_symbolize_keys
+      elsif input.is_a?(String)
+        JSON.parse(input, symbolize_names: true) rescue nil
+      end
+      { id: tool_use[:id], name: name, result: result_text, parsed_input: parsed, raw_json: JSON.pretty_generate(input) }
     else
       { id: tool_use[:id], name: name, result: result_text }
     end

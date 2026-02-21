@@ -38,6 +38,12 @@ module PostGenerationCore
     )
     research = research_service.research!
 
+    # Defensive: research must be a Hash (protects against malformed LLM tool output)
+    unless research.is_a?(Hash)
+      raise PostResearchService::ResearchFailedError,
+        "Research returned #{research.class} instead of Hash: #{research.to_s.truncate(200)}"
+    end
+
     # Log research results
     prior_takes_count = research[:prior_takes]&.length || 0
     context_count = research[:related_context]&.length || 0
