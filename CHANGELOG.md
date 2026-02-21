@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.3.0] - 2026-02-20
+
+### Fixed
+- **Elections page shows user location** — Authenticated users with saved districts now see their location badge and personalized ballot on the elections index page instead of always seeing "Enter your address".
+- **SetAddressTool tests** — Fixed 14 broken tests referencing methods (`normalize_address`, `parse_address_parts`, `in_san_francisco?`) that moved from `SetAddressTool` to `AddressGeocodeService`.
+- **Cache query count thresholds** — Updated homepage and post show page cache tests to account for additional feature flag queries.
+- **db/structure.sql** — Updated schema to reflect recent migrations (elections, offices, people, races).
+
 ## [1.3.2.0] - 2026-02-20
 
 ### Added
