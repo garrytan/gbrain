@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useReducer } from 'react';
 import { createRoot } from 'react-dom/client';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -40,6 +40,29 @@ interface SSEParseResult {
   buffer: string;
   eventType: string | null;
 }
+
+// ─── Streaming Reducer Types ─────────────────────────────────
+
+interface StreamingState {
+  isStreaming: boolean;
+  blocks: StreamingBlock[];
+  mode: 'thinking' | 'answer';
+  doneHtml: string | null;
+  error: string | null;
+}
+
+type StreamingAction =
+  | { type: 'STREAM_START' }
+  | { type: 'CHUNK'; content: string }
+  | { type: 'THINKING_END' }
+  | { type: 'ANSWER_START' }
+  | { type: 'TOOL_START'; name: string; displayName: string }
+  | { type: 'TOOL_RESULT'; name: string; summary?: string; durationMs?: number }
+  | { type: 'DONE'; html?: string }
+  | { type: 'DONE_FETCHED' }
+  | { type: 'ERROR'; message: string }
+  | { type: 'STREAM_END' }
+  | { type: 'RESET' };
 
 interface ChatAppProps {
   conversations: Conversation[];
@@ -477,6 +500,129 @@ function restyleBlocksOnAnswerStart(blocks: StreamingBlock[]): StreamingBlock[] 
   return blocks;
 }
 
+// ─── Streaming State Reducer ─────────────────────────────────────
+//
+// State machine for SSE streaming lifecycle:
+//
+//                     STREAM_START
+//                          │
+//                          ▼
+//               ┌─────────────────────┐
+//               │   isStreaming: true  │
+//               │   mode: 'thinking'  │
+//               │   blocks: []        │
+//               └─────────┬───────────┘
+//                         │
+//            ┌────────────┼────────────┐
+//            ▼            ▼            ▼
+//         CHUNK       TOOL_START   ANSWER_START
+//      (append to     (push tool    (restyle last
+//       thinking       block)       thinking→answer,
+//       block)            │         mode='answer')
+//            │            │            │
+//            │        TOOL_RESULT      │
+//            │     (mark done)     CHUNK
+//            │            │      (append to
+//            │            │       answer block)
+//            └────────────┼────────────┘
+//                         │
+//                       DONE ──────► DONE_FETCHED
+//                         │          (clear doneHtml)
+//                         │
+//                    STREAM_END
+//                         │
+//                         ▼
+//               ┌─────────────────────┐
+//               │  isStreaming: false  │
+//               └─────────────────────┘
+//
+//      RESET (conversation switch): → INITIAL_STATE
+//      ERROR: sets error message (can happen at any point)
+//
+
+const INITIAL_STREAMING_STATE: StreamingState = {
+  isStreaming: false,
+  blocks: [],
+  mode: 'thinking',
+  doneHtml: null,
+  error: null,
+};
+
+function streamingReducer(state: StreamingState, action: StreamingAction): StreamingState {
+  switch (action.type) {
+    case 'STREAM_START':
+      return { ...INITIAL_STREAMING_STATE, isStreaming: true };
+
+    case 'CHUNK': {
+      const blocks = [...state.blocks];
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === state.mode && 'content' in last) {
+        blocks[blocks.length - 1] = { ...last, content: last.content + action.content };
+      } else {
+        blocks.push({ type: state.mode, content: action.content });
+      }
+      return { ...state, blocks };
+    }
+
+    case 'THINKING_END':
+      return state;
+
+    case 'ANSWER_START':
+      return {
+        ...state,
+        mode: 'answer',
+        blocks: restyleBlocksOnAnswerStart(state.blocks),
+      };
+
+    case 'TOOL_START':
+      return {
+        ...state,
+        blocks: [...state.blocks, {
+          type: 'tool' as const,
+          tool: { name: action.name, displayName: action.displayName, status: 'running' as const },
+        }],
+      };
+
+    case 'TOOL_RESULT': {
+      const blocks = [...state.blocks];
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const b = blocks[i];
+        if (b.type === 'tool' && b.tool.name === action.name && b.tool.status === 'running') {
+          blocks[i] = {
+            ...b,
+            tool: {
+              ...b.tool,
+              status: 'done' as const,
+              summary: action.summary,
+              durationMs: action.durationMs,
+            },
+          };
+          break;
+        }
+      }
+      return { ...state, blocks };
+    }
+
+    case 'DONE':
+      return { ...state, doneHtml: action.html ?? null };
+
+    case 'DONE_FETCHED':
+      return { ...state, doneHtml: null };
+
+    case 'ERROR':
+      return { ...state, error: action.message };
+
+    case 'STREAM_END':
+      return { ...state, isStreaming: false };
+
+    case 'RESET':
+      return INITIAL_STREAMING_STATE;
+
+    default:
+      return state;
+  }
+}
+
 // ─── Main ChatApp ───────────────────────────────────────────────
 //
 // Data flow:
@@ -502,12 +648,9 @@ function ChatApp({
   const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
   const [currentId, setCurrentId] = useState(initialConversationId);
   const [messages, setMessages] = useState<Message[]>(initialMessages);
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [streamingBlocks, setStreamingBlocks] = useState<StreamingBlock[]>([]);
-  const [streamingMode, setStreamingMode] = useState<'thinking' | 'answer'>('thinking');
-  const [doneHtml, setDoneHtml] = useState<string | null>(null);
+  const [streaming, dispatch] = useReducer(streamingReducer, INITIAL_STREAMING_STATE);
+  const { isStreaming, blocks: streamingBlocks, mode: streamingMode, doneHtml, error } = streaming;
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -528,7 +671,7 @@ function ChatApp({
     if (!initialNeedsGreeting || greetingFetchedRef.current) return;
     greetingFetchedRef.current = true;
 
-    setIsStreaming(true);
+    dispatch({ type: 'STREAM_START' });
     fetch(`/chat/conversations/${currentId}/messages/greeting`, {
       method: 'POST',
       headers: {
@@ -549,7 +692,7 @@ function ChatApp({
         }
       })
       .catch((err) => console.error('Greeting error:', err))
-      .finally(() => setIsStreaming(false));
+      .finally(() => dispatch({ type: 'STREAM_END' }));
   }, [initialNeedsGreeting, currentId, csrfToken]);
 
   // ─── Send message via SSE stream ────────────────────────────
@@ -572,11 +715,7 @@ function ChatApp({
       };
       setMessages((prev) => [...prev, tempUserMsg]);
     }
-    setIsStreaming(true);
-    setStreamingBlocks([]);
-    setStreamingMode('thinking');
-    setDoneHtml(null);
-    setError(null);
+    dispatch({ type: 'STREAM_START' });
 
     try {
       const params: Record<string, string> = { content };
@@ -598,8 +737,6 @@ function ChatApp({
       const decoder = new TextDecoder();
       let buffer = '';
       let eventType: string | null = null;
-      let currentMode: 'thinking' | 'answer' = 'thinking';
-      let blocks: StreamingBlock[] = [];
 
       while (true) {
         const { done, value } = await reader.read();
@@ -611,68 +748,38 @@ function ChatApp({
 
         for (const { event, data } of result.events) {
           switch (event) {
-            case 'chunk': {
-              const chunkContent = (data as { content: string }).content;
-              const last = blocks[blocks.length - 1];
-              if (last && last.type === currentMode && 'content' in last) {
-                last.content += chunkContent;
-              } else {
-                blocks.push({ type: currentMode, content: chunkContent });
-              }
-              setStreamingBlocks([...blocks]);
+            case 'chunk':
+              dispatch({ type: 'CHUNK', content: (data as { content: string }).content });
               break;
-            }
 
             case 'thinking_end':
-              // Reset mode for next iteration (stays thinking)
-              currentMode = 'thinking';
+              dispatch({ type: 'THINKING_END' });
               break;
 
             case 'answer_start':
-              currentMode = 'answer';
-              blocks = restyleBlocksOnAnswerStart(blocks);
-              setStreamingBlocks([...blocks]);
-              setStreamingMode('answer');
+              dispatch({ type: 'ANSWER_START' });
               break;
 
             case 'tool_start':
-              blocks.push({
-                type: 'tool',
-                tool: {
-                  name: (data as { name: string }).name,
-                  displayName: (data as { display_name: string }).display_name || (data as { name: string }).name,
-                  status: 'running',
-                },
+              dispatch({
+                type: 'TOOL_START',
+                name: (data as { name: string }).name,
+                displayName: (data as { display_name: string }).display_name || (data as { name: string }).name,
               });
-              setStreamingBlocks([...blocks]);
               break;
 
-            case 'tool_result': {
-              const toolName = (data as { name: string }).name;
-              for (let i = blocks.length - 1; i >= 0; i--) {
-                const b = blocks[i];
-                if (b.type === 'tool' && b.tool.name === toolName && b.tool.status === 'running') {
-                  blocks[i] = {
-                    ...b,
-                    tool: {
-                      ...b.tool,
-                      status: 'done' as const,
-                      summary: (data as { summary?: string }).summary,
-                      durationMs: (data as { duration_ms?: number }).duration_ms,
-                    },
-                  };
-                  break;
-                }
-              }
-              setStreamingBlocks([...blocks]);
+            case 'tool_result':
+              dispatch({
+                type: 'TOOL_RESULT',
+                name: (data as { name: string }).name,
+                summary: (data as { summary?: string }).summary,
+                durationMs: (data as { duration_ms?: number }).duration_ms,
+              });
               break;
-            }
 
             case 'done': {
               const html = (data as { html?: string }).html;
-              if (html) {
-                setDoneHtml(html);
-              }
+              dispatch({ type: 'DONE', html });
               // Refresh conversation to get persisted messages (with server-rendered html) + updated title
               try {
                 const convRes = await fetch(`/chat/conversations/${currentId}.json`, {
@@ -685,7 +792,7 @@ function ChatApp({
                   // Server persistence lag can cause the response to vanish otherwise.
                   const lastMsg = convData.messages[convData.messages.length - 1];
                   if (lastMsg && lastMsg.role === 'assistant') {
-                    setDoneHtml(null);
+                    dispatch({ type: 'DONE_FETCHED' });
                   }
                 }
                 if (convData.conversation?.title) {
@@ -702,7 +809,7 @@ function ChatApp({
             }
 
             case 'error':
-              setError((data as { message: string }).message);
+              dispatch({ type: 'ERROR', message: (data as { message: string }).message });
               break;
           }
         }
@@ -712,16 +819,16 @@ function ChatApp({
       const final = parseSSEChunk('\n', buffer, eventType);
       for (const { event, data } of final.events) {
         if (event === 'done' && (data as { html?: string }).html) {
-          setDoneHtml((data as { html: string }).html);
+          dispatch({ type: 'DONE', html: (data as { html: string }).html });
         }
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         console.error('Stream error:', err);
-        setError('Connection lost. Response may be incomplete.');
+        dispatch({ type: 'ERROR', message: 'Connection lost. Response may be incomplete.' });
       }
     } finally {
-      setIsStreaming(false);
+      dispatch({ type: 'STREAM_END' });
     }
   }, [currentId, csrfToken]);
 
@@ -742,11 +849,7 @@ function ChatApp({
 
     // Abort any in-flight stream
     abortRef.current?.abort();
-    setIsStreaming(false);
-    setStreamingBlocks([]);
-    setStreamingMode('thinking');
-    setDoneHtml(null);
-    setError(null);
+    dispatch({ type: 'RESET' });
 
     try {
       const res = await fetch(`/chat/conversations/${id}.json`, {
@@ -780,15 +883,12 @@ function ChatApp({
       setConversations((prev) => [newConv, ...prev]);
       setCurrentId(newConv.id);
       setMessages([]);
-      setStreamingBlocks([]);
-      setStreamingMode('thinking');
-      setDoneHtml(null);
-      setError(null);
+      dispatch({ type: 'RESET' });
       window.history.pushState({}, '', `/chat/conversations/${newConv.id}`);
 
       // Fetch greeting for new conversation (non-admin)
       if (data.needs_greeting) {
-        setIsStreaming(true);
+        dispatch({ type: 'STREAM_START' });
         fetch(`/chat/conversations/${newConv.id}/messages/greeting`, {
           method: 'POST',
           headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrfToken },
@@ -806,7 +906,7 @@ function ChatApp({
             }
           })
           .catch((err) => console.error('Greeting error:', err))
-          .finally(() => setIsStreaming(false));
+          .finally(() => dispatch({ type: 'STREAM_END' }));
       }
     } catch (err) {
       console.error('Failed to create conversation:', err);
@@ -1012,5 +1112,5 @@ document.addEventListener('DOMContentLoaded', mountChatApp);
 document.addEventListener('turbo:load', mountChatApp);
 document.addEventListener('turbo:render', mountChatApp);
 
-export { ChatApp, parseSSEChunk as parseSSEChunkExported, restyleBlocksOnAnswerStart, StreamingMessage };
-export type { ChatAppProps, Conversation, Message, ToolCard, SSEParseResult, StreamingBlock };
+export { ChatApp, parseSSEChunk as parseSSEChunkExported, restyleBlocksOnAnswerStart, streamingReducer, INITIAL_STREAMING_STATE, StreamingMessage };
+export type { ChatAppProps, Conversation, Message, ToolCard, SSEParseResult, StreamingBlock, StreamingState, StreamingAction };

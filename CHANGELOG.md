@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.4.0] - 2026-02-21
+
+### Fixed
+- **MemoryExtractionConcern markdown fence stripping** — `parse_memory_json` now strips ` ```json ``` ` code fences before regex extraction, fixing parsing failures for 4 services that use this concern.
+
+### Changed
+- **Chat streaming state extracted to useReducer** — Replaced 5 coordinated `useState` calls and mutable local variables in the SSE handler with a single `useReducer`. State transitions are now explicit, immutable, and independently testable (16 new tests).
+- **Chat greeting uses Haiku for faster initial load** — New conversation greetings now use Claude Haiku instead of Sonnet, significantly reducing the time users wait for the welcome message.
+
 ## [1.4.3.0] - 2026-02-21
 
 ### Fixed

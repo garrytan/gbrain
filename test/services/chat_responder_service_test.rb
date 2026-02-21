@@ -200,6 +200,21 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_includes instruction, "address or nearest cross streets"
   end
 
+  test "generate_greeting uses Haiku model for speed" do
+    # Capture which model the adapter is initialized with for the greeting call
+    captured_model = nil
+    original_new = AnthropicAdapter.method(:new)
+    AnthropicAdapter.stubs(:new).with do |kwargs|
+      captured_model = kwargs[:model] if kwargs[:model] == AnthropicAdapter::MODEL_HAIKU
+      true
+    end.returns(stub(chat: { content: "Welcome!", metadata: {}, tool_use: nil }, model: AnthropicAdapter::MODEL_HAIKU))
+
+    ChatResponderService.generate_greeting(conversation: @conversation)
+
+    assert_equal AnthropicAdapter::MODEL_HAIKU, captured_model,
+      "Greeting should use Haiku for faster initial load"
+  end
+
   # ─── Tool event yielding tests (via ToolCallingLoop concern) ───
 
   test "execute_tool_calls yields tool_execute event" do
