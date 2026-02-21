@@ -12,8 +12,10 @@ class ArticleFigureMention < ApplicationRecord
   belongs_to :figure
 
   validates :article_analysis_id, uniqueness: { scope: :figure_id }
+  FRAMINGS = %w[protagonist villain neutral_subject].freeze
+
   validates :sentiment, inclusion: { in: %w[positive negative neutral], allow_nil: true }
-  validates :framing, inclusion: { in: %w[protagonist villain neutral_subject], allow_nil: true }
+  validates :framing, inclusion: { in: FRAMINGS, allow_nil: true }
   validates :intensity, numericality: { in: 1..5, allow_nil: true }
 
   # ─────────────────────────────────────────────────────────

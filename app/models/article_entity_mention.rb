@@ -7,8 +7,10 @@ class ArticleEntityMention < ApplicationRecord
   belongs_to :entity
 
   validates :article_analysis_id, uniqueness: { scope: :entity_id }
+  FRAMINGS = %w[praised criticized neutral_subject].freeze
+
   validates :sentiment, inclusion: { in: %w[positive negative neutral], allow_nil: true }
-  validates :framing, inclusion: { in: %w[praised criticized neutral_subject], allow_nil: true }
+  validates :framing, inclusion: { in: FRAMINGS, allow_nil: true }
   validates :intensity, numericality: { in: 1..5, allow_nil: true }
 
   # Backfill sentiment data from entity_sentiments JSONB on completed analyses.
