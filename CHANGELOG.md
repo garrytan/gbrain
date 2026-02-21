@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.5.0] - 2026-02-20
+
+### Added
+- **Mobile-friendly admin review panels** — InboxQueue, MembershipReviewer, and DigestReviewer now work on phones with drawer sidebar, fullscreen overlays, and compact action buttons
+- **Shared mobile infrastructure** — `useIsMobile` hook and `MobileOverlay`/`MobileHeaderBar` components for consistent mobile patterns across admin panels
+- **Collapsible draft header fields** — Email To/CC/BCC/Subject fields collapse to a single summary line, expandable on click
+- **Email Digests index mobile layout** — Desktop table switches to card layout on mobile with pagy pagination
+
+### Fixed
+- **Empty filter blocks entire view** — Selecting a filter with no items (e.g. "Skipped") no longer shows full-screen empty state; sidebar remains accessible with a link to view all conversations
+- **iOS safe area clipping** — Action buttons at bottom of review panels no longer get cut off by iOS home indicator
+- **Duplicate batch buttons on mobile** — Queue All / Send All Queued buttons hidden from bottom action bar on mobile (already available in top bar)
+
 ## [0.25.0.1] - 2026-02-18
 
 ### Added

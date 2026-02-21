@@ -10,6 +10,8 @@ import { UserInfoPanel } from './shared/UserInfoPanel';
 import type { SocialConnection, Memory } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
+import { useIsMobile } from './shared/useIsMobile';
+import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -353,16 +355,63 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
   );
 }
 
-/** Compact editable header row for To/CC/BCC/Subject */
+/** Collapsible header row for To/CC/BCC/Subject
+ *
+ *  COLLAPSED (default):
+ *  ┌──────────────────────────────────────────────────┐
+ *  │ To: sarah@ex.com · Subject: Re: Welcome    [Edit]│
+ *  └──────────────────────────────────────────────────┘
+ *
+ *  EXPANDED (click Edit):
+ *  ┌──────────────────────────────────────────────────┐
+ *  │                                       [Collapse] │
+ *  │ To:      [sarah@example.com                    ] │
+ *  │ CC:      [friend@example.com                   ] │
+ *  │ BCC:     [                                     ] │
+ *  │ Subject: [Re: Welcome!                         ] │
+ *  └──────────────────────────────────────────────────┘
+ */
 function DraftHeaderFields({ fields, onChange }: {
   fields: EditFields;
   onChange: (patch: Partial<EditFields>) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
+
+  if (!expanded) {
+    const toSummary = fields.to || '(none)';
+    const subjSummary = fields.subject || '(none)';
+    return (
+      <div
+        className="px-3 py-1.5 bg-gray-50 border-b border-gray-200 flex items-center gap-2 cursor-pointer"
+        onClick={() => setExpanded(true)}
+        data-testid="draft-header-collapsed"
+      >
+        <span className="text-[12px] text-gray-600 truncate flex-1">
+          To: {toSummary} &middot; Subject: {subjSummary}
+        </span>
+        <button
+          className="text-[11px] text-blue-600 bg-transparent border-0 cursor-pointer shrink-0 px-1"
+          onClick={(e) => { e.stopPropagation(); setExpanded(true); }}
+        >
+          Edit
+        </button>
+      </div>
+    );
+  }
+
   const inputClass = "flex-1 text-[13px] px-1.5 py-0.5 border border-gray-200 rounded bg-white outline-none focus:border-blue-400 font-[Arial,Helvetica,sans-serif]";
   const labelClass = "text-gray-400 text-[11px] min-w-[52px] shrink-0 pt-0.5";
 
   return (
-    <div className="px-3 py-2 bg-gray-50 border-b border-gray-200 space-y-1">
+    <div className="px-3 py-2 bg-gray-50 border-b border-gray-200 space-y-1" data-testid="draft-header-expanded">
+      <div className="flex justify-end">
+        <button
+          onClick={() => setExpanded(false)}
+          className="text-[11px] text-gray-400 bg-transparent border-0 cursor-pointer"
+        >
+          Collapse
+        </button>
+      </div>
       <div className="flex items-center gap-1">
         <span className={labelClass}>To:</span>
         <input data-testid="draft-to" className={inputClass} value={fields.to} onChange={e => onChange({ to: e.target.value })} />
@@ -383,14 +432,17 @@ function DraftHeaderFields({ fields, onChange }: {
   );
 }
 
-/** Split-pane editor (left) + preview (right) for the AI draft */
-function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerate, textareaRef }: {
+/** Split-pane editor (left) + preview (right) for the AI draft.
+ *  On mobile: editor only, with a "Preview" button that opens a modal. */
+function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerate, textareaRef, isMobile, onOpenPreview }: {
   draft: Message | null;
   editFields: EditFields;
   onFieldChange: (patch: Partial<EditFields>) => void;
   isGenerating: boolean;
   onGenerate?: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  isMobile?: boolean;
+  onOpenPreview?: () => void;
 }) {
   const previewHtml = useMemo(() => {
     if (!editFields.body) return '';
@@ -431,33 +483,46 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
       <DraftHeaderFields fields={editFields} onChange={onFieldChange} />
       <div className="flex flex-1 overflow-hidden">
         {/* Left: Markdown editor */}
-        <div className="flex-1 flex flex-col border-r border-gray-200">
-          <div className="text-[10px] text-gray-400 px-2 py-1 bg-gray-50 border-b border-gray-100 shrink-0">
-            Editor
-          </div>
+        <div className={`flex-1 flex flex-col${!isMobile ? ' border-r border-gray-200' : ''}`}>
+          {!isMobile && (
+            <div className="text-[10px] text-gray-400 px-2 py-1 bg-gray-50 border-b border-gray-100 shrink-0">
+              Editor
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             value={editFields.body}
             onChange={e => onFieldChange({ body: e.target.value })}
             className="flex-1 p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] resize-none border-0 outline-none"
           />
-        </div>
-        {/* Right: Preview (rendered markdown) */}
-        <div className="flex-1 flex flex-col">
-          <div className="text-[10px] text-gray-400 px-2 py-1 bg-gray-50 border-b border-gray-100 shrink-0">
-            Preview
-          </div>
-          {previewHtml ? (
-            <div
-              className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222] [&_p]:mb-[1em] [&_p:last-child]:mb-0"
-              dangerouslySetInnerHTML={{ __html: previewHtml }}
-            />
-          ) : (
-            <div className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-gray-400">
-              (empty)
-            </div>
+          {isMobile && onOpenPreview && (
+            <button
+              onClick={onOpenPreview}
+              className="mx-2 mb-2 px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white text-gray-600 cursor-pointer shrink-0"
+              data-testid="mobile-preview-btn"
+            >
+              Preview
+            </button>
           )}
         </div>
+        {/* Right: Preview (rendered markdown) — desktop only */}
+        {!isMobile && (
+          <div className="flex-1 flex flex-col">
+            <div className="text-[10px] text-gray-400 px-2 py-1 bg-gray-50 border-b border-gray-100 shrink-0">
+              Preview
+            </div>
+            {previewHtml ? (
+              <div
+                className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222] [&_p]:mb-[1em] [&_p:last-child]:mb-0"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+            ) : (
+              <div className="flex-1 overflow-y-auto p-2 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-gray-400">
+                (empty)
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -515,6 +580,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const { splitPct, onMouseDown: onSplitterMouseDown } = useDraftSplitter(splitContainerRef);
+
+  // Mobile layout state
+  const isMobile = useIsMobile();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   // Sync selected conversation ↔ URL hash (e.g. #conv-100)
   const hashConvId = useHashSelection('conv', selectedId, setSelectedId);
@@ -966,68 +1037,119 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     return () => window.removeEventListener('keydown', handler);
   }, [navigateNext, navigatePrev, loadingAction, selected, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
+  // Must be before early returns to satisfy React hooks rules
+  const handleSidebarSelect = useCallback((id: number) => {
+    setSelectedId(id);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
+
+  // Preview HTML for mobile modal (must be before early returns for hooks rules)
+  const mobilePreviewHtml = useMemo(() => {
+    if (!editFields.body) return '';
+    const raw = marked.parse(editFields.body, { async: false }) as string;
+    return DOMPurify.sanitize(raw);
+  }, [editFields.body]);
+
   if (loading) {
     return <div className="p-6 text-gray-400 text-center">Loading inbox...</div>;
   }
 
-  if (conversations.length === 0) {
+  // Full-screen empty state only when "all" filter is truly empty (no conversations at all).
+  // For other filters, fall through to normal layout so user can switch filters.
+  if (conversations.length === 0 && activeFilter === 'all') {
     return (
       <div className="flex flex-col h-full font-sans items-center justify-center">
         <div className="text-base text-gray-500 mb-2">Inbox zero!</div>
-        <div className="text-[13px] text-gray-400">
-          {activeFilter === 'all' ? 'No conversations yet.' : 'No replies need review.'}
-        </div>
+        <div className="text-[13px] text-gray-400">No conversations yet.</div>
       </div>
     );
   }
 
   const isSent = currentStatus === 'sent';
 
+  // ─── Extracted content (rendered once, placed in desktop panel or mobile overlay) ───
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-[var(--fog-light,#f9fafb)]">
+      <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
+        <FilterTabs
+          active={activeFilter}
+          onChange={setActiveFilter}
+          tabs={[
+            { key: 'needs_review', label: 'To Review' },
+            { key: 'skipped', label: 'Skipped' },
+            { key: 'sent', label: 'Sent' },
+            { key: 'all', label: 'All' },
+          ]}
+        />
+        <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
+          {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+        </div>
+        <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
+      </div>
+      <ItemList
+        items={filteredConversations.map(c => ({ id: c.conversation_id, label: c.user.name, subLabel: c.user.email, status: c.status }))}
+        selectedId={selectedId}
+        onSelect={handleSidebarSelect}
+        emptyMessage="Inbox zero!"
+      />
+    </div>
+  );
+
+  const contextContent = selected ? (
+    <div className="flex-1 overflow-y-auto">
+      <UserInfoPanel
+        name={selected.user.name}
+        email={selected.user.email}
+        affinityScore={selected.user.affinity_score}
+        adminSummary={selected.user.admin_summary}
+        membershipStatus={selected.user.membership_status}
+        socialConnections={selected.user.social_connections}
+        memories={selected.user.memories}
+        userId={selected.user.id}
+      />
+    </div>
+  ) : (
+    <div className="p-6 text-gray-400 text-[13px] text-center">
+      Select a conversation
+    </div>
+  );
+
   return (
     <div className="flex flex-col h-full font-sans relative">
       <Toast message={actionToast} />
 
+      {/* Mobile header bar */}
+      {isMobile && (
+        <MobileHeaderBar
+          title={selected ? conversationSender(selected) : 'Inbox'}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onOpenInfo={() => setInfoOpen(true)}
+        />
+      )}
+
       <div className="flex flex-1 overflow-hidden">
-        {/* Left: Conversation list */}
-        <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] flex flex-col bg-[var(--fog-light,#f9fafb)] shrink-0">
-          <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
-            <FilterTabs
-              active={activeFilter}
-              onChange={setActiveFilter}
-              tabs={[
-                { key: 'needs_review', label: 'To Review' },
-                { key: 'skipped', label: 'Skipped' },
-                { key: 'sent', label: 'Sent' },
-                { key: 'all', label: 'All' },
-              ]}
-            />
-            <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-              {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
-            </div>
-            <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
+        {/* Left: Conversation list — desktop only */}
+        {!isMobile && (
+          <div className="w-60 border-r border-[var(--fog-dark,#d1d5db)] shrink-0">
+            {sidebarContent}
           </div>
-          <ItemList
-            items={filteredConversations.map(c => ({ id: c.conversation_id, label: c.user.name, subLabel: c.user.email, status: c.status }))}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            emptyMessage="Inbox zero!"
-          />
-        </div>
+        )}
 
         {/* Center: Thread + editor/preview + action bar */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {selected ? (
             <>
               {/* Top bar with counters + Send All Queued */}
-              <div className="px-4 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0">
-                <div className="text-[13px] text-gray-500">
+              <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
+                <div className={`${isMobile ? 'text-[11px]' : 'text-[13px]'} text-gray-500`}>
                   {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
                 </div>
-                <div className="flex gap-2">
+                <div className={`flex ${isMobile ? 'gap-1.5' : 'gap-2'}`}>
                   <button
                     onClick={handleSendQueued}
                     disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                    className={`px-3 py-1.5 text-[13px] rounded border-0 text-white ${
+                    className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white ${
                       approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
                     }`}
                     style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
@@ -1038,7 +1160,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                     <button
                       onClick={handleRetryFailed}
                       disabled={loadingAction === 'retryFailed'}
-                      className="px-3 py-1.5 text-[13px] rounded border-0 text-white bg-amber-600 cursor-pointer"
+                      className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white bg-amber-600 cursor-pointer`}
                       style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
                     >
                       {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
@@ -1051,7 +1173,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
               {(() => {
                 const showDraft = !!(activeDraft || isGenerating || currentStatus === 'pending');
                 const showSent = currentStatus === 'sent';
-                const showSplitter = showDraft && !showSent;
+                const showSplitter = showDraft && !showSent && !isMobile;
 
                 return (
                   <div ref={splitContainerRef} className="flex-1 flex flex-col overflow-hidden relative">
@@ -1060,7 +1182,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                       <ThreadMessages conv={selected} />
                     </div>
 
-                    {/* Draggable splitter handle */}
+                    {/* Draggable splitter handle — desktop only */}
                     {showSplitter && (
                       <div
                         onMouseDown={onSplitterMouseDown}
@@ -1084,7 +1206,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                         </button>
                       </div>
                     ) : showDraft ? (
-                      <div style={{ height: `${100 - splitPct}%` }} className="overflow-hidden flex flex-col">
+                      <div style={!isMobile ? { height: `${100 - splitPct}%` } : undefined} className={`overflow-hidden flex flex-col${isMobile ? ' flex-1' : ''}`}>
                         <DraftEditor
                           draft={activeDraft}
                           editFields={editFields}
@@ -1092,6 +1214,8 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                           isGenerating={isGenerating}
                           onGenerate={!activeDraft && !isGenerating && replyId ? handleGenerate : undefined}
                           textareaRef={textareaRef}
+                          isMobile={isMobile}
+                          onOpenPreview={() => setPreviewOpen(true)}
                         />
                       </div>
                     ) : null}
@@ -1110,39 +1234,43 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
               })()}
 
               {/* Action bar */}
-              <div className="flex gap-2 px-4 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]">
+              {(() => {
+                const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
+                const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
+                return (
+              <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
                 {/* [x] Skip / Unskip */}
                 <button
                   onClick={handleSkipOrUnskip}
                   disabled={(!canSkip && !canUnskip) || !!loadingAction}
-                  className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
+                  className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
                   style={{ cursor: (!canSkip && !canUnskip) || loadingAction ? 'default' : 'pointer', opacity: (!canSkip && !canUnskip) ? 0.4 : 1 }}
                 >
                   {loadingAction === 'skip'
                     ? (currentStatus === 'skipped' ? 'Unskipping...' : 'Skipping...')
-                    : currentStatus === 'skipped' ? '[x] Unskip' : '[x] Skip'}
+                    : currentStatus === 'skipped' ? `${isMobile ? '' : '[x] '}Unskip` : `${isMobile ? '' : '[x] '}Skip`}
                 </button>
 
                 {/* [a] Approve & Queue / Unapprove toggle (blue) */}
                 <button
                   onClick={handleApproveOrUnapprove}
                   disabled={(!canApprove && !canUnapprove) || !!loadingAction}
-                  className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
+                  className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
                     canApprove || canUnapprove ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
                   }`}
                   style={{ opacity: loadingAction === 'approve' || loadingAction === 'unapprove' ? 0.6 : 1 }}
                 >
                   {loadingAction === 'approve' ? 'Approving...'
                     : loadingAction === 'unapprove' ? 'Unapproving...'
-                    : canUnapprove ? '[a] Unapprove'
-                    : <>[a] Approve &amp; Queue {hasEdits ? '(edited)' : ''} {'\u25B6'}</>}
+                    : canUnapprove ? `${isMobile ? '' : '[a] '}Unapprove`
+                    : <>{isMobile ? '' : '[a] '}Approve &amp; Queue {hasEdits ? '(edited)' : ''} {'\u25B6'}</>}
                 </button>
 
                 {/* Approve & Send (green, only for generated) */}
                 <button
                   onClick={handleSendSingle}
                   disabled={!canSendSingle || !!loadingAction}
-                  className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
+                  className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
                     canSendSingle ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
                   }`}
                   style={{ opacity: loadingAction === 'send' ? 0.6 : 1 }}
@@ -1155,75 +1283,100 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                   <button
                     onClick={handleRegenerate}
                     disabled={!!loadingAction}
-                    className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white font-medium"
+                    className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
                     style={{ cursor: loadingAction ? 'default' : 'pointer' }}
                   >
-                    [r] Regenerate
+                    {isMobile ? 'Regen' : '[r] Regenerate'}
                   </button>
                 )}
 
-                <div className="flex-1" />
+                {!isMobile && (
+                  <>
+                    <div className="flex-1" />
 
-                {/* Send All Queued (green) */}
-                <button
-                  onClick={handleSendQueued}
-                  disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                  className={`px-3 py-1.5 text-[13px] rounded border-0 font-medium text-white ${
-                    approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
-                  }`}
-                  style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
-                >
-                  {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-                </button>
-                {failedCount > 0 && (
-                  <button
-                    onClick={handleRetryFailed}
-                    disabled={loadingAction === 'retryFailed'}
-                    className="px-3 py-1.5 text-[13px] rounded border-0 text-white font-medium bg-amber-600 cursor-pointer"
-                    style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
-                  >
-                    {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
-                  </button>
+                    {/* Send All Queued (green) */}
+                    <button
+                      onClick={handleSendQueued}
+                      disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
+                      className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
+                        approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                      }`}
+                      style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
+                    >
+                      {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
+                    </button>
+                    {failedCount > 0 && (
+                      <button
+                        onClick={handleRetryFailed}
+                        disabled={loadingAction === 'retryFailed'}
+                        className={`${btnPad} ${btnText} rounded border-0 text-white font-medium bg-amber-600 cursor-pointer`}
+                        style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+                      >
+                        {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
+                );
+              })()}
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center text-gray-400 text-sm">
-              {searchText ? 'No matches for this search.' : 'No conversations in this view.'}
+            <div className="flex-1 flex flex-col items-center justify-center text-center p-6">
+              <div className="text-base text-gray-500 mb-2">
+                {conversations.length === 0 && activeFilter === 'needs_review' ? 'Inbox zero!' : searchText ? 'No matches' : 'Nothing here'}
+              </div>
+              <div className="text-[13px] text-gray-400">
+                {searchText ? 'No matches for this search.' : conversations.length === 0 && activeFilter === 'needs_review' ? 'No replies need review.' : `No ${activeFilter === 'skipped' ? 'skipped' : activeFilter === 'sent' ? 'sent' : ''} conversations in this view.`}
+              </div>
+              {!searchText && activeFilter !== 'all' && (
+                <button onClick={() => setActiveFilter('all')} className="mt-3 text-[13px] text-blue-600 underline cursor-pointer">
+                  View all conversations
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        {/* Right: User context */}
-        <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
-          <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
-            User Context
+        {/* Right: User context — desktop only */}
+        {!isMobile && (
+          <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
+            <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
+              User Context
+            </div>
+            {contextContent}
           </div>
-          {selected ? (
-            <div className="flex-1 overflow-y-auto">
-              <UserInfoPanel
-                name={selected.user.name}
-                email={selected.user.email}
-                affinityScore={selected.user.affinity_score}
-                adminSummary={selected.user.admin_summary}
-                membershipStatus={selected.user.membership_status}
-                socialConnections={selected.user.social_connections}
-                memories={selected.user.memories}
-                userId={selected.user.id}
-              />
-            </div>
-          ) : (
-            <div className="p-6 text-gray-400 text-[13px] text-center">
-              Select a conversation
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Status bar */}
-      <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-        {`j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
-      </div>
+      {/* Status bar — desktop only */}
+      {!isMobile && (
+        <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
+          {`j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
+        </div>
+      )}
+
+      {/* Mobile overlays */}
+      {isMobile && (
+        <>
+          <MobileOverlay open={sidebarOpen} onClose={() => setSidebarOpen(false)} mode="drawer" title="Inbox">
+            {sidebarContent}
+          </MobileOverlay>
+          <MobileOverlay open={infoOpen} onClose={() => setInfoOpen(false)} mode="fullscreen" title="User Context">
+            {contextContent}
+          </MobileOverlay>
+          <MobileOverlay open={previewOpen} onClose={() => setPreviewOpen(false)} mode="fullscreen" title="Preview">
+            {mobilePreviewHtml ? (
+              <div
+                className="p-4 text-[13px] font-[Arial,Helvetica,sans-serif] leading-[1.5] text-[#222] [&_p]:mb-[1em] [&_p:last-child]:mb-0"
+                dangerouslySetInnerHTML={{ __html: mobilePreviewHtml }}
+              />
+            ) : (
+              <div className="p-4 text-gray-400 text-[13px]">(empty)</div>
+            )}
+          </MobileOverlay>
+        </>
+      )}
     </div>
   );
 }
