@@ -131,6 +131,13 @@ class ResponseEmailEvalRunner
       screening: screening
     ).build
 
+    # Strip tool instructions that reference unavailable tools (search_knowledge, etc.)
+    # In eval, only write_reply is available — references to other tools confuse the model.
+    prompt[:system] = prompt[:system].gsub(
+      /## Tools\b.*?(?=\n## |\z)/m,
+      "## Tools\n\nCall write_reply with your response when ready.\n\n"
+    )
+
     result = call_llm(prompt)
 
     write_cache(cache_key, result) if @cache_enabled

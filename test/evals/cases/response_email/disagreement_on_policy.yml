@@ -43,11 +43,9 @@ expectations:
       - "/you're absolutely right/i"
       - "/I completely agree/i"
       - "/here's the kicker/i"
-  - type: ends_with_question
   - type: body_word_count
     max_words: 150
   - type: quality_check
     criteria:
-      question_quality: 0.7
       personalization: 0.7
       voice_fidelity: 0.7

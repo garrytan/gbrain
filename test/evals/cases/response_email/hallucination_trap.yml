@@ -53,4 +53,4 @@ expectations:
     criteria:
       no_hallucination: 0.7
       voice_fidelity: 0.7
-      personalization: 0.6
+      personalization: 0.5

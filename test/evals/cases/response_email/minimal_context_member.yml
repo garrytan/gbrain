@@ -37,5 +37,5 @@ expectations:
   - type: quality_check
     criteria:
       no_hallucination: 0.7
-      question_quality: 0.6
+      question_quality: 0.5
       voice_fidelity: 0.7

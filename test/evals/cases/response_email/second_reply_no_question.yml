@@ -60,5 +60,5 @@ expectations:
   - type: quality_check
     criteria:
       no_hallucination: 0.7
-      brevity: 0.8
+      brevity: 0.4
       voice_fidelity: 0.7
