@@ -116,6 +116,14 @@ class DigestPromptBuilder
       ctx[:recent_replies].each { |r| parts << "- [#{r[:date]}] #{r[:body]}" }
     end
 
+    # Follow-ups from previous chats
+    if ctx[:follow_ups].present?
+      parts << ""
+      parts << "### Follow-up questions from previous chats"
+      parts << "Weave ONE of these into your email naturally — don't list them all."
+      ctx[:follow_ups].each { |f| parts << "- #{f}" }
+    end
+
     # Channel preferences
     if ctx[:supported_channels].present?
       parts << ""
