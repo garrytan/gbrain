@@ -124,13 +124,13 @@
   color: var(--color-earth);
 }
 
-/* Chat messages need tighter spacing than blog posts */
-.chat-message.prose p {
-  margin-bottom: 0.75rem !important;
+/* Chat message paragraph spacing */
+.chat-message p {
+  margin-bottom: 1.5rem;
 }
 
-.chat-message.prose p:last-child {
-  margin-bottom: 0 !important;
+.chat-message p:last-child {
+  margin-bottom: 0;
 }
 
 /* Smaller chat messages for homepage widget */
