@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.4.0] - 2026-02-21
+
+### Added
+- **Admin chat analytics dashboard** — New `/admin/chats` page with 8 sections: metrics (total conversations, active users, avg messages, messages/day chart), knowledge gaps & RAG misses (search query frequency with empty-result detection), topic heatmap by channel (keyword-matched from search queries), recent chats (paginated), longest chats (7-day window), error & failure log, profile enrichment scorecard (completeness distribution, memory categories), and engagement & retention (return rates, conversation histogram).
+- **Conversation reader** — `/admin/chats/:id` shows full message thread with tool call badges, reasoning traces, agent meta (wished_for/gaps/confused_by), cited sources, and error details.
+- **ChatMessage analytics methods** — `tool_calls_since`, `knowledge_gap_summary`, and `topic_summary` class methods with efficient JSONB plucking via Arel.sql and defensive parsing.
+
+### Changed
+- **CLAUDE.md** — Added mandatory test failure investigation rule: always investigate every failure, never assume unrelated.
+
 ## [1.3.3.0] - 2026-02-20
 
 ### Fixed

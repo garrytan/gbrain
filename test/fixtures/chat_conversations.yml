@@ -9,3 +9,18 @@ two:
   user: two
   title: MyString
   message_count: 1
+
+# Fixtures for admin chat analytics tests
+analytics_active:
+  user: regular_user
+  title: Housing policy questions
+  message_count: 4
+  created_at: <%= 2.days.ago %>
+  updated_at: <%= 5.minutes.ago %>
+
+analytics_long:
+  user: admin_user
+  title: Deep dive on SF politics
+  message_count: 15
+  created_at: <%= 5.days.ago %>
+  updated_at: <%= 5.minutes.ago %>

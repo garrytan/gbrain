@@ -1,0 +1,394 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <h1 class="text-xl font-semibold mb-4">Chat Analytics</h1>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 1: Metrics                                        %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <div class="flex flex-wrap gap-3 mb-6">
+    <div class="card p-4 flex-1" style="min-width: 140px;">
+      <div class="text-2xl font-semibold"><%= @total_conversations %></div>
+      <div class="text-xs text-muted">Total Conversations</div>
+    </div>
+    <div class="card p-4 flex-1" style="min-width: 140px;">
+      <div class="text-2xl font-semibold"><%= @active_users_7d %></div>
+      <div class="text-xs text-muted">Active Users (7d)</div>
+    </div>
+    <div class="card p-4 flex-1" style="min-width: 140px;">
+      <div class="text-2xl font-semibold"><%= @avg_messages %></div>
+      <div class="text-xs text-muted">Avg Msgs / Conversation</div>
+    </div>
+    <div class="card p-4 flex-1" style="min-width: 140px;">
+      <div class="text-2xl font-semibold"><%= number_with_delimiter(@total_messages) %></div>
+      <div class="text-xs text-muted">Total Messages</div>
+    </div>
+  </div>
+
+  <%# Messages per day sparkline (30 days) %>
+  <% if @messages_per_day.any? %>
+    <div class="card p-4 mb-6">
+      <h2 class="text-sm font-semibold mb-2">Messages per Day (30 days)</h2>
+      <% max_count = @messages_per_day.values.max.to_f %>
+      <% days = (29.days.ago.to_date..Date.current).to_a %>
+      <div class="flex items-end gap-px" style="height: 80px;">
+        <% days.each do |day| %>
+          <% count = @messages_per_day[day.to_s] || @messages_per_day[day] || 0 %>
+          <% height_pct = max_count > 0 ? (count.to_f / max_count * 100).round : 0 %>
+          <div title="<%= day.strftime('%b %d') %>: <%= count %> messages"
+               style="flex: 1; min-height: 2px; height: <%= height_pct %>%; background: var(--bridge); opacity: 0.7; border-radius: 1px 1px 0 0;">
+          </div>
+        <% end %>
+      </div>
+      <div class="flex justify-between text-xs text-light mt-1">
+        <span><%= 29.days.ago.strftime("%b %d") %></span>
+        <span>Today</span>
+      </div>
+    </div>
+  <% end %>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 2: Knowledge Gaps & RAG Misses                    %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <div class="mb-6">
+    <h2 class="text-base font-semibold mb-3">Knowledge Gaps & RAG Misses <span class="text-xs text-light font-normal">(90 days)</span></h2>
+
+    <% if @knowledge_gaps.empty? %>
+      <p class="text-light">No search queries found in recent conversations</p>
+    <% else %>
+      <div class="hidden md:block card">
+        <table>
+          <thead>
+            <tr>
+              <th>Search Query</th>
+              <th style="text-align: right;">Times Asked</th>
+              <th style="text-align: center;">Results Found</th>
+              <th>Last Asked</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @knowledge_gaps.first(30).each do |gap| %>
+              <tr style="<%= gap[:found_results] ? '' : 'background: #fef2f2;' %>">
+                <td><%= gap[:query] %></td>
+                <td style="text-align: right;"><%= gap[:count] %></td>
+                <td style="text-align: center;">
+                  <% if gap[:found_results] %>
+                    <span style="color: var(--hills);">&#10003;</span>
+                  <% else %>
+                    <span style="color: var(--bridge);">&#10007;</span>
+                  <% end %>
+                </td>
+                <td><span class="text-muted text-xs"><%= gap[:last_asked] ? time_ago_in_words(gap[:last_asked]) + " ago" : "—" %></span></td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+
+      <%# Mobile Cards %>
+      <div class="md:hidden card">
+        <% @knowledge_gaps.first(30).each_with_index do |gap, i| %>
+          <div style="padding: 10px 12px; <%= gap[:found_results] ? '' : 'background: #fef2f2;' %> <%= i < [@knowledge_gaps.size, 30].min - 1 ? "border-bottom: 1px solid var(--fog);" : "" %>">
+            <div class="flex items-center justify-between">
+              <div class="flex-1 min-w-0">
+                <div class="font-medium text-primary"><%= gap[:query] %></div>
+                <div class="text-xs text-muted"><%= gap[:count] %> times &middot; <%= gap[:last_asked] ? time_ago_in_words(gap[:last_asked]) + " ago" : "—" %></div>
+              </div>
+              <% if gap[:found_results] %>
+                <span style="color: var(--hills); font-size: 18px;">&#10003;</span>
+              <% else %>
+                <span style="color: var(--bridge); font-size: 18px;">&#10007;</span>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 3: Topic Heatmap by Channel                       %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <div class="mb-6">
+    <h2 class="text-base font-semibold mb-3">Topics by Channel <span class="text-xs text-light font-normal">(90 days)</span></h2>
+
+    <% if @topic_counts.empty? %>
+      <p class="text-light">No topic data found in recent conversations</p>
+    <% else %>
+      <div class="hidden md:block card">
+        <table>
+          <thead>
+            <tr>
+              <th>Channel</th>
+              <th>Type</th>
+              <th style="text-align: right;">Activity</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @topic_counts.each do |topic| %>
+              <tr>
+                <td class="font-medium"><%= topic[:display_name] %></td>
+                <td>
+                  <% type = topic[:channel_type] %>
+                  <% badge_class = case type
+                    when "issue" then "badge-info"
+                    when "politician" then "badge-purple"
+                    when "race" then "badge-orange"
+                    when "proposition" then "badge-warning"
+                    when "region" then "badge-blue"
+                    else "badge-neutral"
+                  end %>
+                  <span class="badge <%= badge_class %>"><%= type || "unmatched" %></span>
+                </td>
+                <td style="text-align: right;"><%= topic[:count] %></td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+
+      <%# Mobile Cards %>
+      <div class="md:hidden card">
+        <% @topic_counts.each_with_index do |topic, i| %>
+          <div style="padding: 10px 12px; <%= i < @topic_counts.size - 1 ? "border-bottom: 1px solid var(--fog);" : "" %>">
+            <div class="flex items-center justify-between">
+              <div>
+                <span class="font-medium"><%= topic[:display_name] %></span>
+                <% type = topic[:channel_type] %>
+                <% badge_class = case type
+                  when "issue" then "badge-info"
+                  when "politician" then "badge-purple"
+                  when "race" then "badge-orange"
+                  else "badge-neutral"
+                end %>
+                <span class="badge <%= badge_class %> ml-1"><%= type || "unmatched" %></span>
+              </div>
+              <span class="font-medium"><%= topic[:count] %></span>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 4: Recent Chats                                   %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <%= render "admin/chats/conversation_table",
+    conversations: @recent_chats,
+    title: "Recent Chats",
+    show_pagination: true,
+    pagy: @pagy,
+    tools_by_conversation: @tools_by_conversation %>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 5: Longest Chats (7 days)                         %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <%= render "admin/chats/conversation_table",
+    conversations: @longest_chats,
+    title: "Longest Chats (7 days)",
+    show_pagination: false,
+    tools_by_conversation: @tools_by_conversation %>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 6: Error & Failure Log                            %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <div class="mb-6">
+    <h2 class="text-base font-semibold mb-3">Recent Errors</h2>
+
+    <% if @error_messages.empty? %>
+      <p class="text-light">No errors found</p>
+    <% else %>
+      <div class="hidden md:block card">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>User</th>
+              <th>Conversation</th>
+              <th>Error Type</th>
+              <th>Message</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @error_messages.each do |msg| %>
+              <% conv = msg.chat_conversation %>
+              <tr style="background: #fef2f2;">
+                <td><span class="text-xs text-muted"><%= msg.created_at.strftime("%b %d %H:%M") %></span></td>
+                <td>
+                  <% if conv&.user %>
+                    <%= link_to conv.user.name || conv.user.email_address, admin_user_path(conv.user), class: "link" %>
+                  <% else %>
+                    <span class="text-light">—</span>
+                  <% end %>
+                </td>
+                <td>
+                  <% if conv %>
+                    <%= link_to (conv.title || "Untitled").truncate(40), admin_chat_path(conv), class: "link" %>
+                  <% else %>
+                    <span class="text-light">—</span>
+                  <% end %>
+                </td>
+                <td><span class="badge badge-danger"><%= msg.metadata&.dig("error") || "Unknown" %></span></td>
+                <td class="text-xs"><%= msg.metadata&.dig("error_message")&.truncate(100) || "—" %></td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+
+      <%# Mobile Cards %>
+      <div class="md:hidden card">
+        <% @error_messages.each_with_index do |msg, i| %>
+          <% conv = msg.chat_conversation %>
+          <div style="padding: 10px 12px; background: #fef2f2; <%= i < @error_messages.size - 1 ? "border-bottom: 1px solid var(--fog);" : "" %>">
+            <div class="flex items-center justify-between mb-1">
+              <span class="badge badge-danger"><%= msg.metadata&.dig("error") || "Unknown" %></span>
+              <span class="text-xs text-light"><%= msg.created_at.strftime("%b %d %H:%M") %></span>
+            </div>
+            <div class="text-xs"><%= msg.metadata&.dig("error_message")&.truncate(120) || "—" %></div>
+            <% if conv %>
+              <div class="text-xs mt-1">
+                <%= link_to (conv.title || "Untitled"), admin_chat_path(conv), class: "link" %>
+                <% if conv.user %> &middot; <%= conv.user.name || conv.user.email_address %><% end %>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 7: Profile Enrichment Scorecard                   %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <div class="mb-6">
+    <h2 class="text-base font-semibold mb-3">Profile Enrichment</h2>
+
+    <% ps = @profile_stats %>
+    <div class="flex flex-wrap gap-3 mb-4">
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= ps[:users_with_profile] %><span class="text-xs text-light font-normal"> / <%= ps[:total_chatting_users] %></span></div>
+        <div class="text-xs text-muted">Have Profile</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= ps[:avg_completeness] %>%</div>
+        <div class="text-xs text-muted">Avg Completeness</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= ps[:total_memories] %></div>
+        <div class="text-xs text-muted">Total Memories (<%= ps[:memories_per_user] %>/user)</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= ps[:users_with_address] %></div>
+        <div class="text-xs text-muted">Have Address</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= ps[:users_with_district] %></div>
+        <div class="text-xs text-muted">Have District</div>
+      </div>
+    </div>
+
+    <div class="flex flex-col md:flex-row gap-4">
+      <%# Completeness Distribution %>
+      <div class="card p-3 flex-1">
+        <h3 class="text-xs font-semibold mb-2 text-muted">Completeness Distribution</h3>
+        <% buckets = ps[:completeness_buckets] %>
+        <% bucket_total = buckets.values.sum.to_f %>
+        <% [[:low, "0-25", "#ef4444"], [:medium, "26-50", "#f59e0b"], [:high, "51-75", "#3b82f6"], [:excellent, "76-100", "#22c55e"]].each do |key, label, color| %>
+          <div class="flex items-center gap-2 mb-1">
+            <span class="text-xs" style="width: 48px;"><%= label %></span>
+            <div style="flex: 1; height: 16px; background: var(--fog); border-radius: 2px; overflow: hidden;">
+              <% width = bucket_total > 0 ? (buckets[key].to_f / bucket_total * 100).round : 0 %>
+              <div style="width: <%= width %>%; height: 100%; background: <%= color %>; border-radius: 2px;"></div>
+            </div>
+            <span class="text-xs font-medium" style="width: 24px; text-align: right;"><%= buckets[key] %></span>
+          </div>
+        <% end %>
+      </div>
+
+      <%# Memory Categories %>
+      <div class="card p-3 flex-1">
+        <h3 class="text-xs font-semibold mb-2 text-muted">Memory Categories</h3>
+        <% if ps[:memory_categories].any? %>
+          <% max_cat = ps[:memory_categories].first[1].to_f %>
+          <% ps[:memory_categories].each do |category, count| %>
+            <div class="flex items-center gap-2 mb-1">
+              <span class="text-xs" style="width: 72px;"><%= category %></span>
+              <div style="flex: 1; height: 16px; background: var(--fog); border-radius: 2px; overflow: hidden;">
+                <% width = max_cat > 0 ? (count.to_f / max_cat * 100).round : 0 %>
+                <div style="width: <%= width %>%; height: 100%; background: var(--bridge); opacity: 0.7; border-radius: 2px;"></div>
+              </div>
+              <span class="text-xs font-medium" style="width: 32px; text-align: right;"><%= count %></span>
+            </div>
+          <% end %>
+        <% else %>
+          <p class="text-light text-xs">No memories yet</p>
+        <% end %>
+      </div>
+    </div>
+  </div>
+
+  <%# ═══════════════════════════════════════════════════════════ %>
+  <%# Section 8: Engagement & Retention                         %>
+  <%# ═══════════════════════════════════════════════════════════ %>
+
+  <div class="mb-6">
+    <h2 class="text-base font-semibold mb-3">Engagement & Retention</h2>
+
+    <% es = @engagement_stats %>
+    <div class="flex flex-wrap gap-3 mb-4">
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= es[:total_users] %></div>
+        <div class="text-xs text-muted">Users Who've Chatted</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= es[:return_rate_2plus] %>%</div>
+        <div class="text-xs text-muted">Return Rate (2+ convos)</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= es[:return_rate_5plus] %>%</div>
+        <div class="text-xs text-muted">Power Users (5+ convos)</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= es[:new_this_week] %></div>
+        <div class="text-xs text-muted">New This Week</div>
+      </div>
+      <div class="card p-3 flex-1" style="min-width: 130px;">
+        <div class="text-lg font-semibold"><%= es[:returning_this_week] %></div>
+        <div class="text-xs text-muted">Returning This Week</div>
+      </div>
+    </div>
+
+    <%# Conversation count distribution histogram %>
+    <% if es[:distribution].any? %>
+      <div class="card p-3">
+        <h3 class="text-xs font-semibold mb-2 text-muted">Conversations per User</h3>
+        <% max_dist = es[:distribution].map(&:last).max.to_f %>
+        <div class="flex items-end gap-2" style="height: 60px;">
+          <% es[:distribution].each do |count, users| %>
+            <% height_pct = max_dist > 0 ? (users.to_f / max_dist * 100).round : 0 %>
+            <div class="flex flex-col items-center" style="flex: 1;">
+              <div title="<%= count >= 10 ? '10+' : count %> conversations: <%= users %> users"
+                   style="width: 100%; height: <%= height_pct * 0.6 %>px; min-height: 2px; max-height: 60px; background: var(--bridge); opacity: 0.7; border-radius: 2px 2px 0 0;">
+              </div>
+            </div>
+          <% end %>
+        </div>
+        <div class="flex gap-2 mt-1">
+          <% es[:distribution].each do |count, users| %>
+            <div class="text-center" style="flex: 1;">
+              <div class="text-xs text-light"><%= count >= 10 ? "10+" : count %></div>
+              <div class="text-xs font-medium"><%= users %></div>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+  </div>
+</div>
