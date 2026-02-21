@@ -610,6 +610,12 @@ bin/rails db:backup:create   # Manual backup
 bin/rails db:backup:cron     # Backup + rotation
 ```
 
+**Local S3 cache:** Backups are cached in `~/.garryslist_cache/prod_db_cache/` so restoring the same backup across multiple worktrees only downloads from S3 once.
+```bash
+bin/rails db:backup:cache:list    # Show cached files
+bin/rails db:backup:cache:clear   # Free disk space
+```
+
 **Retention:** 7 daily, 3 weekly, 12 monthly.
 
 **Requires:** `config/credentials/development.key` (auto-copied by `bin/setup-workspace` from sibling workspaces).

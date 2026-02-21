@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.5.0] - 2026-02-21
+
+### Added
+- **Local S3 cache for prod DB backups** — Backup files downloaded from S3 are cached in `~/.garryslist_cache/prod_db_cache/` so restoring the same backup across multiple worktrees only downloads once. Uses atomic downloads (`.downloading` → rename) to prevent corruption, and hardlinks for instant local copies. New rake tasks: `db:backup:cache:list` and `db:backup:cache:clear`.
+
+### Changed
+- **DRY S3 client in db_backup.rake** — Extracted `backup_s3_client` and `backup_s3_bucket` helpers, replacing 4 duplicate S3 client instantiations.
+
 ## [1.3.4.1] - 2026-02-21
 
 ### Added
