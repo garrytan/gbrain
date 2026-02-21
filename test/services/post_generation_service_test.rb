@@ -1031,7 +1031,7 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
       result = builder.send(:format_outline)
 
       assert_includes result, "Source Density: THIN"
-      assert_includes result, "SHORT and DENSE"
+      assert_includes result, "limited source material"
     end
 
     test "format_outline shows weakest point" do

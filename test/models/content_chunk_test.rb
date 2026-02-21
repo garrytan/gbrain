@@ -273,6 +273,88 @@ class ContentChunkTest < ActiveSupport::TestCase
   # Blog post filtering
   # ─────────────────────────────────────────────────────────
 
+  # ─────────────────────────────────────────────────────────
+  # exclude_source_ids: filtering
+  # ─────────────────────────────────────────────────────────
+
+  test "search excludes chunks from exclude_source_ids" do
+    included_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-include-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Included content"
+    )
+    included_source.content_chunks.create!(
+      chunk_text: "chunk-test-included",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    excluded_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-exclude-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Excluded content"
+    )
+    excluded_source.content_chunks.create!(
+      chunk_text: "chunk-test-excluded",
+      chunk_position: 0,
+      embedding: make_embedding(0.99),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # With exclusion: only included source returned
+    results = ContentChunk.search("test query", limit: 10, exclude_source_ids: [excluded_source.id])
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-included"
+    assert_not_includes texts, "chunk-test-excluded", "Excluded source's chunks should not appear"
+
+    # Without exclusion: both returned
+    results_all = ContentChunk.search("test query", limit: 10)
+    texts_all = results_all.map(&:chunk_text)
+
+    assert_includes texts_all, "chunk-test-included"
+    assert_includes texts_all, "chunk-test-excluded"
+  end
+
+  test "search excludes blog post source via exclude_source_ids" do
+    post = Post.create!(
+      title: "Published blog post #{SecureRandom.hex(4)}",
+      status: :published,
+      published_at: 1.day.ago,
+      author: users(:admin_user)
+    )
+
+    blog_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-self-blog-#{SecureRandom.hex(4)}",
+      source_type: :blog_post,
+      garrylist_worthy: true,
+      raw_content: "Our own blog post content about housing",
+      metadata: { "post_id" => post.id }
+    )
+    blog_source.content_chunks.create!(
+      chunk_text: "chunk-test-self-blog",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Without exclusion: published blog post IS returned
+    results = ContentChunk.search("test query", limit: 10)
+    texts = results.map(&:chunk_text)
+    assert_includes texts, "chunk-test-self-blog", "Published blog post should appear without exclusion"
+
+    # With exclusion: blog post is filtered out
+    results_excluded = ContentChunk.search("test query", limit: 10, exclude_source_ids: [blog_source.id])
+    texts_excluded = results_excluded.map(&:chunk_text)
+    assert_not_includes texts_excluded, "chunk-test-self-blog", "Blog post should be excluded when its source ID is in exclude_source_ids"
+  end
+
   test "search filters non-published blog posts" do
     post = Post.create!(
       title: "Draft blog post #{SecureRandom.hex(4)}",

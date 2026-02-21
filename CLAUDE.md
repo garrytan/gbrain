@@ -380,7 +380,7 @@ Every eval suite follows this pattern:
 
 1. **Runner** (`*_eval_runner.rb`): Loads YAML cases, executes the service under test, evaluates expectations. Shared patterns:
    - `load_all_cases` class method — skips `_legacy/` dirs and `_` prefixed files
-   - Cache with prompt SHA invalidation (`EVAL_CACHE=1`)
+   - Cache with prompt SHA invalidation (on by default, `EVAL_CACHE=0` to disable)
    - `EvalLogger` integration — `start_persistent_log`, `llm_start`/`llm_complete`, `close_persistent_log`
    - `quality_check` expectation type — calls the judge, returns array of failures
 
@@ -426,7 +426,15 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 **Eval environment variables:**
 - `PROMPT_EVAL=1` - Required to run evals (bypasses stubs, uses real API)
 - `EVAL_VERBOSE=1` - Show full prompts/responses in output + persistent log files
-- `EVAL_CACHE=1` - Cache API responses (for faster iteration, keyed by prompt SHA)
+- `EVAL_CACHE=0` - Disable eval cache (cache is ON by default)
+- `EVAL_CACHE_CLEAR=1` - Clear all cached eval results before running
+
+**Eval Caching (on by default):** Eval results are cached at `~/.garryslist_eval_cache/` (shared
+across Conductor workspaces). Cache auto-invalidates when any prompt-contributing source file changes
+(checksummed via `PROMPT_SOURCE_FILES` in each runner). If you suspect stale cache (e.g. after
+changing fixture data or model behavior not in the file list), use `EVAL_CACHE_CLEAR=1` to bust it.
+When adding new concerns to PostPromptBuilder/PostResearchService, update `PROMPT_SOURCE_FILES`
+in the corresponding eval runner.
 
 **Categories:** tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
@@ -457,6 +465,39 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 - LLM inputs prefixed with `IN:|` for easy grep filtering
 - LLM outputs prefixed with `OUT:|` for easy grep filtering
 - Example: `grep "^OUT:|" log/evals/20260207-pro_tech-bda0.txt`
+
+### Eval Results Storage (S3)
+
+Eval results are automatically uploaded to S3 after each eval run for tracking and comparison.
+
+**S3 location:** `s3://garryslist-prod/eval-results/{label}/{timestamp}.json|.md`
+
+**Auto-labeling:** Results are labeled based on context:
+- `EVAL_LABEL=custom` env var → uses `custom` as label
+- On `main` branch → labels as `main`
+- On feature branch `garrytan/fix-thing` → labels as `garrytan_fix-thing`
+
+**Each result includes:** git SHA, git branch, hostname, timestamp, all judge scores.
+
+**Commands:**
+```bash
+# List results for a label
+bin/rails "eval:list[main]"
+bin/rails "eval:list[garrytan_fix-terseness]"
+
+# Compare two labels (shows score deltas with arrows)
+bin/rails "eval:compare[main,garrytan_fix-terseness]"
+```
+
+**MANDATORY: Before changing prompts, consult prior eval results.**
+Any change to prompts, writing guides, or LLM instructions MUST:
+1. Check the latest eval results for the relevant suite (`bin/rails "eval:list[main]"`)
+2. Note current scores as baseline
+3. After making changes, run evals and compare (`bin/rails "eval:compare[main,<branch>]"`)
+4. Verify no regressions on existing criteria (especially pg_approval, no_ai_tells, plain_rhetoric)
+5. If a new criterion was added, verify it scores above threshold
+
+This prevents the pattern of "fix one thing, break another" that caused the terseness overcorrection.
 
 ### Adding New Eval Cases
 
@@ -608,6 +649,12 @@ bin/rails "db:backup:restore[FILENAME,prod]" # Specific backup
 ```bash
 bin/rails db:backup:create   # Manual backup
 bin/rails db:backup:cron     # Backup + rotation
+```
+
+**Local S3 cache:** Backups are cached in `~/.garryslist_cache/prod_db_cache/` so restoring the same backup across multiple worktrees only downloads from S3 once.
+```bash
+bin/rails db:backup:cache:list    # Show cached files
+bin/rails db:backup:cache:clear   # Free disk space
 ```
 
 **Retention:** 7 daily, 3 weekly, 12 monthly.
@@ -915,6 +962,8 @@ OUTPUT:
 **THIS IS THE #1 RECURRING SOURCE OF PRODUCTION BUGS. PAY ATTENTION.**
 
 **Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS.**
+
+**All new rake tasks MUST be documented in MAINTENANCE.md.** Add the command under the appropriate section with a one-line description.
 
 Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. This has happened repeatedly — services that "work in tests" but crash on the first real API call because the test stubs masked broken method signatures, wrong kwargs, or swallowed errors. The rake task is the LAST place you discover the bug, after it's already failed on real user data.
 

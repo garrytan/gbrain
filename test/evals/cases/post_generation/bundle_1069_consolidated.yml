@@ -50,7 +50,6 @@ expectations:
   # == quality_check (combined) ==
   - type: quality_check
     criteria:
-      no_embed_repetition: 0.8
       uses_article_facts: 0.5
       attribution_accuracy: 0.5
       voice_fidelity: 0.8

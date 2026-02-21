@@ -222,6 +222,28 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     refute_includes result, "status/999"
   end
 
+  test "format_available_tweets does not include tweet text (text is in Source Content)" do
+    short_tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/777",
+      source_type: :tweet,
+      raw_content: "Short tweet content here",
+      metadata: { author_username: "garrytan" }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: short_tweet,
+      role: :root,
+      position: 1
+    )
+
+    result = @builder.format_available_tweets
+    parsed = JSON.parse(result)
+
+    short_entry = parsed.find { |t| t["url"]&.include?("status/777") }
+    assert_not_nil short_entry, "Should have the short tweet"
+    refute short_entry.key?("text"), "tweet text should not be in available tweets"
+    assert short_entry.key?("char_count"), "should have char_count for embed decisions"
+  end
+
   test "format_available_tweets marks long tweets in JSON" do
     long_tweet = ContentSource.create!(
       source_url: "https://x.com/garrytan/status/888",
@@ -242,7 +264,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     long_entry = parsed.find { |t| t["char_count"] == 300 }
     assert_not_nil long_entry, "Should have a tweet with 300 chars"
     assert_equal true, long_entry["is_long"]
-    assert_includes long_entry["embed_warning"], "truncate"
+    assert_includes long_entry["embed_note"], "LONG"
   end
 
   # format_available_links tests
@@ -502,7 +524,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
 
     rag_entry = parsed.find { |t| t["username"] == "someone" }
     assert_not_nil rag_entry, "rag_discovered tweet should appear in available tweets"
-    assert_includes rag_entry["text"], "discovered via RAG"
+    refute rag_entry.key?("text"), "tweet text should not be in available tweets (it's already in Source Content)"
   end
 
   test "rag_discovered articles included in linked articles JSON (not duplicated in formatter)" do
@@ -655,14 +677,14 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_empty rag_media_ids & collected_ids, "rag_discovered media should not be in collected media"
   end
 
-  test "rag_discovered source media excluded from format_available_images" do
+  test "rag_discovered source contributes 1 best photo to collect_all_bundle_media" do
     rag_article = ContentSource.create!(
       source_url: "https://example.com/rag-img-article-#{SecureRandom.hex(4)}",
       source_type: :article,
       title: "RAG Article with photos",
       raw_content: "Article text"
     )
-    ContentMedia.create!(
+    rag_photo = ContentMedia.create!(
       content_source: rag_article, media_type: :photo, position: 0,
       original_url: "https://example.com/rag-photo.jpg", processing_status: :complete,
       source_id: SecureRandom.uuid
@@ -670,8 +692,32 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
 
     @bundle.content_bundle_items.create!(content_source: rag_article, role: :rag_discovered, position: 5)
 
-    result = @builder.format_available_images
-    refute_includes result, "rag-photo.jpg", "rag_discovered photo should not appear in available images"
+    media = @builder.send(:collect_all_bundle_media)
+    assert_includes media.map(&:id), rag_photo.id, "rag_discovered best photo should be in collected media"
+  end
+
+  test "rag_discovered source with multiple photos only contributes 1" do
+    rag_article = ContentSource.create!(
+      source_url: "https://example.com/rag-multi-photo-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "RAG Article with many photos",
+      raw_content: "Article text"
+    )
+    5.times do |i|
+      ContentMedia.create!(
+        content_source: rag_article, media_type: :photo, position: i,
+        original_url: "https://example.com/rag-photo-#{i}.jpg", processing_status: :complete,
+        source_id: SecureRandom.uuid,
+        metadata: { "width" => (100 + i * 100).to_s }
+      )
+    end
+
+    @bundle.content_bundle_items.create!(content_source: rag_article, role: :rag_discovered, position: 5)
+
+    media = @builder.send(:collect_all_bundle_media)
+    rag_media_ids = rag_article.content_media.pluck(:id).to_set
+    collected_rag = media.select { |m| rag_media_ids.include?(m.id) }
+    assert_equal 1, collected_rag.size, "rag_discovered source should contribute exactly 1 photo"
   end
 
   test "linked_article media still included in collect_all_bundle_media" do
@@ -722,5 +768,72 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     rag_media_ids = rag_pdf.content_media.pluck(:id).to_set
     collected_ids = media.map(&:id).to_set
     assert_empty rag_media_ids & collected_ids, "PDF charts should not be in media when source is rag_discovered"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Section 1: Experimental Ideas Framing
+  # ─────────────────────────────────────────────────────────
+
+  test "format_outline includes STRONGLY RECOMMENDED for experimental ideas" do
+    outline = {
+      sections: [{ title: "Test", key_points: ["point"] }],
+      experimental_ideas: ["cloud computing moat analogy"]
+    }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    prompt = builder.build
+    assert_includes prompt, "STRONGLY RECOMMENDED"
+    refute_includes prompt, "OPTIONAL"
+    assert_includes prompt, "cloud computing moat analogy"
+  end
+
+  test "format_outline without experimental_ideas omits section entirely" do
+    outline = {
+      sections: [{ title: "Test", key_points: ["point"] }],
+      experimental_ideas: []
+    }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    prompt = builder.build
+    refute_includes prompt, "Experimental Ideas"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Section 3: Phase 2 Length Guidance + Concept Richness
+  # ─────────────────────────────────────────────────────────
+
+  test "concept richness guidance appears in prompt with outline" do
+    outline = { sections: [{ title: "Test", key_points: ["point"] }] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    prompt = builder.build
+    assert_includes prompt, "CONCEPT RICHNESS"
+    assert_includes prompt, "AT LEAST 2-3 distinct ideas"
+  end
+
+  test "thin source uses softened language" do
+    outline = {
+      source_density: "thin",
+      sections: [{ title: "Test", key_points: ["point"] }]
+    }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    prompt = builder.build
+    assert_includes prompt, "limited source material"
+    refute_includes prompt, "THIN source material. Keep the post SHORT"
+  end
+
+  test "format_length_guidance for thin source without article suggests develop with research" do
+    builder = PostPromptBuilder.new(@bundle)
+    builder.instance_variable_set(:@source_stats, { total_words: 50, article_words: 0, has_article: false, thread_length: 1 })
+    guidance = builder.send(:format_length_guidance)
+    assert_includes guidance, "LIMITED SOURCE"
+    assert_includes guidance, "DEVELOP WITH RESEARCH CONTEXT"
+    refute_includes guidance, "BE SHORT AND DENSE"
+  end
+
+  test "format_length_guidance for moderate content suggests develop interesting threads" do
+    builder = PostPromptBuilder.new(@bundle)
+    builder.instance_variable_set(:@source_stats, { total_words: 300, article_words: 0, has_article: false, thread_length: 3 })
+    guidance = builder.send(:format_length_guidance)
+    assert_includes guidance, "MODERATE CONTENT"
+    assert_includes guidance, "Develop the interesting threads"
+    assert_includes guidance, "300-600 words"
   end
 end

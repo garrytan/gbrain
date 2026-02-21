@@ -142,20 +142,17 @@ class PostResearchService
 
         # If we've done enough searches, nudge the model to complete (once at iteration 3, again at max-1)
         if iterations == 3 || iterations == max_iter - 1
-          # Evidence-aware nudge: inspect search results to guide outline size
           useful_results = @tool_log.count { |entry| (entry[:result_count] || entry["result_count"] || 0) > 0 }
           total_searches = @tool_log.length
 
-          nudge = if useful_results < total_searches / 2
-            "You have done #{total_searches} searches across #{iterations} iterations. " \
-            "Most returned limited results (#{useful_results}/#{total_searches} had matches). " \
-            "Your evidence is thin, plan a SHORT outline (1-2 sections, 150-250 words). " \
-            "Do NOT plan sections you cannot fill with concrete facts. " \
-            "You MUST call complete_research now with source_density: 'thin'."
+          nudge = if iterations == 3
+            "You have done #{total_searches} searches. Before completing, check:\n" \
+            "1. Did you find any cross-domain connections or generalizing examples?\n" \
+            "2. Did you follow up on any interesting 'green shoots' from results?\n" \
+            "If not, do one more search. If yes, call complete_research."
           else
-            "You have done #{total_searches} searches across #{iterations} iterations " \
-            "with #{useful_results} productive results. You have enough context. " \
-            "You MUST call complete_research on your next response with your findings and outline."
+            "You have done #{total_searches} searches across #{iterations} iterations. " \
+            "You MUST call complete_research on your next response."
           end
 
           messages << { role: "user", content: [{ type: "text", text: nudge }] }
@@ -346,8 +343,9 @@ class PostResearchService
 
       ## OUTLINE QUALITY RULES (MANDATORY)
 
-      1. **Sections <= evidence**: Never plan more sections than you have evidence_inventory items.
-         3 facts -> 2-3 sections. 1 fact -> 1 section. 0 facts -> 1 very short section.
+      1. **Sections proportional to material**: Plan sections based on total available material
+         (source content + RAG discoveries + generalizing examples). A 3-fact source that sparks
+         rich RAG results can support 4-5 sections. Only cap at 1-2 sections if you truly found nothing.
 
       2. **No restatement sections**: If two sections make the same point with different words,
          merge them. Phase 2 will pad them both and the editor will call it "restating."
@@ -355,9 +353,6 @@ class PostResearchService
       3. **Every key_point must be specific**: "Housing is a crisis" is not a key point.
          "SB 423 streamlined approvals for 30,000 units in its first year" is a key point.
          If you can't write a specific key_point, you don't have enough material for that section.
-
-      4. **Thin = short**: If source_density is "thin", the outline MUST have max 2 sections
-         and target 150-250 words. Phase 2 cannot conjure facts that don't exist.
 
       **For SIMPLE content (short tweets, no substantial article):**
       - Create a minimal outline with 1-2 sections
@@ -496,16 +491,12 @@ class PostResearchService
     elsif stats[:total_words] >= 500 || stats[:thread_length] >= 5
       "MODERATE CONTENT - Consider outline with 2-4 sections if multiple themes present"
     else
-      "THIN SOURCE (#{stats[:total_words]} words, #{stats[:thread_length]} tweets, no article).\n" \
-      "HARD RULES FOR THIN SOURCES:\n" \
-      "- Maximum 1-2 sections. NOT 3. NOT 4.\n" \
-      "- If your evidence_inventory has fewer than 3 items, use 1 section.\n" \
-      "- Target 150-250 words total. A tight insight beats a padded essay.\n" \
-      "- NEVER plan a section whose only content is restating the source tweet differently.\n" \
-      "- If RAG searches returned nothing useful, your outline should be SHORTER, not longer.\n" \
-      "- The test: could a reader delete any paragraph without losing information? If yes, cut it.\n" \
-      "- EXCEPTION: If your searches found rich, specific context (3+ named results with concrete facts),\n" \
-      "  you may expand to 3-4 sections using that discovered evidence. Set source_density to 'moderate' or 'rich'."
+      "MODERATE SOURCE (#{stats[:total_words]} words, #{stats[:thread_length]} tweets).\n" \
+      "Start with the source material, then EXPAND using what your searches found.\n" \
+      "- If searches found rich context (3+ results with concrete details), plan 3-5 sections.\n" \
+      "- If searches found moderate context (1-2 useful results), plan 2-3 sections.\n" \
+      "- Only plan 1 section if searches returned nothing useful AND the tweet is truly simple.\n" \
+      "- A short tweet that sparks a rich search can become a great 500-word article."
     end
   end
 
@@ -1235,7 +1226,13 @@ class PostResearchService
 
     # Return format for LLM conversation
     if name == "complete_research"
-      { id: tool_use[:id], name: name, result: result_text, parsed_input: input.deep_symbolize_keys, raw_json: JSON.pretty_generate(input) }
+      # Defensive: ensure input is a Hash (API sometimes returns stringified JSON)
+      parsed = if input.is_a?(Hash)
+        input.deep_symbolize_keys
+      elsif input.is_a?(String)
+        JSON.parse(input, symbolize_names: true) rescue nil
+      end
+      { id: tool_use[:id], name: name, result: result_text, parsed_input: parsed, raw_json: JSON.pretty_generate(input) }
     else
       { id: tool_use[:id], name: name, result: result_text }
     end
@@ -1271,7 +1268,7 @@ class PostResearchService
       end
     end
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope, exclude_source_ids: excluded_source_ids)
 
     if chunks.empty?
       filter_info = [
@@ -1300,7 +1297,7 @@ class PostResearchService
     garry_scope = ContentSource.where(source_type: "tweet")
       .where("metadata->>'author_username' = ?", "garrytan")
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope, exclude_source_ids: excluded_source_ids)
 
     if chunks.empty?
       return "No prior Garry takes found for: \"#{query}\""
@@ -1321,6 +1318,24 @@ class PostResearchService
     end
 
     "Found #{chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
+  end
+
+  # ============================================================
+  # RAG Search Exclusion
+  # ============================================================
+
+  # Source IDs to exclude from RAG search results:
+  # - Sources already in the bundle (already in the research prompt)
+  # - The post's own blog_post ContentSource (prevents self-reference during reingest)
+  def excluded_source_ids
+    @excluded_source_ids ||= begin
+      ids = @bundle_source_ids.dup
+      if @post
+        blog_source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
+        ids << blog_source.id if blog_source
+      end
+      ids
+    end
   end
 
   # ============================================================

@@ -134,30 +134,41 @@ class ContentBundleFormatter
   def all_bundle_images
     images = []
 
-    # rag_discovered sources contribute text/summary only, not media
+    # rag_discovered sources: 1 best photo per source (must be a banger)
     rag_source_ids = bundle.content_bundle_items
       .where(role: :rag_discovered).pluck(:content_source_id).to_set
 
     # Images from tweets in the bundle
     bundle.content_sources.each do |source|
-      next if rag_source_ids.include?(source.id)
+      is_rag = rag_source_ids.include?(source.id)
+
       # Photos (excluding video thumbnails - they're added via videos below)
       # Use COALESCE to handle NULL metadata properly
-      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |img|
-        images << img
+      source_photos = source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail")
+      if is_rag
+        # 1 best photo per discovered source — pick largest
+        best = source_photos.order(Arel.sql("COALESCE((metadata->>'width')::int, 0) DESC")).first
+        images << best if best
+      else
+        source_photos.each { |img| images << img }
       end
 
-      # Video thumbnails (use the thumbnail ContentMedia, not the video itself)
-      source.content_media.videos.each do |video|
-        images << video.thumbnail if video.thumbnail.present?
+      # Video thumbnails (skip for rag_discovered — only 1 photo allowed)
+      unless is_rag
+        source.content_media.videos.each do |video|
+          images << video.thumbnail if video.thumbnail.present?
+        end
       end
 
-      # PDF charts/graphs
-      source.content_media.pdf_charts.each do |chart|
-        images << chart
+      # PDF charts/graphs (skip for rag_discovered)
+      unless is_rag
+        source.content_media.pdf_charts.each do |chart|
+          images << chart
+        end
       end
 
-      # Images from linked articles (og:images) and PDFs
+      # Images from linked articles (skip for rag_discovered)
+      next if is_rag
       source.linked_articles.each do |article|
         # Use COALESCE to handle NULL metadata properly
         article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |img|

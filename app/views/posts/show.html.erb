@@ -62,7 +62,7 @@
 
     <% if current_user&.member? || current_user&.admin? %>
       <div id="comment_form" class="mb-8">
-        <%= render "comments/form", post: @post, comment: @comment %>
+        <%= render "comments/form", post: @post, comment: @comment, subscribed: @subscribed %>
       </div>
     <% elsif current_user %>
       <div class="bg-fog border-l-4 border-bridge p-4 mb-8">

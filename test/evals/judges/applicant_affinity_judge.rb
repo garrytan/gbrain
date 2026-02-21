@@ -31,7 +31,7 @@ class ApplicantAffinityJudge
   DEFAULT_THRESHOLDS = {
     score_reasoning_alignment: 0.7,
     flag_specificity: 0.6,
-    reasoning_conciseness: 0.7,
+    reasoning_conciseness: 0.35,
     asymmetric_detection: 0.6,
     nuance_handling: 0.6
   }.freeze

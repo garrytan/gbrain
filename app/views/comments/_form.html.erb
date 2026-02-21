@@ -15,5 +15,11 @@
     <%= form.text_area :body, rows: 3, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-earth-dark placeholder-hills", placeholder: "Write your comment..." %>
   </div>
 
-  <%= form.submit "Post Comment", class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md text-sm font-medium cursor-pointer transition-colors" %>
+  <div class="flex items-center justify-between">
+    <%= form.submit "Post Comment", class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md text-sm font-medium cursor-pointer transition-colors" %>
+    <label class="flex items-center gap-2 text-sm text-earth cursor-pointer">
+      <%= check_box_tag :subscribe_to_replies, "1", local_assigns.fetch(:subscribed, true), class: "w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge" %>
+      Keep me updated on replies
+    </label>
+  </div>
 <% end %>

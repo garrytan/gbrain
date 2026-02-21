@@ -38,6 +38,10 @@ class Membership < ApplicationRecord
     update!(status: "rejected", rejected_at: Time.current)
   end
 
+  def unreject!
+    update!(status: "applied", rejected_at: nil)
+  end
+
   def unapprove!
     update!(status: "applied", approved_at: nil)
   end

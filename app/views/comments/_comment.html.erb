@@ -1,7 +1,8 @@
 <div id="<%= dom_id(comment) %>" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 <%= comment.parent_id.present? ? 'ml-8' : '' %>">
   <div class="flex items-start justify-between mb-2">
     <div class="flex items-center">
-      <span class="font-medium text-gray-900"><%= comment.user.name || comment.user.email_address %></span>
+      <%= render "shared/avatar", user: comment.user, size: 32 %>
+      <span class="font-medium text-gray-900 ml-2"><%= comment.user.name || comment.user.email_address %></span>
       <% if comment.user.lifetime_member? %>
         <span class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700">Lifetime Member</span>
       <% elsif comment.user.member? %>

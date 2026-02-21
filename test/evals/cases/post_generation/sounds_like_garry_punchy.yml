@@ -59,6 +59,7 @@ expectations:
       - uses_article_facts
       - attribution_accuracy
       - no_vague_attributions  # No sources = nothing to attribute
+      - no_embed_repetition  # Tweet-only: body IS the expanded tweet
       - pg_approval  # Thin source = can't produce PG-quality analysis
 
 tags:

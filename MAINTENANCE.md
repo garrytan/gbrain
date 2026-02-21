@@ -686,6 +686,9 @@ bin/rails users:backfill_first_names
 
 # Backfill channel preferences from membership applications
 bin/rails channels:backfill_users
+
+# Scrape avatars from social connections for users without avatars
+bin/rails avatars:scrape
 ```
 
 ### Manual Digest Generation
@@ -1005,6 +1008,8 @@ bin/rails db:backup:list             # List backups with retention status
 bin/rails db:backup:restore[file]    # Download and restore (prompts for confirmation)
 bin/rails db:backup:rotate           # Apply retention policy manually
 bin/rails db:backup:cron             # Create + rotate (what the scheduled job runs)
+bin/rails db:backup:cache:list       # Show locally cached backup files
+bin/rails db:backup:cache:clear      # Delete all cached backups
 ```
 
 **Storage:** `s3://garryslist-prod/db_backups/dev/` or `db_backups/prod/`
@@ -1012,6 +1017,8 @@ bin/rails db:backup:cron             # Create + rotate (what the scheduled job r
 **Filename format:** `YYYY-MM-DD-xxxxx.sql` (5-char random suffix)
 
 **Scheduled:** Daily at 3am via `DbBackupJob` (see `config/recurring.yml`)
+
+**Local S3 Cache:** Backup files downloaded from S3 are cached in `~/.garryslist_cache/prod_db_cache/`. When restoring the same backup across multiple worktrees, S3 is only hit once. Uses atomic downloads (`.downloading` → rename) to prevent corruption from interrupted transfers. Cache is shared across all Conductor workspaces/worktrees.
 
 **Restore example:**
 ```bash

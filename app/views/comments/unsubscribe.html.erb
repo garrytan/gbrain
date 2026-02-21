@@ -1,0 +1,61 @@
+<% content_for :title, "Unsubscribe" %>
+
+<div class="max-w-md mx-auto mt-16 text-center">
+  <h1 class="text-2xl font-semibold text-earth-dark mb-4">Unsubscribe from Comments</h1>
+
+  <% if @post %>
+    <p class="text-earth mb-6">
+      Stop receiving notifications for comments on
+      <strong>"<%= @post.title %>"</strong>?
+    </p>
+
+    <div id="unsubscribe-action">
+      <button
+        id="unsubscribe-btn"
+        class="bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-md font-medium cursor-pointer transition-colors"
+        onclick="doUnsubscribe()"
+      >
+        Unsubscribe
+      </button>
+    </div>
+
+    <div id="unsubscribe-success" class="hidden">
+      <p class="text-green-700 font-medium">You've been unsubscribed.</p>
+      <p class="text-earth mt-2">You won't receive any more notifications for this discussion.</p>
+    </div>
+
+    <div id="unsubscribe-error" class="hidden">
+      <p class="text-red-700 font-medium">Something went wrong. Please try again.</p>
+    </div>
+
+    <script>
+      function doUnsubscribe() {
+        var btn = document.getElementById('unsubscribe-btn');
+        btn.disabled = true;
+        btn.textContent = 'Unsubscribing...';
+        btn.classList.add('opacity-50');
+
+        fetch('<%= comment_do_unsubscribe_path(token: @token) %>', {
+          method: 'POST',
+          headers: {
+            'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '',
+            'Accept': 'application/json'
+          }
+        }).then(function(response) {
+          if (response.ok) {
+            document.getElementById('unsubscribe-action').classList.add('hidden');
+            document.getElementById('unsubscribe-success').classList.remove('hidden');
+          } else {
+            document.getElementById('unsubscribe-action').classList.add('hidden');
+            document.getElementById('unsubscribe-error').classList.remove('hidden');
+          }
+        }).catch(function() {
+          document.getElementById('unsubscribe-action').classList.add('hidden');
+          document.getElementById('unsubscribe-error').classList.remove('hidden');
+        });
+      }
+    </script>
+  <% else %>
+    <p class="text-earth mb-6">This unsubscribe link has expired or is invalid.</p>
+  <% end %>
+</div>

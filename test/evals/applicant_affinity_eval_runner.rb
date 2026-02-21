@@ -6,6 +6,7 @@ require "digest"
 require "fileutils"
 require_relative "judges/applicant_affinity_judge"
 require_relative "support/eval_logger"
+require_relative "support/eval_cache"
 
 # ApplicantAffinityEvalRunner tests the ApplicantAffinityScorer's scoring behavior
 # Creates ephemeral User/Membership/ApplicantScreening objects and verifies scores
@@ -78,10 +79,15 @@ class ApplicantAffinityEvalRunner
     end
   end
 
+  # IMPORTANT: Update this list when changing scorer prompt sources.
+  PROMPT_SOURCE_FILES = [
+    "app/services/applicant_affinity_scorer.rb"
+  ].freeze
+
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/applicant_affinity")
+    @cache_dir = EvalCache.cache_dir.join("applicant_affinity")
   end
 
   def run
@@ -187,7 +193,7 @@ class ApplicantAffinityEvalRunner
   end
 
   def prompt_sha
-    Digest::SHA256.hexdigest(ApplicantAffinityScorer::SYSTEM_PROMPT)[0..7]
+    EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   def read_cache(key)

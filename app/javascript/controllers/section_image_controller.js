@@ -11,6 +11,25 @@ import { Controller } from "@hotwired/stimulus"
 
 const MIN_SELECTION_LENGTH = 10
 
+// Pure function: find {{media_suggestion_prompt:...}} tag surrounding cursor position
+export function findSurroundingTag(text, pos) {
+  const pattern = /\{\{media_suggestion_prompt:(.*?)\}\}/g
+  let match
+  while ((match = pattern.exec(text)) !== null) {
+    const start = match.index
+    const end = start + match[0].length
+    if (pos >= start && pos <= end) {
+      return {
+        start,
+        end,
+        prompt: match[1],
+        fullTag: match[0]
+      }
+    }
+  }
+  return null
+}
+
 export default class extends Controller {
   static targets = ["textarea", "flyout", "mobileBar"]
 
@@ -18,14 +37,18 @@ export default class extends Controller {
     this._mirror = null
     this._selectedText = ""
     this._insertPosition = 0
+    this._mediaSuggestionPrompt = null
 
     this._onMouseup = this._handleMouseup.bind(this)
     this._onKeydown = this._handleKeydown.bind(this)
     this._onClickOutside = this._handleClickOutside.bind(this)
+    this._onCursorMove = this._handleCursorMove.bind(this)
 
     if (this.hasTextareaTarget) {
       this.textareaTarget.addEventListener("mouseup", this._onMouseup)
       this.textareaTarget.addEventListener("keydown", this._onKeydown)
+      this.textareaTarget.addEventListener("click", this._onCursorMove)
+      this.textareaTarget.addEventListener("keyup", this._onCursorMove)
     }
 
     document.addEventListener("click", this._onClickOutside)
@@ -36,6 +59,8 @@ export default class extends Controller {
     if (this.hasTextareaTarget) {
       this.textareaTarget.removeEventListener("mouseup", this._onMouseup)
       this.textareaTarget.removeEventListener("keydown", this._onKeydown)
+      this.textareaTarget.removeEventListener("click", this._onCursorMove)
+      this.textareaTarget.removeEventListener("keyup", this._onCursorMove)
     }
     document.removeEventListener("click", this._onClickOutside)
     if (this._mirror) this._mirror.remove()
@@ -59,6 +84,29 @@ export default class extends Controller {
     this._dismiss()
   }
 
+  // ─── Cursor-in-tag detection ───
+
+  _handleCursorMove() {
+    const textarea = this.hasTextareaTarget ? this.textareaTarget : null
+    if (!textarea) return
+
+    // Only check for tags when there's no selection (cursor is a point)
+    if (textarea.selectionStart !== textarea.selectionEnd) return
+
+    const tag = findSurroundingTag(textarea.value, textarea.selectionStart)
+    if (tag && tag.prompt) {
+      this._mediaSuggestionPrompt = tag.prompt
+      this._tagStart = tag.start
+      this._tagEnd = tag.end
+      this._tagFullTag = tag.fullTag
+      this._selectedText = tag.prompt
+      this._insertPosition = tag.start
+      this._positionAndShowFlyout(tag.prompt)
+    } else {
+      this._mediaSuggestionPrompt = null
+    }
+  }
+
   // ─── Selection detection ───
 
   _checkSelection() {
@@ -74,6 +122,7 @@ export default class extends Controller {
       return
     }
 
+    this._mediaSuggestionPrompt = null
     this._selectedText = text
     this._insertPosition = start
 
@@ -90,7 +139,7 @@ export default class extends Controller {
 
   // ─── Desktop flyout ───
 
-  _showFlyout() {
+  _positionAndShowFlyout(previewText) {
     if (!this.hasFlyoutTarget) return
 
     const textarea = this.textareaTarget
@@ -109,9 +158,10 @@ export default class extends Controller {
     flyout.style.transform = "translateX(8px)"
 
     // Update preview text
+    const maxLen = this._isMobile() ? 40 : 60
     const preview = flyout.querySelector("[data-preview]")
     if (preview) {
-      preview.textContent = this._selectedText.substring(0, 60) + (this._selectedText.length > 60 ? "..." : "")
+      preview.textContent = previewText.substring(0, maxLen) + (previewText.length > maxLen ? "..." : "")
     }
 
     // Animate in
@@ -123,6 +173,10 @@ export default class extends Controller {
 
     // Hide mobile bar
     if (this.hasMobileBarTarget) this.mobileBarTarget.style.display = "none"
+  }
+
+  _showFlyout() {
+    this._positionAndShowFlyout(this._selectedText)
   }
 
   _measureSelectionViewportY() {
@@ -181,14 +235,26 @@ export default class extends Controller {
   generateForSection(event) {
     event.preventDefault()
 
-    // Dispatch custom event for ai_image_controller
-    this.dispatch("generate", {
-      detail: {
-        sectionText: this._selectedText,
-        insertPosition: this._insertPosition
-      },
-      bubbles: true
-    })
+    if (this._mediaSuggestionPrompt) {
+      // Direct generation: skip concept brainstorming, use the prompt as-is
+      document.dispatchEvent(new CustomEvent("section-image:generate-direct", {
+        detail: {
+          concept: this._mediaSuggestionPrompt,
+          fullTag: this._tagFullTag,
+          tagStart: this._tagStart,
+          tagEnd: this._tagEnd
+        }
+      }))
+    } else {
+      // Normal section mode: brainstorm concepts first
+      this.dispatch("generate", {
+        detail: {
+          sectionText: this._selectedText,
+          insertPosition: this._insertPosition
+        },
+        bubbles: true
+      })
+    }
 
     this._dismiss()
   }

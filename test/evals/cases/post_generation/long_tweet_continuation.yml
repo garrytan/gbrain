@@ -36,11 +36,14 @@ expectations:
 
   # Quality check - specifically test that long tweets are handled well
   # Note: uses_article_facts and attribution_accuracy are NOT scored for tweet-only bundles
+  # no_embed_repetition lowered to 0.5: this test expects body to CONTINUE the tweet's
+  # hidden content (voting power, control), which the judge can't fully distinguish from "repeating"
   - type: quality_check
     criteria:
-      no_embed_repetition: 0.7
+      no_embed_repetition: 0.5
       voice_fidelity: 0.6
       valid_structure: 0.8
     skip_if_no_articles:
       - uses_article_facts
       - attribution_accuracy
+      - no_vague_attributions  # No sources = nothing specific to attribute TO

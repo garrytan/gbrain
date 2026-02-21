@@ -110,4 +110,110 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
     end
     assert_equal parent.id, Comment.last.parent_id
   end
+
+  # ── Subscription ──
+
+  test "create with subscribe=1 creates subscription" do
+    sign_in_as @verified
+    assert_difference "CommentSubscription.count", 1 do
+      post post_comments_path(@post.slug),
+        params: { comment: { body: "Subscribe me" }, subscribe_to_replies: "1" }
+    end
+    assert CommentSubscription.exists?(user: @verified, post: @post)
+    assert @verified.reload.comment_notifications
+  end
+
+  test "create with subscribe=0 does not create subscription" do
+    sign_in_as @verified
+    assert_no_difference "CommentSubscription.count" do
+      post post_comments_path(@post.slug),
+        params: { comment: { body: "No subscribe" } }
+    end
+    assert_not CommentSubscription.exists?(user: @verified, post: @post)
+  end
+
+  test "already subscribed with subscribe=0 destroys subscription" do
+    sign_in_as @verified
+    CommentSubscription.create!(user: @verified, post: @post)
+
+    assert_difference "CommentSubscription.count", -1 do
+      post post_comments_path(@post.slug),
+        params: { comment: { body: "Unsubscribe me" } }
+    end
+  end
+
+  test "already subscribed with subscribe=1 is idempotent" do
+    sign_in_as @verified
+    CommentSubscription.create!(user: @verified, post: @post)
+
+    assert_no_difference "CommentSubscription.count" do
+      post post_comments_path(@post.slug),
+        params: { comment: { body: "Still subscribed" }, subscribe_to_replies: "1" }
+    end
+    assert CommentSubscription.exists?(user: @verified, post: @post)
+  end
+
+  test "create via turbo_stream includes subscription checkbox state" do
+    sign_in_as @verified
+    post post_comments_path(@post.slug),
+      params: { comment: { body: "Turbo with sub" }, subscribe_to_replies: "1" },
+      as: :turbo_stream
+    assert_response :success
+    assert_includes response.body, "subscribe_to_replies"
+  end
+
+  # ── Unsubscribe ──
+
+  test "GET unsubscribe_page with valid token renders page" do
+    token = generate_unsubscribe_token(@verified, @post)
+    get comment_unsubscribe_path(token: token)
+    assert_response :success
+    assert_includes response.body, @post.title
+    assert_includes response.body, "Unsubscribe"
+  end
+
+  test "POST unsubscribe with valid token destroys subscription" do
+    CommentSubscription.create!(user: @verified, post: @post)
+    token = generate_unsubscribe_token(@verified, @post)
+
+    assert_difference "CommentSubscription.count", -1 do
+      post comment_do_unsubscribe_path(token: token)
+    end
+    assert_response :success
+    @verified.reload
+    assert_equal false, @verified.comment_notifications
+  end
+
+  test "POST unsubscribe with expired token returns error" do
+    token = Rails.application.message_verifier("comment_unsubscribe").generate(
+      { user_id: @verified.id, post_id: @post.id },
+      expires_at: 1.day.ago
+    )
+
+    post comment_do_unsubscribe_path(token: token)
+    assert_response :unprocessable_entity
+  end
+
+  test "POST unsubscribe with invalid token returns error" do
+    post comment_do_unsubscribe_path(token: "totally-invalid-token")
+    assert_response :unprocessable_entity
+  end
+
+  test "POST unsubscribe is idempotent (no subscription exists)" do
+    token = generate_unsubscribe_token(@verified, @post)
+
+    assert_no_difference "CommentSubscription.count" do
+      post comment_do_unsubscribe_path(token: token)
+    end
+    assert_response :success
+  end
+
+  private
+
+  def generate_unsubscribe_token(user, post)
+    Rails.application.message_verifier("comment_unsubscribe").generate(
+      { user_id: user.id, post_id: post.id },
+      expires_in: 30.days
+    )
+  end
 end
