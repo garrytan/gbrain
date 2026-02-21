@@ -564,7 +564,12 @@ function ChatApp({
                 const convData = await convRes.json();
                 if (convData.messages) {
                   setMessages(convData.messages);
-                  setDoneHtml(null); // Messages array now has everything
+                  // Only clear doneHtml if fetched messages include the assistant response.
+                  // Server persistence lag can cause the response to vanish otherwise.
+                  const lastMsg = convData.messages[convData.messages.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    setDoneHtml(null);
+                  }
                 }
                 if (convData.conversation?.title) {
                   setConversations((prev) =>
