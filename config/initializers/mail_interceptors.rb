@@ -1,4 +1,5 @@
 Rails.application.config.to_prepare do
+  ActionMailer::Base.register_interceptor(BlockedUserInterceptor)
   ActionMailer::Base.register_interceptor(BounceInterceptor)
 
   # RESEND_IN_DEV=1 → redirect all emails to garry@garryslist.org with debug subject

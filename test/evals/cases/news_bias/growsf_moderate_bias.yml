@@ -1,0 +1,10 @@
+name: growsf_moderate_bias
+description: GrowSF news article with moderate right-leaning bias
+content_source_id: 7408
+expectations:
+  - type: bias_score_range
+    min: -50
+    max: 10
+  - type: quality_score_range
+    min: 30
+    max: 75

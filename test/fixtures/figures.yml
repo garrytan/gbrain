@@ -1,0 +1,19 @@
+# Figures — canonical people mentioned in news articles
+
+garry_tan:
+  name: Garry Tan
+  canonical_name: garry tan
+  slug: garry-tan
+  affiliation: Y Combinator CEO
+
+gavin_newsom:
+  name: Gavin Newsom
+  canonical_name: gavin newsom
+  slug: gavin-newsom
+  affiliation: Governor of California
+
+london_breed:
+  name: London Breed
+  canonical_name: london breed
+  slug: london-breed
+  affiliation: Mayor of San Francisco

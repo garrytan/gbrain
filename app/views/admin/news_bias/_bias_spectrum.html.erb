@@ -1,0 +1,15 @@
+<%# Renders a horizontal bias spectrum bar with a positioned marker.
+    Usage: render "bias_spectrum", score: analysis.bias_score %>
+<% if score.present? %>
+  <% position = ((score.to_f + 100) / 200 * 100).clamp(0, 100) %>
+  <div style="max-width: 300px;">
+    <div class="bias-spectrum">
+      <div class="bias-spectrum-marker" style="left: <%= position %>%;"></div>
+    </div>
+    <div class="bias-spectrum-labels">
+      <span>-100 Left</span>
+      <span>0</span>
+      <span>Right +100</span>
+    </div>
+  </div>
+<% end %>

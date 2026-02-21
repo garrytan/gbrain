@@ -1,4 +1,6 @@
 class ChatResponderService
+  include ToolCallingLoop
+
   TOOLS = [
     ChatTools::CandidateLookupTool,
     ChatTools::MeasureLookupTool,
@@ -42,7 +44,18 @@ class ChatResponderService
     messages = build_messages
 
     # Get response (with tool handling)
-    response = get_response_with_tools(messages, stream: stream, &block)
+    response = run_tool_loop(messages, stream: stream, &block)
+
+    # Transfer tool_call_log from the concern's response
+    @tool_call_log = response[:tool_call_log] || []
+
+    # Handle empty response from the loop
+    if response[:content].nil? && response.dig(:metadata, :error) == "empty_response"
+      Rails.logger.error("ChatResponderService: Empty response from LLM - user_message: #{@user_message.truncate(100)}")
+      response = response.merge(
+        content: "Sorry, I ran into an unexpected issue processing your message. Could you try asking again?"
+      )
+    end
 
     # Collect cited sources from knowledge search
     cited_source_ids = ChatTools::SearchKnowledgeTool.cited_source_ids.dup
@@ -103,7 +116,7 @@ class ChatResponderService
 
     # Handle any tool calls (unlikely for greeting, but just in case)
     if response[:tool_use].present?
-      response = get_response_with_tools(messages, stream: false)
+      response = run_tool_loop(messages, stream: false)
     end
 
     # Save only the assistant's greeting (no user message saved)
@@ -178,128 +191,29 @@ class ChatResponderService
     TOOLS.map(&:to_tool_definition)
   end
 
-  def get_response_with_tools(messages, stream:, &block)
-    iterations = 0
-    max_iterations = @user.admin? ? MAX_TOOL_ITERATIONS_ADMIN : MAX_TOOL_ITERATIONS
-    current_messages = messages.dup
-    final_response = nil
-    accumulated_content = ""  # Accumulate text across iterations
+  # ─── ToolCallingLoop interface ───
 
-    loop do
-      iterations += 1
-      break if iterations > max_iterations
-
-      response = if stream && block_given?
-        @llm.chat(
-          messages: current_messages,
-          system: build_system_prompt,
-          tools: tool_definitions,
-          max_tokens: @max_tokens,
-          stream: true,
-          &block
-        )
-      else
-        @llm.chat(
-          messages: current_messages,
-          system: build_system_prompt,
-          tools: tool_definitions,
-          max_tokens: @max_tokens,
-          stream: false
-        )
-      end
-
-      # Accumulate any text content from this response
-      accumulated_content += response[:content] if response[:content].present?
-
-      # Check if we need to handle tool calls
-      if response[:tool_use].present?
-        tool_results = handle_tool_calls(response[:tool_use], &block)
-
-        # Build assistant content with both text and tool_use blocks
-        assistant_content = []
-        assistant_content << { type: "text", text: response[:content] } if response[:content].present?
-        response[:tool_use].each do |tool|
-          assistant_content << {
-            type: "tool_use",
-            id: tool[:id],
-            name: tool[:name],
-            input: tool[:input]
-          }
-        end
-
-        current_messages << {
-          role: "assistant",
-          content: assistant_content
-        }
-
-        # Add tool results as user message with tool_result blocks
-        tool_result_content = tool_results.map do |result|
-          {
-            type: "tool_result",
-            tool_use_id: result[:id],
-            content: result[:result].to_s
-          }
-        end
-
-        current_messages << {
-          role: "user",
-          content: tool_result_content
-        }
-
-        # Continue loop to get next response
-        next
-      end
-
-      # No tool calls, we're done
-      final_response = response
-      break
-    end
-
-    # Use accumulated content if final response is empty but we collected content earlier
-    if final_response.nil? || final_response[:content].blank?
-      if accumulated_content.present?
-        # We have content from earlier in the loop - use it
-        final_response = { content: accumulated_content, metadata: final_response&.dig(:metadata) || {} }
-      else
-        # Log detailed error info for debugging
-        Rails.logger.error("ChatResponderService: Empty response from LLM - iterations: #{iterations}, user_message: #{@user_message.truncate(100)}")
-        return {
-          content: "Sorry, I ran into an unexpected issue processing your message. Could you try asking again?",
-          metadata: { error: "empty_response", iterations: iterations }
-        }
-      end
-    else
-      final_response
-    end
+  def tool_classes
+    TOOLS
   end
 
-  def handle_tool_calls(tool_uses, &block)
-    tool_uses = [tool_uses] unless tool_uses.is_a?(Array)
-
-    tool_uses.map do |tool_use|
-      tool_class = TOOLS.find { |t| t.name == tool_use[:name] }
-
-      block&.call({ type: :tool_execute, name: tool_use[:name], input: tool_use[:input] })
-
-      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = if tool_class
-        tool_class.new(user: @user).call(tool_use[:input] || {})
-      else
-        "Unknown tool: #{tool_use[:name]}"
-      end
-      duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
-
-      @tool_call_log << {
-        name: tool_use[:name],
-        input: tool_use[:input],
-        duration_ms: duration_ms,
-        result_length: result.to_s.length
-      }
-
-      block&.call({ type: :tool_result, name: tool_use[:name], result: result, duration_ms: duration_ms })
-
-      { id: tool_use[:id], name: tool_use[:name], result: result }
-    end
+  def loop_system_prompt
+    build_system_prompt
   end
 
+  def loop_llm_client
+    @llm
+  end
+
+  def loop_user
+    @user
+  end
+
+  def loop_max_iterations
+    @user.admin? ? MAX_TOOL_ITERATIONS_ADMIN : MAX_TOOL_ITERATIONS
+  end
+
+  def loop_max_tokens
+    @max_tokens
+  end
 end

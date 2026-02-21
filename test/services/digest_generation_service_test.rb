@@ -100,6 +100,30 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "Focus on housing", run.special_instructions
   end
 
+  # ─── Section 3b: Discovered user exclusion ────────────────
+
+  test "excludes discovered users from digest" do
+    discovered = ContactDiscoveryService.find_or_discover("discovered-digest@example.com", source: "inbox_cc")
+    assert_equal "off", discovered.email_frequency  # already off, but belt-and-suspenders
+
+    # Even if someone set discovered user to weekly, .real scope should exclude
+    discovered.update_columns(email_frequency: "weekly")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    refute_includes user_ids, discovered.id
+  end
+
+  test "real users with weekly frequency are still included" do
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    assert_includes user_ids, @user.id
+  end
+
   # ─── Section 4: Dev URLs ──────────────────────────────────
 
   test "post_url uses default_url_options" do

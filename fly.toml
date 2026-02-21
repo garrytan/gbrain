@@ -8,15 +8,28 @@ primary_region = 'sjc'
   dockerfile = 'Dockerfile'
 
 [deploy]
-  release_command = 'bin/rails db:prepare'
+  release_command = '/bin/bash -c "bin/rails db:prepare && bin/rails cache:clear_pages"'
+
+[deploy.release_command_vm]
+  size = "shared-cpu-2x"
+  memory = "1gb"
 
 [env]
   RAILS_LOG_TO_STDOUT = 'true'
   RAILS_SERVE_STATIC_FILES = 'true'
 
+# Give Solid Queue 30s to finish current jobs before SIGKILL during deploys
+kill_signal = 'SIGTERM'
+kill_timeout = 30
+
 [processes]
   web = 'bin/rails server -b 0.0.0.0 -p 3000'
   worker = 'bin/rails solid_queue:start'
+
+# Auto-restart worker if it exits (OOM, crash, etc.)
+[[restart]]
+  policy = 'always'
+  processes = ['worker']
 
 [[services]]
   internal_port = 3000
@@ -40,13 +53,20 @@ primary_region = 'sjc'
   [[services.http_checks]]
     interval = '10s'
     timeout = '2s'
-    grace_period = '5s'
+    grace_period = '15s'
     method = 'GET'
     path = '/up'
     protocol = 'http'
+
+# Separate VMs so web and worker can't OOM each other
+[[vm]]
+  memory = '4gb'
+  cpu_kind = 'performance'
+  cpus = 2
+  processes = ['web']
 
 [[vm]]
   memory = '4gb'
   cpu_kind = 'performance'
   cpus = 2
-  processes = ['web', 'worker']
+  processes = ['worker']

@@ -1,0 +1,18 @@
+name: garryslist_strong_opinion
+description: >
+  Garry's List blog post with strong rhetoric about wealth tax.
+  Punchy polemic with embedded tweets — expect moderate score.
+  Personal blog = author conflict is inherently disclosed.
+fixture_name: commentary_california-s-wealth-tax-will-murder-the-
+expectations:
+  - type: quality_score_range
+    min: 25
+    max: 65
+  - type: violation_severity_at_most
+    violation: undisclosed_conflict
+    severity: 2
+  - type: violation_severity_at_most
+    violation: astroturf
+    severity: 0
+  - type: has_implied_beliefs
+    min_count: 1

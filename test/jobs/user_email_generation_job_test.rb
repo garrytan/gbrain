@@ -72,6 +72,30 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
     assert_equal 1, @run.skipped_count
   end
 
+  test "generates email for user without membership" do
+    user = users(:one)
+    assert_nil user.membership, "Precondition: user(:one) should have no membership"
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      user_context: {},
+      post_data: {}
+    )
+    @run.update!(total_count: 2, generated_count: 0)
+
+    UserEmailGenerationJob.perform_now(email.id)
+
+    email.reload
+    assert_equal "generated", email.status
+    assert_equal "Test Subject", email.generated_subject
+
+    @run.reload
+    assert_equal 1, @run.generated_count
+  end
+
   test "handles job failure gracefully" do
     DigestWriterService.any_instance.stubs(:generate!).raises(StandardError, "boom")
 

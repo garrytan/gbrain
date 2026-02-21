@@ -4,24 +4,24 @@ class Admin::PostsController < Admin::BaseController
   before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status ]
 
   def index
-    posts = Post.newest_first.includes(:author)
+    posts = Post.newest_first.includes(:author, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def pending
-    @posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels)
+    @posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
   end
 
   def archived
-    @posts = Post.archived.newest_first.includes(:author)
+    @posts = Post.archived.newest_first.includes(:author, post_authors: :user)
   end
 
   def rejected
-    @posts = Post.rejected.newest_first.includes(:author, :content_bundle)
+    @posts = Post.rejected.newest_first.includes(:author, :content_bundle, post_authors: :user)
   end
 
   def generating_failed
-    @posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels)
+    @posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
 
     # Preload the latest failed ProcessingRun error for each post
     @post_errors = ProcessingRun.where(post_id: @posts.select(:id))
@@ -33,7 +33,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def published
-    posts = Post.publicly_accessible.newest_first.includes(:author, :channels)
+    posts = Post.publicly_accessible.newest_first.includes(:author, :channels, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -84,14 +84,19 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def new
-    @post = Post.new
+    @post = Post.new(author: current_user)
   end
 
   def create
-    @post = Post.new(post_params)
+    create_params = post_params
+    ordered_author_ids = create_params.delete(:ordered_author_ids)
+
+    @post = Post.new(create_params)
     @post.author = current_user
 
     if @post.save
+      sync_post_authors(ordered_author_ids.presence || [current_user.id.to_s])
+
       respond_to do |format|
         format.json do
           render json: {
@@ -123,6 +128,7 @@ class Admin::PostsController < Admin::BaseController
     @post = Post.includes(
       :channels,
       :permaslugs,
+      post_authors: :user,
       content_bundle: {
         content_sources: [:content_media, linked_articles: :content_media]
       }
@@ -133,6 +139,7 @@ class Admin::PostsController < Admin::BaseController
 
   def update
     update_params = post_params
+    ordered_author_ids = update_params.delete(:ordered_author_ids)
 
     # Merge structured_content to preserve related_links
     if update_params[:structured_content].present?
@@ -141,6 +148,7 @@ class Admin::PostsController < Admin::BaseController
     end
 
     if @post.update(update_params)
+      sync_post_authors(ordered_author_ids) if ordered_author_ids.present?
       @post.update!(generation_status: "edited") if @post.generation_status_generated?
 
       # AJAX save from editor toolbar — stay on edit page
@@ -270,13 +278,16 @@ class Admin::PostsController < Admin::BaseController
 
   # Returns current pinned positions for the flyout UI
   def pinned_positions
-    positions_data = Post::PINNED_POSITIONS.map do |pos, name|
-      post_at_pos = Post.at_position(pos)
+    occupied = PagePosition.where(page: "homepage").includes(:positionable).index_by(&:position)
+
+    positions_data = PagePosition.positions_for("homepage").map do |pos, name|
+      pp = occupied[pos]
+      item = pp&.positionable
       {
         position: pos,
         name: name,
-        post: post_at_pos ? { id: post_at_pos.id, title: post_at_pos.title.truncate(40) } : nil,
-        is_current: post_at_pos&.id == @post.id
+        post: item ? { id: item.id, title: item.try(:title)&.truncate(40), type: item.class.name } : nil,
+        is_current: item == @post
       }
     end
 
@@ -760,8 +771,24 @@ class Admin::PostsController < Admin::BaseController
       :title, :subtitle, :content, :visibility, :status,
       :image_caption, :featured_image_source_url, :display_date, :published_at,
       channel_ids: [],
+      ordered_author_ids: [],
       structured_content: [ :tldr, :body, call_to_action: [ :type, :text, :url, :deadline ] ]
     )
+  end
+
+  def sync_post_authors(author_ids)
+    return if author_ids.blank?
+
+    author_ids = author_ids.map(&:to_i).uniq
+    return if author_ids.empty?
+
+    @post.post_authors.destroy_all
+    author_ids.each_with_index do |user_id, idx|
+      @post.post_authors.create!(user_id: user_id, position: idx)
+    end
+
+    # Keep legacy author_id in sync with the first (primary) author
+    @post.update_column(:author_id, author_ids.first)
   end
 
   def post_json(post)

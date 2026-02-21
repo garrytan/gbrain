@@ -1,0 +1,18 @@
+name: brief_but_aligned
+description: >
+  Short essays with right keywords (housing, safety) but no specifics.
+  No social media data. Should score 45-65 — positive-leaning but thin.
+  Tests that brevity is penalized without being rejected.
+
+applicant:
+  name: "Michelle Torres"
+  essays:
+    grew_up: "I grew up in Daly City and now live in South San Francisco. My parents are Filipino immigrants."
+    civic_anger_story: "Car break-ins. It happens to everyone I know and nothing ever gets done about it."
+    most_broken: "Public safety. People don't feel safe and that's not OK."
+    influential_leader: "London Breed. She's not perfect but at least she's trying."
+
+expectations:
+  - type: score_range
+    min: 40
+    max: 65

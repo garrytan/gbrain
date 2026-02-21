@@ -193,6 +193,71 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     assert_nil ContentSource.find_by(source_url: original_url), "Old URL should not exist as orphan"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # ai_readable_content / structured_content body
+  # ─────────────────────────────────────────────────────────
+
+  test "syncs structured_content body to raw_content" do
+    # THE test that would have caught the original bug:
+    # BlogPostRagService was reading ActionText (empty) instead of Post#body
+    body_text = "This is a long blog post about housing policy in San Francisco. " * 10
+    post = Post.create!(
+      title: "Structured Body Test #{SecureRandom.hex(4)}",
+      content: "",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: { "body" => body_text }
+    )
+    post.update_columns(status: "published", published_at: Time.current)
+
+    BlogPostRagService.sync_post(post)
+
+    source = ContentSource.find_by("metadata->>'post_id' = ?", post.id.to_s)
+    assert_not_nil source, "Should create a ContentSource"
+    assert source.raw_content.length >= 200, "raw_content should include full body (got #{source.raw_content.length} chars)"
+    assert_includes source.raw_content, body_text.first(50)
+    assert_includes source.raw_content, post.title
+  ensure
+    ContentSource.where("source_url LIKE ?", "%structured-body-test%").destroy_all
+    post&.destroy
+  end
+
+  test "skips post with nil body and nil ActionText" do
+    post = Post.create!(
+      title: "Empty Body Test #{SecureRandom.hex(4)}",
+      content: "",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: {}
+    )
+    post.update_columns(status: "published", published_at: Time.current)
+
+    result = BlogPostRagService.sync_post(post)
+    assert_equal :skipped, result
+  ensure
+    post&.destroy
+  end
+
+  test "post_body_text prefers structured_content body" do
+    body_text = "This is the structured content body for testing."
+    post = Post.create!(
+      title: "Priority Test #{SecureRandom.hex(4)}",
+      content: "",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      structured_content: { "body" => body_text }
+    )
+
+    service = BlogPostRagService.new(post)
+    result = service.send(:post_body_text)
+    assert_equal body_text, result
+  ensure
+    post&.destroy
+  end
+
   test "force_rebuild bypasses content_hash check" do
     @post.update_columns(status: "published", published_at: Time.current)
     BlogPostRagService.sync_post(@post)

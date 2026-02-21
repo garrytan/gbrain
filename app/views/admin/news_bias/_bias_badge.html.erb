@@ -1,0 +1,11 @@
+<%# Renders a bias score badge with directional color.
+    Usage: render "bias_badge", score: analysis.bias_score %>
+<% if score.present? %>
+  <% direction = ArticleAnalysis.bias_direction_for(score) %>
+  <span class="badge bias-<%= direction.tr('_', '-') %>" title="Bias: <%= score %>">
+    <%= score > 0 ? "+#{score}" : score %>
+    <span style="font-size: 9px; margin-left: 2px;"><%= direction.tr('_', ' ') %></span>
+  </span>
+<% else %>
+  <span class="badge badge-neutral">N/A</span>
+<% end %>

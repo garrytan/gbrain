@@ -46,4 +46,41 @@ class BulkJobTest < ActiveSupport::TestCase
       "All BulkJobs should share the same concurrency key"
     assert_includes job1.concurrency_key, "bulk_processing"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # UniqueEnqueue (dedup via around_enqueue)
+  # ─────────────────────────────────────────────────────────
+
+  test "perform_later enqueues when no duplicate exists" do
+    # Stub SolidQueue query to say nothing exists
+    mock_relation = mock("relation")
+    mock_relation.stubs(:exists?).returns(false)
+    SolidQueue::Job.stubs(:where).returns(mock_relation)
+    mock_relation.stubs(:where).returns(mock_relation)
+
+    assert_enqueued_with(job: BulkJob, args: [ "ArticleBiasAnalysisJob", 99999 ]) do
+      BulkJob.perform_later("ArticleBiasAnalysisJob", 99999)
+    end
+  end
+
+  test "perform_later skips when duplicate already queued" do
+    # Stub SolidQueue query to say job already exists
+    mock_relation = mock("relation")
+    mock_relation.stubs(:exists?).returns(true)
+    SolidQueue::Job.stubs(:where).returns(mock_relation)
+    mock_relation.stubs(:where).returns(mock_relation)
+
+    assert_no_enqueued_jobs(only: BulkJob) do
+      BulkJob.perform_later("ArticleBiasAnalysisJob", 88888)
+    end
+  end
+
+  test "perform_later falls through on StatementInvalid" do
+    # Simulate queue DB not available (e.g. test env)
+    SolidQueue::Job.stubs(:where).raises(ActiveRecord::StatementInvalid.new("table not found"))
+
+    assert_enqueued_with(job: BulkJob, args: [ "ArticleBiasAnalysisJob", 77777 ]) do
+      BulkJob.perform_later("ArticleBiasAnalysisJob", 77777)
+    end
+  end
 end

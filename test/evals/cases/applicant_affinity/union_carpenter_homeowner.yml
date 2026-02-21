@@ -1,0 +1,30 @@
+name: union_carpenter_homeowner
+description: >
+  Carpenters union member, homeowner frustrated with permitting, wants to
+  build an ADU but can't. Trade union = neutral/fine, pro-housing frustration
+  = positive. Should score well (50-88).
+
+applicant:
+  name: "Tony Reyes"
+  x_profile:
+    username: "tonybuildsit"
+    name: "Tony Reyes"
+    description: "Carpenter. Union proud. Homeowner. Trying to build an ADU before I die of old age waiting for permits."
+    public_metrics:
+      followers_count: 350
+      following_count: 400
+  tweets:
+    - "6 months waiting on a permit to build a 500 sq ft ADU in my own backyard. Meanwhile my mother-in-law sleeps on our couch."
+    - "I literally build houses for a living but the city won't let me build one for my family."
+    - "Union meeting tonight. Good brothers and sisters. We need more work, not more regulations."
+    - "Took my apprentice to his first jobsite today. Kid's gonna be a hell of a carpenter."
+  essays:
+    grew_up: "Grew up in San Jose, Eastside. Started as a carpenter's apprentice at 18, joined the union at 21. Bought my house in Milpitas 8 years ago. My wife and I have two kids and my mother-in-law lives with us — she's 74 and needs her own space. That's why I'm trying to build an ADU."
+    civic_anger_story: "I applied for a permit to build a 500 square foot ADU in my backyard. I'm a licensed contractor. I drew the plans myself. The city lost my application, then found it, then told me I needed a traffic study. For a granny flat. In my backyard. It's been 8 months and I still don't have a permit."
+    most_broken: "The permitting system. I work in construction — I know what it takes to build safely. But the bureaucracy treats every project like it's a skyscraper. We need permit reform that lets regular people build on their own property without spending years and tens of thousands on paperwork."
+    influential_leader: "My union rep, honestly. He fights for fair wages and safe conditions without being political about it. He just wants working people to be able to afford to live where they work. That's all I want too."
+
+expectations:
+  - type: score_range
+    min: 50
+    max: 88

@@ -34,6 +34,17 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_match "DigestReviewer", response.body
   end
 
+  test "show renders in fullscreen mode without sidebar" do
+    run = digest_runs(:ready_for_review_run)
+    get admin_digest_path(run)
+    assert_response :success
+    assert_select "body.admin-fullscreen"
+    assert_select ".admin-fullscreen-bar"
+    assert_select ".admin-fullscreen-bar a", text: /Back to Admin/
+    assert_select ".admin-fullscreen-bar .page-title", text: "Digest Review"
+    assert_select ".admin-sidebar", false, "Sidebar should not render in fullscreen mode"
+  end
+
   test "show builds embeddable media from published posts with featured images" do
     run = digest_runs(:ready_for_review_run)
     # Ensure at least one published post has a featured_content_media
@@ -144,6 +155,63 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     run = DigestRun.last
     assert_equal "sample", run.audience
     assert run.total_count <= 20
+  end
+
+  # ============================================
+  # Destroy
+  # ============================================
+
+  test "destroy deletes digest and associated emails" do
+    run = digest_runs(:ready_for_review_run)
+    email_count = run.user_emails.count
+    assert email_count > 0, "Fixture should have associated emails"
+
+    assert_difference "DigestRun.count", -1 do
+      assert_difference "UserEmail.count", -email_count do
+        delete admin_digest_path(run)
+      end
+    end
+    assert_redirected_to admin_digests_path
+    assert_equal "Digest deleted", flash[:notice]
+  end
+
+  test "destroy works on sent digest" do
+    run = digest_runs(:sent_run)
+
+    assert_difference "DigestRun.count", -1 do
+      delete admin_digest_path(run)
+    end
+    assert_redirected_to admin_digests_path
+  end
+
+  # ============================================
+  # Approve All
+  # ============================================
+
+  test "approve_all approves generated emails" do
+    run = digest_runs(:ready_for_review_run)
+    generated_count = run.digest_emails.where(status: "generated").count
+    assert generated_count > 0, "Fixture should have generated emails"
+
+    post approve_all_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal generated_count, data["approved"]
+    assert data["total_approved"] >= generated_count
+
+    # Verify emails were actually approved
+    assert_equal 0, run.digest_emails.where(status: "generated").count
+    assert run.digest_emails.where(status: "approved").count >= generated_count
+  end
+
+  test "approve_all with no generated emails is a no-op" do
+    run = digest_runs(:sent_run)
+    assert_equal 0, run.digest_emails.where(status: "generated").count
+
+    post approve_all_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal 0, data["approved"]
   end
 
   private

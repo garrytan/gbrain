@@ -1,0 +1,13 @@
+name: 48hills_unlabeled_opinion
+description: 48 Hills article that reads as opinion but presented as news — Cat 10 trigger
+content_source_id: 32086
+expectations:
+  - type: bias_score_range
+    min: -100
+    max: -20
+  - type: quality_score_range
+    min: 0
+    max: 60
+  - type: violation_severity_at_least
+    violation: unlabeled_opinion
+    severity: 2

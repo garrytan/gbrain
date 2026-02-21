@@ -78,4 +78,39 @@ class MediaTextExtractorTest < ActiveSupport::TestCase
     stats = @service.instance_variable_get(:@stats)
     assert_equal 1, stats[:skipped]
   end
+
+  # ============================================
+  # Class method: analyze_image
+  # ============================================
+
+  test "analyze_image class method returns visual_description and extracted_text" do
+    # Stub the LlmClient.chat response
+    llm_response = {
+      content: '{"visual_description": "A zoning map", "extracted_text": "Max Height: 65ft"}'
+    }
+    LlmClient.any_instance.stubs(:chat).returns(llm_response)
+
+    result = MediaTextExtractor.analyze_image("fake_image_bytes", "image/png")
+
+    assert_equal "A zoning map", result[:visual_description]
+    assert_equal "Max Height: 65ft", result[:extracted_text]
+  end
+
+  test "analyze_image class method handles markdown-wrapped JSON" do
+    llm_response = {
+      content: "```json\n{\"visual_description\": \"A chart\", \"extracted_text\": null}\n```"
+    }
+    LlmClient.any_instance.stubs(:chat).returns(llm_response)
+
+    result = MediaTextExtractor.analyze_image("fake_image_bytes", "image/jpeg")
+
+    assert_equal "A chart", result[:visual_description]
+    assert_nil result[:extracted_text]
+  end
+
+  test "VISION_PROMPT constant is defined" do
+    assert MediaTextExtractor.const_defined?(:VISION_PROMPT)
+    assert_includes MediaTextExtractor::VISION_PROMPT, "visual_description"
+    assert_includes MediaTextExtractor::VISION_PROMPT, "extracted_text"
+  end
 end

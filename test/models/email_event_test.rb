@@ -54,6 +54,28 @@ class EmailEventTest < ActiveSupport::TestCase
     assert_equal "admin@example.com", cleared.payload["cleared_by"]
   end
 
+  test "bounced? returns false after click following bounce (false positive bounce)" do
+    EmailEvent.create!(email_address: @user.email_address, event_type: "sent", user: @user)
+    EmailEvent.create!(email_address: @user.email_address, event_type: "delivered", user: @user)
+    EmailEvent.create!(email_address: @user.email_address, event_type: "bounced", user: @user)
+    EmailEvent.create!(email_address: @user.email_address, event_type: "clicked", user: @user)
+    assert_not EmailEvent.bounced?(@user.email_address)
+  end
+
+  test "bounced? returns false after open following bounce" do
+    EmailEvent.create!(email_address: @user.email_address, event_type: "bounced", user: @user)
+    EmailEvent.create!(email_address: @user.email_address, event_type: "opened", user: @user)
+    assert_not EmailEvent.bounced?(@user.email_address)
+  end
+
+  test "currently_bounced_emails excludes address with click after bounce" do
+    EmailEvent.create!(email_address: "falsebounce@example.com", event_type: "bounced")
+    EmailEvent.create!(email_address: "falsebounce@example.com", event_type: "clicked")
+
+    result = EmailEvent.currently_bounced_emails(["falsebounce@example.com"])
+    assert_not_includes result, "falsebounce@example.com"
+  end
+
   test "currently_bounced_emails returns set of bounced addresses" do
     EmailEvent.create!(email_address: "bounced@example.com", event_type: "bounced")
     EmailEvent.create!(email_address: "ok@example.com", event_type: "delivered")

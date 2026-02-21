@@ -1,0 +1,7 @@
+name: growsf_advocacy
+description: GrowSF advocacy piece presented as news — tests commentary quality of PR-style content
+fixture_name: commentary_sfpd-gets-new-high-tech-investigations-h
+expectations:
+  - type: quality_score_range
+    min: 0
+    max: 55

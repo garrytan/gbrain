@@ -1,15 +1,16 @@
 <%# Admin pin flyout: appears on hover at top-right of card
-    Requires: post (Post object)
+    Requires: post (Post or Story object)
     Parent must have: relative, group classes
 %>
 <% if current_user&.admin? %>
+  <% pin_prefix = post.is_a?(Story) ? "admin_story" : "admin_post" %>
   <div class="absolute top-1.5 right-1.5 z-20 opacity-0 group-hover:opacity-100 transition-opacity"
        data-controller="pin-flyout"
        data-pin-flyout-post-id-value="<%= post.id %>"
        data-pin-flyout-pinned-position-value="<%= post.pinned_position || 0 %>"
-       data-pin-flyout-positions-url-value="<%= pinned_positions_admin_post_path(post) %>"
-       data-pin-flyout-pin-url-value="<%= pin_admin_post_path(post) %>"
-       data-pin-flyout-unpin-url-value="<%= unpin_admin_post_path(post) %>">
+       data-pin-flyout-positions-url-value="<%= send("pinned_positions_#{pin_prefix}_path", post) %>"
+       data-pin-flyout-pin-url-value="<%= send("pin_#{pin_prefix}_path", post) %>"
+       data-pin-flyout-unpin-url-value="<%= send("unpin_#{pin_prefix}_path", post) %>">
 
     <%# Pin button %>
     <button type="button"

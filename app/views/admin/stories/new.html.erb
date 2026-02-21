@@ -1,0 +1,11 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="mb-4">
+    <div class="flex items-center gap-2 mb-1">
+      <%= link_to "Stories", admin_stories_path, class: "text-sm text-slate-500 hover:text-slate-700" %>
+      <span class="text-slate-400">/</span>
+    </div>
+    <h1 class="text-xl font-semibold">New Story</h1>
+  </div>
+
+  <%= render "form", story: @story %>
+</div>

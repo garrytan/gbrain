@@ -1,0 +1,36 @@
+<% if @egregious_articles.present? %>
+  <div style="margin-bottom: 24px;">
+    <h2 style="font-size: 15px; font-weight: 600; margin-bottom: 10px;">Most Egregious Articles</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Article</th>
+          <th>Author</th>
+          <th>Violations</th>
+          <th>Bias</th>
+          <th>Quality</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @egregious_articles.each do |ea| %>
+          <tr>
+            <td>
+              <div style="max-width: 300px;">
+                <%= link_to (ea[:title] || "Untitled").truncate(50), admin_news_bias_show_path(ea[:analysis_id]), class: "link" %>
+              </div>
+            </td>
+            <td class="text-muted" style="font-size: 12px;"><%= ea[:author] %></td>
+            <td><span class="badge badge-danger"><%= ea[:total_severity] %> total severity</span></td>
+            <td><%= render "bias_badge", score: ea[:bias_score] %></td>
+            <td>
+              <% if ea[:quality_score] %>
+                <% ql = ArticleAnalysis.quality_label(ea[:quality_score]) %>
+                <span class="badge quality-<%= ql %>"><%= ea[:quality_score] %></span>
+              <% end %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+<% end %>

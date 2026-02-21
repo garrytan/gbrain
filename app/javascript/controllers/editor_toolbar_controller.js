@@ -38,6 +38,19 @@ export default class extends Controller {
     this._keyHandler = this._handleKeydown.bind(this)
     document.addEventListener("keydown", this._keyHandler)
 
+    // iOS Safari: `click` events are unreliable after keyboard dismiss or DOM mutations.
+    // `pointerdown` fires immediately on finger contact — before iOS can steal the event.
+    // Only handles touch interactions (pointerType === 'touch') so desktop clicks are unaffected.
+    this._pointerSaveHandler = (e) => {
+      if (e.pointerType === "touch") {
+        e.preventDefault()
+        this.save()
+      }
+    }
+    if (this.hasSaveBtnTarget) {
+      this.saveBtnTarget.addEventListener("pointerdown", this._pointerSaveHandler)
+    }
+
     // Track form changes for dirty state + debounced auto-save
     // Listen on editor pane (not just form) because Title/Subtitle are outside the form tag
     this._inputHandler = this._onInput.bind(this)
@@ -65,6 +78,9 @@ export default class extends Controller {
     window.removeEventListener("beforeunload", this._beforeUnloadHandler)
     if (this._debounceTimer) clearTimeout(this._debounceTimer)
     this._stopScrollSync()
+    if (this.hasSaveBtnTarget) {
+      this.saveBtnTarget.removeEventListener("pointerdown", this._pointerSaveHandler)
+    }
     const pane = this.editorPaneTarget
     if (pane) {
       pane.removeEventListener("input", this._inputHandler)
@@ -76,10 +92,19 @@ export default class extends Controller {
 
   async save(event) {
     if (event) event.preventDefault()
-    if (this._saving) return
+
+    // If already saving, show feedback instead of silently ignoring the tap
+    if (this._saving) {
+      this._showToast("Saving...")
+      return
+    }
 
     const form = this._form()
-    if (!form) return
+    if (!form) {
+      this._showToast("Save failed: form not found", true)
+      console.error("[editor-toolbar] form#post-form not found in editorPane")
+      return
+    }
 
     this._saving = true
     this.saveBtnTarget.disabled = true

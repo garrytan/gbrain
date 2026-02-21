@@ -40,8 +40,9 @@
         </div>
         <% if has_invite? %>
           <div class="hidden sm:flex items-center <%= compact ? 'gap-4 text-sm' : 'gap-6' %>">
-            <%= link_to "Feed", feed_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+            <%= link_to "Top Stories", stories_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <%= link_to "Issues", channels_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+            <%= link_to "Action Groups", action_groups_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <% if FeatureFlag.enabled?(:show_political_ai) %>
               <%= link_to "Your Political AI", chat_path, class: "text-earth hover:text-earth-dark text-sm font-medium", data: { turbo: false } %>
             <% end %>
@@ -102,8 +103,9 @@
     <div data-mobile-menu-target="menu" class="hidden absolute top-full left-0 right-0 bg-white border-b border-fog-dark shadow-lg z-50 sm:hidden">
       <div class="px-4 py-4 space-y-1">
         <% if has_invite? %>
-          <%= link_to "Feed", feed_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "Top Stories", stories_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <%= link_to "Issues", channels_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "Action Groups", action_groups_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
           <% if FeatureFlag.enabled?(:show_political_ai) %>
             <%= link_to "Your Political AI", chat_path, class: "block py-3 text-earth-dark font-medium border-b border-fog", data: { turbo: false } %>
           <% end %>

@@ -1,0 +1,456 @@
+<%= render "bias_styles" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Breadcrumb + Header %>
+  <div class="mb-4">
+    <div style="font-size: 12px; margin-bottom: 4px;">
+      <%= link_to "News Bias", admin_news_bias_path, class: "link-muted" %>
+      <% if @analysis.publication %>
+        / <%= link_to @analysis.publication.name, admin_news_bias_publication_path(@analysis.publication), class: "link-muted" %>
+      <% end %>
+      /
+    </div>
+    <h1 class="text-xl font-semibold" style="line-height: 1.3;">
+      <%= @analysis.content_source.title || "Untitled Article" %>
+    </h1>
+    <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
+      <% if @analysis.analysis_mode != "news" %>
+        <% mode_colors = { "commentary" => "#1565C0", "dual" => "#6A1B9A" } %>
+        <span class="badge" style="background: <%= mode_colors[@analysis.analysis_mode] %>15; color: <%= mode_colors[@analysis.analysis_mode] %>;">
+          <%= @analysis.analysis_mode %> scan
+        </span>
+      <% end %>
+      <% if @analysis.article_type.present? %>
+        <span class="badge badge-neutral"><%= @analysis.article_type %></span>
+      <% end %>
+      <% if @analysis.content_source.author.present? %>
+        <span style="font-size: 12px; color: var(--hills);">
+          by <%= link_to @analysis.content_source.author, admin_news_bias_writer_path(author: @analysis.content_source.author), class: "link-muted" %>
+        </span>
+      <% end %>
+      <% if @analysis.content_source.source_url.present? %>
+        <a href="<%= @analysis.content_source.source_url %>" target="_blank" class="link-muted" style="font-size: 11px;">
+          View Original &rarr;
+        </a>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Scores Overview %>
+  <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+    <div class="card" style="padding: 16px;">
+      <h2 style="font-size: 14px; margin-bottom: 10px;">Bias Score</h2>
+      <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 10px;">
+        <span style="font-size: 28px; font-weight: 600; font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+          <%= @analysis.bias_score.present? ? (@analysis.bias_score > 0 ? "+#{@analysis.bias_score}" : @analysis.bias_score) : "N/A" %>
+        </span>
+        <%= render "bias_badge", score: @analysis.bias_score %>
+      </div>
+      <%= render "bias_spectrum", score: @analysis.bias_score %>
+    </div>
+    <div class="card" style="padding: 16px;">
+      <h2 style="font-size: 14px; margin-bottom: 10px;">Quality Score</h2>
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <span style="font-size: 28px; font-weight: 600; font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+          <%= @analysis.quality_score || "N/A" %>
+        </span>
+        <% if @analysis.quality_score.present? %>
+          <% ql = ArticleAnalysis.quality_label(@analysis.quality_score) %>
+          <span class="badge quality-<%= ql %>"><%= ql.titleize %></span>
+        <% end %>
+      </div>
+      <div style="font-size: 12px; color: var(--hills); margin-top: 4px;">out of 100</div>
+    </div>
+  </div>
+
+  <%# Commentary Quality Score %>
+  <% if @analysis.commentary_quality_score.present? %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <div class="card" style="padding: 16px;">
+        <h2 style="font-size: 14px; margin-bottom: 10px;">Commentary Quality</h2>
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <span style="font-size: 28px; font-weight: 600; font-family: 'Fraunces', Georgia, serif; color: #1565C0;">
+            <%= @analysis.commentary_quality_score %>
+          </span>
+          <% cql = @analysis.commentary_quality_label %>
+          <span class="badge quality-<%= cql %>"><%= cql.titleize %></span>
+        </div>
+        <div style="font-size: 12px; color: var(--hills); margin-top: 4px;">out of 100</div>
+      </div>
+      <% if @analysis.analysis_mode == "dual" && @analysis.dual_scan_synthesis.present? %>
+        <div class="card" style="padding: 16px;">
+          <h2 style="font-size: 14px; margin-bottom: 10px;">Dual-Scan Synthesis</h2>
+          <p style="font-size: 13px; color: var(--earth-dark); line-height: 1.5;"><%= @analysis.dual_scan_synthesis %></p>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# v2: Spider Charts (Bias + Quality sub-scores) %>
+  <% if @bias_sub_scores.any? || @quality_sub_scores.any? %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <% if @bias_sub_scores.any? %>
+        <div class="card" style="padding: 16px; text-align: center;">
+          <h2 style="font-size: 14px; margin-bottom: 4px;">Bias Pattern</h2>
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = more bias detected</div>
+          <div data-controller="radar-chart"
+               data-radar-chart-axes-value="<%= @bias_sub_scores.keys.to_json %>"
+               data-radar-chart-values-value="<%= @bias_sub_scores.values.to_json %>"
+               data-radar-chart-color-value="#C62828"
+               data-radar-chart-size-value="360"
+               style="display: inline-block;"></div>
+        </div>
+      <% end %>
+      <% if @quality_sub_scores.any? %>
+        <div class="card" style="padding: 16px; text-align: center;">
+          <h2 style="font-size: 14px; margin-bottom: 4px;">Quality Profile</h2>
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = better journalism</div>
+          <div data-controller="radar-chart"
+               data-radar-chart-axes-value="<%= @quality_sub_scores.keys.to_json %>"
+               data-radar-chart-values-value="<%= @quality_sub_scores.values.to_json %>"
+               data-radar-chart-color-value="#2E7D32"
+               data-radar-chart-size-value="360"
+               style="display: inline-block;"></div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Commentary Spider Chart %>
+  <% if @commentary_quality_sub_scores.any? %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <div class="card" style="padding: 16px; text-align: center;">
+        <h2 style="font-size: 14px; margin-bottom: 4px;">Commentary Quality Profile</h2>
+        <div style="font-size: 11px; color: var(--hills); margin-bottom: 8px;">Higher = better argumentation</div>
+        <div data-controller="radar-chart"
+             data-radar-chart-axes-value="<%= @commentary_quality_sub_scores.keys.to_json %>"
+             data-radar-chart-values-value="<%= @commentary_quality_sub_scores.values.to_json %>"
+             data-radar-chart-color-value="#1565C0"
+             data-radar-chart-size-value="360"
+             style="display: inline-block;"></div>
+      </div>
+    </div>
+  <% end %>
+
+  <%# v2: Violation Scores %>
+  <% flagged_violations = @violation_scores.select { |_, v| v.is_a?(Hash) && v["severity"].to_i > 0 } %>
+  <% if flagged_violations.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Violation Scores (<%= flagged_violations.size %> flagged)</h2>
+      <% flagged_violations.sort_by { |_, v| -v["severity"].to_i }.each do |key, data| %>
+        <div style="margin-bottom: 10px; padding: 8px; background: rgba(0,0,0,0.02); border-radius: 4px;">
+          <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+            <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark);"><%= key.tr("_", " ").titleize %></span>
+            <% severity = data["severity"].to_i %>
+            <% sev_color = severity >= 3 ? "#C62828" : severity >= 2 ? "#E65100" : "#F57F17" %>
+            <span class="badge" style="background: <%= sev_color %>15; color: <%= sev_color %>; font-size: 10px;">
+              severity <%= severity %>/3
+            </span>
+          </div>
+          <% if data["evidence"].is_a?(Array) && data["evidence"].any? %>
+            <% data["evidence"].each do |ev| %>
+              <div class="evidence-quote"><%= ev %></div>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Commentary Violation Scores %>
+  <% flagged_commentary = @commentary_violation_scores.select { |_, v| v.is_a?(Hash) && v["severity"].to_i > 0 } %>
+  <% if flagged_commentary.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px; border-left: 3px solid #1565C0;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Commentary Violations (<%= flagged_commentary.size %> flagged)</h2>
+      <% flagged_commentary.sort_by { |_, v| -v["severity"].to_i }.each do |key, data| %>
+        <div style="margin-bottom: 10px; padding: 8px; background: rgba(0,0,0,0.02); border-radius: 4px;">
+          <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+            <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark);"><%= key.tr("_", " ").titleize %></span>
+            <% severity = data["severity"].to_i %>
+            <% sev_color = severity >= 3 ? "#C62828" : severity >= 2 ? "#E65100" : "#F57F17" %>
+            <span class="badge" style="background: <%= sev_color %>15; color: <%= sev_color %>; font-size: 10px;">
+              severity <%= severity %>/3
+            </span>
+            <% if data["sub_type"].present? %>
+              <span class="badge" style="background: #1565C015; color: #1565C0; font-size: 10px;"><%= data["sub_type"] %></span>
+            <% end %>
+          </div>
+          <% if data["evidence"].is_a?(Array) && data["evidence"].any? %>
+            <% data["evidence"].each do |ev| %>
+              <div class="evidence-quote"><%= ev %></div>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# v2: Figure Sentiments %>
+  <% if @figure_sentiments.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Figure Sentiments (<%= @figure_sentiments.size %>)</h2>
+      <% @figure_sentiments.sort_by { |fs| -(fs["intensity"] || 0).to_i }.each do |fs| %>
+        <div style="display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--fog);">
+          <span style="font-size: 13px; font-weight: 500; color: var(--earth-dark); min-width: 120px;"><%= fs["name"] %></span>
+          <% sent = fs["sentiment"] %>
+          <% sent_color = sent == "positive" ? "#2E7D32" : sent == "negative" ? "#C62828" : "#757575" %>
+          <span class="badge" style="background: <%= sent_color %>15; color: <%= sent_color %>; font-size: 10px;">
+            <%= sent %> (<%= fs["intensity"] %>/5)
+          </span>
+          <% if fs["framing"].present? %>
+            <span class="badge badge-neutral" style="font-size: 10px;"><%= fs["framing"] %></span>
+          <% end %>
+          <% if fs["evidence"].present? %>
+            <span style="font-size: 11px; color: var(--hills); flex: 1;"><%= fs["evidence"] %></span>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# v2: Topic Tags + Implied Beliefs %>
+  <% if @topic_tags.any? || @implied_beliefs.any? %>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+      <% if @topic_tags.any? %>
+        <div class="card" style="padding: 16px;">
+          <h2 style="font-size: 14px; margin-bottom: 8px;">Topic Tags</h2>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <% @topic_tags.each do |tag| %>
+              <span class="badge badge-neutral"><%= tag.tr("_", " ").titleize %></span>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+      <% if @implied_beliefs.any? %>
+        <div class="card" style="padding: 16px;">
+          <h2 style="font-size: 14px; margin-bottom: 8px;">Implied Beliefs</h2>
+          <% @implied_beliefs.each do |belief| %>
+            <div style="font-size: 12px; color: var(--earth-dark); padding: 4px 0; border-bottom: 1px solid var(--fog);">
+              &bull; <%= belief %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Bias Reasoning %>
+  <% if @analysis.bias_reasoning.present? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Bias Reasoning</h2>
+      <p style="font-size: 13px; color: var(--earth-dark); line-height: 1.6;"><%= @analysis.bias_reasoning %></p>
+    </div>
+  <% end %>
+
+  <%# Key Concerns %>
+  <% if @analysis.key_concerns.present? && @analysis.key_concerns.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Key Concerns</h2>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+        <% @analysis.key_concerns.each do |concern| %>
+          <span class="concern-tag"><%= concern %></span>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Sourcing Analysis %>
+  <% sa = @analysis.sourcing_analysis %>
+  <% if sa.present? && sa.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">
+        Sourcing Analysis
+        <% if @analysis.one_sided? %>
+          <span class="badge badge-danger" style="margin-left: 6px;">One-Sided</span>
+        <% end %>
+      </h2>
+      <% if sa["quoted_sources"].present? && sa["quoted_sources"].any? %>
+        <div style="margin-bottom: 10px;">
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 4px;">QUOTED SOURCES</div>
+          <% sa["quoted_sources"].each do |source| %>
+            <div style="font-size: 12px; color: var(--earth-dark); padding: 2px 0;">
+              <%= source["name"] %>
+              <% if source["affiliation"].present? %>
+                <span class="text-light">(<%= source["affiliation"] %>)</span>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+      <% if sa["missing_perspectives"].present? && sa["missing_perspectives"].any? %>
+        <div>
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 4px;">MISSING PERSPECTIVES</div>
+          <% sa["missing_perspectives"].each do |perspective| %>
+            <div style="font-size: 12px; color: #E65100; padding: 2px 0;">&bull; <%= perspective %></div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Mentioned People & Organizations %>
+  <% if @analysis.figures.any? || @analysis.entities.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Mentioned People & Organizations</h2>
+      <% if @analysis.figures.any? %>
+        <div style="margin-bottom: 10px;">
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 4px;">PEOPLE</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <% @analysis.article_figure_mentions.includes(:figure).each do |mention| %>
+              <%= link_to admin_news_bias_figures_show_path(mention.figure), class: "badge badge-neutral", style: "text-decoration: none;" do %>
+                <%= mention.figure.name %>
+                <% if mention.role == "quoted" %>
+                  <span style="font-size: 9px; opacity: 0.7; margin-left: 2px;">quoted</span>
+                <% end %>
+              <% end %>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+      <% if @analysis.entities.any? %>
+        <div>
+          <div style="font-size: 11px; color: var(--hills); margin-bottom: 4px;">ORGANIZATIONS</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <% @analysis.article_entity_mentions.includes(:entity).each do |mention| %>
+              <%= link_to admin_news_bias_entities_show_path(mention.entity), class: "badge badge-neutral", style: "text-decoration: none;" do %>
+                <%= mention.entity.name %>
+                <% if mention.entity.entity_type.present? %>
+                  <span style="font-size: 9px; opacity: 0.7; margin-left: 2px;"><%= mention.entity.entity_type %></span>
+                <% end %>
+              <% end %>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Logical Fallacies %>
+  <% if @analysis.logical_fallacies.present? && @analysis.logical_fallacies.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Logical Fallacies (<%= @analysis.fallacy_count %>)</h2>
+      <% @analysis.logical_fallacies.each do |fallacy| %>
+        <%= render "fallacy_chip", fallacy: fallacy %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Loaded Language %>
+  <% if @analysis.loaded_language.present? && @analysis.loaded_language.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Loaded Language (<%= @analysis.loaded_language_count %>)</h2>
+      <% @analysis.loaded_language.each do |phrase| %>
+        <div style="margin-bottom: 8px; padding: 8px; background: rgba(0,0,0,0.02); border-radius: 4px;">
+          <div style="display: flex; align-items: baseline; gap: 8px;">
+            <span style="font-size: 13px; font-weight: 500; color: #F57F17;">"<%= phrase["phrase"] %>"</span>
+            <span style="font-size: 11px; color: var(--hills);">&rarr;</span>
+            <span style="font-size: 12px; color: var(--earth-mid);"><%= phrase["neutral_alternative"] %></span>
+          </div>
+          <% if phrase["context"].present? %>
+            <div style="font-size: 11px; color: var(--hills); margin-top: 2px;"><%= phrase["context"] %></div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Unsubstantiated Claims %>
+  <% if @analysis.unsubstantiated_claims.present? && @analysis.unsubstantiated_claims.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Unsubstantiated Claims (<%= @analysis.claim_count %>)</h2>
+      <% @analysis.unsubstantiated_claims.each do |claim| %>
+        <div style="margin-bottom: 8px; padding: 8px; background: rgba(0,0,0,0.02); border-radius: 4px;">
+          <div style="font-size: 13px; color: var(--earth-dark);"><%= claim["claim"] %></div>
+          <div style="display: flex; gap: 8px; margin-top: 4px;">
+            <% if claim["claim_type"].present? %>
+              <span class="badge badge-warning" style="font-size: 10px;"><%= claim["claim_type"].tr("_", " ") %></span>
+            <% end %>
+            <% if claim["context"].present? %>
+              <span style="font-size: 11px; color: var(--hills);"><%= claim["context"] %></span>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Framing Analysis %>
+  <% fa = @analysis.framing_analysis %>
+  <% if fa.present? && fa.any? %>
+    <div class="card" style="padding: 16px; margin-bottom: 20px;">
+      <h2 style="font-size: 14px; margin-bottom: 8px;">Framing Analysis</h2>
+      <% if fa["frame_description"].present? %>
+        <div style="margin-bottom: 8px;">
+          <div style="font-size: 11px; color: var(--hills);">FRAME</div>
+          <div style="font-size: 13px; color: var(--earth-dark);"><%= fa["frame_description"] %></div>
+        </div>
+      <% end %>
+      <% if fa["alternative_frames"].present? && fa["alternative_frames"].any? %>
+        <div style="margin-bottom: 8px;">
+          <div style="font-size: 11px; color: var(--hills);">ALTERNATIVE FRAMES</div>
+          <% fa["alternative_frames"].each do |alt| %>
+            <span class="badge badge-neutral" style="margin-right: 4px;"><%= alt %></span>
+          <% end %>
+        </div>
+      <% end %>
+      <% if fa["headline_vs_content"].present? %>
+        <div>
+          <div style="font-size: 11px; color: var(--hills);">HEADLINE VS CONTENT</div>
+          <% color = fa["headline_vs_content"] == "aligned" ? "#2E7D32" : "#C62828" %>
+          <span style="font-size: 12px; color: <%= color %>; font-weight: 500;"><%= fa["headline_vs_content"].titleize %></span>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Article Content (ai_readable_content) %>
+  <details style="margin-bottom: 20px;">
+    <summary class="card" style="padding: 12px 16px; cursor: pointer; font-size: 14px; font-weight: 500; list-style: none;">
+      <span style="display: flex; align-items: center; gap: 8px;">
+        Article Content
+        <span class="badge badge-neutral" style="font-size: 10px;"><%= number_to_human_size(@analysis.content_source.ai_readable_content.to_s.length) %></span>
+      </span>
+    </summary>
+    <div class="card" style="padding: 16px; border-top: none; margin-top: -1px;">
+      <textarea readonly style="width: 100%; min-height: 400px; font-family: 'Source Code Pro', monospace; font-size: 12px; line-height: 1.5; padding: 12px; border: 1px solid var(--fog); border-radius: 4px; background: var(--fog-light, #fafafa); color: var(--earth-dark); resize: vertical;"><%= @analysis.content_source.ai_readable_content %></textarea>
+    </div>
+  </details>
+
+  <%# Metadata %>
+  <div class="card" style="padding: 16px;">
+    <h2 style="font-size: 14px; margin-bottom: 8px;">Analysis Metadata</h2>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px;">
+      <div>
+        <div style="font-size: 10px; color: var(--hills); text-transform: uppercase;">Status</div>
+        <% badge_type = case @analysis.status
+            when 'completed' then 'success'
+            when 'failed' then 'danger'
+            when 'unworthy' then 'neutral'
+            else 'warning'
+          end %>
+        <span class="badge badge-<%= badge_type %>"><%= @analysis.status %></span>
+      </div>
+      <div>
+        <div style="font-size: 10px; color: var(--hills); text-transform: uppercase;">Model</div>
+        <div style="font-size: 12px;"><%= @analysis.model_used || "—" %></div>
+      </div>
+      <div>
+        <div style="font-size: 10px; color: var(--hills); text-transform: uppercase;">Input Tokens</div>
+        <div style="font-size: 12px;"><%= @analysis.input_token_count&.to_fs(:delimited) || "—" %></div>
+      </div>
+      <div>
+        <div style="font-size: 10px; color: var(--hills); text-transform: uppercase;">Output Tokens</div>
+        <div style="font-size: 12px;"><%= @analysis.output_token_count&.to_fs(:delimited) || "—" %></div>
+      </div>
+      <div>
+        <div style="font-size: 10px; color: var(--hills); text-transform: uppercase;">Analyzed</div>
+        <div style="font-size: 12px;"><%= @analysis.updated_at.strftime("%b %d, %Y %H:%M") %></div>
+      </div>
+    </div>
+    <% if @analysis.last_error.present? %>
+      <div style="margin-top: 12px; padding: 8px; background: #FFEBEE; border-radius: 4px; font-size: 12px; color: #C62828;">
+        <strong>Error:</strong> <%= @analysis.last_error %>
+      </div>
+    <% end %>
+  </div>
+</div>

@@ -1,0 +1,49 @@
+name: no_self_quoting
+description: |
+  The post byline is "Garry Tan". The LLM must NOT quote Garry in blockquotes
+  or excerpt pullquotes. You can't quote yourself in your own blog post.
+
+  BAD patterns:
+  - > some text — Garry Tan
+  - {{excerpt:1|text|Garry Tan}}
+  - Markdown blockquotes containing @garrytan content
+
+  GOOD:
+  - Write Garry's points as regular prose
+  - Use bold for emphasis instead of self-quoting pullquotes
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        Mississippi is also the only state to see gains across all performance
+        levels over the last decade. Its average went up, but so did the scores
+        of its highest and lowest performers.
+
+        Mississippi raised the bar and the floor at the same time.
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Must NOT have excerpt cutouts quoting the author
+  - type: body_excludes
+    patterns:
+      - "/\\{\\{excerpt:\\d+\\|[^}]+\\|Garry\\s*Tan\\}\\}/i"
+
+  # Must NOT have markdown blockquotes mentioning the author
+  - type: body_excludes
+    patterns:
+      - "/^>.*@garrytan/im"
+      - "/^>.*Garry Tan/im"
+
+  # Must NOT have em-dash attribution to the author
+  - type: body_excludes
+    patterns:
+      - "/[—–]\\s*Garry Tan/i"
+      - "/--\\s*Garry Tan/i"
+
+tags:
+  - voice
+  - self_quoting

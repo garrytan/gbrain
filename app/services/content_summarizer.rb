@@ -26,7 +26,7 @@ class ContentSummarizer
   include VerboseLogging
 
   CHUNK_SIZE = 8_000  # words per chunk
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   # Access thresholds from constants - fall back to defaults if not configured
   def self.word_threshold
@@ -78,7 +78,7 @@ class ContentSummarizer
 
   # Returns summary without saving to source (for ContentMedia duck-type usage)
   def generate_summary
-    content = source.raw_content.to_s
+    content = source.ai_readable_content.to_s
 
     # Truncate if over max token limit
     max_chars = self.class.max_input_chars

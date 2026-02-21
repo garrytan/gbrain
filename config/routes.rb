@@ -30,6 +30,7 @@ Rails.application.routes.draw do
   # Account settings
   resource :account, only: %i[show update] do
     patch :update_password, on: :member
+    get :set_password, on: :member
   end
 
   # Elections (voter guide + personalized ballot + race detail)
@@ -55,6 +56,10 @@ Rails.application.routes.draw do
   get "/elections/candidates/:slug", to: redirect("/candidates/%{slug}", status: 301)
   get "/elections/measures", to: redirect("/ballots", status: 301)
 
+  # Event RSVP (token-based, no login required)
+  get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp
+  post "rsvp/:token", to: "event_rsvps#update"
+
   # Public pages
   root "pages#home"
   post "join", to: "pages#capture_email", as: :capture_email
@@ -65,6 +70,7 @@ Rails.application.routes.draw do
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "article-join", to: "applications#quick_start", as: :article_join
+  get "blocked", to: "pages#blocked"
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
@@ -108,8 +114,15 @@ Rails.application.routes.draw do
     resources :comments, only: %i[create destroy]
   end
 
+  # Action Groups
+  resources :action_groups, only: [:index] do
+    post :join, on: :member
+  end
+
   # Channels (Browse by Topic)
   resources :channels, only: [:index]
+  # Stories (Top Stories index + detail)
+  resources :stories, only: [:index, :show]
 
   # Chat
   get "chat", to: "chat/conversations#index", as: :chat
@@ -139,9 +152,12 @@ Rails.application.routes.draw do
     resources :users, only: %i[index show edit update] do
       collection do
         get :search
+        get :export
       end
       member do
         post :impersonate
+        post :block
+        post :unblock
         get :summary
         post :clear_bounce
         post :mark_replies_read
@@ -199,6 +215,9 @@ Rails.application.routes.draw do
         get :review
         post :batch_generate_welcome
         post :batch_regenerate_welcome
+        post :send_queued_welcomes
+        post :retry_failed_welcomes
+        post :retry_stuck_sending
       end
       member do
         post :approve
@@ -208,6 +227,9 @@ Rails.application.routes.draw do
         post :resync_x
         post :resync_linkedin
         post :regenerate_welcome
+        post :skip
+        post :unskip
+        patch :save_welcome_edits
       end
     end
     resources :team_members
@@ -227,6 +249,29 @@ Rails.application.routes.draw do
         post :sync
       end
     end
+    scope "news_bias", controller: "news_bias", as: "news_bias" do
+      get "/", action: :index
+      post "analyze_all", action: :analyze_all
+      post "analyze_article", action: :analyze_article
+      post "analyze_url", action: :analyze_url
+      post "create_and_analyze", action: :create_and_analyze
+      get "publication/:id", action: :publication, as: :publication
+      post "publication/:id/analyze", action: :analyze_publication, as: :analyze_publication
+      post "publication/:id/regenerate_insight", action: :regenerate_insight, as: :regenerate_insight
+      get "writers", action: :writer, as: :writer
+      get "article/:id", action: :article, as: :article
+    end
+    scope "news_bias/figures", controller: "news_bias_figures", as: "news_bias_figures" do
+      get "/", action: :index
+      get "/:id", action: :show, as: :show
+    end
+    scope "news_bias/entities", controller: "news_bias_entities", as: "news_bias_entities" do
+      get "/", action: :index
+      get "/:id", action: :show, as: :show
+    end
+    # news_bias show must be AFTER figures/entities to avoid :id catch-all conflict
+    get "news_bias/:id", to: "news_bias#show", as: "news_bias_show"
+
     resources :publications do
       member do
         post :analyze
@@ -234,6 +279,24 @@ Rails.application.routes.draw do
       end
       collection do
         post :sync_all
+      end
+    end
+    resources :stories do
+      member do
+        patch :publish
+        patch :archive
+        patch :unarchive
+        patch :pin
+        patch :unpin
+        get :pinned_positions
+        post :regenerate
+        get :generation_status
+        post :add_post
+        delete :remove_post
+        patch :set_representative
+      end
+      collection do
+        post :reingest_all
       end
     end
     resources :channels, only: [:index, :edit, :update] do
@@ -269,17 +332,30 @@ Rails.application.routes.draw do
         post :set_thumbnail
       end
     end
+    resources :action_groups
+    resources :events do
+      member do
+        post :invite
+        post :reset_invitation
+        patch :campaign_settings
+        patch :update_drip_templates
+        post :batch_invite_above_threshold
+      end
+    end
     resources :feature_flags, only: [:index, :update]
-    resources :digests, only: [:index, :show, :create] do
+    resources :digests, only: [:index, :show, :create, :destroy] do
       member do
         get :generation_status
         post :send_queued
+        post :retry_failed
         post :regenerate
+        post :approve_all
       end
       resources :emails, controller: "user_emails", only: [:index, :show, :update] do
         member do
           post :approve
           post :skip
+          post :unskip
           post :send_single
           post :reset
           post :regenerate
@@ -292,12 +368,20 @@ Rails.application.routes.draw do
     resources :inbox, only: [:index, :show], controller: "inbox" do
       collection do
         get :rewrites
+        post :send_queued
+        post :retry_failed
+        post :skip_reply
+        post :unskip_reply
+        post :generate_response
       end
     end
     resources :inbox_responses, only: [:show, :update] do
       member do
         post :approve
+        post :send_single
         post :skip
+        post :unskip
+        post :unapprove
         post :regenerate
       end
     end

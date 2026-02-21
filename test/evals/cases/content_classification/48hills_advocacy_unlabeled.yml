@@ -1,0 +1,9 @@
+name: 48hills_advocacy_unlabeled
+description: 48 Hills advocacy piece with no URL signal — LLM needed
+content_source_id: 32000
+expected_content_type: advocacy
+expectations:
+  - type: content_type_in
+    values:
+      - advocacy
+      - opinion

@@ -1,0 +1,258 @@
+<%= render "bias_styles" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">News Bias Analysis</h1>
+    <div class="flex gap-2 flex-wrap">
+      <%= button_to "Analyze All Unanalyzed", admin_news_bias_analyze_all_path, method: :post, class: "btn btn-primary", data: { turbo_confirm: "Queue all unanalyzed articles for bias analysis?" } %>
+    </div>
+  </div>
+
+  <%# Analyze URL widget %>
+  <div id="analyze-url-widget" data-controller="url-analyzer">
+    <%= render "analyze_url_form" %>
+    <div data-url-analyzer-target="spinner" style="display: none; margin-bottom: 16px; padding: 16px; text-align: center; color: var(--hills); font-size: 13px;">
+      <svg class="animate-spin" style="width: 20px; height: 20px; display: inline-block; margin-right: 8px;" fill="none" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle>
+        <path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+      </svg>
+      Fetching and analyzing...
+    </div>
+  </div>
+  <div id="analyze-url-modal"></div>
+
+  <%# Stats %>
+  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
+    <div class="stat-card">
+      <div class="stat-label">Analyzed</div>
+      <div class="stat-value"><%= @stats[:total_analyzed] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Bias</div>
+      <div class="stat-value"><%= @stats[:avg_bias] > 0 ? "+#{@stats[:avg_bias]}" : @stats[:avg_bias] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Avg Quality</div>
+      <div class="stat-value"><%= @stats[:avg_quality] %>/100</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Unanalyzed</div>
+      <div class="stat-value warning"><%= @stats[:unanalyzed_count] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Pending</div>
+      <div class="stat-value"><%= @stats[:pending_count] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Failed</div>
+      <div class="stat-value" style="color: #C62828;"><%= @stats[:failed_count] %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Unworthy</div>
+      <div class="stat-value text-light"><%= @stats[:unworthy_count] %></div>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-6">
+    <div>
+      <%# All Publications (always visible, even with 0 analyses) %>
+      <% if @all_publications.any? %>
+        <div class="card" style="margin-bottom: 20px;">
+          <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+            <h2 style="font-size: 15px; margin: 0;">Publications</h2>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Publication</th>
+                <th>Articles</th>
+                <th>Analyzed</th>
+                <th>Remaining</th>
+                <% if @publication_stats.any? %>
+                  <th>Avg Bias</th>
+                <% end %>
+                <th style="text-align: right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @all_publications.each do |pub| %>
+                <% analyzed = pub.analyzed_count.to_i %>
+                <% remaining = pub.article_count.to_i - analyzed %>
+                <% stat = @publication_stats.find { |s| s.id == pub.id } %>
+                <tr>
+                  <td>
+                    <%= link_to pub.name, admin_news_bias_publication_path(pub), class: "link" %>
+                  </td>
+                  <td><%= pub.article_count %></td>
+                  <td><%= analyzed %></td>
+                  <td>
+                    <% if remaining > 0 %>
+                      <span style="color: var(--clay);"><%= remaining %></span>
+                    <% else %>
+                      <span class="text-light">0</span>
+                    <% end %>
+                  </td>
+                  <% if @publication_stats.any? %>
+                    <td>
+                      <% if stat %>
+                        <%= render "bias_badge", score: stat.avg_bias.to_i %>
+                      <% else %>
+                        <span class="text-light">-</span>
+                      <% end %>
+                    </td>
+                  <% end %>
+                  <td style="text-align: right;">
+                    <% if remaining > 0 %>
+                      <%= button_to "Analyze (#{remaining})", admin_news_bias_analyze_publication_path(pub), method: :post, class: "action-btn", data: { turbo_confirm: "Queue #{remaining} articles from #{pub.name} for bias analysis?" } %>
+                    <% else %>
+                      <span class="text-light">All analyzed</span>
+                    <% end %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
+
+      <%# Bias Distribution %>
+      <% if @bias_distribution.any? %>
+        <div class="card" style="padding: 16px; margin-bottom: 20px;">
+          <h2 style="font-size: 15px; margin-bottom: 10px;">Bias Distribution</h2>
+          <% total = @bias_distribution.values.sum.to_f %>
+          <% if total > 0 %>
+            <% colors = { "far_left" => "#1565C0", "left" => "#42A5F5", "center_left" => "#81C784", "center" => "#BDBDBD", "center_right" => "#FFAB91", "right" => "#EF5350", "far_right" => "#C62828" } %>
+            <% order = %w[far_left left center_left center center_right right far_right] %>
+            <div class="dist-bar">
+              <% order.each do |dir| %>
+                <% count = @bias_distribution[dir] || 0 %>
+                <% pct = (count / total * 100).round(1) %>
+                <% next if pct < 1 %>
+                <div class="dist-bar-segment" style="width: <%= pct %>%; background: <%= colors[dir] %>;" title="<%= dir.tr('_', ' ').titleize %>: <%= count %>">
+                  <%= count %>
+                </div>
+              <% end %>
+            </div>
+            <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--hills); margin-top: 4px;">
+              <span>Far Left</span>
+              <span>Center</span>
+              <span>Far Right</span>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+
+      <%# Recent Analyses %>
+      <div class="card">
+        <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+          <h2 style="font-size: 15px; margin: 0;">Recent Analyses</h2>
+        </div>
+        <% if @recent_analyses.empty? %>
+          <div class="empty-state">No analyses yet. Click "Analyze All" to get started.</div>
+        <% else %>
+          <table>
+            <thead>
+              <tr>
+                <th>Article</th>
+                <th>Publication</th>
+                <th>Author</th>
+                <th>Type</th>
+                <th>Mode</th>
+                <th>Bias</th>
+                <th>Quality</th>
+                <th>Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @recent_analyses.each do |analysis| %>
+                <tr>
+                  <td>
+                    <div style="max-width: 250px;">
+                      <%= link_to (analysis.content_source.title || "Untitled").truncate(50), admin_news_bias_show_path(analysis), class: "link" %>
+                    </div>
+                  </td>
+                  <td>
+                    <% if analysis.publication %>
+                      <%= link_to analysis.publication.name, admin_news_bias_publication_path(analysis.publication), class: "link-muted" %>
+                    <% else %>
+                      <span class="text-light">-</span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <% if analysis.content_source.author.present? %>
+                      <%= link_to analysis.content_source.author, admin_news_bias_writer_path(author: analysis.content_source.author), class: "link-muted" %>
+                    <% else %>
+                      <span class="text-light">-</span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <% if analysis.article_type.present? %>
+                      <span class="badge badge-neutral"><%= analysis.article_type %></span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <% if analysis.analysis_mode != "news" %>
+                      <% mode_colors = { "commentary" => "#1565C0", "dual" => "#6A1B9A" } %>
+                      <span class="badge" style="background: <%= mode_colors[analysis.analysis_mode] %>15; color: <%= mode_colors[analysis.analysis_mode] %>; font-size: 10px;">
+                        <%= analysis.analysis_mode %>
+                      </span>
+                    <% end %>
+                  </td>
+                  <td><%= render "bias_badge", score: analysis.bias_score %></td>
+                  <td>
+                    <% if analysis.quality_score.present? %>
+                      <% ql = ArticleAnalysis.quality_label(analysis.quality_score) %>
+                      <span class="badge quality-<%= ql %>"><%= analysis.quality_score %></span>
+                    <% end %>
+                    <% if analysis.commentary_quality_score.present? %>
+                      <% cql = analysis.commentary_quality_label %>
+                      <span class="badge quality-<%= cql %>" style="border-left: 2px solid #1565C0;" title="Commentary quality"><%= analysis.commentary_quality_score %></span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <% issues = analysis.fallacy_count + analysis.loaded_language_count + analysis.claim_count %>
+                    <% if issues > 0 %>
+                      <span class="badge badge-warning"><%= issues %></span>
+                    <% else %>
+                      <span class="text-light">0</span>
+                    <% end %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+          <% if @pagy.last > 1 %>
+            <div class="mt-4"><%== @pagy.series_nav %></div>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+
+    <%# Recently Processed sidebar %>
+    <div>
+      <div style="position: sticky; top: 80px; background: white; border: 1px solid var(--fog); border-radius: 6px;">
+        <div style="padding: 12px 16px; border-bottom: 1px solid var(--fog);">
+          <h2 style="font-size: 15px; margin: 0;">Recently Processed</h2>
+        </div>
+        <% @recent_processed.each do |analysis| %>
+          <div style="padding: 6px 16px; border-bottom: 1px solid rgba(0,0,0,0.05);">
+            <div style="font-size: 13px;">
+              <%= link_to (analysis.content_source.title || "Untitled").truncate(45),
+                  admin_news_bias_show_path(analysis), class: "link" %>
+            </div>
+            <div style="font-size: 11px; color: var(--hills); margin-top: 2px;">
+              <%= analysis.content_source.author&.truncate(25) %>
+              <% if analysis.publication %>
+                &middot; <%= analysis.publication.name.truncate(20) %>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+        <% if @recent_processed.empty? %>
+          <div style="padding: 16px; font-size: 13px; color: var(--hills);">No analyses yet.</div>
+        <% end %>
+      </div>
+    </div>
+  </div>
+</div>

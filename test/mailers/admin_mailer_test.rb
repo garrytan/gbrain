@@ -89,6 +89,7 @@ class AdminMailerTest < ActionMailer::TestCase
     # ApplicationMailer reads protocol from Rails config (immutable, parallel-safe).
     # Stub the config to simulate development environment (localhost + http).
     dev_options = { host: "localhost", port: 3000, protocol: "http" }
+    original_options = ActionMailer::Base.default_url_options.dup
     Rails.application.config.action_mailer.stubs(:default_url_options).returns(dev_options)
     ActionMailer::Base.default_url_options = dev_options
 
@@ -101,6 +102,8 @@ class AdminMailerTest < ActionMailer::TestCase
     internal_urls.each do |url|
       assert url.start_with?("http://"), "Expected http:// for localhost, got: #{url}"
     end
+  ensure
+    ActionMailer::Base.default_url_options = original_options
   end
 
   test "text part includes applicant info" do

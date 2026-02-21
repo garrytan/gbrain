@@ -18,9 +18,16 @@ class RegistrationsController < ApplicationController
     @user = User.find_by(email_address: email) if email.present?
 
     if @user&.needs_password?
-      # Completing signup for existing email-only user
+      # Completing signup for existing email-only user (or discovered user)
       @user.completing_signup!
       @user.assign_attributes(user_params.except(:email_address))
+      # Clear discovered flags — user is now a real member
+      if @user.discovered?
+        @user.discovered_via = nil
+        @user.discovered_at = nil
+        @user.force_password_reset = false
+        @user.email_frequency = User::DEFAULT_EMAIL_FREQUENCY
+      end
       @completing_signup = true
 
       if @user.save

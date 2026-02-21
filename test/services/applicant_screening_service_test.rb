@@ -993,4 +993,62 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     @user.reload
     assert_nil @user.x_handle, "Should not set x_handle from disconnected connection"
   end
+
+  # ─── Stage 5: Application memory extraction ────────────
+
+  test "extracts application memories during screening" do
+    mock_memories = [UserMemory.new(memory_type: "fact", category: "personal", content: "test")]
+    ApplicationMemoryExtractor.any_instance.stubs(:extract!).returns(mock_memories)
+
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+  end
+
+  test "memory extraction failure does not block screening" do
+    ApplicationMemoryExtractor.any_instance.stubs(:extract!).raises(StandardError, "Haiku down")
+
+    service = ApplicantScreeningService.new(@user)
+    screening = service.run
+
+    assert_equal "completed", screening.screening_status
+  end
+
+  test "records memory_extraction outcome in ProcessingRun" do
+    ApplicationMemoryExtractor.any_instance.stubs(:extract!).returns([])
+
+    processing_run = ProcessingRun.create!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      job_type: "ApplicantScreeningJob",
+      user: @user,
+      status: "running",
+      started_at: Time.current
+    )
+
+    service = ApplicantScreeningService.new(@user, processing_run: processing_run)
+    service.run
+
+    operation_types = processing_run.outcomes.reload.pluck(:operation_type)
+    assert_includes operation_types, "memory_extraction"
+  end
+
+  test "memory extraction failure records failure outcome in ProcessingRun" do
+    ApplicationMemoryExtractor.any_instance.stubs(:extract!).raises(StandardError, "Haiku down")
+
+    processing_run = ProcessingRun.create!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      job_type: "ApplicantScreeningJob",
+      user: @user,
+      status: "running",
+      started_at: Time.current
+    )
+
+    service = ApplicantScreeningService.new(@user, processing_run: processing_run)
+    service.run
+
+    mem_outcome = processing_run.outcomes.find_by(operation_type: "memory_extraction")
+    assert_not_nil mem_outcome
+    assert_not_equal "success", mem_outcome.outcome
+  end
 end

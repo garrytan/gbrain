@@ -22,14 +22,34 @@ class Admin::MembershipsController < Admin::BaseController
     respond_to do |format|
       format.html # renders review.html.erb (React mount point)
       format.json do
-        memberships = Membership.applied
-          .includes(user: [:applicant_screening, :social_connections])
+        memberships = Membership.where(status: %w[ applied approved ])
+          .includes(user: [ :applicant_screening, :social_connections ])
           .order(created_at: :desc)
 
         user_ids = memberships.map(&:user_id)
         welcome_emails = UserEmail.welcomes.where(user_id: user_ids).index_by(&:user_id)
 
-        render json: memberships.map { |m| serialize_for_review(m, welcome_emails[m.user_id]) }
+        # Batch preload delivery events (1 query, not N+1)
+        sent_message_ids = welcome_emails.values.compact.filter_map(&:sent_message_id)
+        delivery_events = if sent_message_ids.any?
+          EmailEvent.where(resend_email_id: sent_message_ids)
+            .order(:created_at)
+            .group_by(&:resend_email_id)
+        else
+          {}
+        end
+
+        # Batch 2: address-level bounces for all users (1 query)
+        addresses = memberships.map { |m| m.user.email_address&.strip&.downcase }.compact
+        address_bounces = if addresses.any?
+          EmailEvent.where(email_address: addresses, event_type: %w[bounced complained])
+            .order(:created_at)
+            .group_by { |e| e.email_address.strip.downcase }
+        else
+          {}
+        end
+
+        render json: memberships.map { |m| serialize_for_review(m, welcome_emails[m.user_id], delivery_events, address_bounces) }
       end
     end
   end
@@ -38,7 +58,7 @@ class Admin::MembershipsController < Admin::BaseController
     @membership = Membership.find(params[:id])
     @membership.approve!
 
-    if params[:send_welcome]
+    if params[:send_welcome] || params[:queue_welcome]
       # Use explicit welcome_email_id when provided (prevents cross-person bugs from stale UI state).
       # Falls back to .last for backward compatibility with non-React callers.
       welcome = if params[:welcome_email_id].present?
@@ -76,8 +96,25 @@ class Admin::MembershipsController < Admin::BaseController
           welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
           welcome.compute_diff!
         end
-        UserMailer.welcome(welcome).deliver_later
-        welcome.mark_sending!
+
+        if params[:queue_welcome]
+          # Queue only: mark as approved without sending
+          welcome.update!(
+            status: "approved",
+            approved_at: Time.current,
+            final_subject: welcome.final_subject || welcome.generated_subject,
+            final_body: welcome.final_body || welcome.generated_body
+          )
+        else
+          # Send immediately via job (deliver_now + mark_sent! in one shot)
+          welcome.update!(
+            status: "approved",
+            approved_at: Time.current,
+            final_subject: welcome.final_subject || welcome.generated_subject,
+            final_body: welcome.final_body || welcome.generated_body
+          )
+          WelcomeMailJob.perform_later(welcome.id)
+        end
       end
     end
 
@@ -126,6 +163,64 @@ class Admin::MembershipsController < Admin::BaseController
       WelcomeEmailGenerationJob.perform_later(m.user_id)
     end
     render json: { queued: missing.size }
+  end
+
+  def send_queued_welcomes
+    welcomes = UserEmail.welcomes.where(status: "approved")
+    results = ResendBatchSender.new.send_batch!(welcomes,
+      mailer_method: ->(email) { UserMailer.welcome(email) }
+    )
+    render json: results
+  end
+
+  def retry_failed_welcomes
+    failed = UserEmail.welcomes.where(status: "failed")
+    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
+    results = ResendBatchSender.new.send_batch!(failed.reload,
+      mailer_method: ->(email) { UserMailer.welcome(email) }
+    )
+    render json: results
+  end
+
+  def retry_stuck_sending
+    # Find welcome emails stuck in "sending" for > 15 minutes (OVERALL_TIMEOUT).
+    # Idempotent: only processes emails currently in "sending" status, so
+    # clicking retry twice won't re-process emails that already transitioned.
+    stuck = UserEmail.welcomes
+      .where(status: "sending")
+      .where("updated_at < ?", 15.minutes.ago)
+      .lock("FOR UPDATE SKIP LOCKED") # Prevent concurrent retries from double-processing
+
+    already_delivered = 0
+    to_resend_ids = []
+
+    stuck.find_each do |email|
+      # Check if Resend already delivered this email (webhook arrived but job died before updating status)
+      if email.sent_message_id.present? &&
+         EmailEvent.exists?(resend_email_id: email.sent_message_id, event_type: "delivered")
+        email.update!(status: "sent", sent_at: Time.current)
+        already_delivered += 1
+      else
+        to_resend_ids << email.id
+      end
+    end
+
+    # Reset to "approved" so ResendBatchSender can pick them up
+    UserEmail.where(id: to_resend_ids).update_all(
+      status: "approved", error_message: nil, retry_count: 0, updated_at: Time.current
+    )
+
+    results = if to_resend_ids.any?
+      ResendBatchSender.new.send_batch!(
+        UserEmail.where(id: to_resend_ids),
+        mailer_method: ->(email) { UserMailer.welcome(email) }
+      )
+    else
+      { sent: 0, failed: 0, skipped: 0, errors: [] }
+    end
+
+    results[:already_delivered] = already_delivered
+    render json: results
   end
 
   def batch_regenerate_welcome
@@ -185,6 +280,26 @@ class Admin::MembershipsController < Admin::BaseController
     redirect_to admin_membership_path(@membership), alert: "Resync failed: #{e.message.truncate(100)}"
   end
 
+  def skip
+    membership = Membership.find(params[:id])
+    membership.update!(skipped_at: Time.current)
+    render json: { status: "skipped" }
+  end
+
+  def unskip
+    membership = Membership.find(params[:id])
+    membership.update!(skipped_at: nil)
+    render json: { status: "unskipped" }
+  end
+
+  def save_welcome_edits
+    membership = Membership.find(params[:id])
+    welcome = membership.user.welcome_emails.find(params[:welcome_email_id])
+    welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
+    welcome.compute_diff!
+    render json: { saved: true, edited: welcome.edited? }
+  end
+
   def resync_linkedin
     @membership = Membership.find(params[:id])
     user = @membership.user
@@ -215,7 +330,7 @@ class Admin::MembershipsController < Admin::BaseController
 
   private
 
-  def serialize_for_review(membership, welcome_email)
+  def serialize_for_review(membership, welcome_email, delivery_events_hash = {}, address_bounces_hash = {})
     user = membership.user
     screening = user.applicant_screening
 
@@ -233,6 +348,8 @@ class Admin::MembershipsController < Admin::BaseController
         grew_up: membership.grew_up,
         civic_anger_story: membership.civic_anger_story
       },
+      status: membership.status,
+      skipped_at: membership.skipped_at&.iso8601,
       applied_at: membership.applied_at&.iso8601,
       lifetime: membership.lifetime?,
       screening: screening ? {
@@ -255,8 +372,25 @@ class Admin::MembershipsController < Admin::BaseController
         final_subject: welcome_email.final_subject,
         final_body: welcome_email.final_body,
         edited: welcome_email.edited?,
-        diff: welcome_email.diff
+        diff: welcome_email.diff,
+        generated_at: welcome_email.generated_at&.iso8601,
+        approved_at: welcome_email.approved_at&.iso8601,
+        sent_at: welcome_email.sent_at&.iso8601,
+        error_message: welcome_email.error_message,
+        sent_message_id: welcome_email.sent_message_id,
+        retry_count: welcome_email.retry_count,
+        delivery_events: merge_delivery_events(welcome_email, delivery_events_hash, address_bounces_hash, user)
       } : nil
     }
+  end
+
+  def merge_delivery_events(welcome_email, delivery_events_hash, address_bounces_hash, user)
+    msg_events = (delivery_events_hash[welcome_email.sent_message_id] || []).map { |e|
+      { event_type: e.event_type, at: e.created_at.iso8601 }
+    }
+    addr_events = (address_bounces_hash[user.email_address&.strip&.downcase] || []).map { |e|
+      { event_type: e.event_type, at: e.created_at.iso8601 }
+    }
+    (msg_events + addr_events).uniq { |e| [ e[:event_type], e[:at] ] }
   end
 end

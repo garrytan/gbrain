@@ -51,7 +51,16 @@ module Authentication
     end
 
     def resume_session
-      Current.session ||= find_session_by_cookie
+      return Current.session if Current.session
+
+      session_record = find_session_by_cookie
+      if session_record&.user&.blocked?
+        session_record.destroy
+        cookies.delete(:session_id)
+        return nil
+      end
+
+      Current.session = session_record
     end
 
     def find_session_by_cookie

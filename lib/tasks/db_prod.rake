@@ -164,7 +164,7 @@ namespace :db do
       output = `fly ssh console -a garryslist -C 'printenv DATABASE_URL' 2>&1`
 
       # Find the database URL line (starts with postgres:// or postgis://)
-      url = output.lines.find { |line| line.strip =~ /^postg(res|is):\/\// }&.strip
+      url = output.lines.find { |line| line.strip =~ /^postg(res|resql|is):\/\// }&.strip
 
       if url.nil? || url.empty?
         puts "ERROR: Could not fetch DATABASE_URL from production."
@@ -175,7 +175,7 @@ namespace :db do
 
       # Parse the URL and replace host with localhost proxy
       # Also normalize postgis:// to postgres:// for the proxy connection
-      normalized_url = url.sub(/^postgis:/, "postgres:")
+      normalized_url = url.sub(/^postg(resql|is):/, "postgres:")
       uri = URI.parse(normalized_url)
       proxy_url = "postgres://#{uri.user}:#{uri.password}@127.0.0.1:#{PROXY_PORT}#{uri.path}"
 

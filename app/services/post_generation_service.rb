@@ -21,15 +21,17 @@ class PostGenerationService
     post = nil
     begin
       Post.transaction(requires_new: true) do
+        garry = User.garry_tan
         post = Post.create!(
           content_bundle: @bundle,
-          author: User.garry_tan,
+          author: garry,
           title: draft_title,
           status: :draft,
           generation_status: :generating,
           visibility: :public,
           display_date: @bundle.root_content_source&.published_at
         )
+        post.post_authors.create!(user_id: garry.id, position: 0)
       end
     rescue ActiveRecord::RecordNotUnique
       # Another job already created a post for this bundle — reuse it
@@ -50,7 +52,7 @@ class PostGenerationService
         subtitle: result[:structured][:subtitle],
         structured_content: build_structured_content(result[:structured], outline: result[:outline]),
         research_context: build_research_context(result[:research]),
-        outline: build_outline_data(result[:outline]),
+        outline: build_outline_data(result[:outline], research: result[:research]),
         generation_prompt: result[:generation_prompt],
         generation_response: result[:raw_response],
         generation_status: :generated,

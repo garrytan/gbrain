@@ -234,7 +234,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal sent_email.id, reply.digest_email_id
   end
 
-  test "inbound email returns ok when no matching digest email found" do
+  test "inbound email from unknown sender creates UserReply and cold draft" do
     payload = {
       type: "email.received",
       data: {
@@ -246,11 +246,52 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       }
     }
 
-    assert_no_difference "UserReply.count" do
-      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_difference "UserReply.count", 1 do
+      assert_difference "UserEmail.count", 1 do # cold draft created
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
     end
 
     assert_response :ok
+    reply = UserReply.last
+    assert_nil reply.user_email_id
+    assert_nil reply.user_id
+    assert_equal "stranger@example.com", reply.from_email
+    assert_equal "Who is this?", reply.raw_body
+    assert_equal "needs_review", reply.inbox_status
+    assert_not_nil reply.conversation_id  # self-assigned
+
+    # Cold draft should exist
+    draft = UserEmail.last
+    assert_equal "response", draft.email_type
+    assert_includes draft.generated_body, "apply"
+  end
+
+  test "cold inbound from known active member queues AI response" do
+    user = users(:verified_user) # has active membership
+    user.user_emails.where(status: %w[sent sending]).destroy_all
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: user.email_address,
+        to: ["post@reply.garryslist.org"],
+        subject: "Hey Garry",
+        text: "Just wanted to reach out!",
+        message_id: "<cold-known-user@mail.example.com>"
+      }
+    }
+
+    ProcessUserReplyJob.expects(:perform_later).once
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    reply = UserReply.last
+    assert_nil reply.user_email_id
+    assert_equal user.id, reply.user_id
+    assert_equal "needs_review", reply.inbox_status
   end
 
   test "inbound email queues ProcessUserReplyJob" do
@@ -331,7 +372,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal sent_email.user_id, reply.user_id
   end
 
-  test "inbound email falls back to html when text is empty" do
+  test "inbound email falls back to html when text is empty (strips HTML for body)" do
     sent_email = user_emails(:sent_email)
     resend_email_id = "html-only-test"
 
@@ -357,7 +398,10 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     reply = UserReply.last
-    assert_equal "<p>Great article about housing!</p>", reply.raw_body
+    # raw_body should be stripped text (not raw HTML) — Apple Mail fix
+    assert_equal "Great article about housing!", reply.raw_body
+    # html_body preserves the original HTML
+    assert_equal "<p>Great article about housing!</p>", reply.html_body
   end
 
   test "inbound email uses placeholder when API fetch fails and no body in payload" do
@@ -517,6 +561,546 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
+  end
+
+  test "inbound email stores to_addresses, cc_addresses, and html_body" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "metadata-test-123"
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: "garry@ycombinator.com",
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        cc: ["cc-person@example.com"],
+        subject: "Re: Welcome to Garry's List",
+        email_id: resend_email_id,
+        message_id: "<inbound-metadata-test@mail.gmail.com>"
+      }
+    }
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => "test reply for kevin",
+      "html" => "<p>test reply for <b>kevin</b></p>",
+      "from" => "garry@ycombinator.com",
+      "subject" => "Re: Welcome to Garry's List"
+    })
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+
+    assert_equal ["email-#{sent_email.id}@reply.garryslist.org"], reply.to_addresses
+    assert_equal ["cc-person@example.com"], reply.cc_addresses
+    assert_equal "<p>test reply for <b>kevin</b></p>", reply.html_body
+    assert_equal "garry@ycombinator.com", reply.from_email
+  end
+
+  test "inbound email stores cc from API response when not in webhook data" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "cc-api-test"
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<inbound-cc-api@mail.gmail.com>"
+      }
+    }
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Reply with CC",
+      html: "<p>Reply with CC</p>",
+      cc: ["cc-from-api@example.com"]
+    })
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    reply = UserReply.last
+    assert_equal ["cc-from-api@example.com"], reply.cc_addresses
+  end
+
+  # ============================================
+  # Inbound email attachment tests
+  # ============================================
+
+  test "inbound email with attachments creates EmailAttachments and queues ProcessEmailAttachmentsJob" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "att-test-email-1"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Check out this screenshot",
+      html: "<p>Check out this screenshot</p>",
+      attachments: [
+        { id: "att_1", filename: "screenshot.png", content_type: "image/png" },
+        { id: "att_2", filename: "report.pdf", content_type: "application/pdf" }
+      ]
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<inbound-att-1@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      assert_difference "EmailAttachment.count", 2 do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_equal resend_email_id, reply.resend_email_id
+    assert_equal 2, reply.email_attachments.count
+
+    att1 = reply.email_attachments.find_by(resend_attachment_id: "att_1")
+    assert_equal "screenshot.png", att1.filename
+    assert_equal "image/png", att1.content_type
+    assert_equal "pending", att1.processing_status
+
+    att2 = reply.email_attachments.find_by(resend_attachment_id: "att_2")
+    assert_equal "report.pdf", att2.filename
+    assert_equal "application/pdf", att2.content_type
+
+    # Should queue ProcessEmailAttachmentsJob instead of ProcessUserReplyJob
+    assert_enqueued_with(job: ProcessEmailAttachmentsJob, args: [reply.id])
+  end
+
+  test "inbound email without attachments queues ProcessUserReplyJob" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "no-att-test-1"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Just a text reply",
+      attachments: []
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<inbound-no-att@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      assert_no_difference "EmailAttachment.count" do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_enqueued_with(job: ProcessUserReplyJob, args: [reply.id])
+  end
+
+  test "inbound email stores resend_email_id on UserReply" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "resend-id-store-test"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Hello"
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<resend-id-test@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = UserReply.last
+    assert_equal resend_email_id, reply.resend_email_id
+  end
+
+  test "malformed attachment data still creates other attachments" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "malformed-att-test"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      text: "Partial attachments",
+      attachments: [
+        { id: nil, filename: nil, content_type: nil },  # will fail validation
+        { id: "att_good", filename: "good.png", content_type: "image/png" }
+      ]
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<malformed-att@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      # At least the valid attachment should be created
+      assert_difference "EmailAttachment.count", 1 do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+
+    assert_response :ok
+  end
+
+  # ============================================
+  # Contact discovery on inbound email tests
+  # ============================================
+
+  test "inbound email discovers CC'd addresses as users" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        cc: ["alice@newperson.com", "bob@newperson.com"],
+        subject: "Re: Newsletter",
+        text: "Great article!",
+        message_id: "<discovery-cc-test@mail.example.com>"
+      }
+    }
+
+    assert_difference "User.discovered.count", 2 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+
+    alice = User.find_by(email_address: "alice@newperson.com")
+    assert alice.present?
+    assert_equal "inbox_cc", alice.discovered_via
+    assert_equal "off", alice.email_frequency
+    assert alice.force_password_reset?
+
+    bob = User.find_by(email_address: "bob@newperson.com")
+    assert bob.present?
+    assert_equal "inbox_cc", bob.discovered_via
+  end
+
+  test "inbound email discovers TO addresses (non-garryslist, non-sender)" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org", "thirdparty@example.org"],
+        subject: "Re: Newsletter",
+        text: "FYI everyone",
+        message_id: "<discovery-to-test@mail.example.com>"
+      }
+    }
+
+    assert_difference "User.discovered.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    discovered = User.find_by(email_address: "thirdparty@example.org")
+    assert discovered.present?
+    assert_equal "inbox_cc", discovered.discovered_via
+  end
+
+  test "inbound email does not duplicate existing users during discovery" do
+    sent_email = user_emails(:sent_email)
+    existing_user = users(:verified_user)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        cc: [existing_user.email_address, "brandnew@example.com"],
+        subject: "Re: Newsletter",
+        text: "Hello all",
+        message_id: "<discovery-no-dup@mail.example.com>"
+      }
+    }
+
+    assert_difference "User.discovered.count", 1 do
+      assert_difference "User.count", 1 do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+
+    assert_response :ok
+    # existing_user should not be modified
+    existing_user.reload
+    assert_nil existing_user.discovered_via
+  end
+
+  test "inbound email skips garryslist addresses during discovery" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        cc: ["garry@garryslist.org", "support@garryslist.org", "real@example.com"],
+        subject: "Re: Newsletter",
+        text: "Hello",
+        message_id: "<discovery-skip-garryslist@mail.example.com>"
+      }
+    }
+
+    assert_difference "User.discovered.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    assert_nil User.find_by(email_address: "garry@garryslist.org")&.discovered_via
+    assert User.find_by(email_address: "real@example.com").present?
+  end
+
+  test "contact discovery failure does not block reply creation" do
+    sent_email = user_emails(:sent_email)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        cc: ["problem@example.com"],
+        subject: "Re: Newsletter",
+        text: "This should still work",
+        message_id: "<discovery-failure@mail.example.com>"
+      }
+    }
+
+    # Stub discovery to raise an error
+    ContactDiscoveryService.stubs(:find_or_discover).raises(StandardError.new("DB exploded"))
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.last
+    assert_equal "This should still work", reply.raw_body
+  end
+
+  # ============================================
+  # Apple Mail HTML body parsing tests
+  # ============================================
+
+  test "inbound with text and html stores text as body, html as html_body" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "html-parse-both"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => "Hello Garry, great newsletter!",
+      "html" => "<p>Hello Garry, great newsletter!</p>"
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<html-parse-both@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = UserReply.last
+    assert_equal "Hello Garry, great newsletter!", reply.raw_body
+    assert_equal "<p>Hello Garry, great newsletter!</p>", reply.html_body
+  end
+
+  test "inbound with html only (Apple Mail) strips HTML for body, preserves html_body" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "apple-mail-html-only"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => "",
+      "html" => '<div style="font-family: Helvetica;"><p>Great article about housing!</p><p>Really enjoyed it.</p></div>'
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<apple-mail-html@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = UserReply.last
+    # raw_body should be stripped plain text, NOT raw HTML
+    refute_includes reply.raw_body, "<div"
+    refute_includes reply.raw_body, "<p>"
+    assert_includes reply.raw_body, "Great article about housing!"
+    assert_includes reply.raw_body, "Really enjoyed it."
+    # html_body should still have the original HTML
+    assert_includes reply.html_body, "<p>Great article about housing!</p>"
+  end
+
+  test "HTML-only email with blockquote converts to > prefixed lines" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "apple-mail-blockquote"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => nil,
+      "html" => '<p>I agree!</p><blockquote><p>On Feb 10, Garry wrote:</p><p>Housing reform is needed.</p></blockquote>'
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Housing",
+        email_id: resend_email_id,
+        message_id: "<apple-blockquote@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = UserReply.last
+    # Body should have blockquote converted to > prefixed
+    assert_includes reply.raw_body, ">"
+    assert_includes reply.raw_body, "I agree!"
+    # extracted_body should strip quoted lines
+    refute_includes reply.extracted_body, "Garry wrote"
+    assert_includes reply.extracted_body, "I agree!"
+  end
+
+  test "HTML-only email with nested blockquotes handles all levels" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "nested-blockquote"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => nil,
+      "html" => '<p>Totally!</p><blockquote><p>Alice wrote:</p><blockquote><p>Garry wrote: Housing matters.</p></blockquote><p>I think so too.</p></blockquote>'
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Housing",
+        email_id: resend_email_id,
+        message_id: "<nested-blockquote@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = UserReply.last
+    # extracted_body should just be the non-quoted text
+    assert_includes reply.extracted_body, "Totally!"
+    refute_includes reply.extracted_body, "Alice wrote"
+  end
+
+  test "inbound with text only stores text as body, html_body nil" do
+    sent_email = user_emails(:sent_email)
+    resend_email_id = "text-only-email"
+
+    Resend::Emails::Receiving.stubs(:get).with(resend_email_id).returns({
+      "text" => "Just plain text reply",
+      "html" => nil
+    })
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        email_id: resend_email_id,
+        message_id: "<text-only@mail.example.com>"
+      }
+    }
+
+    post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    assert_response :ok
+
+    reply = UserReply.last
+    assert_equal "Just plain text reply", reply.raw_body
+    assert_nil reply.html_body
+  end
+
+  # ============================================
+  # Skip re-entry tests (webhook side)
+  # ============================================
+
+  test "inbound webhook on skipped conversation creates new needs_review reply" do
+    sent_email = user_emails(:sent_email)
+
+    # Existing skipped reply
+    UserReply.create!(
+      user_email: sent_email, user: sent_email.user, inbox_status: "skipped",
+      raw_body: "Old message", from_email: sent_email.user.email_address,
+      message_id: "<skipped-old-reply@mail.example.com>", processing_status: "processed",
+      received_at: 2.hours.ago
+    )
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Follow up",
+        text: "Hey, I have another question!",
+        message_id: "<skip-reentry@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    new_reply = UserReply.last
+    assert_equal "needs_review", new_reply.inbox_status
+    assert_equal "Hey, I have another question!", new_reply.raw_body
+
+    # Old skipped reply should still be skipped
+    skipped_reply = UserReply.find_by(message_id: "<skipped-old-reply@mail.example.com>")
+    assert_equal "skipped", skipped_reply.inbox_status
   end
 
   test "infrastructure errors are reported to Sentry but return ok" do

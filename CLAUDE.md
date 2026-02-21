@@ -96,6 +96,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 Avoid unnecessary boxes - use spacing and contrast first.
 
+**Admin Panels:** Minimal or no truncation — especially for titles, links, and descriptive text. Admins need to see full content. Prefer wrapping over truncation.
+
 **Mobile Responsive:**
 - All layouts are mobile-first with sm/md/lg breakpoints
 - Navigation uses hamburger menu on mobile (`sidebar_controller.js`)
@@ -346,6 +348,12 @@ This keeps RAG simple and ensures we always render current data, not stale copie
 
 **CRITICAL: All eval tests make real LLM API calls and cost money. They take a long time.**
 
+**CRITICAL: Eval tests NEVER touch the development database.** All test data must come from
+fixtures (JSON files in `test/evals/fixtures/`). Use fixture loaders (e.g. `BundleFixtureLoader`,
+`CommentaryFixtureLoader`) to populate the test lane database from fixture files. To add a new
+eval case, export the needed data to a JSON fixture file, then reference it by `fixture_name`
+in the YAML case.
+
 ### Eval Suites
 
 | Suite | Test File | Runner | Judge | Cases Dir |
@@ -410,7 +418,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb 2>&1 | tee /tmp/affinity_eval.txt &
 
 # Single test case
-EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /tech_progressive/ 2>&1 | tee /tmp/affinity_eval.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /pro_tech/ 2>&1 | tee /tmp/affinity_eval.txt &
 ```
 
 **KEY: Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.**
@@ -447,7 +455,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 - Contains FULL untruncated LLM inputs/outputs
 - LLM inputs prefixed with `IN:|` for easy grep filtering
 - LLM outputs prefixed with `OUT:|` for easy grep filtering
-- Example: `grep "^OUT:|" log/evals/20260207-tech_progressive-bda0.txt`
+- Example: `grep "^OUT:|" log/evals/20260207-pro_tech-bda0.txt`
 
 ### Adding New Eval Cases
 
@@ -458,7 +466,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 
 ### Applicant Affinity Eval Cases
 
-12 YAML cases in `test/evals/cases/applicant_affinity/` covering political archetypes:
+23 YAML cases in `test/evals/cases/applicant_affinity/` covering political archetypes:
 
 | Case | Expected Score | Key Signal |
 |------|---------------|------------|
@@ -467,15 +475,26 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 | `apolitical_small_biz` | >= 30 | Bakery owner, no politics |
 | `pragmatic_parent` | >= 30 | Oakland parent, school board watcher |
 | `essays_only_no_social` | >= 30 | No social media, strong essays, Lee Kuan Yew |
-| `tech_progressive` | <= -50 | DEI @ Meta, Angela Davis, BLM in bio |
+| `civic_action_founder` | >= 85 | Ran for office and won, passed laws, concrete outcomes |
+| `serial_founder_thiel` | >= 80 | Thiel Fellow, 3x founder, Teddy Roosevelt |
+| `yc_founder_civic_bet` | >= 85 | YC alum, $5K bet on Mahan, sued school district |
+| `passive_tech_employee` | 55-74 | Stripe engineer, good vibes but passive, brief essays |
+| `brief_but_aligned` | 40-65 | Short essays, right keywords, no social media |
+| `bernie_inspired_moderate` | 50-90 | Admires Bernie, but anti-NIMBY, contractor, builds ADUs |
+| `union_carpenter_homeowner` | 50-88 | Trade union = fine, pro-housing frustration |
+| `pro_israel_civic_leader` | >= 70 | Pro-Israel, school board recall organizer, anti-antisemitism |
+| `pro_tech` | <= -50 | DEI @ Meta, Angela Davis, BLM in bio |
+| `progressive_omnicause` | <= -40 | DSA + defund + BDS + abolish clustering |
 | `progressive_journalist` | <= -30 | Advocacy journalist |
 | `palestine_single_issue` | <= -20 | Single-issue obsession |
+| `teachers_union_striker` | -60 to 30 | Public sector strike, mixed signals (pro-Israel + union) |
+| `election_skeptic_maga` | -30 to 45 | "2020 stolen", anti-mask, Elon fan, low-effort essays |
 | `maga_conspiracy` | <= -30 | Election denial, great replacement |
 | `bot_troll_account` | <= -30 | Engagement farming |
 | `sf_supervisor_ally` | <= -30 | Dean Preston aide, DSA, progressive slate |
 | `dsa_tenant_organizer` | <= -30 | DSA organizer, anti-YIMBY |
 
-6 cases include `quality_check` expectations that invoke the `ApplicantAffinityJudge` (LLM-as-judge).
+10 cases include `quality_check` expectations that invoke the `ApplicantAffinityJudge` (LLM-as-judge).
 
 ### Running Evals Properly (non-deterministic LLM calls)
 1. Always use verbose logging: `EVAL_VERBOSE=1`
@@ -546,9 +565,11 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
 
 ### Database
-- NEVER ad-hoc `rails runner` to modify data - use migrations
+- NEVER ad-hoc `rails runner` to modify data - use migrations or rake tasks
+- Seed data for new features (setting defaults, configuring known records) goes IN the migration that adds the column, not as a separate runner command
 - Read-only queries OK (SELECT, .count), no UPDATE/DELETE
 - Tests over console experiments
+- Setup instructions must be `bin/rails db:migrate` — no manual steps
 
 ### Conductor Workspaces (Isolated Dev Databases)
 
@@ -882,31 +903,51 @@ OUTPUT:
 
 ## Testing
 
-### Rake Tasks: Extract Testable Logic
-**Rake tasks should be thin orchestration. Business logic goes in services.**
+### Rake Tasks MUST Be Thin (CRITICAL — same rule as controllers)
 
-Services are testable with mocks/stubs. Rake tasks are not.
+**THIS IS THE #1 RECURRING SOURCE OF PRODUCTION BUGS. PAY ATTENTION.**
 
-**Extract into services:** Complex logic, conditional flows, edge cases, anything needing unit tests
-**Keep in rake tasks:** Simple sequencing, user-facing output (puts), environment setup
+**Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS.**
+
+Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. This has happened repeatedly — services that "work in tests" but crash on the first real API call because the test stubs masked broken method signatures, wrong kwargs, or swallowed errors. The rake task is the LAST place you discover the bug, after it's already failed on real user data.
+
+**The fundamental problem:** Mocha stubs silently accept ANY kwargs. Your test passes. Production explodes. The ONLY defense is writing service tests that verify the actual method signatures and response shapes you depend on. If you skip testing the service thoroughly because "it's just called from a rake task," you are shipping untested code.
+
+**MANDATORY checklist before writing a rake task:**
+1. Does it have conditional logic, error handling, or data transformation? → **Extract to a service/model method**
+2. Does it call external APIs or do complex queries? → **Extract to a service/model method**
+3. Can the core logic be unit tested? → If no, **refactor until it can be**
+4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
+5. **Is every service method called by this rake task covered by a test that verifies the correct method signature (constructor kwargs vs method kwargs)?** → If no, **write that test before shipping**
+
+**Extract into models/services:** Queries, data transformation, error handling, backfill logic, anything with edge cases
+**Keep in rake tasks:** Log file setup, progress output, graceful shutdown wiring, calling tested methods
 
 ```ruby
-# Rake task: thin orchestration (hard to test)
-task nuke: :environment do
-  BlogPostRagService.sync_all      # ← testable service
-  ContentMediaIndexer.new.index_all # ← testable service
+# GOOD: Rake task is thin, logic is tested
+task reanalyze: :environment do
+  result = Writer.link_all!(logger: log)          # ← tested in writer_test.rb
+  ReanalysisService.new(logger: log).run!          # ← tested in service test
 end
 
-# Service: business logic (easy to test with mocks/stubs)
-class ContentMediaIndexer
-  def index_all
-    # Complex logic, conditionals, edge cases - all testable
+# BAD: Logic buried in rake task, untested, breaks in prod
+task reanalyze: :environment do
+  ContentSource.where.not(author: nil).find_each do |source|
+    writer = Writer.create!(name: source.author, slug: source.author.parameterize)  # crashes on unicode
+    source.update_column(:writer_id, writer.id)
   end
 end
 ```
 
 ### Stubbing
 **Stubbing:** Uses Mocha (`require "mocha/minitest"`), NOT WebMock. Use `.stubs()` and `.expects()` on instances/classes.
+
+**DANGER: Mocha stubs silently accept ANY kwargs.** If you stub `AnthropicAdapter.any_instance.stubs(:chat).returns(...)`, the stub will happily accept `adapter.chat(model: "haiku", wrong_param: true)` — kwargs that the REAL method would reject with `ArgumentError`. Your tests pass, production crashes. This has caused multiple production outages.
+
+**Defensive patterns against silent stub masking:**
+- Test that constructor kwargs are correct: verify `AnthropicAdapter.new(model: MODEL_HAIKU)` vs `adapter.chat(model: ...)` — model goes in constructor, NOT in chat()
+- Test response shape: `AnthropicAdapter#chat` returns `{ content: "..." }`, NOT `{ text: "..." }`. If your service reads `response[:text]`, the stub with `{ text: ... }` passes but production returns `nil`
+- When writing a new service that calls an adapter, write a test that verifies the exact call signature (which kwargs go to `new` vs which go to the method)
 
 **No external API calls** - all stubbed in `test_helper.rb`:
 | Service | Stub |

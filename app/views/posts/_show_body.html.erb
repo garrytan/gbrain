@@ -28,7 +28,7 @@
 
     <div class="flex flex-wrap items-center justify-between gap-4 text-sm">
       <div class="flex items-center gap-2 text-hills">
-        <span>By <span class="text-earth-dark font-medium"><%= @post.author.name || @post.author.email_address %></span></span>
+        <span>By <span class="text-earth-dark font-medium"><%= @post.byline_text %></span></span>
         <span class="text-fog-dark">&middot;</span>
         <% date = @post.display_date || @post.published_at %>
         <time datetime="<%= date&.iso8601 %>"><%= date&.strftime("%b %d, %Y") %></time>

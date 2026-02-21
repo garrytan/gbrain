@@ -1,0 +1,20 @@
+name: garryslist_polemic
+description: >
+  Garry's List passionate polemic about Drug Court with strong rhetoric.
+  May have more violations — punchy opinion piece with loaded language.
+  Personal blog disclosure applies.
+fixture_name: commentary_sf-s-drug-court-is-a-get-out-of-jail-fre
+expectations:
+  - type: quality_score_range
+    min: 25
+    max: 65
+  - type: violation_severity_at_most
+    violation: undisclosed_conflict
+    severity: 1
+  - type: violation_severity_at_most
+    violation: astroturf
+    severity: 0
+  - type: has_implied_beliefs
+    min_count: 1
+  - type: has_key_concerns
+    min_count: 1

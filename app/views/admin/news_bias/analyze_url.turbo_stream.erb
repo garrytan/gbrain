@@ -1,0 +1,81 @@
+<% if @result == :success %>
+  <%= turbo_stream.replace "analyze-url-widget" do %>
+    <div id="analyze-url-widget" data-controller="url-analyzer">
+      <div style="margin-bottom: 16px; padding: 12px 16px; background: #E8F5E9; border: 1px solid #C8E6C9; border-radius: 6px; font-size: 13px; color: #2E7D32;">
+        <%= @success_message %>
+      </div>
+      <%= render "analyze_url_form" %>
+      <div data-url-analyzer-target="spinner" style="display: none;"></div>
+    </div>
+  <% end %>
+<% elsif @result == :modal %>
+  <%= turbo_stream.replace "analyze-url-widget" do %>
+    <div id="analyze-url-widget" data-controller="url-analyzer">
+      <%= render "analyze_url_form" %>
+      <div data-url-analyzer-target="spinner" style="display: none;"></div>
+    </div>
+  <% end %>
+  <%= turbo_stream.update "analyze-url-modal" do %>
+    <dialog id="create-pub-dialog"
+      style="border: none; border-radius: 8px; padding: 0; max-width: 480px; width: 90vw;
+             box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25);">
+      <style>dialog#create-pub-dialog::backdrop { background: rgba(0,0,0,0.5); }</style>
+      <div style="padding: 20px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+          <div style="font-size: 14px; font-weight: 600;">New Publication</div>
+          <button type="button" onclick="this.closest('dialog').close()"
+            style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills);">&times;</button>
+        </div>
+        <p style="font-size: 12px; color: var(--hills); margin-bottom: 12px;">
+          No publication found for this domain. Create one to continue.
+        </p>
+        <%= form_with url: admin_news_bias_create_and_analyze_path, method: :post do |f| %>
+          <%= hidden_field_tag :url, @modal_data[:url] %>
+          <div style="margin-bottom: 12px;">
+            <label style="font-size: 11px; font-weight: 500; display: block; margin-bottom: 4px;">Name</label>
+            <%= text_field_tag :publication_name, @modal_data[:name],
+                style: "width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px;" %>
+          </div>
+          <div style="margin-bottom: 12px;">
+            <label style="font-size: 11px; font-weight: 500; display: block; margin-bottom: 4px;">Root URL</label>
+            <%= text_field_tag :root_url, @modal_data[:root_url],
+                style: "width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px;" %>
+          </div>
+          <div style="margin-bottom: 12px;">
+            <label style="font-size: 11px; font-weight: 500; display: block; margin-bottom: 4px;">Source Type</label>
+            <%= select_tag :source_type,
+                options_for_select([["Article", "article"], ["Blog Post", "blog_post"]], @modal_data[:source_type]),
+                style: "width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px;" %>
+          </div>
+          <div style="margin-bottom: 16px;">
+            <label style="font-size: 13px;">
+              <%= check_box_tag :active, "1", false %> Active (enable automatic crawling)
+            </label>
+            <div style="font-size: 11px; color: var(--water); margin-top: 2px;">
+              Leave unchecked for one-off analysis. Enable to include in scheduled syncs.
+            </div>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px;">
+            <button type="button" onclick="this.closest('dialog').close()" class="btn btn-secondary">Cancel</button>
+            <%= f.submit "Create & Analyze", class: "btn btn-primary" %>
+          </div>
+        <% end %>
+      </div>
+    </dialog>
+  <% end %>
+  <%= turbo_stream.append "analyze-url-modal" do %>
+    <script>
+      document.getElementById("create-pub-dialog")?.showModal()
+    </script>
+  <% end %>
+<% elsif @result == :error %>
+  <%= turbo_stream.replace "analyze-url-widget" do %>
+    <div id="analyze-url-widget" data-controller="url-analyzer">
+      <div style="margin-bottom: 8px; padding: 10px 16px; background: #FFEBEE; border: 1px solid #FFCDD2; border-radius: 6px; font-size: 13px; color: #C62828;">
+        <%= @error_message %>
+      </div>
+      <%= render "analyze_url_form" %>
+      <div data-url-analyzer-target="spinner" style="display: none;"></div>
+    </div>
+  <% end %>
+<% end %>
