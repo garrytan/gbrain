@@ -9,7 +9,7 @@ class ChatTools::OrganizationRecommendationsToolTest < ActiveSupport::TestCase
     profile = @user.ensure_political_profile
     profile.update!(
       issue_positions: [
-        {"issue" => "housing", "stance" => "pro-building", "confidence" => 80}
+        { "issue" => "housing", "stance" => "pro-building", "confidence" => 80 }
       ]
     )
   end

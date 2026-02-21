@@ -5,7 +5,7 @@ namespace :publications do
   end
 
   desc "Analyze a publication to discover URLs"
-  task :analyze, [ :slug ] => :environment do |t, args|
+  task :analyze, [:slug] => :environment do |t, args|
     pub = Publication.find_by!(slug: args[:slug])
     puts "Analyzing #{pub.name}..."
     PublicationAnalyzeJob.perform_now(pub.id)
@@ -26,7 +26,7 @@ namespace :publications do
   end
 
   desc "Sync a publication (crawl new articles)"
-  task :sync, [ :slug ] => :environment do |t, args|
+  task :sync, [:slug] => :environment do |t, args|
     log_path = Rails.root.join("log/publication_sync.log")
     log_file = File.open(log_path, "w")
     log_file.sync = true

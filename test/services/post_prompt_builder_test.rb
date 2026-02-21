@@ -71,7 +71,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
       position: 0
     )
 
-    builder = PostPromptBuilder.new(@bundle, associated_bundles: [ assoc_bundle ])
+    builder = PostPromptBuilder.new(@bundle, associated_bundles: [assoc_bundle])
     prompt = builder.build
 
     assert_includes prompt, "Associated Context"
@@ -440,7 +440,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     )
 
     # Mark article as excluded for budget
-    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([ article.id ]))
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([article.id]))
 
     result = @builder.send(:format_linked_articles_json)
     parsed = JSON.parse(result)
@@ -465,7 +465,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     )
 
     # Mark article as excluded for budget
-    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([ article.id ]))
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new([article.id]))
 
     result = @builder.send(:format_linked_articles_json)
     parsed = JSON.parse(result)

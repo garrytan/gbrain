@@ -82,9 +82,9 @@ class PostGenerationService
     rescue => e
       # Classify error type for logging
       error_type = case e
-      when -> (err) { err.class.name.start_with?("Anthropic::") && err.class.name.include?("RateLimit") }
+      when ->(err) { err.class.name.start_with?("Anthropic::") && err.class.name.include?("RateLimit") }
         "transient"
-      when -> (err) { err.class.name.start_with?("Anthropic::") }
+      when ->(err) { err.class.name.start_with?("Anthropic::") }
         "api_error"
       else
         "unknown"

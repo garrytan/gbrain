@@ -193,7 +193,7 @@ class PagesController < ApplicationController
     center_h += 90 if @featured_headline   # headline row
     center_h += 200 if @featured_pair.any? # 2 featured cards
 
-    target = [ left_h, center_h ].max
+    target = [left_h, center_h].max
 
     # Right column heights (220px wide — text wraps heavily on narrow col):
     #   Lead card: image(147) + headline(60) + TLDR(80) + spacing(24) ≈ 310px
@@ -211,6 +211,6 @@ class PagesController < ApplicationController
     end
 
     # Minimum: 1 lead + 1 compact card + 5 bullets = 7 items
-    @latest_posts.take([ count, 7 ].max)
+    @latest_posts.take([count, 7].max)
   end
 end

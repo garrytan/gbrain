@@ -71,7 +71,7 @@ module ChatTools
                      when "yes" then "✅ YES"
                      when "no" then "❌ NO"
                      else "No position"
-                     end
+          end
           lines << "**#{measure.identifier}: #{measure.title}**"
           lines << "Garry's List: #{position}"
           lines << "#{measure.plain_english_summary.truncate(200)}" if measure.plain_english_summary.present?

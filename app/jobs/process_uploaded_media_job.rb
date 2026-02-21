@@ -59,7 +59,7 @@ class ProcessUploadedMediaJob < ApplicationJob
   def extract_dimensions(media)
     return unless media.file.attached?
 
-    tempfile = Tempfile.new([ "img", ".tmp" ], binmode: true)
+    tempfile = Tempfile.new(["img", ".tmp"], binmode: true)
     tempfile.write(media.file.download)
     tempfile.rewind
 
@@ -77,7 +77,7 @@ class ProcessUploadedMediaJob < ApplicationJob
 
   def extract_video_duration(media)
     Rails.logger.info "[ProcessUploadedMediaJob] Extracting duration for video #{media.id}"
-    tempfile = Tempfile.new([ "vid", ".mp4" ], binmode: true)
+    tempfile = Tempfile.new(["vid", ".mp4"], binmode: true)
     tempfile.write(media.file.download)
     tempfile.rewind
 
@@ -98,12 +98,12 @@ class ProcessUploadedMediaJob < ApplicationJob
 
   def reencode_video(media)
     Rails.logger.info "[ProcessUploadedMediaJob] Re-encoding video #{media.id}"
-    tempfile = Tempfile.new([ "vid_in", ".mp4" ], binmode: true)
+    tempfile = Tempfile.new(["vid_in", ".mp4"], binmode: true)
     tempfile.write(media.file.download)
     tempfile.rewind
     original_size = tempfile.size
 
-    outfile = Tempfile.new([ "vid_out", ".mp4" ])
+    outfile = Tempfile.new(["vid_out", ".mp4"])
     outpath = outfile.path
     outfile.close  # ffmpeg writes to this path
 

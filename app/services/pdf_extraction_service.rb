@@ -47,7 +47,7 @@ class PdfExtractionService
                         when [true, false] then :extraction_text_only
                         when [false, true] then :extraction_images_only
                         else :extraction_failed
-                        end
+    end
 
     source.update!(extraction_status: extraction_status)
 

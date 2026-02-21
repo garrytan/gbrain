@@ -101,9 +101,9 @@ class ArticleContentClassifier
     # Determine specific type from URL
     content_type = if url.match?(/editorial/i) || url.match?(/letters?[-\/]/i)
                      "editorial"
-                   else
+    else
                      "opinion"
-                   end
+    end
 
     {
       content_type: content_type,

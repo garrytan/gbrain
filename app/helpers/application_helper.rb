@@ -598,7 +598,7 @@ module ApplicationHelper
           when :hero  then media.web_url
           when :card, :thumb then media.card_url
           else media.display_image_url
-          end
+    end
     url || media.display_image_url  # fallback if CDN variant returns nil
   end
 
