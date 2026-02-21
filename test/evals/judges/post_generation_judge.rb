@@ -62,6 +62,10 @@ class PostGenerationJudge
     no_self_quoting: {
       description: "The author (Garry Tan / @garrytan) is NEVER quoted in blockquotes or excerpt pullquotes. Blockquotes and excerpt cutouts are for external voices only — never the byline author.",
       weight: 0.10
+    },
+    concept_richness: {
+      description: "Article explores multiple distinct concepts, connections, or examples rather than just restating a single idea. A rich article has 2-3+ distinct ideas the reader wouldn't get from reading the source alone.",
+      weight: 0.15
     }
   }.freeze
 
@@ -79,7 +83,8 @@ class PostGenerationJudge
     excerpt_speaker_attribution: 0.7,
     plain_rhetoric: 0.6,
     pg_approval: 0.5,
-    no_self_quoting: 0.9
+    no_self_quoting: 0.9,
+    concept_richness: 0.5
   }.freeze
 
   def initialize(model: MODEL)
@@ -89,17 +94,22 @@ class PostGenerationJudge
 
   # Evaluate a generated post against quality criteria
   # @param post [Post] The generated post object
-  # @param source_context [String] The source content provided to the generator
+  # @param source_context [String, Hash] The source content — either a prompt string (legacy)
+  #   or a hash with { prompt:, linked_articles:, tweet_texts: }
   # @param criteria [Hash] Optional threshold overrides
   # @return [Hash] { passed:, scores:, failures:, raw_response: }
   def evaluate(post, source_context, criteria = {})
     thresholds = DEFAULT_THRESHOLDS.merge(criteria.transform_keys(&:to_sym))
 
+    # Duck-type: accept string (legacy) or hash (new)
+    prompt_text = source_context.is_a?(Hash) ? source_context[:prompt] : source_context
+    tweet_texts = source_context.is_a?(Hash) ? (source_context[:tweet_texts] || {}) : {}
+
     # Detect which criteria are applicable based on content
-    applicable_criteria = determine_applicable_criteria(source_context)
+    applicable_criteria = determine_applicable_criteria(prompt_text)
 
     # Sonnet judges the 12 structural/voice criteria
-    prompt = build_evaluation_prompt(post, source_context)
+    prompt = build_evaluation_prompt(post, prompt_text, tweet_texts: tweet_texts)
     response = call_judge(prompt)
     scores = parse_scores(response)
 
@@ -171,7 +181,7 @@ class PostGenerationJudge
     applicable
   end
 
-  def build_evaluation_prompt(post, source_context)
+  def build_evaluation_prompt(post, source_context, tweet_texts: {})
     structured = post.structured_content || {}
     body = structured['body'] || ""
     outline = post.outline || {}
@@ -209,6 +219,9 @@ class PostGenerationJudge
       ## SOUNDS_LIKE_GARRY ELEMENTS FROM OUTLINE:
       #{slg_summary.presence || "(none)"}
 
+      ## TWEET CONTENT (for embed repetition comparison):
+      #{format_tweet_texts(tweet_texts)}
+
       ## GENERATED POST BODY:
       #{body}
 
@@ -216,10 +229,15 @@ class PostGenerationJudge
 
       **1. no_embed_repetition** (0.0-1.0):
       - Find each {{tweet:URL}} embed in the body
-      - Check if the paragraph BEFORE or AFTER the embed repeats the tweet's content
-      - Score 1.0 if embeds are introduced with context (not repetition)
-      - Score 0.5 if some repetition exists
-      - Score 0.0 if the text around embeds just echoes what the tweet says
+      - Look up that URL in TWEET CONTENT below to see what the tweet says
+      - Check if the paragraph BEFORE or AFTER the embed restates the tweet's content
+        (including paraphrased numbers, restated opinions, or summarized claims)
+      - Score 1.0 if: All embeds surrounded by NEW context/analysis (not repetition)
+      - Score 0.85 if: One embed has minor overlap but the surrounding text adds substantial new context
+      - Score 0.7 if: One embed has clear paraphrasing of tweet content, but other embeds are clean
+      - Score 0.5 if: Multiple embeds have surrounding text that echoes tweet content
+      - Score 0.25 if: Most embeds are preceded or followed by near-verbatim restatements
+      - Score 0.0 if: Text around embeds just restates what the tweets say with no new information
 
       **2. uses_article_facts** (0.0-1.0):
       This measures whether the post USES SPECIFIC FACTS from the linked article content.
@@ -238,10 +256,14 @@ class PostGenerationJudge
 
       **3. attribution_accuracy** (0.0-1.0):
       - Every fact from an external source MUST have an inline link [Source](url)
+      - Check SOURCE URLS above — each should appear as a markdown link in the body
       - If "Chronicle" or "SF Chronicle" appears, there MUST be a link to sfchronicle.com
-      - Score 1.0 if all sources are properly linked
-      - Score 0.5 if some sources mentioned without links
-      - Score 0.0 if sources mentioned with no links
+      - Score 1.0 if: All external source facts have inline links. Every source URL appears in body.
+      - Score 0.85 if: All but one source properly linked. Minor omission.
+      - Score 0.7 if: Most sources linked (75%+). One or two facts stated without link.
+      - Score 0.5 if: About half of sources linked. Multiple unlinked factual claims.
+      - Score 0.25 if: Few sources linked. Most facts stated without attribution.
+      - Score 0.0 if: No inline links. Sources mentioned by name but never linked.
 
       **4. voice_fidelity** (0.0-1.0):
       - Score 1.0 if punchy, direct, takes strong positions
@@ -293,12 +315,34 @@ class PostGenerationJudge
 
       **10. no_vague_attributions** (0.0-1.0):
       Check if the post avoids vague attributions AS THE AUTHOR'S OWN VOICE.
-      - Score 1.0 if: Names specific people/orgs. No "some critics say", "opponents argue", "various stakeholders" used as actual attributions. Quoting these phrases to CRITICIZE them is fine (e.g., "They can't hide behind 'various stakeholders'").
-      - Score 0.75 if: Mostly specific, one minor vague reference.
-      - Score 0.5 if: Mix of specific and vague attributions.
-      - Score 0.0 if: Relies on vague attributions like "critics say", "some argue", "stakeholders raised concerns" as the author's own voice.
 
-      Key distinction: Using "various stakeholders" IN QUOTES to mock/criticize that phrase = GOOD (score 1.0). Using it unironically as your own attribution = BAD (score 0.0).
+      - Score 1.0 if: Every attribution names a specific person, org, or source. Zero vague
+        group references. No "some critics", "opponents", "various stakeholders", unnamed
+        "supervisors", or "you know who you are" patterns.
+
+      - Score 0.85 if: All attributions are specific EXCEPT one instance where the author
+        uses a group label ("supervisors", "progressives") without naming individuals, but
+        the group is clearly defined earlier in the post and the context makes clear who is meant.
+
+      - Score 0.7 if: Most attributions are specific. One or two vague group references where
+        the author SHOULD name names but uses categorical labels instead (e.g. "the same coalition"
+        without specifying which people/orgs). The vagueness doesn't undermine the core argument.
+
+      - Score 0.5 if: Mix of specific and vague. Multiple unnamed group accusations or unsourced
+        sweeping claims ("Both work. But only one survives." with no evidence cited).
+
+      - Score 0.25 if: Mostly vague. Few specific names. Relies on "critics say" and unnamed
+        group accusations for most claims.
+
+      - Score 0.0 if: Pervasive vague attributions. No specific names. "Critics say", "some argue",
+        "stakeholders raised concerns" throughout.
+
+      Key distinction: Using "various stakeholders" IN QUOTES to mock/criticize that phrase = GOOD
+      (score 1.0). Using it unironically as your own attribution = BAD.
+
+      IMPORTANT: An author asserting their OWN opinion without attribution is NOT a vague
+      attribution. "This policy will fail" (author's opinion) is fine. "Critics say this policy
+      will fail" (hiding behind unnamed critics) is bad. Score based on attribution, not opinion.
 
       **11. excerpt_speaker_attribution** (0.0-1.0):
       - Find each {{excerpt:ID|text}} or {{excerpt:ID|text|speaker}} in the body
@@ -361,8 +405,19 @@ class PostGenerationJudge
       - Score 0.5 if: One instance of blockquoting the author's own content.
       - Score 0.0 if: Multiple self-quotes, or an excerpt explicitly attributed to "Garry Tan".
 
+      **14. concept_richness** (0.0-1.0):
+      Count the DISTINCT concepts, connections, or examples in the article.
+      A "distinct concept" is something a reader would describe as a separate topic in a summary.
+      - Score 1.0 if: 4+ distinct concepts/ideas/connections. Cross-domain examples, generalizing
+        examples, unexpected connections that go beyond the source material. The reader learns
+        something they wouldn't get from reading the source alone.
+      - Score 0.75 if: 3 distinct concepts. Some cross-domain connections or generalizing examples.
+      - Score 0.5 if: 2 distinct concepts. Basic analysis of the source without much added value.
+      - Score 0.25 if: 1 concept restated multiple ways. Thin analysis, just summarizing the source.
+      - Score 0.0 if: No original concepts. Just restating the source tweet/article.
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X}
     PROMPT
   end
 
@@ -440,6 +495,12 @@ class PostGenerationJudge
 
     critique = response[0...json_match.begin(0)].strip
     critique.presence
+  end
+
+  def format_tweet_texts(tweet_texts)
+    return "(no tweet content available)" if tweet_texts.blank?
+
+    tweet_texts.map { |url, text| "#{url}\n#{text}" }.join("\n---\n").truncate(3000)
   end
 
   def parse_scores(response)

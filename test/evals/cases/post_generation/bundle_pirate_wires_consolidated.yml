@@ -241,4 +241,5 @@ expectations:
       builds_to_crescendo: 0.7
       plain_rhetoric: 0.6
       pg_approval: 0.5
+      concept_richness: 0.5
       excerpt_speaker_attribution: 0.0
