@@ -490,6 +490,81 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Self-exclusion from RAG search
+  # ─────────────────────────────────────────────────────────
+
+  test "excluded_source_ids includes bundle sources and blog post source" do
+    post = posts(:multi_bundle_post)
+    bundle = post.content_bundle
+
+    # Create a blog_post ContentSource for this post (simulates RAG sync)
+    blog_source = ContentSource.create!(
+      source_url: "https://garryslist.org/posts/#{post.slug}",
+      source_type: :blog_post,
+      garrylist_worthy: true,
+      raw_content: "Our blog post content",
+      metadata: { "post_id" => post.id }
+    )
+
+    service = PostResearchService.new(bundle, post: post)
+    # Trigger the pre-load that research! normally does
+    service.instance_variable_set(
+      :@bundle_source_ids,
+      bundle.content_bundle_items.pluck(:content_source_id).to_set
+    )
+
+    excluded = service.send(:excluded_source_ids)
+
+    # Should include all bundle source IDs
+    bundle.content_bundle_items.pluck(:content_source_id).each do |source_id|
+      assert_includes excluded, source_id, "Bundle source #{source_id} should be excluded"
+    end
+
+    # Should include the blog_post ContentSource
+    assert_includes excluded, blog_source.id, "Blog post source should be excluded to prevent self-reference"
+  end
+
+  test "excluded_source_ids works without a post (first generation)" do
+    # Create a bundle with a known source so we can verify it's excluded
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/status/#{SecureRandom.hex(8)}",
+      source_type: "tweet",
+      raw_content: "Test tweet"
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+    bundle.content_bundle_items.create!(content_source: source, role: :root, position: 0)
+
+    service = PostResearchService.new(bundle)  # no post
+    service.instance_variable_set(
+      :@bundle_source_ids,
+      bundle.content_bundle_items.pluck(:content_source_id).to_set
+    )
+
+    excluded = service.send(:excluded_source_ids)
+
+    # Should include bundle source IDs even without a post
+    assert_includes excluded, source.id, "Bundle source should be excluded"
+    # Should not error when @post is nil
+    assert_kind_of Set, excluded
+  end
+
+  test "excluded_source_ids is memoized" do
+    post = posts(:multi_bundle_post)
+    bundle = post.content_bundle
+
+    service = PostResearchService.new(bundle, post: post)
+    service.instance_variable_set(
+      :@bundle_source_ids,
+      bundle.content_bundle_items.pluck(:content_source_id).to_set
+    )
+
+    first_call = service.send(:excluded_source_ids)
+    second_call = service.send(:excluded_source_ids)
+
+    assert_same first_call, second_call, "Should return the same memoized object"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Token budget enforcement - format_article_entry
   # ─────────────────────────────────────────────────────────
 

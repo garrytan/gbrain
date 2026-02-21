@@ -1268,7 +1268,7 @@ class PostResearchService
       end
     end
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope, exclude_source_ids: excluded_source_ids)
 
     if chunks.empty?
       filter_info = [
@@ -1297,7 +1297,7 @@ class PostResearchService
     garry_scope = ContentSource.where(source_type: "tweet")
       .where("metadata->>'author_username' = ?", "garrytan")
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope, exclude_source_ids: excluded_source_ids)
 
     if chunks.empty?
       return "No prior Garry takes found for: \"#{query}\""
@@ -1318,6 +1318,24 @@ class PostResearchService
     end
 
     "Found #{chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
+  end
+
+  # ============================================================
+  # RAG Search Exclusion
+  # ============================================================
+
+  # Source IDs to exclude from RAG search results:
+  # - Sources already in the bundle (already in the research prompt)
+  # - The post's own blog_post ContentSource (prevents self-reference during reingest)
+  def excluded_source_ids
+    @excluded_source_ids ||= begin
+      ids = @bundle_source_ids.dup
+      if @post
+        blog_source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
+        ids << blog_source.id if blog_source
+      end
+      ids
+    end
   end
 
   # ============================================================
