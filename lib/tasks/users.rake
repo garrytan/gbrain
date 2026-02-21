@@ -95,27 +95,30 @@ namespace :users do
         processed += 1
         location = user.membership.location
 
-        # Log first 10, every 50th, and last
-        if processed <= 10 || processed % 50 == 0 || processed == total
-          elapsed = Time.current - step_start
-          rate = processed > 0 ? (elapsed / processed) : 0
-          remaining = (total - processed) * rate
-          eta = remaining > 1 ? " ETA: #{(remaining / 60).to_i}m #{(remaining % 60).to_i}s" : ""
-          pct = total > 0 ? ((processed.to_f / total) * 100).round(1) : 0
-          log.call "  → [#{processed}/#{total}] (#{pct}%)#{eta} [User:#{user.id}] #{location.to_s.truncate(50)}"
-        end
+        elapsed = Time.current - step_start
+        rate = processed > 0 ? (elapsed / processed) : 0
+        remaining = (total - processed) * rate
+        eta = remaining > 1 ? " ETA: #{(remaining / 60).to_i}m #{(remaining % 60).to_i}s" : ""
+        pct = total > 0 ? ((processed.to_f / total) * 100).round(1) : 0
+        prefix = "  → [#{processed}/#{total}] (#{pct}%)#{eta} [User:#{user.id}]"
 
         begin
           result = AddressGeocodeService.geocode(location)
           if result && result[:districts].present?
             user.update_from_geocode_result(result)
             succeeded += 1
+            districts_str = result[:districts].map { |k, v| "#{k}=#{v}" }.join(", ")
+            # Log first 10, every 50th, and last
+            if processed <= 10 || processed % 50 == 0 || processed == total
+              log.call "#{prefix} \"#{location.to_s.truncate(40)}\" → ✓ #{districts_str}"
+            end
           else
             failed += 1
+            log.call "#{prefix} \"#{location.to_s.truncate(40)}\" → ✗ geocode failed"
           end
         rescue => e
           failed += 1
-          log.call "  ✗ [User:#{user.id}] #{e.class}: #{e.message}"
+          log.call "#{prefix} \"#{location.to_s.truncate(40)}\" → ✗ #{e.class}: #{e.message}"
           log.call e.backtrace.first(3).map { |l| "    #{l}" }.join("\n")
         end
 
