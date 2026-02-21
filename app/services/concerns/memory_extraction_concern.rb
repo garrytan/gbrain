@@ -4,10 +4,11 @@ module MemoryExtractionConcern
   private
 
   # Parse LLM response text containing a JSON array.
-  # Handles: embedded arrays, malformed JSON, missing arrays.
+  # Handles: markdown code fences, embedded arrays, malformed JSON, missing arrays.
   # Returns: parsed Array or empty Array.
   def parse_memory_json(response_text)
     text = response_text.to_s
+    text = text.gsub(/```(?:json)?\s*\n?/i, "")
     match = text.match(/\[.*\]/m)
     return [] unless match
     JSON.parse(match[0])
