@@ -2,7 +2,7 @@ class Admin::DigestsController < Admin::BaseController
   before_action :set_digest_run, only: [ :show, :generation_status, :send_queued, :regenerate, :retry_failed, :destroy, :approve_all ]
 
   def index
-    @digest_runs = DigestRun.recent.limit(20)
+    @pagy, @digest_runs = pagy(DigestRun.recent, limit: 20)
 
     # Compute smart defaults for the generate dialog
     @default_period_end = Time.current
