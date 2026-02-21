@@ -1,4 +1,5 @@
 class ProcessUserReplyJob < ApplicationJob
+  include MemoryExtractionConcern
   queue_as :low
 
   def perform(user_reply_id)
@@ -40,11 +41,14 @@ class ProcessUserReplyJob < ApplicationJob
       end
       next unless target_user
 
+      category = memory_data["category"]
+      category = "personal" unless UserMemory::CATEGORIES.include?(category)
+
       target_user.memories.create!(
         memory_type: "fact",
-        category: memory_data["category"] || "personal",
+        category: category,
         content: memory_data["content"],
-        confidence: memory_data["confidence"] || 60,
+        confidence: (memory_data["confidence"] || 60).to_i.clamp(0, 100),
         source_context: "user_reply:#{reply.id}"
       )
     end
@@ -90,12 +94,8 @@ class ProcessUserReplyJob < ApplicationJob
     )
 
     text = response[:content] || ""
-    # Extract JSON array from response
-    match = text.match(/\[.*\]/m)
-    return [] unless match
-
-    JSON.parse(match[0])
-  rescue JSON::ParserError, StandardError => e
+    parse_memory_json(text)
+  rescue StandardError => e
     Rails.logger.warn("[ProcessUserReplyJob] Memory extraction failed: #{e.message}")
     []
   end
