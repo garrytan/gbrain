@@ -5,6 +5,7 @@ require "mocha/minitest"
 require "ostruct"
 require_relative "test_helpers/session_test_helper"
 require_relative "support/failure_scenario_helper"
+require_relative "support/api_fixture_helpers"
 require_relative "evals/support/eval_logger"
 
 module ActiveSupport
@@ -108,6 +109,17 @@ module ActiveSupport
         # Stub embedding service (OpenAI)
         EmbeddingService.stubs(:embed).returns([0.1] * 1536)
         EmbeddingService.stubs(:embed_batch).returns([[0.1] * 1536])
+
+        # Stub election data source services (no real HTTP calls)
+        VoteSmartService.any_instance.stubs(:http_get).returns({})
+        CaSosService.any_instance.stubs(:http_get).returns({})
+        SfElectionsService.any_instance.stubs(:http_get).returns([])
+
+        # Stub geocoding services (AddressGeocodeService dependencies)
+        CiceroDistrictService.any_instance.stubs(:lookup_coordinates).returns({ districts: {} })
+        CiceroDistrictService.any_instance.stubs(:lookup_address).returns(nil)
+        SfDistrictGis.stubs(:lookup).returns(nil)
+        DistrictLookupService.stubs(:lookup_all).returns({})
 
         # Stub Stripe
         Stripe::Checkout::Session.stubs(:create).returns(

@@ -17,6 +17,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **iOS safe area clipping** — Action buttons at bottom of review panels no longer get cut off by iOS home indicator
 - **Duplicate batch buttons on mobile** — Queue All / Send All Queued buttons hidden from bottom action bar on mobile (already available in top bar)
 
+## [0.25.0.1] - 2026-02-18
+
+### Added
+- **Vote Smart enrichment** — `ElectionSyncService` now searches Vote Smart by last name + office to find `vote_smart_id`, fetches bios and interest group ratings
+- **Force sync mode** — `SYNC_MODE=force bin/rails election_data:sync` bypasses mode-gating and CA SOS reporting check for backfilling
+- **`election_data:sync_measures[year]`** — standalone task to sync ballot measures from SF Elections SODA
+- **`election_data:status`** — diagnostic task showing data counts, API key status, enrichment stats
+
+### Fixed
+- **2026 seed endorsements** — removed bogus GL endorsements from seed file; endorsements should only be set via admin
+
+## [0.25.0.0] - 2026-02-18
+
+### Added
+- **Election data infrastructure** — migrations for external source fields, office slugs with auto-backfill, ElectionPromptable concern for LLM context
+- **Election data sync services** — VoteSmartService, CaSosService, SfElectionsService (parse-only, never write to DB), SyncModeResolver (auto-computes sync frequency from election proximity), ElectionSyncService orchestrator, `election_data:sync` rake task
+- **Civic reference pages** — `/offices` (grouped by level with incumbents), `/offices/:slug` (office detail), `/offices/:slug/races` (race history timeline)
+- **Candidate profiles** — `/candidates/:slug` with race history and endorsement badges
+- **Ballot measures** — `/ballots` for upcoming election measures
+- **Voter guide** — `/elections` landing (endorsements + measures + personalized ballot CTA), `/elections/ballot` (district-filtered), `/elections/races/:id` (race detail)
+- **301 redirects** — old `/elections/races` → `/offices`, `/elections/candidates/:slug` → `/candidates/:slug`, `/elections/measures` → `/ballots`
+- **Elections nav link** — gated by `election_data` feature flag
+- **Frozen API fixtures** — `election_fixtures:freeze`/`verify` rake tasks for deterministic service tests
+- **Smoke tests** — real API call tests for Vote Smart, CA SOS, SF Elections (gated by `API_SMOKE=1`)
+
+### Fixed
+- **Race.for_user_ballot** — fixed `NoMethodError` on Hash#or when building district OR query
+
 ## [1.2.4.1] - 2026-02-20
 
 ### Fixed

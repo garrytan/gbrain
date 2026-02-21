@@ -1,0 +1,6 @@
+{
+  "error": {
+    "errorMessage": "Rate limit exceeded. Please wait before making another request.",
+    "statusCode": "429"
+  }
+}

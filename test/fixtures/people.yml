@@ -1,0 +1,36 @@
+# People fixtures for testing
+
+daniel_lurie:
+  name: Daniel Lurie
+  slug: daniel-lurie
+  party: democrat
+  bio: Nonprofit leader and philanthropist who founded Tipping Point Community.
+  website: https://daniellurie.com
+
+mark_farrell:
+  name: Mark Farrell
+  slug: mark-farrell
+  party: democrat
+  bio: Former SF Supervisor and interim Mayor.
+  website: https://markfarrell.com
+
+london_breed:
+  name: London Breed
+  slug: london-breed
+  party: democrat
+  bio: Current Mayor of San Francisco.
+  website: https://londonbreed.com
+
+matt_dorsey:
+  name: Matt Dorsey
+  slug: matt-dorsey
+  party: democrat
+  bio: Appointed Supervisor for District 6, former communications director for SFPD.
+  website: https://mattdorsey.com
+
+rafael_mandelman:
+  name: Rafael Mandelman
+  slug: rafael-mandelman
+  party: democrat
+  bio: Current Supervisor for District 8.
+  website: https://rafaelmandelman.com

@@ -8,6 +8,20 @@ class AccountsController < ApplicationController
   def update
     @user = current_user
 
+    # Geocode address if provided/changed
+    new_address = params[:user][:address]&.strip
+    current_address = [@user.address_1, @user.city, @user.state].compact_blank.join(", ")
+
+    if new_address.present? && new_address != current_address
+      result = AddressGeocodeService.geocode(new_address)
+      if result
+        @user.update_from_geocode_result(result)
+      else
+        @user.errors.add(:address, "could not be found. Try a full street address with city and state.")
+        return render :show, status: :unprocessable_entity
+      end
+    end
+
     if @user.update(account_params)
       redirect_to account_path, notice: "Settings saved."
     else

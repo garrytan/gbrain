@@ -33,6 +33,30 @@ Rails.application.routes.draw do
     get :set_password, on: :member
   end
 
+  # Elections (voter guide + personalized ballot + race detail)
+  scope "/elections" do
+    get "/", to: "elections#index", as: :elections
+    post "/lookup_address", to: "elections#lookup_address", as: :elections_lookup_address
+    get "/races/:id", to: "elections#show_race", as: :election_race
+    get "/ballot", to: redirect("/elections", status: 301)
+  end
+
+  # Offices (permanent civic reference)
+  resources :offices, only: [:index, :show], param: :slug do
+    get :races, on: :member
+  end
+
+  # Candidates (person profiles)
+  get "/candidates/:slug", to: "candidates#show", as: :candidate
+
+  # Ballot measures
+  get "/ballots", to: "ballots#index", as: :ballots
+
+  # Redirects from old election URLs
+  get "/elections/races", to: redirect("/offices", status: 301)
+  get "/elections/candidates/:slug", to: redirect("/candidates/%{slug}", status: 301)
+  get "/elections/measures", to: redirect("/ballots", status: 301)
+
   # Event RSVP (token-based, no login required)
   get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp
   post "rsvp/:token", to: "event_rsvps#update"
@@ -318,6 +342,10 @@ Rails.application.routes.draw do
         patch :update_drip_templates
         post :batch_invite_above_threshold
       end
+    end
+    resources :elections, only: [:index, :show] do
+      resources :candidacies, only: [:update]
+      resources :ballot_measures, only: [:update]
     end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create, :destroy] do
