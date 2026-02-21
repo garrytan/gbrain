@@ -228,6 +228,7 @@ Rails.application.routes.draw do
       member do
         post :approve
         post :reject
+        post :unreject
         post :unapprove
         post :grant_lifetime
         post :resync_x

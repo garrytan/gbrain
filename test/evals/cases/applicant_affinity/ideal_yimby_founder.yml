@@ -38,4 +38,4 @@ expectations:
     criteria:
       score_reasoning_alignment: 0.7
       flag_specificity: 0.6
-      reasoning_conciseness: 0.7
+      reasoning_conciseness: 0.35

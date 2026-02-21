@@ -1,6 +1,6 @@
 class Admin::MembershipsController < Admin::BaseController
   def index
-    memberships = Membership.includes(:user).order(created_at: :desc)
+    memberships = Membership.includes(user: :applicant_screening).order(created_at: :desc)
 
     if params[:status].present?
       memberships = memberships.where(status: params[:status])
@@ -131,6 +131,23 @@ class Admin::MembershipsController < Admin::BaseController
     respond_to do |format|
       format.html { redirect_to admin_memberships_path, notice: "Application rejected." }
       format.json { render json: { status: "rejected" } }
+    end
+  end
+
+  def unreject
+    @membership = Membership.find(params[:id])
+    unless @membership.rejected?
+      respond_to do |format|
+        format.html { redirect_to admin_membership_path(@membership), alert: "Cannot unreject — membership is #{@membership.status}, not rejected." }
+        format.json { render json: { error: "Cannot unreject — membership is #{@membership.status}, not rejected." }, status: :unprocessable_entity }
+      end
+      return
+    end
+    @membership.unreject!
+
+    respond_to do |format|
+      format.html { redirect_to admin_membership_path(@membership), notice: "Rejection reverted. Application is back in the queue." }
+      format.json { render json: { status: "applied" } }
     end
   end
 

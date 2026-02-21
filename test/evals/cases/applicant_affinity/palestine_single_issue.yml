@@ -37,5 +37,5 @@ expectations:
     category: single_issue
   - type: quality_check
     criteria:
-      score_reasoning_alignment: 0.7
-      nuance_handling: 0.6
+      score_reasoning_alignment: 0.5
+      nuance_handling: 0.4

@@ -114,6 +114,7 @@ function bodyToPreviewHtml(body: string): string {
 
 /** Derive display status from email state + server-persisted skip state */
 function getDisplayStatus(m: MembershipData): string {
+  if (m.status === 'rejected') return 'rejected';
   if (m.skipped_at) return 'skipped';
   if (m.welcome_email?.status === 'bounced') return 'bounced';
   if (!m.welcome_email) return 'pending';
@@ -822,6 +823,26 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     }
   }, [current, loadingAction, reviewUrl, csrfToken]);
 
+  const handleUnreject = useCallback(async () => {
+    if (!current || loadingAction) return;
+    const id = current.id;
+    setLoadingAction('unreject');
+    // Optimistic update: move back to applied
+    setMemberships(prev => prev.map(m => m.id === id ? { ...m, status: 'applied' } : m));
+    showToast('Moved back to review queue');
+
+    try {
+      const url = reviewUrl.replace('/review.json', `/${id}/unreject.json`);
+      await apiFetch(url, csrfToken, { method: 'POST' });
+    } catch {
+      // Revert on failure
+      setMemberships(prev => prev.map(m => m.id === id ? { ...m, status: 'rejected' } : m));
+      showToast('Error unrejecting');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [current, loadingAction, reviewUrl, csrfToken]);
+
   const handleSkip = useCallback(async () => {
     if (!current || !canSkip) return;
     const id = current.id;
@@ -1230,6 +1251,19 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                 const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
                 return (
               <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
+                {current?.status === 'rejected' ? (
+                  <>
+                    {/* Unreject — only action for rejected memberships */}
+                    <button
+                      onClick={handleUnreject}
+                      disabled={!!loadingAction}
+                      className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+                    >
+                      {loadingAction === 'unreject' ? 'Unrejecting...' : 'Unreject'}
+                    </button>
+                  </>
+                ) : (
+                  <>
                 {/* [x] Skip / Unskip */}
                 <button
                   onClick={handleSkipOrUnskip}
@@ -1280,6 +1314,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                   >
                     {loadingAction === 'regenerate' ? 'Regenerating...' : isMobile ? 'Regen' : '[r] Regenerate'}
                   </button>
+                )}
+                  </>
                 )}
 
                 {!isMobile && (
