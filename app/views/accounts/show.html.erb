@@ -77,15 +77,7 @@
           <div>
             <%= form.label :avatar, "Profile Photo", class: "block text-sm font-medium text-earth mb-2" %>
             <div class="flex items-center gap-4">
-              <% if @user.avatar.attached? %>
-                <%= image_tag @user.avatar.variant(resize_to_fill: [80, 80]), class: "w-16 h-16 rounded-full object-cover" %>
-              <% else %>
-                <div class="w-16 h-16 rounded-full bg-fog flex items-center justify-center">
-                  <svg class="w-8 h-8 text-hills" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/>
-                  </svg>
-                </div>
-              <% end %>
+              <%= render "shared/avatar", user: @user, size: 64 %>
               <div class="flex-1">
                 <%= form.file_field :avatar, accept: "image/*", class: "text-sm text-earth file:mr-4 file:py-1.5 file:px-3 file:rounded file:border-0 file:text-sm file:font-medium file:bg-fog file:text-earth-dark hover:file:bg-fog-dark file:cursor-pointer" %>
               </div>
