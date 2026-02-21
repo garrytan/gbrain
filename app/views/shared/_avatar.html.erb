@@ -1,0 +1,13 @@
+<%# Shared avatar partial — renders user avatar or fallback SVG
+     user: User object (required)
+     size: pixel size (default: 32) %>
+<% size ||= 32 %>
+<% if user.avatar.attached? %>
+  <%= image_tag user.avatar.variant(resize_to_fill: [size, size]), class: "rounded-full object-cover", style: "width: #{size}px; height: #{size}px;", alt: user.display_name %>
+<% else %>
+  <div class="rounded-full bg-fog flex items-center justify-center flex-shrink-0" style="width: <%= size %>px; height: <%= size %>px;">
+    <svg class="text-hills" style="width: <%= size / 2 %>px; height: <%= size / 2 %>px;" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/>
+    </svg>
+  </div>
+<% end %>

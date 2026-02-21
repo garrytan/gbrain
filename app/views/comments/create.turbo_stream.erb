@@ -3,5 +3,5 @@
 <% end %>
 
 <%= turbo_stream.replace "comment_form" do %>
-  <%= render "comments/form", post: @post, comment: Comment.new %>
+  <%= render "comments/form", post: @post, comment: Comment.new, subscribed: current_user.comment_notifications %>
 <% end %>

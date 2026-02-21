@@ -2,6 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 
+// Mock apiFetch at the module level — vi.stubGlobal('fetch') doesn't reliably
+// propagate to imported ESM modules in vitest's jsdom sandbox.
+const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
+vi.mock('../shared/helpers', async () => {
+  const actual = await vi.importActual<typeof import('../shared/helpers')>('../shared/helpers');
+  return { ...actual, apiFetch: apiFetchMock };
+});
+
 import { DigestReviewer } from '../DigestReviewer';
 import type { DigestReviewerProps, DigestRun, EmailSummary, EmailDetail } from '../DigestReviewer';
 
@@ -67,7 +75,9 @@ const defaultProps: DigestReviewerProps = {
   emailsUrl: '/admin/digests/1/emails.json',
   statusUrl: '/admin/digests/1/generation_status.json',
   sendQueuedUrl: '/admin/digests/1/send_queued',
+  retryFailedUrl: '/admin/digests/1/retry_failed',
   regenerateUrl: '/admin/digests/1/regenerate',
+  approveAllUrl: '/admin/digests/1/approve_all',
   embeddablePosts: [
     { id: 1, title: 'Housing Bill', url: 'https://garryslist.org/posts/housing' },
   ],
@@ -92,11 +102,14 @@ function mockMatchMedia(matches = false) {
   return { mql, listeners };
 }
 
-// Always return a valid fetch response for any URL
-function createFetchMock() {
-  return vi.fn().mockImplementation((url: string) => {
+// Default apiFetch mock implementation
+function applyDefaultApiFetchMock() {
+  apiFetchMock.mockImplementation((url: string) => {
     if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(mockEmails) });
+    }
+    if (url.includes('/approve_all')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ approved: 2 }) });
     }
     if (url.includes('/approve')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 1, status: 'approved' }) });
@@ -116,6 +129,9 @@ function createFetchMock() {
     if (url.includes('/reset')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 1, status: 'generated', edited: false }) });
     }
+    if (url.includes('/retry_failed')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ sent: 1, failed: 0 }) });
+    }
     if (url.includes('/send_queued')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sending' }) });
     }
@@ -128,14 +144,18 @@ describe('DigestReviewer', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    fetchMock = createFetchMock();
-    vi.stubGlobal('fetch', fetchMock);
+    applyDefaultApiFetchMock();
+    fetchMock = apiFetchMock;
     mockMatchMedia(false); // desktop by default
     window.location.hash = '';
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
+    // Use mockClear (not mockReset) to preserve the mock implementation.
+    // Pending async effects from the component may still resolve after the test
+    // ends — if the implementation is cleared, those calls return undefined and
+    // throw unhandled TypeErrors.
+    apiFetchMock.mockClear();
     vi.unstubAllGlobals();
   });
 

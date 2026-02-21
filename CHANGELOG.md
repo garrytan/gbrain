@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.0.0] - 2026-02-21
+
+### Added
+- **Comment notification emails** — Admin notification to hello@ and garry@ on every new comment, subscriber notification for users who opt in via "Keep me updated on replies" checkbox
+- **Comment reply subscriptions** — `CommentSubscription` model with per-post opt-in/out, user preference remembered via `comment_notifications` column on User
+- **One-click unsubscribe** — Token-based unsubscribe links in notification emails with bot-safe JS-confirmed landing page (GET renders page, POST does the unsubscribe)
+- **Comment memory extraction** — `ProcessCommentJob` extracts UserMemory facts from comment text via `MemoryExtractionService` (shared Haiku LLM pipeline)
+- **MemoryExtractionService** — DRY extraction of memory pipeline from `ProcessUserReplyJob`, returns hashes only (callers create records)
+- **Avatar scraping from social connections** — `AvatarScraperService` downloads profile images from LinkedIn/X on OAuth connect, prefers LinkedIn, never overwrites existing avatars
+- **Avatar backfill rake task** — `avatars:scrape` processes users with social connections but no avatar
+- **Shared avatar partial** — `shared/_avatar.html.erb` used in comments and account settings, with fallback SVG
+- **Comment avatars** — User avatars displayed next to comments with eager-loaded ActiveStorage associations (N+1 prevention)
+
 ## [1.3.5.0] - 2026-02-21
 
 ### Added

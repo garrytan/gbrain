@@ -106,6 +106,10 @@ Rails.application.routes.draw do
   # OG image redirect (for social crawlers that need .jpg extension)
   get "og/:id.jpg", to: "og_images#show", as: :og_image, constraints: { id: /\d+/ }
 
+  # Comment unsubscribe (token-based, no auth required)
+  get "comments/unsubscribe/:token", to: "comments#unsubscribe_page", as: :comment_unsubscribe
+  post "comments/unsubscribe/:token", to: "comments#unsubscribe", as: :comment_do_unsubscribe
+
   # Blog
   resources :posts, only: %i[index show] do
     collection do

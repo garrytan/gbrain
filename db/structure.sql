@@ -963,6 +963,38 @@ ALTER SEQUENCE public.chat_messages_id_seq OWNED BY public.chat_messages.id;
 
 
 --
+-- Name: comment_subscriptions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.comment_subscriptions (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: comment_subscriptions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.comment_subscriptions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: comment_subscriptions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.comment_subscriptions_id_seq OWNED BY public.comment_subscriptions.id;
+
+
+--
 -- Name: comments; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3103,7 +3135,8 @@ CREATE TABLE public.users (
     blocked_by_id bigint,
     discovered_via character varying,
     discovered_at timestamp(6) without time zone,
-    force_password_reset boolean DEFAULT false NOT NULL
+    force_password_reset boolean DEFAULT false NOT NULL,
+    comment_notifications boolean DEFAULT true NOT NULL
 );
 
 
@@ -3389,6 +3422,13 @@ ALTER TABLE ONLY public.chat_conversations ALTER COLUMN id SET DEFAULT nextval('
 --
 
 ALTER TABLE ONLY public.chat_messages ALTER COLUMN id SET DEFAULT nextval('public.chat_messages_id_seq'::regclass);
+
+
+--
+-- Name: comment_subscriptions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions ALTER COLUMN id SET DEFAULT nextval('public.comment_subscriptions_id_seq'::regclass);
 
 
 --
@@ -3948,6 +3988,14 @@ ALTER TABLE ONLY public.chat_conversations
 
 ALTER TABLE ONLY public.chat_messages
     ADD CONSTRAINT chat_messages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: comment_subscriptions comment_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions
+    ADD CONSTRAINT comment_subscriptions_pkey PRIMARY KEY (id);
 
 
 --
@@ -4860,6 +4908,27 @@ CREATE INDEX index_chat_conversations_on_user_id ON public.chat_conversations US
 --
 
 CREATE INDEX index_chat_messages_on_chat_conversation_id ON public.chat_messages USING btree (chat_conversation_id);
+
+
+--
+-- Name: index_comment_subscriptions_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_comment_subscriptions_on_post_id ON public.comment_subscriptions USING btree (post_id);
+
+
+--
+-- Name: index_comment_subscriptions_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_comment_subscriptions_on_user_id ON public.comment_subscriptions USING btree (user_id);
+
+
+--
+-- Name: index_comment_subscriptions_on_user_id_and_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_comment_subscriptions_on_user_id_and_post_id ON public.comment_subscriptions USING btree (user_id, post_id);
 
 
 --
@@ -6670,6 +6739,14 @@ ALTER TABLE ONLY public.crawl_runs
 
 
 --
+-- Name: comment_subscriptions fk_rails_2ccaecbb0a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions
+    ADD CONSTRAINT fk_rails_2ccaecbb0a FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: candidacies fk_rails_2ef571e910; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7102,6 +7179,14 @@ ALTER TABLE ONLY public.chat_conversations
 
 
 --
+-- Name: comment_subscriptions fk_rails_ac47d62ac7; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_subscriptions
+    ADD CONSTRAINT fk_rails_ac47d62ac7 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: article_crawls fk_rails_b07f3837a0; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7428,6 +7513,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260221155207'),
 ('20260221033334'),
 ('20260221022940'),
 ('20260221022816'),

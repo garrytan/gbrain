@@ -13,7 +13,14 @@ class Comment < ApplicationRecord
   # Invalidate the parent post's show page cache when comments change
   after_commit :invalidate_post_show_cache, on: [:create, :update, :destroy]
 
+  # Notify admins + subscribers, extract memories
+  after_create_commit :process_comment
+
   private
+
+  def process_comment
+    ProcessCommentJob.perform_later(id)
+  end
 
   def invalidate_post_show_cache
     Rails.cache.delete(Post.show_cache_key(post.slug)) if post&.slug

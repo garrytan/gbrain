@@ -922,6 +922,8 @@ OUTPUT:
 
 **Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS.**
 
+**All new rake tasks MUST be documented in MAINTENANCE.md.** Add the command under the appropriate section with a one-line description.
+
 Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. This has happened repeatedly — services that "work in tests" but crash on the first real API call because the test stubs masked broken method signatures, wrong kwargs, or swallowed errors. The rake task is the LAST place you discover the bug, after it's already failed on real user data.
 
 **The fundamental problem:** Mocha stubs silently accept ANY kwargs. Your test passes. Production explodes. The ONLY defense is writing service tests that verify the actual method signatures and response shapes you depend on. If you skip testing the service thoroughly because "it's just called from a rake task," you are shipping untested code.

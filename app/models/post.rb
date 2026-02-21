@@ -12,6 +12,7 @@ class Post < ApplicationRecord
   has_many :post_authors, dependent: :destroy
   has_many :byline_users, through: :post_authors, source: :user
   has_many :comments, dependent: :destroy
+  has_many :comment_subscriptions, dependent: :destroy
   has_many :article_views, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
   has_many :channels, through: :post_classifications

@@ -1,0 +1,20 @@
+<h2 style="margin: 0 0 24px; font-size: 20px; font-weight: 600; color: #2F2C27;">New Comment</h2>
+
+<table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570; width: 80px;">Post</td>
+    <td style="padding: 6px 0; color: #2F2C27; font-weight: 500;"><a href="<%= @post_url %>" style="color: #B04A32;"><%= @post.title %></a></td>
+  </tr>
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570;">By</td>
+    <td style="padding: 6px 0; color: #2F2C27;"><%= @commenter.display_name %> (<%= @commenter.email_address %>)</td>
+  </tr>
+</table>
+
+<div style="background-color: #F5F3F0; border-radius: 8px; padding: 16px; margin-bottom: 24px;">
+  <p style="margin: 0; color: #2F2C27; white-space: pre-wrap; font-size: 14px; line-height: 1.6;"><%= @comment.body %></p>
+</div>
+
+<div style="text-align: center; margin-top: 32px;">
+  <a href="<%= @post_url %>#comments" style="display: inline-block; background-color: #B04A32; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 15px;">View Comment</a>
+</div>
