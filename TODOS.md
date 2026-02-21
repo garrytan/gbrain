@@ -8,7 +8,7 @@ Tracked tasks and future work for Garry's List.
 
 ## P1: Should Do
 
-- [ ] **Load all user memories into chat context (remove limit(10))** — `ChatContextBuilder#build_profile_context` loads `@user.memories.active.recent.limit(10)`, which arbitrarily drops early memories. With application-extracted memories (~6-8) plus chat-derived ones, most users have 10-30 memories total (~500-600 tokens). The limit makes the primary context path lossy when the data is trivially small. Change to load ALL active memories, ordered by confidence desc then recency. Consider a soft cap (e.g., 50) as safety valve. File: `app/services/chat_context_builder.rb`. Pairs well with the application memory extractor since those foundational memories (who they are, where they're from) would be the first ones dropped by the limit.
+- [x] **Load all user memories into chat context (remove limit(10))** — DONE (2a206f9f): Removed limit(10) from ChatContextBuilder. All active memories now loaded, ordered by confidence desc then recency.
 
 ## In Progress
 
@@ -27,7 +27,7 @@ Tracked tasks and future work for Garry's List.
 
 ### Chat Analytics
 - [ ] **Per-message async channel classification for topic heatmap** — The `/admin/chats` dashboard uses keyword matching against `Channel.keywords` to approximate what users ask about. This misses queries that don't contain exact keywords (e.g., "what should I think about the new DA?" doesn't match "criminal_justice" keywords). Add `channel_id` FK to `chat_messages`, create `ChatMessageClassifierService` (similar to `XPostClassifierService`) that batch-classifies user messages via Haiku LLM into channels. Run as background job after each conversation. Dashboard would then query `ChatMessage.where(role: "user").group(:channel_id).count` for precise topic distribution. Migration: `add_reference :chat_messages, :channel`. **Depends on:** `/admin/chats` dashboard shipping first.
-- [ ] **Search quality tracking (result_count in tool_call_log)** — `ToolCallingLoop#execute_tool_calls` logs `result_length` (character count) but not result count. For `search_knowledge`, we detect empty results via `result_length < 100` heuristic (the "No relevant content found" string). This misses "thin results" (1-2 sources for a broad query, which also indicates a knowledge gap). Add `result_count` to the tool_call_log hash by parsing the "Found N source(s)" prefix from the tool result string. File: `app/models/concerns/tool_calling_loop.rb:157-162`. One-line change: `result_count: result.to_s.match(/Found (\d+) source/)?.[](1)&.to_i`. **Depends on:** nothing.
+- [x] **Search quality tracking (result_count in tool_call_log)** — DONE: Added `result_count` to tool_call_log by parsing "Found N source(s)" from search results. Enables distinguishing 0-result from thin-result searches.
 - [ ] **Agent meta prompt reliability (wished_for/gaps/confused_by)** — The system prompts (`config/system_prompts/garry_agent.txt:866-882`, `garry_agent_admin.txt:153-169`) define `<!-- agent_meta: {"wished_for": "...", "gaps": [...], "confused_by": "..."} -->` format. Extraction logic exists in `messages_controller.rb:193-216`. But the LLM doesn't reliably output these fields — most assistant messages have no agent_meta at all. The `/admin/chats` dashboard Section 2 (Knowledge Gaps) would benefit enormously from consistent gap reporting. Need: (1) strengthen prompt instructions to always output agent_meta, (2) add eval cases verifying agent_meta is present and structured, (3) validate the extracted JSON more strictly. **Depends on:** chat eval infrastructure, `/admin/chats` dashboard showing that agent_meta data is sparse.
 
 ### Email Reply Quality
@@ -98,7 +98,7 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Add region channels** - Add a `region` channel_type with initial channels: SF, LA, San Diego, Sacramento. Posts should be taggable by region so users can filter by geography.
 
 ### Content Ingestion
-- [ ] **Revision instructions on stories:compute rake task** - Allow `stories:compute` to accept revision_instructions via argument or env var. StoryClusteringService already supports `revision_instructions:` param. Wire through: `bin/rails "stories:compute[focus on housing stories]"` or `REVISION_INSTRUCTIONS="..." bin/rails stories:compute`.
+- [ ] **Revision instructions on stories:regenerate rake task** - Allow `stories:regenerate` to accept revision_instructions via env var. StoryClusteringService already supports `revision_instructions:` param. Wire through: `REVISION_INSTRUCTIONS="focus on housing stories" bin/rails stories:regenerate`.
 - [ ] **Non-homepage PagePosition support** - Admin UI for managing positions on pages other than homepage. `page_positions` table supports arbitrary pages via `page` column. Need new page entries in `PagePosition::POSITION_NAMES` and page selector in admin pin flyout.
 - [ ] **Archive fallback for paywalled sites** - When Firecrawl fails on paywalled sites (NYTimes, WSJ, etc.), try archive.is or archive.org/web as fallback to get article content
 - [x] **YouTube transcript fetching** - DONE: YouTubeTranscriptService via Supadata API. Creates ContentSource with transcript in raw_content. Auto-detected by UrlContentFetcher.
@@ -116,7 +116,7 @@ Tracked tasks and future work for Garry's List.
 ### Technical Debt
 - [ ] **Candidate -> Person/Candidacy migration** - Two chat tools and Race model still use Candidate. ElectionImportService comments about migrating. Clean up to use one representation.
 - [ ] **Remove `default_scope` from ContentMedia and ContentBundleItem** - Replace with explicit named scopes (`.alive`, `.positioned`). Move soft-delete filter to `has_many` association scope. Fix 2 raw SQL joins that bypass soft-delete (`application_helper.rb:235`, `parallel_content_processor.rb:126`). 50+ call sites to audit.
-- [ ] **PostClassification `inherited` flag bug** - Admin-picked channels get `inherited: true` (DB default) but should be `inherited: false`. AI pipeline correctly sets `inherited: false`. Fix by overriding `channel_ids=` setter or adding a callback.
+- [x] **PostClassification `inherited` flag bug** - DONE: Overrode `channel_ids=` on Post so admin-picked channels get `inherited: false`. AI pipeline classifications preserved.
 - [x] **Replace OpenAI embeddings with ZeroEntropy** - CANCELLED: User decided not to pursue this path.
 - [x] **Duplicate video transcribe bug** - FIXED: Root cause was `video_transcribe_safely` calling `media.processing_transcription?` which didn't exist (should be `status_processing_transcription?` due to enum prefix). This caused errors to be swallowed, videos not marked complete, and same video re-queued each pass. Fixed by: (1) correcting method name, (2) making VideoTranscriber raise on error instead of returning `:error`, (3) ensuring all `*_safely` methods re-raise for proper ProcessingOutcome tracking.
 - [x] **Cleanup TweetIngestionJob dead code** - DONE: Deleted job + tests, removed from queue.rake, updated CLAUDE-EVOLUTION.md pipeline diagram.

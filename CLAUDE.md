@@ -636,6 +636,20 @@ This creates `.env` with `INSTANCE=<name>` and databases like `garryslist_develo
 bin/rails "db:backup:restore[latest,prod]"
 ```
 
+### Claude Code Worktrees
+
+Claude Code's `EnterWorktree` creates git worktrees at `.claude/worktrees/<name>` inside the current workspace. These worktrees share the parent workspace's database (no `.env` = inherits parent's `INSTANCE`), which is fine for code-only changes.
+
+**CRITICAL: Credential keys must be copied manually.** `EnterWorktree` does NOT run `bin/setup-workspace`, so the worktree will be missing `config/credentials/development.key` and tests will fail with 300+ errors (AWS, OpenAI, Firecrawl, etc. all need decrypted credentials).
+
+**After creating a worktree, immediately run:**
+```bash
+cp ../../config/credentials/development.key config/credentials/
+cd config/credentials && ln -sf development.key test.key && cd ../..
+```
+
+This copies the key from the parent workspace. No need to run `bin/setup-workspace` unless you need a separate database.
+
 ### Database Backups
 
 **Restore from production:**
