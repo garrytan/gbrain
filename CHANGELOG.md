@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.3.0] - 2026-02-21
+
+### Fixed
+- **Image generation broken by markdown code fences** — `ImageConceptService` crashed when the LLM wrapped JSON in ` ```json ``` ` code blocks. Now uses `LlmResponseParser#strip_markdown_code_block` before parsing.
+- **Inconsistent LLM JSON parsing across 4 services** — `XPostClassifierService`, `FollowUpExtractionService`, `KnowledgeGapService`, and `MemoryExtractionService` now strip markdown code fences via `LlmResponseParser` before parsing LLM responses.
+- **MemoryExtractionService model kwarg misplacement** — Moved `model:` from `adapter.chat()` to `AnthropicAdapter.new()` to match codebase convention.
+
 ## [1.4.2.0] - 2026-02-21
 
 ### Fixed
