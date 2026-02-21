@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.5.0] - 2026-02-21
+
+### Fixed
+- **Recurring queue_structure.sql diffs** — Stopped `pg_dump` from regenerating `queue_structure.sql` on every `db:migrate` by setting `schema_dump: false` on all queue database blocks in `database.yml`. Replaced `queue_schema.rb` and `queue_structure.sql` with an idempotent migration in `db/queue_migrate/` that creates Solid Queue tables (safe for existing databases that already have them).
+- **Test lane queue DB setup** — Added explicit `db:migrate:queue` step to `bin/test-lane` since `db:test:prepare` can't load queue schema when `schema_dump: false` is set.
+
+### Changed
+- **Gitignore .DS_Store files** — Added `.DS_Store` to `.gitignore` to stop tracking macOS metadata files.
+
 ## [1.3.4.1] - 2026-02-21
 
 ### Added
