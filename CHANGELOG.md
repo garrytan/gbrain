@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.1.0] - 2026-02-21
+
+### Added
+- **first_person_proposal voice trait** — Phase 1 detects first-person policy proposals ("I think there's a pathway...") as highest-value voice markers, scored 85+ with MUST-PRESERVE tag
+- **Sparks vs proposals split** — Phase 2 now distinguishes voice sparks (rephrase) from author proposals (preserve substance). First-person proposals are NOT fat to trim.
+- **Anti-zombie closing instruction** — Hard kill on generic endings ("The brave new world awaits your prompt"), closings must be specific to article subject
+- **Headline generation process** — "GENERATE 3, PICK 1" with 4-point checklist (3-second test, emotional impact, specificity, audience breadth)
+
+### Changed
+- **Policy closing requires mechanism** — policy_argument articles must end with specific pathway for change (legal precedent, ballot measure, who to call), not just rallying cry
+- **Density rule qualified** — Strong existing material (hard data, precedents, first-person proposals) is NOT padding; cut generic analysis, never cut specific evidence or author voice
+- **personal_voice_preserved expanded** — Now applies to policy_argument (gated on first_person_proposal in outline), not just community_defense
+- **closing_appropriate_to_type rubric** — 4-tier scoring for policy_argument (1.0=mechanism+action, 0.7=CTA no mechanism, 0.4=rally cry, 0.0=summary)
+
+### Results
+- closing_appropriate_to_type: 0.20 → 0.40 (+0.20)
+- attribution_accuracy: 0.25 → 0.53 (+0.28)
+- no_vague_attributions: 0.50 → 0.68 (+0.18)
+- pg_approval: 0.55 → 0.54 (held steady)
+- no_ai_tells: 0.70 → 0.70 (no regression)
+- 15/16 eval cases passing, 0 errors
+
 ## [1.5.0.0] - 2026-02-21
 
 ### Added
