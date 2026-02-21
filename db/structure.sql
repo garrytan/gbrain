@@ -260,11 +260,11 @@ CREATE TABLE public.action_groups (
     name character varying NOT NULL,
     description text,
     join_info text,
+    emoji character varying,
     "position" integer DEFAULT 0 NOT NULL,
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    emoji character varying
+    updated_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -2387,8 +2387,8 @@ CREATE TABLE public.publications (
     rss_url character varying,
     scraper_type character varying DEFAULT 'firecrawl'::character varying,
     max_articles_per_sync integer DEFAULT 50,
-    outlet_mode character varying DEFAULT 'news'::character varying,
-    affinity_score integer
+    affinity_score integer,
+    outlet_mode character varying DEFAULT 'news'::character varying
 );
 
 
@@ -2828,7 +2828,8 @@ CREATE TABLE public.user_emails (
     final_to jsonb DEFAULT '[]'::jsonb,
     final_cc jsonb DEFAULT '[]'::jsonb,
     final_bcc jsonb DEFAULT '[]'::jsonb,
-    retry_count integer DEFAULT 0 NOT NULL
+    retry_count integer DEFAULT 0 NOT NULL,
+    edited_by_id bigint
 );
 
 
@@ -6009,6 +6010,13 @@ CREATE UNIQUE INDEX index_user_emails_on_digest_run_id_and_user_id ON public.use
 
 
 --
+-- Name: index_user_emails_on_edited_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_edited_by_id ON public.user_emails USING btree (edited_by_id);
+
+
+--
 -- Name: index_user_emails_on_email_type; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6933,6 +6941,14 @@ ALTER TABLE ONLY public.highlight_sets
 
 
 --
+-- Name: user_emails fk_rails_a1c8de960c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_a1c8de960c FOREIGN KEY (edited_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: content_sources fk_rails_a45f8190c7; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7267,6 +7283,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260221022816'),
 ('20260220050722'),
 ('20260220045502'),
 ('20260220045413'),
