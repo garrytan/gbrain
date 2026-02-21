@@ -98,7 +98,7 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
           # RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
-        run: bin/rails db:test:prepare test
+        run: bin/rails db:test:prepare db:test:prepare:queue test
 
   prompt-eval:
     runs-on: ubuntu-latest
@@ -138,7 +138,7 @@ jobs:
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           PROMPT_EVAL: "1"
-        run: bin/rails db:test:prepare && bin/rails test test/evals/
+        run: bin/rails db:test:prepare db:test:prepare:queue && bin/rails test test/evals/
 
       - name: Upload eval results
         uses: actions/upload-artifact@v4
