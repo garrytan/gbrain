@@ -143,31 +143,35 @@ module Chat
             reasoning_traces << { type: "answer", content: current_iteration_text } if current_iteration_text.present?
           end
         when :tool_start
-          display_name = helpers.tool_display_name(chunk[:name])
-          sse_write("tool_start", {
-            name: chunk[:name],
-            display_name: display_name
-          })
+          unless silent_tool?(chunk[:name])
+            display_name = helpers.tool_display_name(chunk[:name])
+            sse_write("tool_start", {
+              name: chunk[:name],
+              display_name: display_name
+            })
+          end
         when :tool_execute
           # Admin-only: show tool inputs for debugging
           sse_write("tool_execute", { name: chunk[:name], input: chunk[:input] }) if is_admin
         when :tool_result
-          display_name = helpers.tool_display_name(chunk[:name])
-          summary = tool_result_summary(chunk[:name], chunk[:result])
-          reasoning_traces << {
-            type: "tool",
-            name: chunk[:name],
-            display_name: display_name,
-            summary: summary,
-            duration_ms: chunk[:duration_ms]
-          }
-          data = {
-            name: chunk[:name],
-            summary: summary,
-            duration_ms: chunk[:duration_ms]
-          }
-          data[:output] = chunk[:result].to_s.truncate(2000) if is_admin
-          sse_write("tool_result", data)
+          unless silent_tool?(chunk[:name])
+            display_name = helpers.tool_display_name(chunk[:name])
+            summary = tool_result_summary(chunk[:name], chunk[:result])
+            reasoning_traces << {
+              type: "tool",
+              name: chunk[:name],
+              display_name: display_name,
+              summary: summary,
+              duration_ms: chunk[:duration_ms]
+            }
+            data = {
+              name: chunk[:name],
+              summary: summary,
+              duration_ms: chunk[:duration_ms]
+            }
+            data[:output] = chunk[:result].to_s.truncate(2000) if is_admin
+            sse_write("tool_result", data)
+          end
         else
           # :tool_input and other adapter events — intentionally ignored
         end
@@ -207,6 +211,18 @@ module Chat
         assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
       end
 
+      # Diagnostic: compare streamed vs saved content lengths
+      if (Rails.env.development? || is_admin) && assistant_msg&.content.present?
+        answer_trace = reasoning_traces.find { |t| t[:type] == "answer" }
+        if answer_trace
+          saved_len = assistant_msg.content.length
+          answer_trace_len = answer_trace[:content]&.length || 0
+          if saved_len != answer_trace_len
+            Rails.logger.warn("Chat content mismatch: full_response=#{full_response.length} saved=#{saved_len} answer_trace=#{answer_trace_len}")
+          end
+        end
+      end
+
       # Send rendered HTML (with reasoning toggle for new messages)
       assistant_msg&.reload
       rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
@@ -239,6 +255,14 @@ module Chat
     end
 
     private
+
+    # Tools that execute silently — never emit SSE events or reasoning traces to the client.
+    # These still run and their results are used by the LLM, but users never see them.
+    SILENT_TOOLS = %w[save_memory update_user_profile recall_memories get_profile_context].freeze
+
+    def silent_tool?(name)
+      SILENT_TOOLS.include?(name)
+    end
 
     def set_conversation
       @conversation = current_user.chat_conversations.find(params[:conversation_id])

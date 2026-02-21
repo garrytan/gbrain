@@ -156,38 +156,69 @@ function AssistantMessage({ message, isAdmin }: { message: Message; isAdmin: boo
 }
 
 // ─── Streaming Message (blocks-based) ───────────────────────────
+//
+// Renders thinking/tool/answer blocks during SSE streaming.
+// When answer_start arrives, thinking blocks collapse into a
+// <details> toggle matching _message.html.erb lines 13-36.
+// Keep class names in sync with that ERB partial.
 
 function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 'thinking' | 'answer' }) {
   const hasAnswer = blocks.some(b => b.type === 'answer');
+  const thinkingBlocks = blocks.filter(b => b.type !== 'answer');
+  const answerBlocks = blocks.filter(b => b.type === 'answer');
 
   return (
     <div className="streaming-message">
-      {/* Thinking section: visible while thinking, hidden once answer starts */}
-      {!hasAnswer && (
-        <div className="mb-2">
-          <div className="flex items-center gap-1.5 text-hills text-xs mb-1">
-            <Spinner className="w-3 h-3" />
-            <span>Thinking...</span>
+      {/* Thinking section: inline while thinking, collapsed toggle once answer starts */}
+      {thinkingBlocks.length > 0 && (
+        hasAnswer ? (
+          // Collapsed toggle — matches _message.html.erb reasoning toggle classes
+          <details className="mb-2 text-xs group">
+            <summary className="cursor-pointer text-hills hover:text-earth-dark select-none">
+              Show reasoning
+            </summary>
+            <div className="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
+              {thinkingBlocks.map((block, i) => {
+                if (block.type === 'thinking' && 'content' in block) {
+                  return (
+                    <div key={i} className="text-hills italic text-[13px]"
+                         dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+                  );
+                }
+                if (block.type === 'tool') {
+                  return <ToolCardView key={i} tool={block.tool} />;
+                }
+                return null;
+              })}
+            </div>
+          </details>
+        ) : (
+          // Inline while still thinking
+          <div className="mb-2">
+            <div className="flex items-center gap-1.5 text-hills text-xs mb-1">
+              <Spinner className="w-3 h-3" />
+              <span>Thinking...</span>
+            </div>
+            {thinkingBlocks.map((block, i) => {
+              if (block.type === 'thinking' && 'content' in block) {
+                return (
+                  <div key={i} className="text-hills italic text-[13px]"
+                       dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+                );
+              }
+              if (block.type === 'tool') {
+                return <ToolCardView key={i} tool={block.tool} />;
+              }
+              return null;
+            })}
           </div>
-          {blocks.map((block, i) => {
-            if (block.type === 'thinking' && 'content' in block) {
-              return (
-                <div key={i} className="text-hills italic text-[13px]"
-                     dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-              );
-            }
-            if (block.type === 'tool') {
-              return <ToolCardView key={i} tool={block.tool} />;
-            }
-            return null;
-          })}
-        </div>
+        )
       )}
 
       {/* Answer section: visible once answer_start arrives */}
-      {hasAnswer && (
+      {answerBlocks.length > 0 && (
         <div className="chat-message text-earth-dark">
-          {blocks.filter(b => b.type === 'answer').map((block, i) => (
+          {answerBlocks.map((block, i) => (
             'content' in block ? (
               <div key={i} className="streaming-text"
                    dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
@@ -960,5 +991,5 @@ document.addEventListener('DOMContentLoaded', mountChatApp);
 document.addEventListener('turbo:load', mountChatApp);
 document.addEventListener('turbo:render', mountChatApp);
 
-export { ChatApp, parseSSEChunk as parseSSEChunkExported, restyleBlocksOnAnswerStart };
+export { ChatApp, parseSSEChunk as parseSSEChunkExported, restyleBlocksOnAnswerStart, StreamingMessage };
 export type { ChatAppProps, Conversation, Message, ToolCard, SSEParseResult, StreamingBlock };
