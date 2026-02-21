@@ -282,6 +282,64 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # ARTICLE_TYPES constant
+  # ─────────────────────────────────────────────────────────
+
+  test "ARTICLE_TYPES contains all four article types" do
+    assert_equal %w[policy_argument tech_showcase community_defense profile_piece], PostGenerationCore::ARTICLE_TYPES
+  end
+
+  test "ARTICLE_TYPES is frozen" do
+    assert PostGenerationCore::ARTICLE_TYPES.frozen?
+  end
+
+  test "DEFAULT_ARTICLE_TYPE is policy_argument" do
+    assert_equal "policy_argument", PostGenerationCore::DEFAULT_ARTICLE_TYPE
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # build_outline_data — article_type + screenshottable_lines
+  # ─────────────────────────────────────────────────────────
+
+  test "build_outline_data includes article_type" do
+    outline = {
+      hook: "Hook",
+      sections: [{ header: "S1" }],
+      closing: "Closing",
+      article_type: "community_defense"
+    }
+    result = @harness.send(:build_outline_data, outline)
+    assert_equal "community_defense", result["article_type"]
+  end
+
+  test "build_outline_data defaults article_type to policy_argument when absent" do
+    outline = {
+      hook: "Hook",
+      sections: [{ header: "S1" }],
+      closing: "Closing"
+    }
+    result = @harness.send(:build_outline_data, outline)
+    assert_equal "policy_argument", result["article_type"]
+  end
+
+  test "build_outline_data includes screenshottable_lines" do
+    outline = {
+      hook: "Hook",
+      sections: [{ header: "S1" }],
+      closing: "Closing",
+      screenshottable_lines: ["That's not a policy failure. That's an expulsion order."]
+    }
+    result = @harness.send(:build_outline_data, outline)
+    assert_equal ["That's not a policy failure. That's an expulsion order."], result["screenshottable_lines"]
+  end
+
+  test "build_outline_data handles nil screenshottable_lines" do
+    outline = { hook: "Hook", sections: [], closing: "End" }
+    result = @harness.send(:build_outline_data, outline)
+    assert_nil result["screenshottable_lines"]
+  end
+
+  # ─────────────────────────────────────────────────────────
   # generation_tool
   # ─────────────────────────────────────────────────────────
 

@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.0.0] - 2026-02-21
+
+### Added
+- **Article type classification** — 4 types (policy_argument, tech_showcase, community_defense, profile_piece) drive voice, structure, length, and closing style
+- **Type-aware evidence gates** — Narrative sections (personal stories, memories) valid without bullet-pointed facts for community_defense/profile_piece
+- **New sounds_like_garry traits** — genuine_curiosity, celebration, observational_humor, narrative_tension for non-policy article types
+- **Voice Energy Exemption** — Anti-AI guide exempts personal anecdotes and crescendo lists from "cut filler" rules for community_defense
+- **Kitchen-table translation guidance** — Pair macro stats with felt consequences ("$8,775/worker/year → difference between affording rent and getting squeezed out")
+- **Screenshottable line planning** — Phase 1 plans up to 3 moments of maximum emotional impact, Phase 2 executes them
+- **5 new eval criteria** — screenshottable_line, closing_appropriate_to_type, headline_quality, personal_voice_preserved, kitchen_table_translation
+- **Eval fixture export rake task** — `eval:export_bundle_fixture` for exporting production bundles to test fixtures
+- **4 new eval fixtures** — Asian American community defense, Mahan housing policy, SimCity AI tech showcase, union power policy
+
+### Changed
+- **Phase 2 prompt reordering (highest leverage)** — Voice guidance moved from line 489 to early position before structural rules; LLM now internalizes voice before checklist mode kicks in
+- **Type-specific voice instructions** — community_defense gets manifesto closings, tech_showcase gets wonder/implications, profile_piece gets subject humanity, policy_argument gets evidence-first with killer one-liners
+- **Tension-finding replaces forced framing** — "Turn the driest fact into an accusation" replaced with "Find the genuine tension, don't manufacture outrage"
+- **Eval consolidation (22→16 cases)** — Merged 5 voice trait cases into 1, absorbed quote_thread_handling and no_self_quoting into fixture-based consolidated cases; saves ~7 LLM API calls per eval run
+- **Type-aware PG judge** — Lower threshold (0.35) for community_defense manifesto register; judges THINKING not register
+- **Fixture loader idempotency** — find_or_create_by! prevents parallel test worker collisions
+
+### Results
+- pg_approval improved: avg 0.557 → 0.600
+- Headlines specific and conflictual ("UESF's Strike Is Political Theater That Hurts Kids")
+- 15/16 eval cases passing, 0 errors
+
 ## [1.4.1.0] - 2026-02-21
 
 ### Added

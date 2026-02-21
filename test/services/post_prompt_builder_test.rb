@@ -836,4 +836,131 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes guidance, "Develop the interesting threads"
     assert_includes guidance, "300-600 words"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Section 4: Article Type — format_length_guidance override
+  # ─────────────────────────────────────────────────────────
+
+  test "format_length_guidance for community_defense returns 800-1200+ regardless of source scarcity" do
+    outline = { article_type: "community_defense", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    # Simulate thin sources
+    builder.instance_variable_set(:@source_stats, { total_words: 50, article_words: 0, has_article: false, thread_length: 1 })
+    guidance = builder.send(:format_length_guidance)
+    assert_includes guidance, "COMMUNITY DEFENSE"
+    assert_includes guidance, "800-1200+"
+  end
+
+  test "format_length_guidance for policy_argument falls through to source-based logic" do
+    outline = { article_type: "policy_argument", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    builder.instance_variable_set(:@source_stats, { total_words: 50, article_words: 0, has_article: false, thread_length: 1 })
+    guidance = builder.send(:format_length_guidance)
+    # Should NOT get community defense guidance
+    refute_includes guidance, "COMMUNITY DEFENSE"
+    # Should get the normal thin-source guidance
+    assert_includes guidance, "LIMITED SOURCE"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Section 5: format_type_specific_voice_instructions
+  # ─────────────────────────────────────────────────────────
+
+  test "format_type_specific_voice_instructions for community_defense includes personal voice" do
+    outline = { article_type: "community_defense", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_type_specific_voice_instructions)
+    assert_includes result, "COMMUNITY DEFENSE"
+    assert_includes result, "Personal voice"
+    assert_includes result, "MANIFESTO"
+  end
+
+  test "format_type_specific_voice_instructions for tech_showcase includes wonder" do
+    outline = { article_type: "tech_showcase", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_type_specific_voice_instructions)
+    assert_includes result, "TECH SHOWCASE"
+    assert_includes result, "Lead with wonder"
+  end
+
+  test "format_type_specific_voice_instructions for profile_piece includes humanity" do
+    outline = { article_type: "profile_piece", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_type_specific_voice_instructions)
+    assert_includes result, "PROFILE PIECE"
+    assert_includes result, "humanity"
+  end
+
+  test "format_type_specific_voice_instructions for policy_argument includes evidence" do
+    outline = { article_type: "policy_argument", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_type_specific_voice_instructions)
+    assert_includes result, "POLICY ARGUMENT"
+    assert_includes result, "Evidence carries"
+  end
+
+  test "format_type_specific_voice_instructions with nil article_type returns default" do
+    outline = { sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_type_specific_voice_instructions)
+    # Default should be policy_argument
+    assert_includes result, "POLICY ARGUMENT"
+  end
+
+  test "format_type_specific_voice_instructions includes screenshottable_lines when present" do
+    outline = {
+      article_type: "policy_argument",
+      screenshottable_lines: ["That's not a policy. That's an eviction notice."],
+      sections: []
+    }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_type_specific_voice_instructions)
+    assert_includes result, "eviction notice"
+    assert_includes result, "Screenshottable Moments"
+  end
+
+  test "format_type_specific_voice_instructions includes kitchen-table translation mandate" do
+    outline = { article_type: "policy_argument", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_type_specific_voice_instructions)
+    assert_includes result, "Kitchen-Table Translation"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Section 6: format_outline includes new fields
+  # ─────────────────────────────────────────────────────────
+
+  test "format_outline includes article_type when present" do
+    outline = { article_type: "tech_showcase", sections: [{ title: "S1" }] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_outline)
+    assert_includes result, "TECH SHOWCASE"
+  end
+
+  test "format_outline includes screenshottable_lines when present" do
+    outline = {
+      sections: [{ title: "S1" }],
+      screenshottable_lines: ["Line of maximum impact"]
+    }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.send(:format_outline)
+    assert_includes result, "Line of maximum impact"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Section 7: Prompt reordering — voice before structure
+  # ─────────────────────────────────────────────────────────
+
+  test "build places voice instructions before body content rules" do
+    outline = { article_type: "policy_argument", sections: [{ title: "S1" }] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    prompt = builder.build
+
+    # Voice should appear before "## Body Content" or citation rules
+    voice_pos = prompt.index("POLICY ARGUMENT") || prompt.index("Voice")
+    body_rules_pos = prompt.index("## Body Content") || prompt.index("citation") || prompt.length
+
+    assert voice_pos, "Voice instructions should appear in prompt"
+    assert voice_pos < body_rules_pos, "Voice instructions should appear BEFORE body content rules"
+  end
 end

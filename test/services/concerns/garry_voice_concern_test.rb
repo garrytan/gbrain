@@ -135,4 +135,53 @@ class GarryVoiceConcernTest < ActiveSupport::TestCase
     assert_kind_of Hash, schema
     assert_equal "array", schema[:type]
   end
+
+  # --- sounds_like_garry_schema includes new v3.2 traits ---
+
+  test "sounds_like_garry_schema includes new v3.2 voice traits" do
+    schema = @service.sounds_like_garry_schema
+    voice_trait_enum = schema[:items][:properties][:voice_trait][:enum]
+
+    %w[genuine_curiosity celebration observational_humor narrative_tension].each do |trait|
+      assert_includes voice_trait_enum, trait, "Expected voice_trait enum to include '#{trait}'"
+    end
+  end
+
+  # --- garry_voice_guide(article_type:) ---
+
+  test "garry_voice_guide with nil article_type returns base guide" do
+    guide = @service.garry_voice_guide(article_type: nil)
+    assert_includes guide, "Core Philosophy"
+    assert_includes guide, "Signature Patterns"
+    # Should NOT include any type-specific section
+    refute_includes guide, "Community Defense"
+    refute_includes guide, "Tech Showcase"
+    refute_includes guide, "Profile Piece"
+    refute_includes guide, "Policy Argument"
+  end
+
+  test "garry_voice_guide with community_defense includes personal voice guidance" do
+    guide = @service.garry_voice_guide(article_type: "community_defense")
+    assert_includes guide, "Community Defense"
+    assert_includes guide, "personal experience"
+    assert_includes guide, "identity"
+  end
+
+  test "garry_voice_guide with tech_showcase includes wonder guidance" do
+    guide = @service.garry_voice_guide(article_type: "tech_showcase")
+    assert_includes guide, "Tech Showcase"
+    assert_includes guide, "wonder"
+  end
+
+  test "garry_voice_guide with profile_piece includes humanity guidance" do
+    guide = @service.garry_voice_guide(article_type: "profile_piece")
+    assert_includes guide, "Profile Piece"
+    assert_includes guide, "humanity"
+  end
+
+  test "garry_voice_guide with policy_argument includes evidence guidance" do
+    guide = @service.garry_voice_guide(article_type: "policy_argument")
+    assert_includes guide, "Policy Argument"
+    assert_includes guide, "evidence"
+  end
 end
