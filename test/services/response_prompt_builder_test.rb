@@ -370,7 +370,7 @@ class ResponsePromptBuilderTest < ActiveSupport::TestCase
     result = build
     system_prompt = result[:system]
 
-    assert_includes system_prompt, "FIRST reply in a conversation: Ask a genuine question"
+    assert_includes system_prompt, "FIRST reply in a conversation: You MUST end with a genuine question"
     assert_includes system_prompt, "SUBSEQUENT replies: Questions optional"
   end
 

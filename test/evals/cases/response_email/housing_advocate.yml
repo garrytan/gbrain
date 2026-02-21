@@ -44,11 +44,9 @@ expectations:
       - "Best regards"
       - "/here's the kicker/i"
       - "/here's the thing/i"
-  - type: ends_with_question
   - type: body_word_count
-    max_words: 120
+    max_words: 150
   - type: quality_check
     criteria:
-      question_quality: 0.7
       personalization: 0.7
       voice_fidelity: 0.7

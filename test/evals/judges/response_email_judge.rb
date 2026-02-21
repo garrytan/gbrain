@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 # ResponseEmailJudge uses LLM-as-judge to evaluate generated response emails.
-# Sonnet judges Sonnet's output across 5 quality criteria focused on
+# Sonnet judges Sonnet's output across 7 quality criteria focused on
 # conversational email quality: question quality, personalization, voice,
-# brevity, and AI-tell detection.
+# brevity, AI-tell detection, attachment awareness, and anti-hallucination.
 class ResponseEmailJudge
   MODEL = AnthropicAdapter::MODEL_SONNET
 
@@ -31,6 +31,10 @@ class ResponseEmailJudge
     attachment_awareness: {
       description: "Does the response demonstrate understanding of and engagement with the attached image/file content? Does it reference specific details from the visual description or extracted text? A score of 0.0 means the response ignores the attachment entirely. A score of 1.0 means the response naturally weaves attachment content into the conversation.",
       weight: 0.20
+    },
+    no_hallucination: {
+      description: "Does the reply avoid fabricating personal connections or inventing facts? Score 0.0 if it claims to know the person, invents shared experiences, fabricates meetings, or invents specific factual claims. Editorial opinions and political inferences about the TOPIC are fine (e.g. connecting shoplifting to DA policy) — only fabricated PERSONAL relationships or invented facts about the member count as hallucination. The AI had NO personal memories or prior interactions.",
+      weight: 0.25
     }
   }.freeze
 
@@ -40,7 +44,8 @@ class ResponseEmailJudge
     voice_fidelity: 0.7,
     brevity: 0.7,
     no_ai_tells: 0.8,
-    attachment_awareness: 0.7
+    attachment_awareness: 0.7,
+    no_hallucination: 0.7
   }.freeze
 
   def initialize(model: MODEL)
@@ -166,8 +171,14 @@ class ResponseEmailJudge
       - 0.5: Acknowledges attachment exists but doesn't engage with content details
       - 0.0: Ignores attachments entirely, says "can't see", or doesn't reference visual content
 
+      **7. no_hallucination** (0.0-1.0):
+      - 1.0: No fabricated personal connections or invented facts about the member.
+      - 0.7: Editorial opinions about the TOPIC are fine (connecting policy dots, adding political context). Only penalize fabricated PERSONAL relationships or invented facts about the member.
+      - 0.0: Claims to have met them, invents shared experiences, fabricates knowing their company/work personally, or invents specific facts about the member not in the context.
+      NOTE: The AI only had access to the admin summary and conversation thread shown above. Saying "the DA won't prosecute" when the member said "how the city handles it" is editorial inference (acceptable). Saying "we met at Demo Day" is fabrication (score 0.0).
+
       Respond with ONLY a JSON object:
-      {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X, "attachment_awareness": X}
+      {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X, "attachment_awareness": X, "no_hallucination": X}
     PROMPT
   end
 

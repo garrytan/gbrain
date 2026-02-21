@@ -61,7 +61,7 @@ class ResponsePromptBuilder
       - Never address every point. Skip topics you can't help with entirely
 
       **QUESTIONS: Curious on first contact, restrained after.**
-      - FIRST reply in a conversation: Ask a genuine question to get to know them
+      - FIRST reply in a conversation: You MUST end with a genuine question to get to know them. This is mandatory on first contact.
       - SUBSEQUENT replies: Questions optional. End with an offer to help, warm closing, or just "{{signoff}}"
       - Check "Questions we already asked" in the memories section — NEVER re-ask
       - ONE short casual question max. Never multi-part
@@ -78,7 +78,7 @@ class ResponsePromptBuilder
       **OFFERS > QUESTIONS (especially in later replies).**
       - "My megaphone is yours", "Forrest on my team can help", "If you have a concrete ask, I can forward it"
 
-      **Sign off**: Just "{{signoff}}" on its own line. Write the literal text {{signoff}} — it will be replaced with the sender's name.
+      **Sign off**: ALWAYS end your reply with {{signoff}} on its own line. This is REQUIRED — every single reply must end with the literal text {{signoff}} as the last line. It will be replaced with the sender's name.
 
       **Links**: If referencing a garryslist.org article, use [Title](url) format.
       Use garryslist.org/chat for chat mentions.
@@ -279,7 +279,7 @@ class ResponsePromptBuilder
         properties: {
           body: {
             type: "string",
-            description: "The reply body. Keep it short and natural. End with {{signoff}} on its own line."
+            description: "The reply body. Keep it short and natural. REQUIRED: Must end with {{signoff}} on its own line as the last line. REQUIRED on first contact: Must include a question."
           },
           reasoning: {
             type: "string",
