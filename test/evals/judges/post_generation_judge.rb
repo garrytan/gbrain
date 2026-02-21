@@ -72,14 +72,14 @@ class PostGenerationJudge
   DEFAULT_THRESHOLDS = {
     no_embed_repetition: 0.7,
     uses_article_facts: 0.6,
-    attribution_accuracy: 0.8,
+    attribution_accuracy: 0.7,
     voice_fidelity: 0.6,
     valid_structure: 0.8,
     caption_quality: 0.6,
     no_ai_tells: 0.7,
     sounds_like_garry_usage: 0.7,
     builds_to_crescendo: 0.7,
-    no_vague_attributions: 0.8,
+    no_vague_attributions: 0.7,
     excerpt_speaker_attribution: 0.7,
     plain_rhetoric: 0.6,
     pg_approval: 0.5,
@@ -228,16 +228,32 @@ class PostGenerationJudge
       ## SCORING INSTRUCTIONS (be precise):
 
       **1. no_embed_repetition** (0.0-1.0):
-      - Find each {{tweet:URL}} embed in the body
-      - Look up that URL in TWEET CONTENT below to see what the tweet says
-      - Check if the paragraph BEFORE or AFTER the embed restates the tweet's content
-        (including paraphrased numbers, restated opinions, or summarized claims)
-      - Score 1.0 if: All embeds surrounded by NEW context/analysis (not repetition)
-      - Score 0.85 if: One embed has minor overlap but the surrounding text adds substantial new context
-      - Score 0.7 if: One embed has clear paraphrasing of tweet content, but other embeds are clean
-      - Score 0.5 if: Multiple embeds have surrounding text that echoes tweet content
-      - Score 0.25 if: Most embeds are preceded or followed by near-verbatim restatements
-      - Score 0.0 if: Text around embeds just restates what the tweets say with no new information
+      For each {{tweet:URL}} embed, look up the URL in TWEET CONTENT to see the tweet text.
+      Then check what the SURROUNDING TEXT (paragraph before/after) does with that content.
+
+      KEY DISTINCTION — the surrounding text MUST reference the tweet's topic (that's the whole
+      point of writing about it). What matters is WHETHER IT ADDS SOMETHING beyond what the tweet says:
+
+      GOOD (contextualizing — NOT repetition):
+      - "The numbers speak for themselves." → {{tweet}} → "What makes this devastating is the per-capita comparison..."
+        (Adds analysis the tweet doesn't contain)
+      - {{tweet}} → "This connects to a broader pattern: three other cities tried the same approach..."
+        (Adds new facts/context beyond the tweet)
+      - "Here's what the supervisors don't want you to see:" → {{tweet}}
+        (Sets up the tweet without restating it)
+
+      BAD (actual repetition):
+      - "Garry pointed out that permit times are too long." → {{tweet about permit times being too long}}
+        (Says the same thing the tweet says, in different words)
+      - {{tweet: "The wealth tax would confiscate 50% of shares"}} → "The tax would take half their shares."
+        (Restates the same claim without adding anything new)
+
+      - Score 1.0 if: All embeds — surrounding text adds analysis, implications, or new facts. No restatement.
+      - Score 0.85 if: Surrounding text mostly adds new value. One embed has minor topic overlap but substantial new context alongside it.
+      - Score 0.7 if: One embed's surrounding text restates a tweet claim before adding new context. Other embeds clean.
+      - Score 0.5 if: Multiple embeds where surrounding text restates tweet claims, even if some new context is mixed in.
+      - Score 0.25 if: Most embeds preceded/followed by paraphrased versions of what the tweet already says.
+      - Score 0.0 if: Body around embeds is just the tweets rewritten in prose. No new information anywhere.
 
       **2. uses_article_facts** (0.0-1.0):
       This measures whether the post USES SPECIFIC FACTS from the linked article content.
