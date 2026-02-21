@@ -30,6 +30,7 @@ development:
     <<: *default
     database: garryslist_development<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>_queue
     migrations_paths: db/queue_migrate
+    schema_dump: false
 
   # The specified database role being used to connect to PostgreSQL.
   # To create additional roles in PostgreSQL see `$ createuser --help`.
@@ -69,6 +70,7 @@ test:
     <<: *default
     database: garryslist_test<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>_queue
     migrations_paths: db/queue_migrate
+    schema_dump: false
 
 # As with config/credentials.yml, you never want to store sensitive information,
 # like your database password, in your source code. If your source code is
@@ -109,6 +111,7 @@ staging:
     <<: *primary_staging
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue_staging") } %>
     migrations_paths: db/queue_migrate
+    schema_dump: false
   cable:
     <<: *primary_staging
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable_staging") } %>
@@ -131,6 +134,7 @@ production:
     # Pool 30 = 2x headroom over peak ~14. Postgres max_connections=200, total usage ~90.
     pool: <%= ENV.fetch("QUEUE_DB_POOL") { 30 } %>
     migrations_paths: db/queue_migrate
+    schema_dump: false
   cable:
     <<: *primary_production
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable") } %>

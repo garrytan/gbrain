@@ -101,6 +101,9 @@ fi
 
 # Ensure lane databases exist (idempotent, fast if already created)
 bin/rails db:test:prepare 2>/dev/null
+# Queue DB uses schema_dump: false + migrations (not schema load),
+# so db:test:prepare can't set it up. Run queue migrations explicitly.
+RAILS_ENV=test bin/rails db:migrate:queue 2>/dev/null
 
 # Run tests — don't use set -e exit behavior, capture exit code instead
 set +e
