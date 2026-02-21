@@ -10,6 +10,22 @@ class ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     @inactive_group = action_groups(:inactive_group)
   end
 
+  # ── Feature flag ──
+
+  test "redirects to root when feature flag is disabled" do
+    FeatureFlag.find_by(key: "show_action_groups").update!(enabled: false)
+    get action_groups_path
+    assert_redirected_to root_path
+    assert_equal "This feature is not yet available.", flash[:notice]
+  end
+
+  test "redirects member to root when feature flag is disabled" do
+    FeatureFlag.find_by(key: "show_action_groups").update!(enabled: false)
+    sign_in_as @member
+    post join_action_group_path(@housing_group), as: :json
+    assert_redirected_to root_path
+  end
+
   # ── Access control ──
 
   test "unauthenticated user can view action groups" do
