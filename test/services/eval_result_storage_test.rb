@@ -1,0 +1,135 @@
+require "test_helper"
+
+class EvalResultStorageTest < ActiveSupport::TestCase
+  setup do
+    # Clear cached S3 client between tests
+    EvalResultStorage.instance_variable_set(:@s3_client, nil)
+  end
+
+  test "upload stores JSON and markdown to S3" do
+    mock_client = mock("s3_client")
+    mock_client.expects(:put_object).twice
+    EvalResultStorage.stubs(:s3_client).returns(mock_client)
+    EvalResultStorage.stubs(:bucket).returns("test-bucket")
+    CdnUrlService.stubs(:url).returns("https://cdn.example.com/test")
+
+    results = { total: 1, passed: 1, all_results: [], git_sha: "abc123", hostname: "dev-mac" }
+    urls = EvalResultStorage.upload(results, label: "test-branch")
+
+    assert_match %r{eval-results/test-branch/}, urls[:json_key]
+    assert_match %r{eval-results/test-branch/}, urls[:md_key]
+    assert_match(/\.json$/, urls[:json_key])
+    assert_match(/\.md$/, urls[:md_key])
+  end
+
+  test "list returns sorted JSON keys for label" do
+    mock_client = mock("s3_client")
+    mock_resp = OpenStruct.new(contents: [
+      OpenStruct.new(key: "eval-results/main/2026-02-20_120000.json"),
+      OpenStruct.new(key: "eval-results/main/2026-02-20_120000.md"),
+      OpenStruct.new(key: "eval-results/main/2026-02-19_100000.json")
+    ])
+    mock_client.stubs(:list_objects_v2).returns(mock_resp)
+    EvalResultStorage.stubs(:s3_client).returns(mock_client)
+    EvalResultStorage.stubs(:bucket).returns("test-bucket")
+
+    keys = EvalResultStorage.list("main")
+    assert_equal 2, keys.count  # only .json files
+    assert_equal "eval-results/main/2026-02-19_100000.json", keys.first  # sorted ascending
+    assert_equal "eval-results/main/2026-02-20_120000.json", keys.last
+  end
+
+  test "latest fetches and parses most recent JSON" do
+    mock_client = mock("s3_client")
+    mock_list = OpenStruct.new(contents: [
+      OpenStruct.new(key: "eval-results/main/2026-02-20_120000.json")
+    ])
+    mock_body = OpenStruct.new(body: StringIO.new('{"total": 5}'))
+    mock_client.stubs(:list_objects_v2).returns(mock_list)
+    mock_client.stubs(:get_object).returns(mock_body)
+    EvalResultStorage.stubs(:s3_client).returns(mock_client)
+    EvalResultStorage.stubs(:bucket).returns("test-bucket")
+
+    result = EvalResultStorage.latest("main")
+    assert_equal 5, result["total"]
+  end
+
+  test "latest returns nil when no results exist" do
+    mock_client = mock("s3_client")
+    mock_client.stubs(:list_objects_v2).returns(OpenStruct.new(contents: []))
+    EvalResultStorage.stubs(:s3_client).returns(mock_client)
+    EvalResultStorage.stubs(:bucket).returns("test-bucket")
+
+    assert_nil EvalResultStorage.latest("nonexistent")
+  end
+
+  test "generate_markdown includes scores table and metadata" do
+    results = {
+      git_sha: "abc",
+      git_branch: "garrytan/fix-thing",
+      hostname: "garry-mbp",
+      duration_seconds: 42,
+      all_results: [
+        { judge_scores: { pg_approval: 0.7, voice_fidelity: 0.8 }, thresholds: { pg_approval: 0.5 } }
+      ],
+      pg_critiques: { "pirate_wires" => "Strong voice but could be punchier." }
+    }
+    md = EvalResultStorage.send(:generate_markdown, results, "test", "2026-02-20")
+
+    assert_includes md, "pg_approval"
+    assert_includes md, "0.7"
+    assert_includes md, "PASS"
+    assert_includes md, "Strong voice"
+    assert_includes md, "garrytan/fix-thing"
+    assert_includes md, "garry-mbp"
+    assert_includes md, "42s"
+  end
+
+  test "generate_markdown handles string keys (JSON round-trip)" do
+    # After JSON.parse, keys are strings not symbols
+    results = {
+      "git_sha" => "def456",
+      "git_branch" => "main",
+      "hostname" => "ci-runner",
+      "duration_seconds" => 100,
+      "all_results" => [
+        { "judge_scores" => { "pg_approval" => 0.6 }, "thresholds" => { "pg_approval" => 0.5 } }
+      ]
+    }
+    md = EvalResultStorage.send(:generate_markdown, results, "main", "2026-02-20")
+
+    assert_includes md, "def456"
+    assert_includes md, "ci-runner"
+    assert_includes md, "pg_approval"
+    assert_includes md, "0.6"
+  end
+
+  test "auto_label uses EVAL_LABEL env var when set" do
+    original = ENV["EVAL_LABEL"]
+    ENV["EVAL_LABEL"] = "custom-label"
+    assert_equal "custom-label", EvalResultStorage.auto_label
+  ensure
+    if original
+      ENV["EVAL_LABEL"] = original
+    else
+      ENV.delete("EVAL_LABEL")
+    end
+  end
+
+  test "auto_label falls back to sanitized branch name" do
+    original = ENV["EVAL_LABEL"]
+    ENV.delete("EVAL_LABEL")
+    EvalResultStorage.stubs(:current_branch).returns("garrytan/fix-thing")
+    assert_equal "garrytan_fix-thing", EvalResultStorage.auto_label
+  ensure
+    ENV["EVAL_LABEL"] = original if original
+  end
+
+  test "sanitize_branch strips special characters but keeps hyphens and underscores" do
+    assert_equal "garry_fix-thing", EvalResultStorage.sanitize_branch("garry/fix-thing")
+    assert_equal "main", EvalResultStorage.sanitize_branch("main")
+    assert_equal "feature_foo_bar", EvalResultStorage.sanitize_branch("feature/foo/bar")
+    assert_equal "branch-with-hyphens", EvalResultStorage.sanitize_branch("branch-with-hyphens")
+    assert_equal "under_score", EvalResultStorage.sanitize_branch("under_score")
+  end
+end

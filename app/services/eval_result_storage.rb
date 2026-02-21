@@ -1,0 +1,125 @@
+# Stores eval results (JSON + markdown summary) on S3 for tracking and comparison.
+#
+# Labels are auto-detected from git context:
+#   - EVAL_LABEL env var (explicit override)
+#   - On main → "main"
+#   - On feature branch → sanitized branch name (e.g. "garrytan_fix-terseness")
+#
+# S3 key format:
+#   eval-results/{label}/{YYYY-MM-DD_HHMMSS}.json
+#   eval-results/{label}/{YYYY-MM-DD_HHMMSS}.md
+#
+class EvalResultStorage
+  PREFIX = "eval-results"
+
+  # Upload JSON results + markdown summary to S3.
+  # Label auto-detected from git context, or pass explicit label.
+  def self.upload(results, label: nil)
+    label ||= auto_label
+    timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
+    json_key = "#{PREFIX}/#{label}/#{timestamp}.json"
+    md_key = "#{PREFIX}/#{label}/#{timestamp}.md"
+
+    s3_client.put_object(
+      bucket: bucket,
+      key: json_key,
+      body: JSON.pretty_generate(results),
+      content_type: "application/json"
+    )
+
+    md = generate_markdown(results, label, timestamp)
+    s3_client.put_object(
+      bucket: bucket,
+      key: md_key,
+      body: md,
+      content_type: "text/markdown"
+    )
+
+    { json_key: json_key, md_key: md_key, json_url: cdn_url(json_key), md_url: cdn_url(md_key) }
+  end
+
+  # List all JSON result keys for a label.
+  def self.list(label)
+    resp = s3_client.list_objects_v2(bucket: bucket, prefix: "#{PREFIX}/#{label}/")
+    resp.contents.map(&:key).select { |k| k.end_with?(".json") }.sort
+  end
+
+  # Fetch and parse the latest JSON result for a label. Returns nil if none.
+  def self.latest(label)
+    keys = list(label)
+    return nil if keys.empty?
+    resp = s3_client.get_object(bucket: bucket, key: keys.last)
+    JSON.parse(resp.body.read)
+  end
+
+  # Smart label detection:
+  # 1. EVAL_LABEL env var (explicit override)
+  # 2. Sanitized current git branch name
+  def self.auto_label
+    ENV["EVAL_LABEL"] || sanitize_branch(current_branch)
+  end
+
+  def self.sanitize_branch(branch)
+    branch.gsub(/[^a-zA-Z0-9_\-]/, "_")
+  end
+
+  def self.current_branch
+    `git rev-parse --abbrev-ref HEAD`.strip
+  end
+
+  private
+
+  def self.generate_markdown(results, label, timestamp)
+    md = "# Eval Results: #{label}\n"
+    md += "**Date:** #{timestamp}\n"
+    md += "**Git SHA:** #{val(results, :git_sha)}\n"
+    md += "**Git Branch:** #{val(results, :git_branch)}\n"
+    md += "**Hostname:** #{val(results, :hostname)}\n"
+    md += "**Duration:** #{val(results, :duration_seconds)}s\n\n"
+    md += "## Scores\n\n"
+    md += "| Criterion | Score | Threshold | Pass? |\n"
+    md += "|-----------|-------|-----------|-------|\n"
+
+    all_results = val(results, :all_results) || []
+    all_results.each do |r|
+      scores = val(r, :judge_scores) || {}
+      thresholds = val(r, :thresholds) || {}
+      scores.each do |criterion, score|
+        threshold = thresholds[criterion.to_s] || thresholds[criterion.to_sym] || "—"
+        pass = score.is_a?(Numeric) && threshold.is_a?(Numeric) && score >= threshold ? "PASS" : "FAIL"
+        md += "| #{criterion} | #{score} | #{threshold} | #{pass} |\n"
+      end
+    end
+
+    pg_critiques = val(results, :pg_critiques)
+    if pg_critiques.present?
+      md += "\n## PG Critiques\n\n"
+      pg_critiques.each do |name, critique|
+        md += "### #{name}\n> #{critique}\n\n"
+      end
+    end
+
+    md
+  end
+
+  # Access hash with either symbol or string key
+  def self.val(hash, key)
+    hash[key] || hash[key.to_s]
+  end
+
+  def self.cdn_url(key)
+    CdnUrlService.url(key)
+  end
+
+  def self.s3_client
+    @s3_client ||= Aws::S3::Client.new(
+      region: Rails.application.credentials.dig(:aws, :region) || "us-west-2",
+      access_key_id: Rails.application.credentials.dig(:aws, :access_key_id),
+      secret_access_key: Rails.application.credentials.dig(:aws, :secret_access_key)
+    )
+  end
+
+  def self.bucket
+    Rails.application.credentials.dig(:aws, :bucket)
+  end
+end
