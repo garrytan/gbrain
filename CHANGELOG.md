@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0.0] - 2026-02-20
+
+### Added
+- **Follow-up re-engagement system** — New `FollowUp` model tracks prompts extracted from idle chat conversations and email replies, surfaced in next chat session or digest email to bring users back
+- **FollowUpExtractionService** — Polymorphic service uses Haiku LLM to extract 1-3 follow-up prompts from `ChatConversation` or `UserReply` sources with idempotency and 30-day expiry
+- **ProcessFollowUpsJob** — Hourly cron batch job finds idle conversations (>1hr, 3+ messages) and processed email replies, fans out to extraction service
+- **Chat follow-up surfacing** — `ChatContextBuilder` injects pending follow-ups into system prompt with batch `update_all` for marking as surfaced
+- **Digest follow-up surfacing** — `DigestContextBuilder` and `DigestPromptBuilder` include follow-ups in digest email generation
+- **Commitment pipeline** — `UserMemory` with `category: "commitment"` auto-creates a high-priority `FollowUp` (priority 2, 14-day expiry) via `after_create` callback
+- **New memory categories** — Added `expertise` (deep specific knowledge), `commitment` (specific action items), `relationship` (knows a person/org) to `UserMemory::CATEGORIES`
+- **Knowledge gap detection** — `KnowledgeGapService` uses Opus LLM to cluster unlinked memories into entity groups, enriched with mention/user counts
+- **Admin knowledge gap email** — `AdminMailer#weekly_knowledge_gaps` sends weekly summary of entities users discuss that lack Channels
+- **Follow-up rake tasks** — `follow_ups:generate`, `follow_ups:expire`, `follow_ups:stats`
+- **Knowledge gap rake tasks** — `knowledge_gaps:report` (sends email), `knowledge_gaps:preview` (stdout)
+
+### Fixed
+- **Disappearing chat responses** — Fixed race condition in `ChatApp.tsx` where `doneHtml` was cleared before fetched messages contained the assistant response
+
 ## [1.2.4.1] - 2026-02-20
 
 ### Fixed
