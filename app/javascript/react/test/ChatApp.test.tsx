@@ -2,6 +2,62 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 
+// ─── restyleBlocksOnAnswerStart Tests ──────────────────────────
+
+describe('restyleBlocksOnAnswerStart', () => {
+  let restyleBlocksOnAnswerStart: typeof import('../ChatApp').restyleBlocksOnAnswerStart;
+  type StreamingBlock = import('../ChatApp').StreamingBlock;
+
+  beforeEach(async () => {
+    const mod = await import('../ChatApp');
+    restyleBlocksOnAnswerStart = mod.restyleBlocksOnAnswerStart;
+  });
+
+  it('converts single thinking block to answer', () => {
+    const blocks: StreamingBlock[] = [{ type: 'thinking', content: 'Let me think...' }];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result).toHaveLength(1);
+    expect(result[0].type).toBe('answer');
+    expect((result[0] as { content: string }).content).toBe('Let me think...');
+  });
+
+  it('only converts last thinking block after last tool', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'First thought' },
+      { type: 'tool', tool: { name: 'search', displayName: 'Searching', status: 'done' } },
+      { type: 'thinking', content: 'Based on results...' },
+    ];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result[0].type).toBe('thinking');
+    expect(result[1].type).toBe('tool');
+    expect(result[2].type).toBe('answer');
+    expect((result[2] as { content: string }).content).toBe('Based on results...');
+  });
+
+  it('returns blocks unchanged when no thinking blocks exist', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'tool', tool: { name: 'search', displayName: 'Searching', status: 'done' } },
+    ];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result).toEqual(blocks);
+  });
+
+  it('returns empty array unchanged', () => {
+    const result = restyleBlocksOnAnswerStart([]);
+    expect(result).toEqual([]);
+  });
+
+  it('does not restyle thinking before a tool (last block is tool)', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'thinking', content: 'Reasoning...' },
+      { type: 'tool', tool: { name: 'search', displayName: 'Searching', status: 'running' } },
+    ];
+    const result = restyleBlocksOnAnswerStart(blocks);
+    expect(result[0].type).toBe('thinking');
+    expect(result[1].type).toBe('tool');
+  });
+});
+
 // ─── SSE Parser Tests ─────────────────────────────────────────
 
 describe('parseSSEChunk', () => {
