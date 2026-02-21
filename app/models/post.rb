@@ -16,6 +16,22 @@ class Post < ApplicationRecord
   has_many :article_views, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
   has_many :channels, through: :post_classifications
+
+  # Override Rails default setter so admin-picked channels get inherited: false.
+  # Without this, the DB default (inherited: true) makes admin picks
+  # indistinguishable from AI-pipeline classifications.
+  def channel_ids=(ids)
+    incoming = Array(ids).reject(&:blank?).map(&:to_i).uniq
+    existing = post_classifications.index_by(&:channel_id)
+
+    # Remove classifications for channels no longer selected
+    (existing.keys - incoming).each { |cid| existing[cid].destroy }
+
+    # Add new classifications as manually assigned
+    (incoming - existing.keys).each do |cid|
+      post_classifications.create!(channel_id: cid, inherited: false, confidence: 1.0)
+    end
+  end
   has_many :permaslugs, dependent: :destroy
   has_many :post_bundle_associations, dependent: :destroy
   has_many :associated_bundles, through: :post_bundle_associations, source: :content_bundle

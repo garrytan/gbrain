@@ -82,4 +82,51 @@ class PostClassificationTest < ActiveSupport::TestCase
     pc = PostClassification.create!(post: @post, channel: @housing)
     assert_equal 1.0, pc.confidence
   end
+
+  # ============================================
+  # Admin channel_ids= setter (inherited: false)
+  # ============================================
+
+  test "admin channel_ids= creates classifications with inherited false" do
+    @post.channel_ids = [@housing.id, @public_safety.id]
+
+    pcs = @post.post_classifications.reload
+    assert_equal 2, pcs.length
+    pcs.each do |pc|
+      assert_not pc.inherited, "Admin-picked channel should have inherited: false"
+      assert_equal 1.0, pc.confidence
+    end
+  end
+
+  test "admin channel_ids= removes deselected channels" do
+    @post.post_classifications.create!(channel: @housing, inherited: true, confidence: 0.9)
+    @post.post_classifications.create!(channel: @public_safety, inherited: false, confidence: 1.0)
+
+    # Only keep public_safety
+    @post.channel_ids = [@public_safety.id]
+
+    pcs = @post.post_classifications.reload
+    assert_equal 1, pcs.length
+    assert_equal @public_safety.id, pcs.first.channel_id
+  end
+
+  test "admin channel_ids= preserves existing classifications for kept channels" do
+    existing = @post.post_classifications.create!(channel: @housing, inherited: true, confidence: 0.7)
+
+    # Re-assign same channels — existing record should survive
+    @post.channel_ids = [@housing.id]
+
+    pcs = @post.post_classifications.reload
+    assert_equal 1, pcs.length
+    assert_equal existing.id, pcs.first.id
+  end
+
+  test "admin channel_ids= handles blank strings from form params" do
+    # Rails multi-select sends ["", "1", "2"] — blanks must be ignored
+    @post.channel_ids = ["", @housing.id.to_s]
+
+    pcs = @post.post_classifications.reload
+    assert_equal 1, pcs.length
+    assert_equal @housing.id, pcs.first.channel_id
+  end
 end
