@@ -82,7 +82,7 @@ jobs:
           docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
       - name: Install packages
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick
 
       - name: Checkout code
         uses: actions/checkout@v6
@@ -121,7 +121,7 @@ jobs:
           docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
       - name: Install packages
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick
 
       - name: Checkout code
         uses: actions/checkout@v6
