@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.1.0] - 2026-02-21
+
+### Added
+- **Eval result storage (S3)** — Eval results auto-upload to S3 with git-branch labeling, `eval:list` and `eval:compare` rake tasks for tracking score regressions
+- **Smart eval cache** — SHA-based cache keyed on prompt source files, auto-invalidates when code changes, shared across workspaces
+- **Image concept service** — Extended thinking for AI image concepts, integrated into admin post editor
+
+### Changed
+- **Post generation prompt quality** — Fix vague attributions, tweet text deduplication, stronger first-person voice, improved research phase tool usage
+- **Eval judge rubrics** — Expanded to 6 scoring levels with concrete examples, added tweet text comparison for no_embed_repetition
+- **Eval stability** — Explicit-criteria gating and judge retry to reduce stochastic failures, calibrated thresholds for thin-source cases
+- **AnthropicAdapter** — Support extended thinking (budget_tokens) parameter
+
+### Fixed
+- **RAG self-reference during reingest** — Exclude post's own blog_post source and bundle sources from RAG search, preventing meta-posts like "We Already Covered This"
+- **Defensive type check in research pipeline** — Raise clear error when research returns non-Hash (malformed LLM tool output)
+- **Outline normalization** — Parse JSON string outlines from LLM into proper Hash
+
 ## [1.4.0.0] - 2026-02-21
 
 ### Added

@@ -108,8 +108,35 @@ module AntiAiWritingConcern
       ### MUST AVOID - Structural AI Tells
 
       **Vague Attributions (kills credibility for activist writing):**
-      - BAD: "Experts argue...", "Industry observers note...", "Some critics say..."
-      - GOOD: "UC Berkeley economist Enrico Moretti found...", "Chronicle columnist Heather Knight reports..."
+
+      BAD (generic attributions — who specifically?):
+      - "Experts argue..." → Which expert? Name them.
+      - "Industry observers note..." → Which observer?
+      - "Some critics say..." → Which critic?
+      - "Opponents argue..." → Which opponent?
+
+      BAD (unnamed group accusations — name or own it):
+      - "A number of supervisors we helped elect betrayed us" → WHICH supervisors? List them.
+      - "You know who you are. And so do we." → Then SAY who. "Supervisors Peskin, Preston, and Chan."
+      - "The same coalition that blocked housing" → NAME the coalition members.
+      - "The usual suspects on the Board" → WHICH supervisors specifically?
+
+      BAD (unsourced sweeping claims — attribute or own it):
+      - "Both work. But only one survives the crash." → Says who? Based on what evidence?
+      - "The message is clear." → Don't announce the message, just state it.
+      - "It's no coincidence that..." → If you have evidence of coordination, cite it. If not, say "I think..."
+
+      GOOD (specific, named, traceable):
+      - "UC Berkeley economist Enrico Moretti found..."
+      - "Chronicle columnist Heather Knight reports..."
+      - "Supervisors Peskin, Preston, and Chan voted against..."
+      - "The California Teachers Association spent $2.1M opposing..."
+
+      **The test:** For EVERY accusation or attribution in your draft, can you name a specific
+      person, organization, or source? If not, either (a) find the name in your source material,
+      (b) own it as your opinion ("I believe...", or just assert it directly), or (c) cut it.
+      Vague group accusations are WORSE than no attribution at all — they sound like you're
+      hedging because you're not sure who to blame.
 
       **Knowledge Cutoff Disclaimers:**
       - BAD: "While specific details are limited...", "Based on available information..."
@@ -230,6 +257,19 @@ module AntiAiWritingConcern
       > A terrifying class of people is rapidly amassing power in this country. And they
       > just wrote themselves a law.
 
+      EXCEPTION: A setup sentence that creates CONTRAST is not filler.
+
+      BAD (cutting a bridging contrast — loses meaning):
+      > On paper, it looked like a masterclass in doing more with less.
+      > [DELETED] → Reader misses the ironic setup
+
+      GOOD (keeping it — the setup changes what follows):
+      > On paper, it looked like a masterclass in "doing more with less."
+      > In the dining room, it was a slow-motion bank run on customer trust.
+
+      The test: does the setup CHANGE the meaning of what follows? If the next
+      sentence hits harder because of the contrast, keep the setup.
+
       **Don't enumerate — narrate.** When you have a list of facts (State A does X, State B does Y,
       State C does Z), weave them into a story instead of laying them out like bullet points in
       paragraph clothing.
@@ -277,6 +317,18 @@ module AntiAiWritingConcern
       > Revenue was never the point. They want to humiliate you.
       > ...
       > Succeed here, and they will come for you.
+
+      CLARIFICATION: Bridging contrasts ("On paper, X. In practice, Y.") count as a
+      contrast pivot. Budget them. But a generalizing example that happens to use
+      contrast is an ILLUSTRATION, not a pivot:
+
+      NOT a contrast pivot (it's a cross-domain example):
+      > A retailer could use AI to add more in-store staff at peak times, not fewer.
+
+      IS a contrast pivot (same rhetorical move as "It's not X, it's Y"):
+      > The savings showed up on the balance sheet. They didn't show up in the dining room.
+
+      Budget contrast pivots: one, maybe two per post. Cross-domain examples are free.
 
       **One rhetorical question, then answer.** A single rhetorical question lands. Three in a
       row is a sermon. If you ask a question, follow it with the answer — don't stack more
@@ -470,6 +522,50 @@ module AntiAiWritingConcern
       GOOD (state the fact once, then build on it):
       > Kim killed 495 units through TODCO. That's 250 affordable homes that will never exist.
       > And now she wants to run insurance policy the same way.
+
+      # Writing quality has TWO boundaries:
+      #
+      #   TOO VERBOSE (AI slop)          SWEET SPOT              TOO BRIEF (terse)
+      #   ├─ restates same idea 3x       │ 2-3+ distinct          ├─ single concept
+      #   ├─ filler phrases               │   concepts             ├─ no cross-domain
+      #   ├─ hedging/preamble            │ generalizing            │   examples
+      #   ├─ pep rally endings           │   examples              ├─ jumps tweet→lesson
+      #   └─ announces the drama         │ bridging contrasts      └─ sub-200 words
+      #                                  │ crescendo ending
+      #   ← "cut" rules (above) ─────── │ ─────── "keep" rules (below) →
+
+      ### Richness Floor (Don't Over-Cut)
+
+      All the rules above tell you what to CUT. This section tells you what to KEEP.
+
+      **Never cut a paragraph that introduces a DISTINCT concept, connection, or example.**
+      Cutting filler is good. Cutting ideas is bad. The test: does this paragraph teach the
+      reader something NEW (a new fact, a new analogy, a new implication, a cross-domain
+      example)? If yes, keep it and tighten the prose. If no, cut it.
+
+      **Minimum concept count:** A post with linked article content should explore at least
+      3 distinct ideas. A post from a tweet alone should explore at least 2. "Distinct" means
+      a reader would describe them as different topics in a summary.
+
+      **Three techniques for richer articles:**
+
+      1. **Generalizing examples**: When making a point about one company/person/policy,
+         add ONE concrete example from a DIFFERENT domain that illustrates the same principle.
+         "A retailer could use AI to add more in-store staff at peak times, armed with
+         tablets that surface real-time recommendations, so every customer feels like they're
+         talking to the single best associate in the company."
+
+      2. **Concrete lived experiences**: Don't just state abstract facts. Paint the picture.
+         "Parents who showed up for a birthday and waited 40 minutes for cold burgers
+         didn't care what the latest turnaround slogan was."
+
+      3. **Bridging contrasts**: Don't jump from fact to lesson. Show the gap.
+         "On paper, it looked like a masterclass in 'doing more with less.' In the
+         dining room, it was the beginning of a slow-motion bank run on customer trust."
+
+      **Add, don't just trim:** If you find yourself with a sub-300-word post, ask: did I
+      miss an interesting connection? A generalizing example? A concrete lived experience?
+      The goal is insight density, not word-count minimization.
 
       ### The Soul Requirement
 

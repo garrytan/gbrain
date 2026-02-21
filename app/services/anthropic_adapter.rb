@@ -26,8 +26,8 @@ class AnthropicAdapter
     new(model: model)
   end
 
-  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, stream: false, &block)
-    params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens)
+  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, thinking: nil, stream: false, &block)
+    params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens, thinking: thinking)
 
     if stream && block_given?
       stream_response(params, &block)
@@ -38,7 +38,7 @@ class AnthropicAdapter
 
   private
 
-  def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil)
+  def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil, thinking: nil)
     params = {
       model: @model,
       max_tokens: max_tokens || MAX_TOKENS,
@@ -48,6 +48,7 @@ class AnthropicAdapter
     params[:system] = system if system.present?
     params[:tools] = format_tools(tools) if tools.present?
     params[:tool_choice] = tool_choice if tool_choice.present?
+    params[:thinking] = thinking if thinking.present?
 
     params
   end

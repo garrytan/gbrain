@@ -38,7 +38,7 @@ class ContentChunk < ApplicationRecord
   #     ├─ optional: re-rank by affinity_score
   #     └─ return first(limit)
   #
-  def self.search(query = nil, embedding: nil, limit: 5, weight_by_affinity: false, source_scope: nil)
+  def self.search(query = nil, embedding: nil, limit: 5, weight_by_affinity: false, source_scope: nil, exclude_source_ids: nil)
     query_embedding = embedding || EmbeddingService.embed(query)
     return none if query_embedding.nil?
 
@@ -73,6 +73,12 @@ class ContentChunk < ApplicationRecord
 
     # Filter by distance threshold
     results.select! { |chunk| chunk.neighbor_distance <= threshold }
+
+    # Exclude specific sources (e.g., bundle sources + self during research)
+    if exclude_source_ids.present?
+      exclude_set = Set.new(Array(exclude_source_ids))
+      results.reject! { |chunk| exclude_set.include?(chunk.content_source_id) }
+    end
 
     # Filter out non-published blog posts
     results.select! do |chunk|

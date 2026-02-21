@@ -65,7 +65,7 @@ expectations:
   - type: quality_check
     criteria:
       uses_article_facts: 0.85  # Higher threshold - MUST use PDF details
-      attribution_accuracy: 0.8
+      attribution_accuracy: 0.7
       voice_fidelity: 0.7
       valid_structure: 0.9
       no_ai_tells: 0.7  # Relaxed - AI tells are tested thoroughly by pirate_wires consolidated

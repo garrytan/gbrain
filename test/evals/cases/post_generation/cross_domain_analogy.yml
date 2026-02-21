@@ -42,9 +42,9 @@ expectations:
       - "/society/i"
       - "/centralized/i"
 
-  # Verify high-score elements from Stage 1 appear in Stage 2 body
-  - type: outline_elements_in_body
-    min_score: 70
+  # NOTE: outline_elements_in_body removed — too brittle for thin-source cases where the model
+  # legitimately paraphrases. The body_contains_any checks above + sounds_like_garry_usage in
+  # quality_check validate the same thing more robustly.
 
   # LLM judge checks voice element usage
   # pg_approval SKIPPED: thin source (short tweet, no article).
@@ -58,6 +58,8 @@ expectations:
     skip_if_no_articles:
       - uses_article_facts
       - attribution_accuracy
+      - no_vague_attributions  # No sources = nothing specific to attribute TO
+      - no_embed_repetition  # Tweet-only: body IS the expanded tweet
       - pg_approval  # Thin source = can't produce PG-quality analysis
 
 tags:

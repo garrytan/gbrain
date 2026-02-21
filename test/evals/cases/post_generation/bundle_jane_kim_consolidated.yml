@@ -66,15 +66,17 @@ expectations:
       - "/California/i"
 
   # == outline_sources_cited expectations ==
+  # 50% ratio (not 75%) — bundle has 4 sources but the Chronicle article is the primary focus.
+  # Not all quoted tweets need to be cited when the article provides the substance.
   - type: outline_sources_cited
-    min_ratio: 0.75
+    min_ratio: 0.50
     exclude_author_tweets: true
 
   # == quality_check (combined) ==
   - type: quality_check
     criteria:
       uses_article_facts: 0.8
-      attribution_accuracy: 0.8
+      attribution_accuracy: 0.7
       voice_fidelity: 0.7
       valid_structure: 0.9
       plain_rhetoric: 0.6

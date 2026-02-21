@@ -28,6 +28,12 @@ export default class extends Controller {
       this.generate()
     }
     document.addEventListener("section-image:generate", this._onSectionGenerate)
+
+    // Listen for direct generation (from {{media_suggestion_prompt:...}} tags)
+    this._onDirectGenerate = (e) => {
+      this.generateDirect(e.detail)
+    }
+    document.addEventListener("section-image:generate-direct", this._onDirectGenerate)
   }
 
   disconnect() {
@@ -35,6 +41,9 @@ export default class extends Controller {
     if (this.generator) this.generator.cancel()
     if (this._onSectionGenerate) {
       document.removeEventListener("section-image:generate", this._onSectionGenerate)
+    }
+    if (this._onDirectGenerate) {
+      document.removeEventListener("section-image:generate-direct", this._onDirectGenerate)
     }
   }
 
@@ -96,6 +105,85 @@ export default class extends Controller {
     } catch (e) {
       this.showError("Network error: " + e.message)
     }
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // Direct generation (from {{media_suggestion_prompt:...}} tags)
+  // Skips concept brainstorming, uses the prompt as a single concept
+  // ─────────────────────────────────────────────────────────
+
+  generateDirect({ concept, fullTag, tagStart, tagEnd }) {
+    this._directTag = fullTag
+    this._directTagStart = tagStart
+    this._directTagEnd = tagEnd
+
+    this.buttonTarget.disabled = true
+    this.buttonTarget.innerHTML = `<svg class="animate-spin w-3 h-3 mr-1" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle><path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> Generating image...`
+
+    this.openModal()
+    this.showLoading("Generating image from suggestion prompt...")
+
+    if (this.hasModalTitleTarget) {
+      this.modalTitleTarget.textContent = "Generating from Suggestion"
+    }
+
+    // Use ParallelGenerator with a single concept
+    this.generator = new ParallelGenerator({
+      generateUrl: this.generateUrlValue,
+      statusUrl: this.statusUrlValue.replace("MEDIA_ID", ":media_id"),
+      csrfToken: this.csrfToken(),
+      renderCardUrl: this.renderCardUrlValue.replace("MEDIA_ID", ":media_id"),
+      onProgress: (_concept, state) => {
+        this.progressTextTarget.textContent = `Generating... ${state.elapsed}s`
+      },
+      onComplete: (_concept, state) => {
+        if (state.mediaId) {
+          this._insertMediaCard(state.mediaId)
+          this._onDirectComplete(state.mediaId, state.cacheKey)
+        }
+      },
+      onError: (_concept, state) => {
+        this.showError(state.error || "Image generation failed")
+      },
+      onAllDone: () => {
+        const states = this.generator ? Array.from(this.generator.states.values()) : []
+        const completed = states.filter(s => s.status === "complete").length
+        if (completed > 0) {
+          this.showToast("Image generated from suggestion")
+          setTimeout(() => this.closeModal(), 2000)
+        }
+      }
+    })
+
+    this.generator.generateAll([concept], null)
+  }
+
+  async _onDirectComplete(mediaId, cacheKey) {
+    const textarea = document.getElementById("post-body-textarea")
+    if (!textarea) return
+
+    // Poll for caption
+    let caption = null
+    if (cacheKey) {
+      caption = await this._pollCaption(cacheKey, 30000)
+    }
+
+    const embedTag = caption
+      ? `{{media:${mediaId}|${caption}}}`
+      : `{{media:${mediaId}}}`
+
+    // Re-find the tag by string match (not stale positions)
+    const currentText = textarea.value
+    const tagIndex = currentText.indexOf(this._directTag)
+    if (tagIndex === -1) return // Tag was edited/removed — don't replace
+
+    // Replace the tag with the embed
+    const before = currentText.substring(0, tagIndex)
+    const after = currentText.substring(tagIndex + this._directTag.length)
+    textarea.value = before + embedTag + after
+
+    // Trigger input event so other controllers notice
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
   }
 
   // ─────────────────────────────────────────────────────────

@@ -70,7 +70,8 @@ class ChatEvalTest < ActiveSupport::TestCase
     private
 
     def run_eval_case(test_case)
-      cache_enabled = ENV["EVAL_CACHE"] == "1"
+      EvalCache.maybe_clear!
+      cache_enabled = EvalCache.enabled?
 
       # Visual separator for test start
       puts "\n" + "=" * 70

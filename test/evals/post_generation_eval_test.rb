@@ -76,7 +76,8 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
     private
 
     def run_post_generation_eval(test_case)
-      cache_enabled = ENV["EVAL_CACHE"] == "1"
+      EvalCache.maybe_clear!
+      cache_enabled = EvalCache.enabled?
 
       # Visual separator for test start
       puts "\n" + "=" * 70
@@ -204,6 +205,22 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       puts "  NOTE: Post gen tests are expensive (~$0.20-0.50 each with Opus)."
       puts "  Consider consolidating tests that can share the same bundle."
       puts "=" * 70
+
+      # Upload to S3 with git + developer metadata
+      begin
+        summary[:git_branch] = `git rev-parse --abbrev-ref HEAD`.strip
+        summary[:git_sha] = `git rev-parse --short HEAD`.strip
+        summary[:hostname] = Socket.gethostname
+        summary[:ran_at] = Time.current.iso8601
+
+        urls = EvalResultStorage.upload(summary)
+        puts "\n[EVAL RESULTS] Uploaded to S3:"
+        puts "  Label: #{EvalResultStorage.auto_label}"
+        puts "  JSON:  #{urls[:json_url]}"
+        puts "  MD:    #{urls[:md_url]}"
+      rescue => e
+        puts "\n[EVAL RESULTS] S3 upload failed (non-fatal): #{e.message}"
+      end
     end
   end
 end

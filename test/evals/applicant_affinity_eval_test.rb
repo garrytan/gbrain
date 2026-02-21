@@ -57,7 +57,8 @@ class ApplicantAffinityEvalTest < ActiveSupport::TestCase
     private
 
     def run_affinity_eval(test_case)
-      cache_enabled = ENV["EVAL_CACHE"] == "1"
+      EvalCache.maybe_clear!
+      cache_enabled = EvalCache.enabled?
       has_quality_check = (test_case["expectations"] || []).any? { |e| e["type"] == "quality_check" }
 
       # Visual separator for test start

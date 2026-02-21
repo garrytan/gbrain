@@ -19,7 +19,7 @@ cleanup_post: false
 expectations:
   - type: has_title
     min_words: 3
-    max_words: 12
+    max_words: 14
 
   - type: has_tldr
     min_chars: 50

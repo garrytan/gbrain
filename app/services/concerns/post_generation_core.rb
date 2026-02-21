@@ -38,6 +38,12 @@ module PostGenerationCore
     )
     research = research_service.research!
 
+    # Defensive: research must be a Hash (protects against malformed LLM tool output)
+    unless research.is_a?(Hash)
+      raise PostResearchService::ResearchFailedError,
+        "Research returned #{research.class} instead of Hash: #{research.to_s.truncate(200)}"
+    end
+
     # Normalize outline: LLM sometimes returns it as a JSON string instead of a Hash
     research[:outline] = normalize_outline(research[:outline])
 
@@ -50,7 +56,8 @@ module PostGenerationCore
 
     # Observability: warn if outline has more sections than evidence items
     evidence_count = research[:evidence_inventory]&.length || 0
-    section_count = research.dig(:outline, :sections)&.length || 0
+    outline_data = research[:outline]
+    section_count = outline_data.is_a?(Hash) ? (outline_data[:sections]&.length || 0) : 0
     if section_count > evidence_count && evidence_count > 0
       log_info "WARNING: Outline has #{section_count} sections but only #{evidence_count} evidence items. " \
                "Source density: #{research[:source_density]}. Sections may be padded."
