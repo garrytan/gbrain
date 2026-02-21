@@ -7,6 +7,8 @@
 # - channel_id = nil, classified_at set → unclear, still ingest (PostWorthinessEvaluator decides)
 #
 class XPostClassifierService
+  include LlmResponseParser
+
   def initialize(verbose: false)
     @verbose = verbose
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
@@ -146,7 +148,7 @@ class XPostClassifierService
   end
 
   def parse_results(response, expected_count)
-    text = response[:content] || ""
+    text = strip_markdown_code_block(response[:content] || "")
     json_match = text.match(/\[[\s\S]*\]/)
     return Array.new(expected_count) { nil } unless json_match
 

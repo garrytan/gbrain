@@ -76,6 +76,18 @@ class KnowledgeGapServiceTest < ActiveSupport::TestCase
     assert_empty results
   end
 
+  test "handles JSON wrapped in markdown code fences" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "```json\n[{\"entity_name\": \"BART\", \"entity_type\": \"issue\", \"memory_ids\": [#{@mem1.id}, #{@mem3.id}], \"summary\": \"BART discussion\"}]\n```"
+    })
+
+    service = KnowledgeGapService.new(since: 1.day.ago)
+    results = service.detect
+
+    assert_equal 1, results.size
+    assert_equal "BART", results.first[:entity_name]
+  end
+
   test "malformed JSON returns empty" do
     AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "not json at all" })
 

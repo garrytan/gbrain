@@ -8,6 +8,7 @@
 #
 class KnowledgeGapService
   include VerboseLogging
+  include LlmResponseParser
 
   RELEVANT_CATEGORIES = %w[issue politician group expertise].freeze
   MEMORY_LIMIT = 200
@@ -75,7 +76,7 @@ class KnowledgeGapService
       messages: [{ role: "user", content: "User memories to analyze:\n\n#{memory_text}" }]
     )
 
-    text = response[:content] || ""
+    text = strip_markdown_code_block(response[:content] || "")
     match = text.match(/\[.*\]/m)
     unless match
       log "[KnowledgeGapService].call_llm - no JSON array found"

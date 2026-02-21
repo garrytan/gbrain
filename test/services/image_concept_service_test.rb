@@ -53,6 +53,30 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
     assert_equal 3, result.size
   end
 
+  test "handles JSON wrapped in markdown code fences with language tag" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "```json\n{\"concepts\": [\"A detailed visual scene of a golden key dissolving into sand on a barren landscape\"]}\n```",
+      stop_reason: "end_turn",
+      metadata: {}
+    })
+
+    result = ImageConceptService.new(@post).generate
+    assert_equal 1, result.size
+    assert_match(/golden key/, result.first)
+  end
+
+  test "handles JSON wrapped in bare markdown code fences" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "```\n{\"concepts\": [\"A detailed visual scene of a golden key dissolving into sand on a barren landscape\"]}\n```",
+      stop_reason: "end_turn",
+      metadata: {}
+    })
+
+    result = ImageConceptService.new(@post).generate
+    assert_equal 1, result.size
+    assert_match(/golden key/, result.first)
+  end
+
   test "raises on invalid JSON from model" do
     AnthropicAdapter.any_instance.stubs(:chat).returns({
       content: "not valid json{{{",
