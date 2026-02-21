@@ -3,6 +3,22 @@
 module PostGenerationCore
   extend ActiveSupport::Concern
 
+  # Single source of truth for article type classification.
+  # Referenced by PostResearchService (schema enum), PostPromptBuilder (type-specific instructions),
+  # and eval judges (type-aware scoring).
+  #
+  #   ┌──────────────────┬──────────────────────┬─────────────────────┐
+  #   │  Article Type     │  Engine              │  Closing            │
+  #   ├──────────────────┼──────────────────────┼─────────────────────┤
+  #   │ policy_argument   │ Evidence + structure │ Specific CTA        │
+  #   │ tech_showcase     │ Wonder + implications│ Vision/wonder       │
+  #   │ community_defense │ Personal voice       │ Crescendo manifesto │
+  #   │ profile_piece     │ Subject's humanity   │ Human detail        │
+  #   └──────────────────┴──────────────────────┴─────────────────────┘
+  #
+  ARTICLE_TYPES = %w[policy_argument tech_showcase community_defense profile_piece].freeze
+  DEFAULT_ARTICLE_TYPE = "policy_argument"
+
   private
 
   # Run the 2-phase generation pipeline: Research → Write
@@ -268,6 +284,8 @@ module PostGenerationCore
     return nil unless outline
 
     data = {
+      "article_type" => outline[:article_type] || DEFAULT_ARTICLE_TYPE,
+      "screenshottable_lines" => outline[:screenshottable_lines],
       "hook" => outline[:hook],
       "featured_media_id" => outline[:featured_media_id],
       "featured_media_rationale" => outline[:featured_media_rationale],

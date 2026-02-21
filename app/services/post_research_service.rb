@@ -333,6 +333,24 @@ class PostResearchService
          - You cannot write a factual post without the specific history of the people and projects named in the source.
       3. **Then broaden:** After entity-specific searches, do concept searches for themes.
 
+      ## Article Type Classification (REQUIRED — DO THIS FIRST)
+
+      Before planning the outline, classify this article's ENGINE. This determines voice, structure,
+      length, and closing style. The classification drives everything downstream.
+
+      | Type | When to Use | Engine |
+      |------|-------------|--------|
+      | **policy_argument** | Evidence-driven, specific policy, data-heavy | Evidence + structure |
+      | **tech_showcase** | New technology, scientific discovery, builder excitement | Wonder + implications |
+      | **community_defense** | Identity, personal experience, "we belong here" | Personal voice + lived experience |
+      | **profile_piece** | About a specific person's journey, character, humanity | Subject's humanity |
+
+      **Default to policy_argument** if unclear. Most posts are policy_argument.
+      **community_defense** is rare but critical — it's when Garry speaks from personal experience
+      about identity, community, or belonging. The personal voice IS the content.
+
+      Set the `article_type` field in your outline based on this classification.
+
       ## Outline Decision (REQUIRED)
 
       You MUST ALWAYS include an outline in your complete_research response. Every post needs planning.
@@ -446,6 +464,10 @@ class PostResearchService
       - **Optimistic action** - "It's not too late", "we're going to win"
       - **Naming villains** - Specific people called out by name
       - **Punchy standalone sentences** - "That's him." "We won."
+      - **Genuine curiosity** - "What if...", "I wonder...", asking real questions (especially tech_showcase)
+      - **Celebration** - Genuine admiration for someone's achievement (especially profile_piece)
+      - **Observational humor** - Wry, specific humor about a situation (any type)
+      - **Narrative tension** - Sustained effort arc: "He drove to Sacramento every month for a year" (especially profile_piece)
 
       Include at least 1-3 elements in the `sounds_like_garry` array in your complete_research output.
       High-score elements (75+) should be prominently featured in the opening or closing of the article.
@@ -458,6 +480,10 @@ class PostResearchService
       #{garry_voice_guide}
     PROMPT
   end
+
+  # NOTE: In Phase 1 (research), we don't know the article_type yet — the LLM is about
+  # to classify it. So dont_sound_like_ai_guide and garry_voice_guide are called without
+  # article_type here. Type-specific guidance applies in Phase 2 only.
 
   def format_user_prompt_for_research
     return "" unless @post&.has_user_prompt?
@@ -482,6 +508,9 @@ class PostResearchService
   end
 
   def content_complexity_hint(stats)
+    # community_defense targets are MINIMUMS (personal voice IS the content)
+    # This hint is used before classification, but the outline's article_type
+    # will override in Phase 2 via format_length_guidance.
     if stats[:article_words] >= 3000
       "VERY LONG ARTICLE (#{stats[:article_words]} words) - MUST include outline with 5-8 sections, 800-1100 word target"
     elsif stats[:article_words] >= 2000
@@ -1032,7 +1061,9 @@ class PostResearchService
             description: "BEFORE planning sections, inventory EVERY concrete piece of evidence you have. " \
                          "A fact is a name, number, date, quote, or specific event. " \
                          "'Housing is important' is NOT a fact. 'SB 423 streamlined approvals for 30,000 units' IS. " \
-                         "The number of sections you plan MUST NOT exceed the number of evidence items."
+                         "For policy_argument and tech_showcase: sections MUST NOT exceed evidence items. " \
+                         "For community_defense and profile_piece: narrative sections (personal stories, memories, " \
+                         "character moments) are VALID even without bullet-pointed facts."
           },
           source_density: {
             type: "string",
@@ -1132,7 +1163,9 @@ class PostResearchService
                       type: "array",
                       items: { type: "string" },
                       description: "Specific facts/quotes/numbers this section will use (from evidence_inventory). " \
-                                   "If empty, this section has NO concrete evidence and should be merged or cut."
+                                   "For policy_argument/tech_showcase: if empty, merge or cut this section. " \
+                                   "For community_defense/profile_piece: narrative sections (personal stories, " \
+                                   "character moments) may have empty evidence and that's OK."
                     }
                   },
                   required: ["header", "theme", "key_points"]
@@ -1142,7 +1175,11 @@ class PostResearchService
               },
               closing: {
                 type: "string",
-                description: "Closing angle - the CRESCENDO. Build to a powerful call that compels ACTION. Don't let the energy fizzle. End with fire."
+                description: "Closing angle - the CRESCENDO. " \
+                             "policy_argument: specific action CTA (vote, sign, call, donate). " \
+                             "tech_showcase: vision/wonder ('What does this mean for the future?'). " \
+                             "community_defense: crescendo manifesto (build to it, then let it rip). " \
+                             "profile_piece: end with a human moment, not a policy point."
               },
               cta_recommendation: {
                 type: "string",
@@ -1158,6 +1195,22 @@ class PostResearchService
                 type: "array",
                 items: { type: "string" },
                 description: "2-4 'wild card' ideas that MIGHT make this article more compelling. Angles not in the main sections but worth considering. Phase 2 can use these if they fit. Examples: 'Could tie to the Prop 13 debate', 'The irony of progressives opposing housing', 'Historical parallel to 1970s rent control failure'"
+              },
+              # Article type classification (drives Phase 2 voice/structure)
+              article_type: {
+                type: "string",
+                enum: PostGenerationCore::ARTICLE_TYPES,
+                description: "The ENGINE for this article. " \
+                             "policy_argument = evidence-driven, specific CTA. " \
+                             "tech_showcase = wonder/implications, vision closing. " \
+                             "community_defense = personal voice, lived experience, crescendo manifesto. " \
+                             "profile_piece = subject's humanity, telling details, human moment closing."
+              },
+              screenshottable_lines: {
+                type: "array",
+                items: { type: "string" },
+                maxItems: 3,
+                description: "1-3 planned moments of maximum emotional impact. Lines angry/vivid enough that someone would screenshot and share. NOT full sentences — just the idea or angle. Phase 2 will write them."
               },
               # Voice analysis - elements that sound like Garry
               sounds_like_garry: sounds_like_garry_schema
@@ -1481,15 +1534,17 @@ class PostResearchService
     )
   end
 
-  # Guidance for edge case when source content has no strong Garry voice elements
+  # Guidance for finding the genuine tension when source has no obvious hook
   def garry_voice_edge_case_guidance
     <<~GUIDANCE
-      ## If Source Content Has No Strong Garry Voice Elements
+      ## If Source Content Has No Obvious Bold Claim
 
-      If you don't find obvious cross-domain connections, bold claims, or personal stakes in the source:
-      1. CREATE one. Turn the driest fact into an accusation or call to action
-      2. Find the villain - who benefits from inaction? Who's blocking progress?
-      3. Add optimistic action - "This is solvable. Here's how."
+      Look for the CONTRAST or IRONY that makes it interesting. Find the genuine tension.
+      Don't manufacture outrage, discover the angle that makes this worth reading.
+
+      - What's the gap between what someone says and what they do?
+      - What's the unexpected consequence nobody's talking about?
+      - Who benefits from the status quo? Who loses?
 
       Never return an empty sounds_like_garry array. There's always an angle.
     GUIDANCE
