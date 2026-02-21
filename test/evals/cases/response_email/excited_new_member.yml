@@ -29,7 +29,7 @@ conversation_thread:
 expectations:
   - type: body_contains
     patterns:
-      - "-Garry"
+      - "{{signoff}}"
   - type: body_contains_any
     patterns:
       - "/NYC/i"
