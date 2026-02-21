@@ -10,11 +10,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Unreject membership action** — Admins can revert a rejected membership back to "applied" so it re-enters the review queue. Available on the show page, detail partial, and React review mode.
 - **Affinity score on memberships index** — Admin memberships list now shows color-coded affinity score badge and AI summary inline, replacing the "Why Join" column. Eager-loads screening data to avoid N+1.
 - **Defense hawk veteran eval case** — New applicant affinity eval case for ex-military profiles with hawkish defense views.
+- **Local S3 cache for prod DB backups** — Backup files downloaded from S3 are cached in `~/.garryslist_cache/prod_db_cache/` so restoring the same backup across multiple worktrees only downloads once. Uses atomic downloads (`.downloading` → rename) to prevent corruption, and hardlinks for instant local copies. New rake tasks: `db:backup:cache:list` and `db:backup:cache:clear`.
+
+### Changed
+- **DRY S3 client in db_backup.rake** — Extracted `backup_s3_client` and `backup_s3_bucket` helpers, replacing 4 duplicate S3 client instantiations.
 
 ### Fixed
 - **Review link anchors** — Fixed `#m123` → `#membership-123` to match React `useHashSelection` format, so "Review" links from index/show pages deep-link to the correct membership.
 - **Affinity scorer moderate Republican tolerance** — Added NEUTRAL SIGNALS section for center-right views (military service, defense policy, immigration policy, 2A, anti-tax). Tightened `violent_speech` and `single_issue_obsession` definitions to avoid false positives on policy discussion.
 - **Eval reasoning_conciseness threshold** — Lowered from 0.7 to 0.35 to match Sonnet's natural verbosity; scoring and flagging accuracy unaffected.
+
+## [1.3.4.1] - 2026-02-21
+
+### Added
+- **Project-level Claude Code skills** — Added `/ship` and `/plan-exit-review` skills to `.claude/skills/` so all team members get them automatically from the repo.
+
+### Fixed
+- **ArticleBiasAnalysisJob framing validation crash** — `ArticleCommentaryAnalyzer` told the LLM that figure framing could be `ally`/`opponent`, but `ArticleFigureMention` only accepts `protagonist`/`villain`/`neutral_subject`. Fixed the enum and added defensive normalization in `MentionExtractor` so invalid LLM framing values become `nil` instead of crashing the job.
+- **DRY framing constants** — Extracted `FRAMINGS` constants on `ArticleFigureMention` and `ArticleEntityMention`, referenced from both analyzer tool definitions and `MentionExtractor` to prevent future drift.
 
 ## [1.3.4.0] - 2026-02-21
 

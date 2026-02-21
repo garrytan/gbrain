@@ -398,7 +398,7 @@ class ArticleCommentaryAnalyzer < ArticleAnalyzerBase
               sentiment: { type: "string", enum: %w[positive negative neutral], description: "Article's sentiment toward this person" },
               intensity: { type: "integer", description: "1 (mild) to 5 (extreme)" },
               evidence: { type: "string", description: "Key sentence(s)" },
-              framing: { type: "string", enum: %w[protagonist villain neutral_subject ally opponent], description: "Narrative role" }
+              framing: { type: "string", enum: ArticleFigureMention::FRAMINGS, description: "Narrative role in the article" }
             },
             required: %w[name sentiment intensity evidence framing]
           },
