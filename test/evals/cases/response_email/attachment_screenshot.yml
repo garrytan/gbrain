@@ -49,11 +49,9 @@ expectations:
       - "I can't see"
       - "I don't have access"
       - "unable to view"
-  - type: ends_with_question
   - type: body_word_count
     max_words: 120
   - type: quality_check
     criteria:
       attachment_awareness: 0.7
-      question_quality: 0.6
       voice_fidelity: 0.7

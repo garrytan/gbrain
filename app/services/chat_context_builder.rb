@@ -91,7 +91,7 @@ class ChatContextBuilder
 
   def build_profile_context
     profile = @user.political_profile
-    memories = @user.memories.active.recent.limit(10)
+    memories = @user.memories.active.order(confidence: :desc, created_at: :desc)
 
     parts = ["\n## Political Profile"]
 

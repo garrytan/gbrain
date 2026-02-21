@@ -563,6 +563,12 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 3. Update VERSION + CHANGELOG together
 4. THEN ask "Ready to commit and push?" — WAIT for explicit "yes"
 
+**All tests must pass before PR (MANDATORY):** Do NOT create a PR unless ALL of these pass:
+- `bin/test-lane` (Rails unit/integration tests)
+- `npm run test` (Vitest/React tests)
+- `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/<suite>.rb` (all relevant eval suites)
+- `API_SMOKE=1 bin/test-lane test/smoke/` (smoke tests, if applicable)
+
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
 
 ### Database
@@ -1076,6 +1082,10 @@ workers:
       - high
       - default
 ```
+
+### Test Failure Investigation (MANDATORY)
+
+**Always investigate EVERY test failure and error in the full suite.** Never assume a failure is "pre-existing" or "unrelated to our changes" without reading the test code and understanding exactly why it fails. Fixtures, routes, layouts, and model changes can have non-obvious ripple effects across the test suite (e.g., adding fixtures can break unrelated tests that scan all records). After running the full suite, read every failure/error, trace it to root cause, and fix any that our branch introduced — even indirectly.
 
 ### Test Commands
 | Command | What it runs |

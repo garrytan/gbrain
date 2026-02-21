@@ -1,0 +1,90 @@
+<%# Shared partial for Recent Chats + Longest Chats tables %>
+<%# Locals: conversations, title, show_pagination (boolean), pagy (optional), tools_by_conversation (hash) %>
+
+<div class="mb-6">
+  <h2 class="text-base font-semibold mb-3"><%= title %></h2>
+
+  <% if conversations.empty? %>
+    <p class="text-light">No conversations found</p>
+  <% else %>
+    <%# Desktop Table %>
+    <div class="hidden md:block card">
+      <table>
+        <thead>
+          <tr>
+            <th>User</th>
+            <th>Title</th>
+            <th style="text-align: right;">Messages</th>
+            <th>Last Active</th>
+            <th>Tools Used</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% conversations.each do |conv| %>
+            <tr>
+              <td>
+                <% if conv.user %>
+                  <%= link_to admin_user_path(conv.user), class: "link" do %>
+                    <div class="font-medium text-primary"><%= conv.user.name || "No name" %></div>
+                    <div class="text-xs text-muted"><%= conv.user.email_address %></div>
+                  <% end %>
+                <% else %>
+                  <span class="text-light">Deleted user</span>
+                <% end %>
+              </td>
+              <td>
+                <%= link_to admin_chat_path(conv), class: "link" do %>
+                  <%= conv.title || "Untitled" %>
+                  <% if conv.user_deleted? %>
+                    <span class="badge badge-danger ml-1">deleted</span>
+                  <% end %>
+                <% end %>
+              </td>
+              <td style="text-align: right;">
+                <span class="font-medium"><%= conv.message_count %></span>
+              </td>
+              <td>
+                <span class="text-muted text-xs"><%= time_ago_in_words(conv.updated_at) %> ago</span>
+              </td>
+              <td>
+                <% tools = (tools_by_conversation || {})[conv.id] || [] %>
+                <% tools.first(4).each do |tool| %>
+                  <span class="badge badge-neutral" style="font-size: 10px; padding: 1px 5px;"><%= tool %></span>
+                <% end %>
+                <% if tools.size > 4 %>
+                  <span class="text-light text-xs">+<%= tools.size - 4 %></span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile Cards %>
+    <div class="md:hidden card">
+      <% conversations.each_with_index do |conv, i| %>
+        <div style="padding: 10px 12px; <%= i < conversations.size - 1 ? "border-bottom: 1px solid var(--fog);" : "" %>">
+          <%= link_to admin_chat_path(conv), class: "link", style: "text-decoration: none;" do %>
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex-1 min-w-0">
+                <div class="font-medium text-primary"><%= conv.user&.name || "No name" %></div>
+                <div class="text-xs text-muted"><%= conv.title || "Untitled" %></div>
+              </div>
+              <div class="text-right">
+                <div class="font-medium"><%= conv.message_count %> msgs</div>
+                <div class="text-xs text-light"><%= time_ago_in_words(conv.updated_at) %></div>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <% if local_assigns[:show_pagination] && defined?(pagy) && pagy&.last.to_i > 1 %>
+      <div class="mt-3">
+        <%== pagy_nav(pagy) %>
+      </div>
+    <% end %>
+  <% end %>
+</div>

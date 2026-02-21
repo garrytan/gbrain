@@ -2,12 +2,54 @@
 
 one:
   chat_conversation: one
-  role: MyString
+  role: user
   content: MyText
-  metadata: 
+  metadata:
 
 two:
   chat_conversation: two
-  role: MyString
+  role: user
   content: MyText
-  metadata: 
+  metadata:
+
+# Fixtures for admin chat analytics tests
+
+analytics_user_msg:
+  chat_conversation: analytics_active
+  role: user
+  content: What is the housing situation in SF?
+  created_at: <%= 2.days.ago %>
+
+analytics_assistant_with_tools:
+  chat_conversation: analytics_active
+  role: assistant
+  content: San Francisco has a complex housing situation...
+  metadata: <%= {"tool_calls" => [{"name" => "search_knowledge", "input" => {"query" => "housing policy sf"}, "duration_ms" => 245, "result_length" => 1500}, {"name" => "save_memory", "input" => {"content" => "User interested in housing", "category" => "issue", "channel_name" => "housing"}, "duration_ms" => 50, "result_length" => 100}]}.to_json %>
+  created_at: <%= 2.days.ago + 1.minute %>
+
+analytics_assistant_empty_search:
+  chat_conversation: analytics_active
+  role: assistant
+  content: I don't have specific information about that topic.
+  metadata: <%= {"tool_calls" => [{"name" => "search_knowledge", "input" => {"query" => "oakland school board recall"}, "duration_ms" => 180, "result_length" => 65}]}.to_json %>
+  created_at: <%= 2.days.ago + 5.minutes %>
+
+analytics_assistant_with_error:
+  chat_conversation: analytics_active
+  role: assistant
+  content: I encountered an error processing your request.
+  metadata: <%= {"error" => "Anthropic::APIError", "error_message" => "Rate limit exceeded"}.to_json %>
+  created_at: <%= 2.days.ago + 10.minutes %>
+
+analytics_assistant_with_agent_meta:
+  chat_conversation: analytics_long
+  role: assistant
+  content: Here's what I found about SF politics...
+  metadata: <%= {"agent_meta" => {"wished_for" => "More data on District 5 supervisor race", "gaps" => ["supervisor candidate platforms", "endorsement data"]}, "tool_calls" => [{"name" => "search_knowledge", "input" => {"query" => "sf supervisor race", "channel" => "sf_politicians"}, "duration_ms" => 300, "result_length" => 2000}]}.to_json %>
+  created_at: <%= 5.days.ago + 1.minute %>
+
+analytics_assistant_no_metadata:
+  chat_conversation: analytics_long
+  role: assistant
+  content: Welcome! How can I help you today?
+  created_at: <%= 5.days.ago %>
