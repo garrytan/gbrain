@@ -41,14 +41,13 @@ class BundleFixtureLoader
       # Create bundle
       bundle = create_bundle(root_source)
 
-      # Create bundle items for non-article sources
+      # Create bundle items for non-article sources — idempotent
       sources.each_with_index do |source_data, index|
         next if source_data[:role] == "linked_article"
-        bundle.content_bundle_items.create!(
-          content_source: source_data[:source],
-          role: source_data[:role],
-          position: index
-        )
+        bundle.content_bundle_items.find_or_create_by!(content_source: source_data[:source]) do |cbi|
+          cbi.role = source_data[:role]
+          cbi.position = index
+        end
       end
 
       # Create linked articles and tweet_links
@@ -92,17 +91,17 @@ class BundleFixtureLoader
 
   def create_content_sources
     @data["content_sources"].map do |source_data|
-      source = ContentSource.create!(
-        source_url: source_data["source_url"],
-        source_type: source_data["source_type"],
-        raw_content: source_data["raw_content"],
-        title: source_data["title"],
-        author: source_data["author"],
-        conversation_id: source_data["conversation_id"],
-        thread_position: source_data["thread_position"],
-        metadata: source_data["metadata"] || {},
-        published_at: Time.current
-      )
+      # Find or create to handle parallel workers loading same fixture data
+      source = ContentSource.find_or_create_by!(source_url: source_data["source_url"]) do |cs|
+        cs.source_type = source_data["source_type"]
+        cs.raw_content = source_data["raw_content"]
+        cs.title = source_data["title"]
+        cs.author = source_data["author"]
+        cs.conversation_id = source_data["conversation_id"]
+        cs.thread_position = source_data["thread_position"]
+        cs.metadata = source_data["metadata"] || {}
+        cs.published_at = Time.current
+      end
 
       {
         source: source,
@@ -115,14 +114,13 @@ class BundleFixtureLoader
   def create_bundle(root_source)
     bundle_data = @data["bundle"]
 
-    ContentBundle.create!(
-      id: bundle_data["id"],
-      bundle_type: bundle_data["bundle_type"],
-      root_content_source: root_source,
-      feed_eligible: bundle_data["feed_eligible"] || false,
-      post_worthy: bundle_data["post_worthy"],
-      published_at: Time.current
-    )
+    ContentBundle.find_or_create_by!(id: bundle_data["id"]) do |cb|
+      cb.bundle_type = bundle_data["bundle_type"]
+      cb.root_content_source = root_source
+      cb.feed_eligible = bundle_data["feed_eligible"] || false
+      cb.post_worthy = bundle_data["post_worthy"]
+      cb.published_at = Time.current
+    end
   end
 
   def create_linked_articles_from_sources(sources, bundle)
@@ -141,20 +139,17 @@ class BundleFixtureLoader
       linking_tweet_data = sources.find { |s| s[:linked_article_url] == article.source_url }
       linking_tweet = linking_tweet_data ? linking_tweet_data[:source] : sources.find { |s| s[:role] == "root" }[:source]
 
-      # Create tweet_link relationship
-      TweetLink.create!(
-        tweet: linking_tweet,
-        linked_content: article,
-        x_account: x_account,
-        sentiment: :neutral
-      )
+      # Create tweet_link relationship — idempotent
+      TweetLink.find_or_create_by!(tweet: linking_tweet, linked_content: article) do |tl|
+        tl.x_account = x_account
+        tl.sentiment = :neutral
+      end
 
-      # Add article to bundle
-      bundle.content_bundle_items.create!(
-        content_source: article,
-        role: :linked_article,
-        position: bundle.content_bundle_items.count
-      )
+      # Add article to bundle — idempotent
+      bundle.content_bundle_items.find_or_create_by!(content_source: article) do |cbi|
+        cbi.role = :linked_article
+        cbi.position = bundle.content_bundle_items.count
+      end
     end
   end
 
@@ -171,30 +166,28 @@ class BundleFixtureLoader
     articles = []
 
     @data["linked_articles"].each do |article_data|
-      # Create the article ContentSource
-      article = ContentSource.create!(
-        source_url: article_data["source_url"],
-        source_type: article_data["source_type"],
-        raw_content: article_data["raw_content"],
-        title: article_data["title"],
-        metadata: article_data["metadata"] || {},
-        published_at: Time.current
-      )
+      # Find or create the article ContentSource (parallel workers may create same URL)
+      article = ContentSource.find_or_create_by!(source_url: article_data["source_url"]) do |cs|
+        cs.source_type = article_data["source_type"]
+        cs.raw_content = article_data["raw_content"]
+        cs.title = article_data["title"]
+        cs.metadata = article_data["metadata"] || {}
+        cs.published_at = Time.current
+      end
 
-      # Create tweet_link relationship (link from root tweet)
-      TweetLink.create!(
-        tweet: root_tweet,
-        linked_content: article,
-        x_account: x_account,
-        sentiment: :neutral
-      )
+      # Create tweet_link relationship (link from root tweet) — idempotent
+      if root_tweet
+        TweetLink.find_or_create_by!(tweet: root_tweet, linked_content: article) do |tl|
+          tl.x_account = x_account
+          tl.sentiment = :neutral
+        end
+      end
 
-      # Add article to bundle
-      bundle.content_bundle_items.create!(
-        content_source: article,
-        role: :linked_article,
-        position: bundle.content_bundle_items.count
-      )
+      # Add article to bundle — idempotent
+      bundle.content_bundle_items.find_or_create_by!(content_source: article) do |cbi|
+        cbi.role = :linked_article
+        cbi.position = bundle.content_bundle_items.count
+      end
 
       articles << article
     end
