@@ -107,6 +107,18 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
     assert_empty result
   end
 
+  test "handles JSON wrapped in markdown code fences" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "```json\n[{\"prompt\": \"Did you attend the meeting?\", \"context\": \"User wanted to go\", \"topic_category\": \"civic\", \"priority\": 1}]\n```"
+    })
+
+    service = FollowUpExtractionService.new(source: @conversation)
+    result = service.extract!
+
+    assert_equal 1, result.size
+    assert_match(/attend the meeting/, result.first.prompt)
+  end
+
   test "malformed JSON returns empty array" do
     AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "not valid json at all" })
 

@@ -18,6 +18,7 @@
 #
 class FollowUpExtractionService
   include VerboseLogging
+  include LlmResponseParser
 
   SYSTEM_PROMPT = <<~SYSTEM.freeze
     You are analyzing a conversation to generate follow-up questions for re-engagement.
@@ -105,7 +106,7 @@ class FollowUpExtractionService
       messages: [{ role: "user", content: build_conversation_text }]
     )
 
-    text = response[:content] || ""
+    text = strip_markdown_code_block(response[:content] || "")
     match = text.match(/\[.*\]/m)
     unless match
       log "[FollowUpExtractionService:#{source_id}].call_llm - no JSON array found"

@@ -21,6 +21,8 @@
 #   Create UserMemory records (caller's responsibility)
 #
 class MemoryExtractionService
+  include LlmResponseParser
+
   # @param text [String] the content to extract memories from
   # @param context [String] describes the source, e.g. "Comment on: Housing Crisis Article"
   # @param sender_name [String] name of the person who wrote the text
@@ -38,10 +40,9 @@ class MemoryExtractionService
   end
 
   def extract
-    adapter = AnthropicAdapter.new
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
 
     response = adapter.chat(
-      model: AnthropicAdapter::MODEL_HAIKU,
       system: build_system_prompt,
       messages: [
         { role: "user", content: build_user_message }
@@ -83,7 +84,7 @@ class MemoryExtractionService
   end
 
   def parse_response(response)
-    text = response[:content] || ""
+    text = strip_markdown_code_block(response[:content] || "")
     match = text.match(/\[.*\]/m)
     return [] unless match
 

@@ -9,6 +9,7 @@
 #
 class ImageConceptService
   include VerboseLogging
+  include LlmResponseParser
 
   class ConceptGenerationError < StandardError; end
 
@@ -119,7 +120,7 @@ class ImageConceptService
     raise ConceptGenerationError, "Empty response from model" if raw.blank?
 
     parsed = begin
-      JSON.parse(raw)
+      JSON.parse(strip_markdown_code_block(raw))
     rescue JSON::ParserError => e
       raise ConceptGenerationError, "Invalid JSON from model: #{e.message}"
     end

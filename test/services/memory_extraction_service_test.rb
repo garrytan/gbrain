@@ -62,6 +62,22 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
   # JSON parsing edge cases
   # ─────────────────────────────────────────────────────────
 
+  test "handles JSON wrapped in markdown code fences" do
+    mock_response = {
+      content: "```json\n[{\"content\":\"Supports housing reform\",\"category\":\"issue\",\"confidence\":80}]\n```"
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    result = MemoryExtractionService.extract(
+      text: "I support housing reform.",
+      context: "comment",
+      sender_name: "Jane"
+    )
+
+    assert_equal 1, result.size
+    assert_equal "Supports housing reform", result.first["content"]
+  end
+
   test "returns empty array for malformed JSON" do
     mock_response = { content: "This is not JSON at all" }
     AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
@@ -122,8 +138,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
   test "passes participants to LLM prompt" do
     AnthropicAdapter.any_instance.expects(:chat).with(
       has_entries(
-        system: includes("alice@example.com"),
-        model: AnthropicAdapter::MODEL_HAIKU
+        system: includes("alice@example.com")
       )
     ).returns(content: "[]")
 
