@@ -122,8 +122,9 @@ namespace :users do
           log.call e.backtrace.first(3).map { |l| "    #{l}" }.join("\n")
         end
 
-        # Throttle: ~120 calls/min, under Cicero's 200/min limit
-        sleep 0.5
+        # Throttle: ~2 users/sec accounts for multiple API calls per user
+        # (Google Maps geocode + Cicero district lookup = 2-3 calls each)
+        sleep 1.5
       end
 
       duration = (Time.current - step_start).round(1)

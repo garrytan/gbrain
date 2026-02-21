@@ -10,36 +10,25 @@
       <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Your Ballot</h2>
     </div>
 
-    <% has_districts = authenticated? && current_user.districts.present? %>
+    <% prefilled_address = authenticated? && current_user.districts.present? ?
+         [current_user.address_1, current_user.city, current_user.state].compact_blank.join(", ") : "" %>
 
-    <% if has_districts %>
-      <p class="text-sm text-hills mb-6">
-        <span class="inline-flex items-center gap-1 bg-fog px-2 py-1 rounded text-earth-dark">
-          <%= current_user.city %><%= ", #{current_user.state}" if current_user.state.present? %>
-          <% if current_user.primary_district_type.present? && current_user.primary_district_code.present? %>
-            &middot; <%= current_user.primary_district_type.titleize %> <%= current_user.primary_district_code %>
-          <% elsif current_user.supervisor_district.present? %>
-            &middot; District <%= current_user.supervisor_district %>
-          <% end %>
-        </span>
-      </p>
-    <% else %>
-      <%# Address prompt for users without districts %>
-      <div class="mb-6">
-        <p class="text-sm text-hills mb-2">Enter your address to see your personalized ballot.</p>
-        <%= form_with url: elections_lookup_address_path, method: :post, data: { turbo_stream: true } do |f| %>
-          <div class="flex gap-2">
-            <%= f.text_field :address,
-              placeholder: "e.g. 123 Main St, San Francisco, CA",
-              class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
-              required: true %>
-            <%= f.submit "Look up",
-              class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
-              data: { turbo_submits_with: "Looking up..." } %>
-          </div>
-        <% end %>
-      </div>
-    <% end %>
+    <div class="mb-6" data-controller="address-lookup">
+      <p class="text-sm text-hills mb-2">Enter your address to see your personalized ballot.</p>
+      <%= form_with url: elections_lookup_address_path, method: :post, data: { turbo_stream: true } do |f| %>
+        <div class="flex gap-2">
+          <%= f.text_field :address,
+            value: prefilled_address,
+            placeholder: "e.g. 123 Main St, San Francisco, CA",
+            class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
+            required: true,
+            data: { address_lookup_target: "input", action: "input->address-lookup#inputChanged" } %>
+          <%= f.submit "Look up",
+            class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
+            data: { address_lookup_target: "submit", turbo_submits_with: "Looking up..." } %>
+        </div>
+      <% end %>
+    </div>
 
     <div id="ballot-content">
       <%= render "elections/ballot_content", races: @races, measures: @all_measures, location: nil, election: @election %>

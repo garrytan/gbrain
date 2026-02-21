@@ -152,7 +152,7 @@ class AddressGeocodeService
     # Try Cicero first for comprehensive district lookup
     begin
       service = CiceroDistrictService.new
-      cicero_result = service.lookup_coordinates(lat, lng)
+      cicero_result = service.lookup_coordinates(lat: lat, lng: lng)
       districts = cicero_result[:districts] if cicero_result
     rescue => e
       Rails.logger.warn("AddressGeocodeService: Cicero coord lookup failed: #{e.message}")
@@ -166,7 +166,7 @@ class AddressGeocodeService
       end
 
       local_districts = DistrictLookupService.lookup_all(lat: lat, lng: lng)
-      districts.merge!(local_districts.stringify_keys) if local_districts
+      districts.merge!(local_districts.stringify_keys.compact) if local_districts
     end
 
     districts
@@ -337,7 +337,7 @@ class AddressGeocodeService
     normalized = address.strip
 
     # Detect cross street patterns: "X & Y", "X and Y", "X / Y", "X at Y"
-    cross_street_match = normalized.match(/^([^&\/]+?)\s*(?:&|and|\/|at)\s*([^,]+)/i)
+    cross_street_match = normalized.match(/^([^&\/]+?)\s*(?:&|\/|\band\b|\bat\b)\s*([^,]+)/i)
     if cross_street_match
       street1 = normalize_street_name(cross_street_match[1].strip)
       street2 = normalize_street_name(cross_street_match[2].strip)
