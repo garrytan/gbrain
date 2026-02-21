@@ -10,6 +10,9 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     SocialAuthController.any_instance.stubs(:x_client_secret).returns("test_secret")
     SocialAuthController.any_instance.stubs(:linkedin_client_id).returns("test_linkedin_id")
     SocialAuthController.any_instance.stubs(:linkedin_client_secret).returns("test_linkedin_secret")
+
+    # Stub avatar scraping (tested separately in avatar_scraper_service_test)
+    AvatarScraperService.stubs(:scrape_for_user).returns(false)
   end
 
   # ─── Auth tests ────────────────────────────────────────────
@@ -786,5 +789,47 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     new_conn = @user.social_connections.active.find_by(provider: "linkedin")
     assert_not_nil new_conn
     assert_equal "li_shared_999", new_conn.uid
+  end
+
+  # ─── Avatar scraping on connect ─────────────────────────
+
+  test "X callback calls AvatarScraperService for current user" do
+    sign_in_as(@user)
+    get social_auth_x_path
+    state = session[:x_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "tok", "refresh_token" => "ref", "expires_in" => 7200
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "avatar_x_1", "username" => "avataruser", "name" => "Avatar Test",
+      "profile_image_url" => "https://pbs.twimg.com/photo_normal.jpg"
+    })
+
+    AvatarScraperService.expects(:scrape_for_user).with(@user).once.returns(true)
+
+    get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+    assert_redirected_to membership_path
+  end
+
+  test "LinkedIn callback calls AvatarScraperService for current user" do
+    sign_in_as(@user)
+    get social_auth_linkedin_path
+    state = session[:linkedin_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_linkedin_code).returns({
+      "access_token" => "li_tok"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_linkedin_user_info).returns({
+      "sub" => "li_avatar_1", "name" => "Avatar LinkedIn", "picture" => "https://media.linkedin.com/photo.jpg"
+    })
+    SocialAuthController.any_instance.stubs(:fetch_linkedin_basic_profile).returns({
+      profile_url: "https://linkedin.com/in/test", profile_data: {}
+    })
+
+    AvatarScraperService.expects(:scrape_for_user).with(@user).once.returns(true)
+
+    get social_auth_linkedin_callback_path, params: { code: "auth_code", state: state }
+    assert_redirected_to membership_path
   end
 end

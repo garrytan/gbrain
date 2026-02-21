@@ -10,6 +10,7 @@ class User < ApplicationRecord
   has_many :sessions, dependent: :destroy
   has_many :posts, foreign_key: :author_id, dependent: :destroy
   has_many :comments, dependent: :destroy
+  has_many :comment_subscriptions, dependent: :destroy
   has_many :chat_conversations, dependent: :destroy
   has_one :membership, dependent: :destroy
   has_many :stripe_payments, dependent: :destroy
@@ -53,6 +54,11 @@ class User < ApplicationRecord
   scope :legacy_subscribers, -> { where("signup_metadata->>'signup_source' = ?", "legacy_subscriber") }
   scope :blocked, -> { where.not(blocked_at: nil) }
   scope :not_blocked, -> { where(blocked_at: nil) }
+  # Users with social connections that have profile images, but no avatar attached yet
+  scope :avatar_scrapable, -> {
+    where.not(id: ActiveStorage::Attachment.where(record_type: "User", name: "avatar").select(:record_id))
+      .where(id: SocialConnection.active.where.not(profile_image_url: [nil, ""]).select(:user_id))
+  }
   scope :discovered, -> { where.not(discovered_via: nil) }
   scope :real, -> { where(discovered_via: nil) }
 
