@@ -1,19 +1,16 @@
-# Generates 2-3 visceral, concrete image concepts from a blog post's content.
+# Generates 2-3 abstract, conceptual image concepts from a blog post's content.
 #
-# Uses gpt-5.2 (thinking model) with JSON mode to produce concepts suitable for
-# GPT Image 1.5 generation — emphasizing physical, tangible, emotionally charged scenes.
+# Uses Claude Sonnet 4.6 with extended thinking to deeply reason about the article
+# before generating concepts suitable for GPT Image 1.5 generation — emphasizing
+# prestige magazine aesthetic (The Atlantic, New Yorker cover style).
 #
 # Flow:
-#   post text (+ optional section_text) → gpt-5.2 (JSON mode) → ["concept1", "concept2", "concept3"]
+#   full article context (+ optional section_text) → Sonnet 4.6 (extended thinking) → ["concept1", "concept2", "concept3"]
 #
 class ImageConceptService
-  include OpenaiClientHelper
   include VerboseLogging
 
   class ConceptGenerationError < StandardError; end
-
-  # Meta-commentary patterns that GPT-5.2 thinking model sometimes outputs as concept entries
-  GARBAGE_PATTERNS = /\b(incorrect|error|reconsider|I need to|let me|sorry|apologize|cannot|can't|I should|I must|let's try|my previous|try again)\b/i
 
   MINIMUM_CONCEPT_LENGTH = 20
 
@@ -23,75 +20,98 @@ class ImageConceptService
   end
 
   # Returns an array of concept strings (0-3).
-  # Filters out garbage/meta-commentary. Returns whatever valid concepts exist.
   # Raises ConceptGenerationError if generation itself fails (empty response, bad JSON).
   def generate
-    text = @post.body.presence || @post.content&.to_plain_text
-    raise ConceptGenerationError, "Post has no content" if text.blank?
+    context = article_context
+    log "[ImageConceptService].generate - post #{@post.id}, #{context.length} chars"
 
-    truncated = text.truncate(12_000)
-    log "[ImageConceptService].generate - post #{@post.id}, #{truncated.length} chars"
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
+    response = adapter.chat(
+      system: system_prompt,
+      messages: [{ role: :user, content: user_message(context) }],
+      thinking: { type: "enabled", budget_tokens: 10_000 },
+      max_tokens: 16_000
+    )
 
-    response = with_openai_retry("generate_concepts") do
-      openai_client.chat(parameters: {
-        model: "gpt-5.2",
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: system_prompt },
-          { role: "user", content: user_message(truncated) }
-        ]
-      })
-    end
-
-    raw = response.dig("choices", 0, "message", "content")
+    raw = response[:content]
     log "[ImageConceptService].generate - raw response: #{raw&.truncate(200)}"
     parse_concepts(raw)
   end
 
   private
 
+  def article_context
+    parts = []
+    parts << "TITLE: #{@post.title}" if @post.title.present?
+    parts << "SUBTITLE: #{@post.subtitle}" if @post.respond_to?(:subtitle) && @post.subtitle.present?
+    parts << "TLDR: #{@post.tldr}" if @post.respond_to?(:tldr) && @post.tldr.present?
+    parts << "BYLINE: #{@post.byline_text}" if @post.respond_to?(:byline_text) && @post.byline_text.present?
+    body = @post.body.presence || @post.content&.to_plain_text
+    parts << "ARTICLE:\n#{body}" if body.present?
+    text = parts.join("\n\n")
+    raise ConceptGenerationError, "Post has no content" if text.blank?
+    text.truncate(16_000)
+  end
+
   def system_prompt
     <<~SYS
-      You are a visual concept artist who creates VISCERAL, PHYSICALLY SPECIFIC image descriptions.
+      You are an art director for a prestige magazine — think The Atlantic, The New Yorker,
+      The Economist. You create image concepts that are ABSTRACT, CONCEPTUAL, and CLEVER.
 
-      Given an article, generate 3 image concepts. Each concept is a PURE VISUAL DESCRIPTION — you are directing a photographer or illustrator, not writing an art critique.
+      Given an article, generate 3 image concepts. Each is a VISUAL CONCEPT BRIEF for an
+      illustrator — describing a single powerful image that captures the article's core tension
+      or insight.
 
-      RULES:
-      - SPECIFIC, PHYSICAL, TANGIBLE: Name real locations, objects, textures, lighting, postures, materials
-      - EMOTIONAL TENSION through VISUAL CONTRAST: wealth vs poverty, order vs chaos, individual vs system, safety vs danger
-      - 2-4 sentences of PURE VISUAL DESCRIPTION — what the camera sees, not what it means
-      - Each concept takes a DIFFERENT visual angle on the article's themes
-      - Include enough detail that an image model can render it: composition, lighting, color palette, foreground/background
+      AESTHETIC PRINCIPLES:
+      - CONCEPTUAL over literal: Don't illustrate the story. Illustrate the IDEA.
+      - SINGLE strong metaphor per concept: One image, one idea. Not a Rube Goldberg machine
+        of symbolism crammed into one frame.
+      - ABSTRACT enough to intrigue, CONCRETE enough to render: "A giant key dissolving into
+        sand" is good. "The concept of access eroding" is too abstract. "A man holding a key
+        next to a sandcastle" is too literal.
+      - CLEVER visual puns and juxtapositions: Scale shifts, impossible objects, visual
+        double-meanings, things that make the viewer think then smile.
+      - CLEAN compositions: One subject, one background, one mood. Negative space is powerful.
+        Less is more.
+      - EMOTIONAL RESONANCE through simplicity: A single cracked foundation says more than a
+        whole ruined city.
 
       AVOID:
-      - Abstract metaphors ("a bridge connecting two worlds", "hands sculpting the future")
-      - Corporate imagery ("diverse team around a conference table", "handshake over a cityscape")
-      - Overly complex compositions with too many symbolic elements
-      - Art-school critiques or explaining what the image "represents"
-      - Generic scenes that could apply to any article
+      - Rube Goldberg compositions (too many symbolic elements fighting for attention)
+      - Literal scene illustrations ("people in a meeting room discussing policy")
+      - Split-screen or before/after compositions (overdone, unoriginal)
+      - Text-heavy concepts (signs, labels, headlines IN the image)
+      - Crowded scenes with many characters or objects
+      - Generic stock-photo scenarios
 
       EXAMPLES OF GOOD CONCEPTS:
-      1. "Golden California shaped like a cracked piggy bank, splitting open over the Pacific as glowing coins and dollar bills stream out, transforming into private jets and moving trucks escaping toward a distant low-tax skyline."
-      2. "A vast public school hallway splitting in two: on one side, dim flickering lights, overcrowded desks, and a broken ladder labeled 'Working Class' cut off halfway up; on the other side, a glowing glass bridge leading to a distant, pristine school tower with a '$75,000' gate."
-      3. "A fenced-off, half-built apartment building on a California city street, with a construction sign that used to say 'Future Affordable Housing' but has 'CANCELLED — FEES TOO HIGH' slapped over it, while a young family and workers in hard hats stand on the sidewalk looking frustrated at the idle crane."
-      4. "A vertical city sliced cleanly down the middle: on the left, a bright, orderly street where kids walk alone and strangers greet each other with no visible security; on the right, the same layout scarred by high walls, cameras, gates, and armed guards."
-      5. "A cramped Chinatown single-room apartment transformed into a DIY classroom: bunk beds pushed together as makeshift desks, worksheets spread across thin mattresses, two young girls studying by harsh overhead light while their parents glance at a locked school visible through the barred window."
+      1. "An enormous pair of reading glasses resting on a landscape, one lens showing a thriving
+         neighborhood, the other showing the same block as an empty lot — the glasses themselves
+         are cracked down the bridge."
+      2. "A single golden door standing alone in an open field, casting a shadow shaped like a
+         padlock. Tall grass, overcast sky, no other structures."
+      3. "A house of cards built from utility bills, photographed from below against a darkening
+         sky, the bottom card just beginning to slide."
+      4. "An hourglass where the top half contains a detailed miniature city and the bottom half
+         is filling with plain sand."
+      5. "A child's balloon animal twisted into the shape of a house, floating upward past
+         high-rise buildings, its string just out of reach of outstretched hands below."
 
       Return a JSON object: {"concepts": ["...", "...", "..."]}
     SYS
   end
 
-  def user_message(truncated_text)
+  def user_message(context)
     if @section_text.present?
       <<~MSG
         FULL ARTICLE (for context):
-        #{truncated_text}
+        #{context}
 
         SECTION TO ILLUSTRATE (generate concepts focused on this section):
         #{@section_text.truncate(3000)}
       MSG
     else
-      truncated_text
+      context
     end
   end
 
@@ -116,10 +136,7 @@ class ImageConceptService
     concepts
   end
 
-  # Filters out meta-commentary and garbage from GPT-5.2 thinking model
   def valid_concept?(concept)
-    return false if concept.length < MINIMUM_CONCEPT_LENGTH
-    return false if concept.match?(GARBAGE_PATTERNS)
-    true
+    concept.length >= MINIMUM_CONCEPT_LENGTH
   end
 end

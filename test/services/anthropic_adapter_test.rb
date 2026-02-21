@@ -343,4 +343,60 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     assert_equal 10, delays[1]  # BASE_RETRY_DELAY * 2^1
     assert_equal 20, delays[2]  # BASE_RETRY_DELAY * 2^2
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Extended Thinking
+  # ─────────────────────────────────────────────────────────
+
+  test "build_params includes thinking when provided" do
+    adapter = AnthropicAdapter.new
+    messages = [{ role: :user, content: "Hello" }]
+    thinking_config = { type: "enabled", budget_tokens: 10_000 }
+
+    params = adapter.send(:build_params,
+      messages: messages,
+      system: nil,
+      tools: nil,
+      tool_choice: nil,
+      max_tokens: 16_000,
+      thinking: thinking_config
+    )
+
+    assert_equal thinking_config, params[:thinking]
+    assert_equal 16_000, params[:max_tokens]
+  end
+
+  test "build_params excludes thinking when nil" do
+    adapter = AnthropicAdapter.new
+    messages = [{ role: :user, content: "Hello" }]
+
+    params = adapter.send(:build_params,
+      messages: messages,
+      system: nil,
+      tools: nil,
+      tool_choice: nil,
+      max_tokens: nil,
+      thinking: nil
+    )
+
+    refute params.key?(:thinking)
+  end
+
+  test "extract_content filters out thinking blocks and returns only text" do
+    adapter = AnthropicAdapter.new
+
+    # Simulate a response with thinking + text blocks
+    thinking_block = stub(type: "thinking", text: nil)
+    text_block = stub(type: "text", text: '{"concepts": ["a concept"]}')
+
+    mock_response = stub(
+      content: [thinking_block, text_block],
+      stop_reason: "end_turn",
+      model: "claude-sonnet-4-6",
+      usage: stub(input_tokens: 100, output_tokens: 50)
+    )
+
+    content = adapter.send(:extract_content, mock_response)
+    assert_equal '{"concepts": ["a concept"]}', content
+  end
 end
