@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.1.0] - 2026-02-20
+
+### Added
+- **Chat reasoning traces** — Streaming chat now shows "Thinking..." with muted reasoning text during tool-calling iterations, then collapses into a "Show Reasoning" toggle when the final answer arrives. Reasoning traces and tool use are saved to `ChatMessage.metadata["reasoning_traces"]` for analytics.
+- **Inline tool cards** — Tool use (search, lookups) now appears inline within the reasoning section at the point it fired, instead of lumped at the bottom of the response.
+- **Agent meta-observations** — System prompt instructs the chat agent to append `<!-- agent_meta: {...} -->` HTML comments with structured telemetry (knowledge gaps, wished-for tools, confusion points). Controller strips from displayed content and saves to `metadata["agent_meta"]`.
+- **ToolCallingLoop iteration boundary events** — New `iteration_start`/`iteration_end` callback events enable downstream consumers to classify text as reasoning vs. answer based on whether tools were called.
+
+### Changed
+- **Streaming architecture** — React `ChatApp` replaced flat `streamingContent` + `streamingTools` state with ordered `StreamingBlock[]` model preserving interleaved text/tool sequence. Pure `restyleBlocksOnAnswerStart()` function handles the thinking→answer visual transition.
+
 ## [1.3.0.0] - 2026-02-20
 
 ### Added
