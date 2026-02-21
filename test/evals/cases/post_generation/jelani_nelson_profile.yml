@@ -1,0 +1,21 @@
+name: jelani_nelson_profile
+description: |
+  Profile_piece archetype test (lightest eval — rarest type).
+  Uses bundle_uc_regents_sat which contains Jelani Nelson's 5-tweet thread.
+
+  Known limitation: Since the eval runner caches by fixture, this evaluates the
+  SAME generated post as uc_regents_consolidated. The evidence-heavy bundle may
+  cause the LLM to classify as policy_argument rather than profile_piece.
+  Expectations are loose — testing general quality, not type-specific behavior.
+  A dedicated profile_piece fixture is a Phase B improvement.
+
+fixture_name: bundle_uc_regents_sat
+
+cleanup_post: false
+
+expectations:
+  # Quality check — general quality, not type-specific
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.6
+      pg_approval: 0.5

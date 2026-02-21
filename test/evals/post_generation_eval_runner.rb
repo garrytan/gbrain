@@ -90,6 +90,7 @@ class PostGenerationEvalRunner
     "app/services/concerns/post_generation_prompt_guides.rb",
     "app/services/concerns/token_budget_enforcement.rb",
     "app/services/concerns/article_content_cleaner.rb",
+    "app/services/concerns/post_generation_core.rb",
     "config/constants.yml"
   ].freeze
 
@@ -999,7 +1000,10 @@ class PostGenerationEvalRunner
 
     judge = PostGenerationJudge.new
 
-    result = judge.evaluate(post, source_context, criteria)
+    # Extract article_type from post outline for type-aware judging
+    article_type = post.outline&.dig("article_type")
+
+    result = judge.evaluate(post, source_context, criteria, article_type: article_type)
     @judge_scores = result[:scores]
     @pg_critique = result[:pg_critique]
 
@@ -1042,7 +1046,7 @@ class PostGenerationEvalRunner
       borderline_criteria = result[:failures].map { |f| "#{f[:criterion]}=#{f[:score]}" }.join(", ")
       puts "    [JUDGE RETRY] Borderline failures (#{borderline_criteria}), re-judging..."
 
-      retry_result = judge.evaluate(post, source_context, criteria)
+      retry_result = judge.evaluate(post, source_context, criteria, article_type: article_type)
       @judge_scores = retry_result[:scores]
       @pg_critique = retry_result[:pg_critique] if retry_result[:pg_critique].present?
 

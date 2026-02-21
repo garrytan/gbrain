@@ -1,0 +1,594 @@
+{
+  "bundle": {
+    "id": 9516,
+    "bundle_type": "quote_thread",
+    "feed_eligible": true,
+    "post_worthy": true
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_type": "tweet",
+      "source_url": "https://x.com/neetu_arnold/status/2018124442178576773",
+      "raw_content": "There’s a general misconception that students who succeed academically are holed up in some corner, memorizing facts all day\n\nBut high achieving students are likely to have diverse interests. Asian students are no exception: surveys show high participation in sports and the arts https://t.co/b6wISMy27n https://t.co/eVGPdAir0i\n\n[Quoting @soumitrashukla9]:\nThis is a bizarre and racist framing of Asians as grade grinders with little creativity and white students as passion-driven folk pursuing diverse interests. Excellence should not be race-coded via intellectually lazy arguments. https://t.co/M0Kq1Fn7ij",
+      "title": "Tweet by @neetu_arnold",
+      "author": "Neetu Arnold",
+      "conversation_id": "2018124442178576773",
+      "thread_position": null,
+      "metadata": {
+        "tweet_id": "2018124442178576773",
+        "author_id": "948344670064644098",
+        "author_bio": "Wife • Education @ManhattanInst • Contributor @JoinYoungVoices • Views mine",
+        "tweet_type": "quote",
+        "author_name": "Neetu Arnold",
+        "public_metrics": {
+          "like_count": 55,
+          "quote_count": 2,
+          "reply_count": 6,
+          "retweet_count": 11,
+          "bookmark_count": 14,
+          "impression_count": 5345
+        },
+        "author_username": "neetu_arnold",
+        "author_verified": null,
+        "author_followers": 6135,
+        "referenced_tweets": [
+          {
+            "id": "2018117024153514069",
+            "type": "quoted"
+          }
+        ],
+        "in_reply_to_user_id": null
+      }
+    },
+    {
+      "role": "linked_article",
+      "source_type": "article",
+      "source_url": "https://compactmag.com/article/how-asian-immigration-is-changing-us-education",
+      "raw_content": "[Subscribe](https://www.compactmag.com/one-month-for-3) today for just $3!\n\n> _The Highest Exam: How the Gaokao Shapes China_\n>\n> By Ruixue Jia and Hongbin Li with Claire Cousineau\n>\n> Harvard, 256 pages, $29.95\n\nIn July 2021, the Chinese government introduced a sweeping ban on most forms of after-school tutoring. For-profit tutoring in core subjects was banned outright, and non-profit tutoring companies were prohibited from conducting classes after 9 p.m. or on weekends and holidays. Public advertisements for tutoring services were also banned.\n\nThe effect was immediate and dramatic. Two-thirds of the people employed in after-school education were thrown out of work, an estimated [10 million people](https://www.proquest.com/docview/2678525598?sourcetype=Scholarly+Journals&ref=compactmag.com). In Jiangsu province, the number of after-school tutoring firms dropped from 9,000 to 205. Authorities raided classrooms to shut down illicit tutoring being conducted under the guise of “consulting” or “logical thinking.” The share price of tutoring companies like New Oriental Education Technology Group, listed on the New York Stock Exchange, fell more than 80 percent almost overnight.\n\nThe purpose of the ban was to ease pressure on students. The Chinese word _neijuan_, literally “inward rolling,” describes pointless competition that grows ever more demanding without making anyone better off. Authorities believed that education was becoming like that, shackling students to their desks and draining their parents’ resources without actually making anyone smarter. Competition had long since reached the point of diminishing returns and was even doing more harm than good.\n\n> “The tutoring industry has proven resilient.”\n\nThe ban is still in place, but the tutoring industry has proven resilient. Tutoring has moved underground. Classes are smaller or one-on-one to avoid detection by authorities. Smaller classes are more expensive, with the price of sessions reportedly doubling in some cities. Why do parents pay these higher prices and students continue to submit to this grim slog? Because life outcomes in China are determined by high-stakes testing and by one high-stakes test in particular: the _gaokao_.\n\nStripeM-Inner",
+      "title": "How Asian Immigration Is Changing US Education | Compact",
+      "author": "Ruixue Jia",
+      "conversation_id": null,
+      "thread_position": null,
+      "metadata": {
+        "author": null,
+        "og_image": null,
+        "source_url": null,
+        "crawled_via": "recursive_ingestion",
+        "description": null,
+        "published_date": null,
+        "linked_from_tweet": 29712
+      },
+      "clean_content": "In July 2021, the Chinese government introduced a sweeping ban on most forms of after-school tutoring. For-profit tutoring in core subjects was banned outright, and non-profit tutoring companies were prohibited from conducting classes after 9 p.m. or on weekends and holidays. Public advertisements for tutoring services were also banned.\n\nThe effect was immediate and dramatic. Two-thirds of the people employed in after-school education were thrown out of work, an estimated 10 million people. In Jiangsu province, the number of after-school tutoring firms dropped from 9,000 to 205. Authorities raided classrooms to shut down illicit tutoring being conducted under the guise of \"consulting\" or \"logical thinking.\" The share price of tutoring companies like New Oriental Education Technology Group, listed on the New York Stock Exchange, fell more than 80 percent almost overnight.\n\nThe purpose of the ban was to ease pressure on students. The Chinese word neijuan, literally \"inward rolling,\" describes pointless competition that grows ever more demanding without making anyone better off. Authorities believed that education was becoming like that, shackling students to their desks and draining their parents' resources without actually making anyone smarter. Competition had long since reached the point of diminishing returns and was even doing more harm than good.\n\nThe tutoring industry has proven resilient. Tutoring has moved underground. Classes are smaller or one-on-one to avoid detection by authorities. Smaller classes are more expensive, with the price of sessions reportedly doubling in some cities. Why do parents pay these higher prices and students continue to submit to this grim slog? Because life outcomes in China are determined by high-stakes testing and by one high-stakes test in particular: the gaokao."
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/herandrews/status/2017968983295635893",
+      "raw_content": "As I wrote in Compact: “Meritocracy has within it certain forces that, unchecked, can turn into death spirals. The gaokao is China’s solution to those forces. As our meritocracy comes to resemble Asia’s, we will have to come up with a solution of our own.” https://t.co/sFcsXZOnhn",
+      "title": "Tweet by @herandrews",
+      "author": "Helen Andrews",
+      "conversation_id": "2017968319899242596",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2017968983295635893",
+        "author_id": "35199446",
+        "author_bio": "author @SentinelBooks, site https://t.co/MCWPKMEbtF",
+        "tweet_type": "reply",
+        "author_name": "Helen Andrews",
+        "public_metrics": {
+          "like_count": 378,
+          "quote_count": 4,
+          "reply_count": 5,
+          "retweet_count": 14,
+          "bookmark_count": 76,
+          "impression_count": 20270
+        },
+        "author_username": "herandrews",
+        "author_verified": null,
+        "author_followers": 61213,
+        "referenced_tweets": [
+          {
+            "id": "2017968319899242596",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "35199446"
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/herandrews/status/2017976763200963047",
+      "raw_content": "The boom in Southern colleges is white flight from Asian educational norms. That’s my theory. https://t.co/wa4whCQnu9",
+      "title": "Tweet by @herandrews",
+      "author": "Helen Andrews",
+      "conversation_id": "2017968319899242596",
+      "thread_position": 2,
+      "metadata": {
+        "tweet_id": "2017976763200963047",
+        "author_id": "35199446",
+        "author_bio": "author @SentinelBooks, site https://t.co/MCWPKMEbtF",
+        "tweet_type": "reply",
+        "author_name": "Helen Andrews",
+        "public_metrics": {
+          "like_count": 2073,
+          "quote_count": 70,
+          "reply_count": 101,
+          "retweet_count": 138,
+          "bookmark_count": 413,
+          "impression_count": 200813
+        },
+        "author_username": "herandrews",
+        "author_verified": null,
+        "author_followers": 61213,
+        "referenced_tweets": [
+          {
+            "id": "2017968983295635893",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "35199446"
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/herandrews/status/2017996587578872001",
+      "raw_content": "The other big difference between American and Asian education norms is athletics. Other countries think we’re crazy for wanting our elite students to be good at sports. Maybe they’re right—or maybe all the cliches about it teaching character and sportsmanship are completely true. https://t.co/lqpitjjkzj",
+      "title": "Tweet by @herandrews",
+      "author": "Helen Andrews",
+      "conversation_id": "2017968319899242596",
+      "thread_position": 4,
+      "metadata": {
+        "tweet_id": "2017996587578872001",
+        "author_id": "35199446",
+        "author_bio": "author @SentinelBooks, site https://t.co/MCWPKMEbtF",
+        "tweet_type": "reply",
+        "author_name": "Helen Andrews",
+        "public_metrics": {
+          "like_count": 559,
+          "quote_count": 7,
+          "reply_count": 27,
+          "retweet_count": 23,
+          "bookmark_count": 57,
+          "impression_count": 19412
+        },
+        "author_username": "herandrews",
+        "author_verified": null,
+        "author_followers": 61213,
+        "referenced_tweets": [
+          {
+            "id": "2017993258052534776",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "35199446"
+      }
+    },
+    {
+      "role": "quoted",
+      "source_type": "tweet",
+      "source_url": "https://x.com/herandrews/status/2017993258052534776",
+      "raw_content": "Asian immigrants are often openly contemptuous of American education norms—like that Vivek tweet—because they think the only reason someone would opt out of grind culture is because they’re lazy and stupid. Actually, American education is traditionally quite demanding, it just tells you to find your passion first and then push yourself to the limit of your talents, as opposed to indiscriminately maximizing test scores and then picking a high-status career. Personally I think our way yields better results, but grind culture is absolutely going to kill it off soon if immigration continues.\n\n[Quoting @herandrews]:\nA white Mission High student told the author she was thinking about transferring to a different school with fewer Asians. At the other school, \"You're not every day hearing that you're white, you're dumb. There, you might hear it once a week.\" https://t.co/iAs936l5GW https://t.co/VWc7lh12l4",
+      "title": "Tweet by @herandrews",
+      "author": "Helen Andrews",
+      "conversation_id": "2017968319899242596",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2017993258052534776",
+        "author_id": "35199446",
+        "author_bio": "author @SentinelBooks, site https://t.co/MCWPKMEbtF",
+        "tweet_type": "quote",
+        "author_name": "Helen Andrews",
+        "public_metrics": {
+          "like_count": 2425,
+          "quote_count": 49,
+          "reply_count": 100,
+          "retweet_count": 298,
+          "bookmark_count": 382,
+          "impression_count": 164238
+        },
+        "author_username": "herandrews",
+        "author_verified": null,
+        "author_followers": 61207,
+        "referenced_tweets": [
+          {
+            "id": "1678442925913513986",
+            "type": "quoted"
+          },
+          {
+            "id": "2017976763200963047",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "35199446"
+      }
+    },
+    {
+      "role": "thread_item",
+      "source_type": "tweet",
+      "source_url": "https://x.com/soumitrashukla9/status/2018148079896031511",
+      "raw_content": "@skominers 🙏🙏🙏",
+      "title": "Tweet by @soumitrashukla9",
+      "author": "Soumitra Shukla",
+      "conversation_id": "2018117024153514069",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2018148079896031511",
+        "author_id": "1473477833024577548",
+        "author_bio": "Research Fellow at @HarvardHBS and Researcher at The Burning Glass Institute @theBGInstitute. All opinions on Twitter are my own.",
+        "tweet_type": "reply",
+        "author_name": "Soumitra Shukla",
+        "public_metrics": {
+          "like_count": 3,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 1030
+        },
+        "author_username": "soumitrashukla9",
+        "author_verified": null,
+        "author_followers": 5556,
+        "referenced_tweets": [
+          {
+            "id": "2018147945388933414",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "299075997"
+      }
+    },
+    {
+      "role": "quoted",
+      "source_type": "tweet",
+      "source_url": "https://x.com/soumitrashukla9/status/2018117024153514069",
+      "raw_content": "This is a bizarre and racist framing of Asians as grade grinders with little creativity and white students as passion-driven folk pursuing diverse interests. Excellence should not be race-coded via intellectually lazy arguments. https://t.co/M0Kq1Fn7ij",
+      "title": "Tweet by @soumitrashukla9",
+      "author": "Soumitra Shukla",
+      "conversation_id": "2018117024153514069",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2018117024153514069",
+        "author_id": "1473477833024577548",
+        "author_bio": "Research Fellow at @HarvardHBS and Researcher at The Burning Glass Institute @theBGInstitute. All opinions on Twitter are my own.",
+        "tweet_type": "quote",
+        "author_name": "Soumitra Shukla",
+        "public_metrics": {
+          "like_count": 585,
+          "quote_count": 7,
+          "reply_count": 33,
+          "retweet_count": 54,
+          "bookmark_count": 40,
+          "impression_count": 39649
+        },
+        "author_username": "soumitrashukla9",
+        "author_verified": null,
+        "author_followers": 5556,
+        "referenced_tweets": [
+          {
+            "id": "2017993258052534776",
+            "type": "quoted"
+          }
+        ],
+        "in_reply_to_user_id": null
+      }
+    },
+    {
+      "role": "linked_article",
+      "source_type": "pdf_document",
+      "source_url": "https://50can.org/wp-content/uploads/2024/10/50CAN.EducationOpportunitySurvey.pdf",
+      "raw_content": null,
+      "title": null,
+      "author": null,
+      "conversation_id": null,
+      "thread_position": null,
+      "metadata": {
+        "_note": "metadata truncated for fixture size"
+      },
+      "generated_summary": "[Error summarizing chunk 1: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 2: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 3: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 4: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 5: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 6: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 7: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 8: wrong number of arguments (given 1, expected 0)]"
+    },
+    {
+      "role": "thread_context",
+      "source_type": "tweet",
+      "source_url": "https://x.com/neetu_arnold/status/2018125123065200741",
+      "raw_content": "Full survey from @FiftyCAN: https://t.co/0Dif3hxL9N",
+      "title": "Tweet by @neetu_arnold",
+      "author": "Neetu Arnold",
+      "conversation_id": "2018124442178576773",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "2018125123065200741",
+        "author_id": "948344670064644098",
+        "author_bio": "Wife • Education @ManhattanInst • Contributor @JoinYoungVoices • Views mine",
+        "tweet_type": "reply",
+        "author_name": "Neetu Arnold",
+        "public_metrics": {
+          "like_count": 2,
+          "quote_count": 0,
+          "reply_count": 0,
+          "retweet_count": 0,
+          "bookmark_count": 0,
+          "impression_count": 356
+        },
+        "author_username": "neetu_arnold",
+        "author_verified": null,
+        "author_followers": 6136,
+        "referenced_tweets": [
+          {
+            "id": "2018124442178576773",
+            "type": "replied_to"
+          }
+        ],
+        "in_reply_to_user_id": "948344670064644098"
+      }
+    },
+    {
+      "role": "linked_article",
+      "source_type": "tweet",
+      "source_url": "https://x.com/RnaudBertrand/status/2018177172851343745",
+      "raw_content": "Anti-Asian bigotry is the only type where the main complaint is: they're too good and we can't compete.\n\nThe rhetoric Helen uses below is the exact same that was used to justify the Chinese Exclusion Act of 1882: other workers were complaining that the Chinese were \"unfairly\" hard-working. Rather than be admired for this, they were resented.\n\nSame idea here: Helen says Asians pursue \"grind culture\" (meaning they work too hard) which is unfair to other Americans because it makes them feel \"dumb\" while all they need is a safe space to \"find their passion,\" which is supposedly the American way.\n\nWhich is immensely ironic given Helen's credentials as a conservative intellectual: \"find your passion\" and \"give kids safe space to explore\" is literally the progressive education philosophy that conservatives like her would normally mock as participation-trophy culture. It's the education ethos they've spent decades ridiculing as \"woke\"! 😅 Last I checked, conservatives are supposed to believe in meritocracy, hard work, and competition... \n\nBut I guess all those principles are only good until the wrong people start winning...\n\n[Quoting @herandrews]:\nAsian immigrants are often openly contemptuous of American education norms—like that Vivek tweet—because they think the only reason someone would opt out of grind culture is because they’re lazy and stupid. Actually, American education is traditionally quite demanding, it just tells you to find your passion first and then push yourself to the limit of your talents, as opposed to indiscriminately maximizing test scores and then picking a high-status career. Personally I think our way yields better results, but grind culture is absolutely going to kill it off soon if immigration continues.",
+      "title": "Tweet by @RnaudBertrand",
+      "author": "Arnaud Bertrand",
+      "conversation_id": "2018177172851343745",
+      "thread_position": null,
+      "metadata": {
+        "tweet_id": "2018177172851343745",
+        "author_id": "43061739",
+        "author_bio": "Entrepreneur. Previously HouseTrip (sold to TripAdvisor), now https://t.co/C4SmZQ8bl6\n\nSubscribe if you like what I write",
+        "tweet_type": "quote",
+        "author_name": "Arnaud Bertrand",
+        "public_metrics": {
+          "like_count": 2950,
+          "quote_count": 28,
+          "reply_count": 125,
+          "retweet_count": 332,
+          "bookmark_count": 401,
+          "impression_count": 176719
+        },
+        "author_username": "RnaudBertrand",
+        "author_verified": null,
+        "author_followers": 379917,
+        "referenced_tweets": [
+          {
+            "id": "2017993258052534776",
+            "type": "quoted"
+          }
+        ],
+        "in_reply_to_user_id": null
+      }
+    },
+    {
+      "role": "uploaded_image",
+      "source_type": "uploaded_image",
+      "source_url": "upload://a0f140cd-0e7b-42e4-9f2a-ad2f44a659d2",
+      "raw_content": "This is a stylized digital illustration depicting four diverse young people representing different academic and extracurricular pursuits in front of a classic American collegiate brick building with a clock tower and American flag. The image has a clean, promotional design typical of educational marketing materials. From left to right: a woman in a white lab coat using a microscope (representing STEM), an Asian man in a red basketball jersey holding a basketball (representing athletics), a bearded man in yellow holding an acoustic guitar (representing arts), and another man in a black hoodie working on a laptop with a rocket sticker (representing technology/entrepreneurship). The background features translucent data visualization graphics including bar charts, pie charts, and line graphs, suggesting academic achievement and institutional success metrics. The bright blue sky, clean illustration style, and diverse representation convey an optimistic, inclusive message about higher education opportunities and student life.",
+      "title": "fdbc8c69-8517-4a6b-9e68-91f262b0ca4b.png",
+      "author": null,
+      "conversation_id": null,
+      "thread_position": null,
+      "metadata": {
+        "uploaded_by": 1,
+        "original_filename": "fdbc8c69-8517-4a6b-9e68-91f262b0ca4b.png"
+      }
+    }
+  ],
+  "linked_articles": [
+    {
+      "parent_source_url": "https://x.com/herandrews/status/2017968983295635893",
+      "source_type": "article",
+      "source_url": "https://compactmag.com/article/how-asian-immigration-is-changing-us-education",
+      "raw_content": "[Subscribe](https://www.compactmag.com/one-month-for-3) today for just $3!\n\n> _The Highest Exam: How the Gaokao Shapes China_\n>\n> By Ruixue Jia and Hongbin Li with Claire Cousineau\n>\n> Harvard, 256 pages, $29.95\n\nIn July 2021, the Chinese government introduced a sweeping ban on most forms of after-school tutoring. For-profit tutoring in core subjects was banned outright, and non-profit tutoring companies were prohibited from conducting classes after 9 p.m. or on weekends and holidays. Public advertisements for tutoring services were also banned.\n\nThe effect was immediate and dramatic. Two-thirds of the people employed in after-school education were thrown out of work, an estimated [10 million people](https://www.proquest.com/docview/2678525598?sourcetype=Scholarly+Journals&ref=compactmag.com). In Jiangsu province, the number of after-school tutoring firms dropped from 9,000 to 205. Authorities raided classrooms to shut down illicit tutoring being conducted under the guise of “consulting” or “logical thinking.” The share price of tutoring companies like New Oriental Education Technology Group, listed on the New York Stock Exchange, fell more than 80 percent almost overnight.\n\nThe purpose of the ban was to ease pressure on students. The Chinese word _neijuan_, literally “inward rolling,” describes pointless competition that grows ever more demanding without making anyone better off. Authorities believed that education was becoming like that, shackling students to their desks and draining their parents’ resources without actually making anyone smarter. Competition had long since reached the point of diminishing returns and was even doing more harm than good.\n\n> “The tutoring industry has proven resilient.”\n\nThe ban is still in place, but the tutoring industry has proven resilient. Tutoring has moved underground. Classes are smaller or one-on-one to avoid detection by authorities. Smaller classes are more expensive, with the price of sessions reportedly doubling in some cities. Why do parents pay these higher prices and students continue to submit to this grim slog? Because life outcomes in China are determined by high-stakes testing and by one high-stakes test in particular: the _gaokao_.\n\nStripeM-Inner",
+      "title": "How Asian Immigration Is Changing US Education | Compact",
+      "author": "Ruixue Jia",
+      "metadata": {
+        "author": null,
+        "og_image": null,
+        "source_url": null,
+        "crawled_via": "recursive_ingestion",
+        "description": null,
+        "published_date": null,
+        "linked_from_tweet": 29712
+      },
+      "clean_content": "In July 2021, the Chinese government introduced a sweeping ban on most forms of after-school tutoring. For-profit tutoring in core subjects was banned outright, and non-profit tutoring companies were prohibited from conducting classes after 9 p.m. or on weekends and holidays. Public advertisements for tutoring services were also banned.\n\nThe effect was immediate and dramatic. Two-thirds of the people employed in after-school education were thrown out of work, an estimated 10 million people. In Jiangsu province, the number of after-school tutoring firms dropped from 9,000 to 205. Authorities raided classrooms to shut down illicit tutoring being conducted under the guise of \"consulting\" or \"logical thinking.\" The share price of tutoring companies like New Oriental Education Technology Group, listed on the New York Stock Exchange, fell more than 80 percent almost overnight.\n\nThe purpose of the ban was to ease pressure on students. The Chinese word neijuan, literally \"inward rolling,\" describes pointless competition that grows ever more demanding without making anyone better off. Authorities believed that education was becoming like that, shackling students to their desks and draining their parents' resources without actually making anyone smarter. Competition had long since reached the point of diminishing returns and was even doing more harm than good.\n\nThe tutoring industry has proven resilient. Tutoring has moved underground. Classes are smaller or one-on-one to avoid detection by authorities. Smaller classes are more expensive, with the price of sessions reportedly doubling in some cities. Why do parents pay these higher prices and students continue to submit to this grim slog? Because life outcomes in China are determined by high-stakes testing and by one high-stakes test in particular: the gaokao.",
+      "affinity_score": 0
+    },
+    {
+      "parent_source_url": "https://x.com/neetu_arnold/status/2018125123065200741",
+      "source_type": "pdf_document",
+      "source_url": "https://50can.org/wp-content/uploads/2024/10/50CAN.EducationOpportunitySurvey.pdf",
+      "raw_content": "EDGE research 50CAN # The State of Educational Opportunity in America A 50-State Survey of 20,000 Parents October 2024 --- # The State of Educational Opportunity in America A 50-State Survey of 20,000 Parents ## TABLE OF CONTENTS - Preface 3 - Executive Summary 4 - Methodology 11 - How to Read the Results 13 - Results by Question 14 - Results by State 111 - About Us 214 SOCAN --- # Preface Over the past two decades, the American education landscape has seen significant shifts. While states across the country have worked to improve their school systems, families have been on their own parallel journey—seeking out more opportunities to prepare their children for an ever-changing world. Whether inside the classroom or out in the community, parents are navigating a growing maze of educational choices. Yet, despite meaningful progress, too many families still face daunting obstacles in finding the right educational opportunities for their children. This survey report, “The State of Educational Opportunity in America,” offers an unprecedented, state-by-state examination of how parents are tackling these challenges. We go beyond just a view of the classroom to explore a broader ecosystem of learning opportunities, from sports to afterschool programs to college pathways and more. Our goal is to shine a light on how parents perceive the current education landscape, elevate what is important to them and identify where they believe improvements are needed. In the U.S., most education decisions are made at the state and local levels, but national surveys don’t capture these crucial differences. We set out to change that. By conducting a survey large enough to provide a representative sample from all 50 states and D.C., we’re offering a granular look at the challenges and opportunities parents experience in their own communities and putting that into a national and regional context. Through this unique partnership between 50CAN: The 50-State Campaign for Achievement Now and Edge Research, we aim to understand the ways in which families are navigating educational choices, what resources are helping them succeed and what gaps remain. Our hope is that this data will help policymakers, educators and advocates—in every state and across all learning environments—make informed decisions about how to chart a path forward to the better future our kids deserve. At its core, this report is not just about numbers or trends; it’s about elevating the voices of families, whose perspectives and experiences are crucial to shaping a more welcoming, effective and supportive educational system. We are grateful to the more than 20,000 parents who contributed to this study, and we hope their participation helps spark meaningful change across the nation. So, dig in. Let’s make sure every parent’s voice is heard, and every child gets the education they deserve. Sincerely, ![img-0.jpeg](img-0.jpeg) Marc Porter Magee, Ph.D. CEO and Founder, 50CAN ![img-1.jpeg](img-1.jpeg) Derrell Bradford President, 50CAN ![img-2.jpeg](img-2.jpeg) Pam Loeb Principal, Edge Research PREFACE 50CAN --- # Executive Summary This survey report is designed to serve as an almanac of educational opportunity in America. In the more than 200 pages that follow, you will find all the results organized by question and then by state so that you can find the information most relevant to your community and your needs. At the same time, before turning to those specific pages it will be helpful to get an overview of some of the broader trends that emerge when the results are examined in full. There is a lot of data to dig through with a survey like this given that 20,090 parents answered questions about themselves, their children and their communities. In fact, if all the possible cross tabulations were displayed it would result in a spreadsheet with over 4,600 rows and 200 columns of data. If you want to dig into that data yourself, you can find the complete survey questionnaire, the topline results and instructions on how to download the entire dataset at 50CAN.org. One of the advantages of such a large sample size is that we can elevate the voices of parents who are often overlooked in the national debate. That includes parents in states with smaller populations like Vermont and Wyoming, as well as smaller racial and ethnic groups like American Indian and Alaskan Native. The data also includes parents who have chosen emerging forms of education like online schools, microschools and homeschool. We've strived to present their views in full and avoid obscuring their voices by rolling them into categories like \"other.\" Building upon the structure in the survey questionnaire itself, we have organized the results into five categories aligned with the five areas that parents tell us are important for their children's educational journeys: - School quality and opportunity - Tutoring, summer and mental health - Out of school activities - Information and engagement - College and career readiness The \"Results by Question\" and \"Results by State\" sections that follow provide the full breath of the data collected. In this executive summary, we have focused on nine themes that cut across these categories and help provide context for the full results. ## 1. EVERY STATE REALLY IS DIFFERENT As we travel across the country, one of the most common things we hear is \"our state is different.\" And it turns out that's exactly what this survey reveals. In our Results by State section, we score the states on 15 indicators across the five categories of educational opportunity, and guess what? No two states have the same pattern of results. ![img-3.jpeg](img-3.jpeg) ![img-4.jpeg](img-4.jpeg) ![img-5.jpeg](img-5.jpeg) EXECUTIVE SUMMARY 50CAN --- # 2. INEQUALITY ISN'T JUST ABOUT SCHOOL The survey examined participation in a range of out of school activities—from arts and organized sports; to religious programs, community service, and scouting; to leadership and mentoring programs. What we found is that students doing well inside the classroom also are much more likely to have the opportunity to participate in a wide range of activities outside the classroom. For instance, two-thirds (66%) of those whose parents report they get all A’s participate in organized sports, compared to just four-in-10 (40%) who get mostly C’s and D’s, and only a quarter (24%) who get D’s and F’s. That same pattern holds true for most out of school activities surveyed. ## Participation in out of school activities by students’ academic grades | % Participate In | Total | All A’s | Mostly A’s and B’s | Mostly B’s and C’s | Mostly C’s and D’s | D’s and F’s | | --- | --- | --- | --- | --- | --- | --- | | Organized Sports | 59% | 66% | 62% | 51% | 40% | 24% | | Art, Dance or music | 51% | 58% | 55% | 42% | 31% | 27% | | Summer Program | 41% | 46% | 42% | 40% | 31% | 28% | | Religious Program | 32% | 39% | 33% | 27% | 29% | 22% | | Community Service | 30% | 40% | 30% | 23% | 20% | 22% | | Afterschool Program | 26% | 28% | 29% | 24% | 19% | 9% | | Leadership/Mentoring | 17% | 20% | 18% | 16% | 18% | 17% | | Scouting | 14% | 16% | 14% | 14% | 15% | 14% | At the same time, across every out of school activity, there are significant gaps in participation between low-, middle- and high-income parents—and these persist over time—from elementary school, through middle school, and into high school. And the two areas that have the biggest gaps in participation by income are also those that parents deem most important: organized sports, where there is a 35-point gap between low- and high-income participation, and the arts, where there is a 26-point participation gap. # 3. THERE IS A LOT OF UNMET DEMAND While large numbers of children do not participate in these out of school activities, it is not because of a lack of interest from their parents. For example, among those whose child has not attended an afterschool program in the last 12 months, over four-in-10 parents (43%) are interested in having their child do so in the future. This unmet demand is significantly higher among many of the groups who need afterschool programming the most: low-income families (46%), parents of students who struggle academically (50%), and parents of children with an IEP (57%). Among high school families, there is also a big gap between the percentage of students who are taking advanced placement, dual enrollment and CTE courses compared to the percentage of parents whose children aren’t enrolled but are interested in participating. For example, while only a quarter of high school parents (25%) say their child is taking at least one dual enrollment course, almost three-quarters (73%) of parents whose child isn’t enrolled say they are interested in their participation. This unmet demand is strong across all household income levels: low (65%), middle (78%), and high (78%). EXECUTIVE SUMMARY SOCAN --- Student participation and unmet demand in college and career programs by household income ![img-6.jpeg](img-6.jpeg) # 4. LACK OF OPPORTUNITY HITS THE MIDDLE CLASS, TOO With many of the activities and experiences explored in this study, lack of opportunity is not just a phenomenon among low-income families. It is a middle-class challenge as well. In many cases, the challenges and barriers faced by middle-class families are much closer to that of low-income families than high-income families. For example, when asked how confident they are that their child will be prepared for future success in a career, high-income parents (41%) are significantly more confident than both middle- (34%) and low-income parents (33%). Similarly, when asked how confident they are that their child will be prepared for admission into and success in college, high-income parents (42%) are significantly more confident than both middle- (32%) and low-income parents (30%). This suggests that an education opportunity agenda shouldn't overlook the middle class. Percentage of parents who say they are extremely confident that their child will succeed in the workforce (left) or in college (right) by household income ![img-7.jpeg](img-7.jpeg) # 5. THERE ARE HUGE SATISFACTION DIFFERENCES BY SCHOOL TYPE It's impossible to understand differences in educational opportunity without looking at school type. In this survey, we were able to look at student and parent experiences across eight different types of schools. The differences are striking. For example, parents who send their kids to parochial/religious school (70% very satisfied), private school (65%) or homeschool (65%) are significantly more satisfied than those whose child attends a traditional public school (just 39%). EXECUTIVE SUMMARY SOCAN --- Percentage of parents who say they are very satisfied with their child's school by school type ![img-8.jpeg](img-8.jpeg) The same patterns hold true when looking at the percentage of parents who say that if they could send their child to any school, they would send them to the school they go to today. While 87% of private school parents and 82% of parochial/religious school parents would make the same choice, the number drops to just 59% for traditional public school parents. Percentage of parents who say if they could send their child to any school, they would send their child to the school they go to today by school type ![img-9.jpeg](img-9.jpeg) Differences in opportunity by school type extend far beyond school satisfaction, including to participation in sports. There are considerable gaps in access and opportunity for students being educated in microschool (52% of whom participate in sports), homeschool (34%) and virtual/online school (25%) compared to parochial/religious school (75%) and private/independent school (78%). EXECUTIVE SUMMARY SOCAN --- Percentage of children participating in organized sports in the last 12 months by school type ![img-10.jpeg](img-10.jpeg) ## 6. WHEN IT COMES TO MENTAL HEALTH SATISFACTION, TIMING MATTERS The survey also investigated how satisfied parents are with the support their school provides for their child's emotional and mental health needs. Our large sample size allows us to break down the results by each individual grade from kindergarten through 12th grade. In K-3rd grade, over four-in-10 (41%-43%) parents feel good about the emotional and mental health support provided to their child. But starting in fourth grade, satisfaction declines seven points (to 35%). The transition from middle school to high school seems to be particularly challenging, with just 29% of the parents of 9th graders saying they are very satisfied with the schools' mental health support. Percentage of parents who say they are very satisfied with the job their child's school is doing supporting their emotional and mental health needs by grade ![img-11.jpeg](img-11.jpeg) ## 7. INCOME INFLUENCES INFORMATION The survey also delved into the information and communication parents receive so they can be best equipped to help their child succeed in school and beyond. High-income parents are more likely to have attended a parent meeting, reviewed their school's performance compared to other schools, and feel as if they are familiar with school budget decisions. They tend to consult more people and channels for information about local education and issues and opportunities, while low-income parents rely most on their child's teacher for information. EXECUTIVE SUMMARY SOCAN --- # Parent activities by income ![img-12.jpeg](img-12.jpeg) Percentage who reviewed information about the school's performance compared to other schools by household income ![img-13.jpeg](img-13.jpeg) Percentage who say they are very familiar with how budget decisions are made at their child's school ![img-14.jpeg](img-14.jpeg) Percentage who attended meetings held by parent organizations at their child's school, such as PTA or PTO # 8. STUDENTS WHO NEED THE MOST HELP AREN'T GETTING IT Tutoring can be a very effective way to help kids catch up when they have fallen behind. But the students most likely to have had a tutor in the past year are those with \"mostly A's and B's\" (20%) and \"mostly B's and C's\" (24%). # Participation in tutoring by child's academic grades ![img-15.jpeg](img-15.jpeg) All A's ![img-16.jpeg](img-16.jpeg) Mostly A's and B's ![img-17.jpeg](img-17.jpeg) Mostly B's and C's ![img-18.jpeg](img-18.jpeg) Mostly C's and D's ![img-19.jpeg](img-19.jpeg) Mostly D's and F's Among parents whose child has not been tutored, it is the parents of the lowest performing students—those with \"mostly C's and D's\" (40%) and \"mostly D's and F's (38%)—who want tutoring the most. # Percentage of parents whose child doesn't have a tutor who are very interested in a tutor ![img-20.jpeg](img-20.jpeg) All A's ![img-21.jpeg](img-21.jpeg) Mostly A's and B's ![img-22.jpeg](img-22.jpeg) Mostly B's and C's ![img-23.jpeg](img-23.jpeg) Mostly C's and D's ![img-24.jpeg](img-24.jpeg) Mostly D's and F's EXECUTIVE SUMMARY SOCAN --- EXECUTIVE SUMMARY SOCAN 10 # 9. MIND THE URBAN-RURAL GAPS Finally, when we look at tutoring, we also see a clear geographic divide. Urban students are more than twice as likely to have a tutor as rural students. This is true for tutoring and many other educational opportunities in our survey such as summer program participation, afterschool program participation and art, dance and music participation. It is clear that much more needs to be done to expand access to all the corners of a state. ## Participation in tutoring by geography ![img-25.jpeg](img-25.jpeg) ![img-26.jpeg](img-26.jpeg) ![img-27.jpeg](img-27.jpeg) --- # Methodology Edge Research conducted this nationwide survey of 20,090 U.S. parents and guardians of school-aged children (K-12th grade), which includes between 301 and 427 surveys in each of the 50 states plus the District of Columbia. Respondents could take the survey in either English or Spanish, based on their preference. The survey was in the field from July 8 to August 22, 2024. ## DATA COLLECTION The survey used a mixed-mode methodology to reach as many households as possible. First, survey respondents were recruited using online, non-probability samples obtained via national opt-in consumer research panels. These surveys were mobile-optimized (meaning participants can take the survey on a PC or mobile device, which helps reach those who do not have internet access but do have a mobile data plan). In states where Edge Research was not able to collect at least 300 surveys using this method, they obtained supplementary text-to-web interviews. ## SURVEY REPRESENTATIVENESS As respondents entered the survey, they submitted demographic information, and quotas were set to ensure the sample is proportionately distributed in accordance with the most recent U.S. Census¹ and National Center for Education Statistics (NCES)² data on U.S. parents in each state. Quotas functioned by predetermining the number of desired respondents by gender identity, race, ethnicity, child's grade and grade level in each state. Once the desired number was reached with each quota group, it closed, and additional respondents were turned away. After the survey came out of the field, Edge Research reviewed the data and applied additional weights by income, race/ethnicity, school level and school type within states. Once responses were weighted within state, data was then weighted by state to be proportionate nationally. The following tables provide the demographics of survey respondents after weighting. | RACE/ETHNICITY | | | | | | | | | --- | --- | --- | --- | --- | --- | --- | --- | | Hispanic/Latino or Any Race | White Alone | Black/African American Alone | Asian Alone | American Indian or Alaska Native Alone | Native Hawaiian or Pacific Islander Alone | Some Other Race Alone | Two or More Races | | 22% | 57% | 11% | 7% | 0.5% | 0.1% | 0.3% | 2% | | INCOME DISTRIBUTION | | | | --- | --- | --- | | Low Income | Middle Income | High Income | | 37% | 53% | 10% | METHODOLOGY SOCAN --- | SCHOOL LEVEL | | | | --- | --- | --- | | K-5th | 6th-8th | 9th-12th | | 45% | 24% | 31% | | GRADE OF CHILD | | | | | | | | | | | | | | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | | K | 1st Grade | 2nd Grade | 3rd Grade | 4th Grade | 5th Grade | 6th Grade | 7th Grade | 8th Grade | 9th Grade | 10th Grade | 11th Grade | 12th Grade | | 7% | 8% | 7% | 7% | 8% | 8% | 8% | 8% | 8% | 8% | 8% | 7% | 8% | | SCHOOL TYPE | | | | | | | | | | --- | --- | --- | --- | --- | --- | --- | --- | --- | | Local or Traditional Public School | Public Magnet School | Public Charter School | Private Independent School | Parochial/ Religious School | Virtual/ Online Public School | Homeschool | Microschool | Other Type of School | | 70% | 5% | 8% | 8% | 3% | 2% | 3% | 0.5% | 1% | ## INCOME DEFINITIONS In the pages that follow, we provide results for low-, middle- and high-income parents. These income buckets were calculated using the Pew Research Center's study on \"The State of the American Middle Class\"³ and their category definitions: - Middle-income households are defined as those with an income that is two-thirds to double that of the U.S. median household income, after being adjusted for household size. - Lower-income households have incomes less than two-thirds of the median - High-income households have incomes that are more than double the median. Following these definitions, Edge Research adjusted the incomes reported in the survey to reflect a three-person household using the equivalence scales technique. Pulling from the U.S. Census 2023 Annual Social and Economic Supplements, they used the three-person household income breaks of $61,000 to $183,000 as middle, and values above and below those thresholds as lower and upper income respectively. ## DATA QUALITY CONTROL AND STANDARDS Edge Research employed several practices to ensure data quality. The survey platform used reCAPTCHA to screen for bots. They also applied a third-party tool called Research Defender to screen out known bad actors and respondents with high survey-taking rates. In addition, data was monitored regularly while in the field. Once all responses were collected, they applied additional data cleaning processes, clearing data for cheating, speeding, inattentiveness, and AI-generated responses. Edge Research follows the American Association for Public Opinion Research (AAPOR) Code of Professional Ethics and Practices⁴ to maintain the highest standards of competence, integrity, accountability, and transparency in public opinion and survey research work. METHODOLOGY SOCAN --- # How to Read the Results One challenge with a survey of this size was how to present the results in an accessible way that doesn't sacrifice the depth of insights. We decided to present the answers in two ways: first by each question and then by each state. ## RESULTS BY QUESTION The first section of this report provides the results of the survey across 24 questions, one question at a time. For each of the questions, we provide four pages of results. These questions are presented in order across five categories, which with its own accent color: 1) School quality and opportunity (pink), 2) Tutoring, summer and mental health (green), 3) Out of school activities (teal), 4) Information and engagement (purple) and 5) College and career readiness (orange). For yes/no questions, the results are presented as the percentage who said yes, rounded to the nearest whole number. For questions about parents' opinions and attitudes, we utilized a Likert scale and reported out the percentage choosing the highest option. For example, on question 1, which measures parents' satisfaction with their child's school, we present the percentage who answered that they were \"very satisfied.\" This helps ground the comparison discussion in a high bar for success. ![img-28.jpeg](img-28.jpeg) The first page of each four-page spread displays the results in the form of a map of all 50 states and D.C. A key provides the scale for the map and explains the numbers behind each of the four shades of blue. The darkest shade of blue is always the highest numbers and the lightest shade of blue is always the lowest numbers. The results are also broken out by demographic group for the national sample. For example, if the question measures school satisfaction, this section shows how school satisfaction varies across household income and parental education. The second page provides the state results as a list, ordered from highest performing states at the top to lowest performing states at the bottom. This list shows the state average as a dark blue dot and the results for low-income families in a light shade of the section color and the results for middle- and high-income families as a darker shade of that color. It also includes additional breakouts of the national sample by school type and race/ethnicity. The third page provides a look at the national results through additional breakouts by child characteristics such as their gender, special education status and average grades. The fourth page provides a look at the national results through additional breakouts by parental characteristics such as marital status, political party and ideology. ## RESULTS BY STATE To help make it easier to look at a state's full results at a glance, we also present the results one state at a time. States are presented in alphabetical order, with each state's results shown over two pages. At the top of the first page is the number of parents who participated in the survey. We also provide a way to view the state's relative strengths and weaknesses through a circle with five wedges, one for each of the five categories of the survey: 1) School quality and opportunity (pink), 2) Tutoring, summer and mental health (green), 3) Out of school activities (teal), 4) Information and engagement (purple) and 5) College and career readiness (orange). ![img-29.jpeg](img-29.jpeg) Each of the five categories is made up of three questions. These are presented below each category with the state's results compared to other states represented by a tier shown to the right of each question, from low to high. These tiers are scored from 1 (low) to 4 (high) and the scores across the three questions determine how many rows are colored in for the wedge (up to a possible number of 12 rows). The state results for each question are presented in four circles: low-income, middle and high income, state average and national average. By flipping between states, you can understand your state's results in the context of all the other states across America. HOW TO READ THE RESULTS SOCAN --- # Results by Question ## TABLE OF CONTENTS Question 1: School Satisfaction 15 Question 2: Would Make the Same Choice 19 Question 3: Feel They Have a Choice 23 Question 4: Tutoring Participation 27 Question 5: Unmet Demand for Tutoring 31 Question 6: Summer Program Participation 35 Question 7: Mental Health Satisfaction 39 Question 8: Afterschool Participation 43 Question 9: Afterschool Unmet Demand 47 Question 10: Organized Sports Participation 51 Question 11: Art, Dance and Music Participation 55 Question 12: Faith-Based Program Participation 59 Question 13: Want More Sports 63 Question 14: Want More Arts 67 Question 15: Reviewed School Performance 71 Question 16: School Budget Familiarity 75 Question 17: Attend Parent Meetings 79 Question 18: Confidence in Understanding Achievement 83 Question 19: Above Grade Level in Math 87 Question 20: Above Grade Level in Reading 91 Question 21: Rely on Assignments and Tests 95 Question 22: Confidence in Workforce Preparation 99 Question 23: Confidence in College Preparation 103 Question 24: Volunteer and Service Participation 107 SOCAN --- # Q1: SCHOOL SATISFACTION Percentage answering they are very satisfied with their child's school Surveyed July 8-August 22, 2024 Sample size (N) = 20,090 parents and guardians ![img-30.jpeg](img-30.jpeg) ## NATIONAL RESULTS School Satisfaction by Parent's Education | High School or Less | 45% | | --- | --- | | Some College, No Degree | 42% | | 2-Year College Degree | 41% | | 4-Year College Degree | 45% | | Postgraduate Degree | 49% | School Satisfaction by Household Income | Low | 42% | | --- | --- | | Middle | 45% | | High | 52% | QUESTION 1 SOCAN --- # NATIONAL RESULTS School Satisfaction by School Type Traditional Public 39% Public Magnet ![img-31.jpeg](img-31.jpeg) Public Charter 50% Private/Independent ![img-32.jpeg](img-32.jpeg) ![img-33.jpeg](img-33.jpeg) Parochial/Religious 70% Virtual/Online Public ![img-34.jpeg](img-34.jpeg) ![img-35.jpeg](img-35.jpeg) Homeschool 65% Microschool ![img-36.jpeg](img-36.jpeg) ![img-37.jpeg](img-37.jpeg) School Satisfaction by Race and Ethnicity White 46% Hispanic/Latino ![img-38.jpeg](img-38.jpeg) ![img-39.jpeg](img-39.jpeg) Black/African American 46% Asian ![img-40.jpeg](img-40.jpeg) ![img-41.jpeg](img-41.jpeg) American Indian or Alaska Native 44% # SCHOOL SATISFACTION BY STATE &amp; INCOME | Low Income | State Average | Middle & High Income | Diff. | N Size | | --- | --- | --- | --- | --- | | District of Columbia | | | 16% | 309 | | Michigan | | | 1% | 412 | | Florida | | | 8% | 400 | | South Carolina | | | 2% | 410 | | Indiana | | | 8% | 399 | | Nebraska | | | -2% | 414 | | New York | | | 8% | 407 | | Arkansas | | | 9% | 408 | | Georgia | | | 1% | 413 | | Ohio | | | 0% | 408 | | Pennsylvania | | | 9% | 405 | | Rhode Island | | | 4% | 392 | | Delaware | | | 9% | 406 | | Louisiana | | | 8% | 405 | | Minnesota | | | 4% | 411 | | Tennessee | | | 5% | 407 | | National Average | | | 4% | 20,090 | | California | | | 13% | 405 | | Kentucky | | | 14% | 404 | | Missouri | | | 5% | 413 | | North Dakota | | | 1% | 348 | | South Dakota | | | 11% | 327 | | Alabama | | | -4% | 410 | | Massachusetts | | | 3% | 410 | | Oklahoma | | | 10% | 405 | | Wisconsin | | | 2% | 403 | | Connecticut | | | -6% | 412 | | Iowa | | | 8% | 407 | | Kansas | | | -2% | 406 | | Maryland | | | -2% | 401 | | Mississippi | | | -3% | 408 | | Texas | | | 8% | 406 | | Virginia | | | 8% | 410 | | Montana | | | 1% | 331 | | Vermont | | | 12% | 301 | | Alaska | | | -2% | 329 | | Arizona | | | 2% | 410 | | Maine | | | -2% | 410 | | New Jersey | | | -3% | 396 | | Utah | | | 7% | 406 | | Illinois | | | -7% | 406 | | North Carolina | | | 1% | 403 | | Colorado | | | 7% | 410 | | Idaho | | | -3% | 427 | | Wyoming | | | 2% | 306 | | West Virginia | | | -1% | 402 | | New Hampshire | | | -3% | 413 | | Washington | | | 6% | 402 | | Hawaii | | | -8% | 334 | | New Mexico | | | 2% | 415 | | Oregon | | | -5% | 417 | | Nevada | | | -8% | 391 | QUESTION 1 SOCAN --- Q1: SCHOOL SATISFACTION (CONT.) ## NATIONAL RESULTS Percentage answering they are very satisfied with their child's school ### School Satisfaction by Child's Grades ![img-42.jpeg](img-42.jpeg) ![img-43.jpeg](img-43.jpeg) ![img-44.jpeg](img-44.jpeg) ![img-45.jpeg](img-45.jpeg) ![img-46.jpeg](img-46.jpeg) ### School Satisfaction by Special Education ![img-47.jpeg](img-47.jpeg) ![img-48.jpeg](img-48.jpeg) ### School Satisfaction by Child's Grade Level ![img-49.jpeg](img-49.jpeg) ![img-50.jpeg](img-50.jpeg) ![img-51.jpeg](img-51.jpeg) ![img-52.jpeg](img-52.jpeg) ### School Satisfaction by Geographic Area QUESTION 1 SOCAN --- Q1: SCHOOL SATISFACTION (CONT.) # NATIONAL RESULTS Percentage answering they are very satisfied with their child's school ![img-53.jpeg](img-53.jpeg) School Satisfaction by Religious Attendance ![img-54.jpeg](img-54.jpeg) School Satisfaction by Voted in Last Presidential Election ![img-55.jpeg](img-55.jpeg) School Satisfaction by Single/Dual Income Household ![img-56.jpeg](img-56.jpeg) School Satisfaction by Political Party Affiliation ![img-57.jpeg](img-57.jpeg) School Satisfaction by Marital Status ![img-58.jpeg](img-58.jpeg) School Satisfaction by Ideology on Social Issues QUESTION 1 SOCAN --- # Q2: WOULD MAKE THE SAME CHOICE Percentage answering that if they could send their child to any school, they would send their child to the school they go to today Surveyed July 8-August 22, 2024 Sample size (N) = 20,090 parents and guardians ![img-59.jpeg](img-59.jpeg) WOULD MAKE THE SAME CHOICE BY STATE SCALE % who would make same choice | 66% or more | | --- | | 64%-65% | | 60%-63% | | 59% or less | # NATIONAL RESULTS Would Make the Same Choice by Parent's Education | High School or Less | 65% | | --- | --- | | Some College, No Degree | 57% | | 2-Year College Degree | 61% | | 4-Year College Degree | 65% | | Postgraduate Degree | 72% | Would Make the Same Choice by Household Income | Low | 60% | | --- | --- | | Middle | 66% | | High | 70% | QUESTION 2 SOCAN --- # NATIONAL RESULTS ## Would Make the Same Choice by School Type Traditional Public ![img-60.jpeg](img-60.jpeg) Public Charter ![img-61.jpeg](img-61.jpeg) Private/Independent ![img-62.jpeg](img-62.jpeg) Parochial/Religious ![img-63.jpeg](img-63.jpeg) Homeschool ![img-64.jpeg](img-64.jpeg) ## Would Make the Same Choice by Race and Ethnicity White ![img-65.jpeg](img-65.jpeg) Black/African American ![img-66.jpeg](img-66.jpeg) American Indian or Alaska Native ![img-67.jpeg](img-67.jpeg) Hispanic/Latino ![img-68.jpeg](img-68.jpeg) Virtual/Online Public ![img-69.jpeg](img-69.jpeg) Micoschool ![img-70.jpeg](img-70.jpeg) ## Would Make the Same Choice by Race and Ethnicity White ![img-71.jpeg](img-71.jpeg) Hispanic/Latino ![img-72.jpeg](img-72.jpeg) Asian ![img-73.jpeg](img-73.jpeg) ## American Indian or Alaska Native ![img-74.jpeg](img-74.jpeg) ## WOULD MAKE THE SAME CHOICE BY STATE &amp; INCOME | Low Income | State Average | Middle & High Income | Diff. | N Size | | --- | --- | --- | --- | --- | | District of Columbia | | | 7% | 309 | | Michigan | | | 1% | 412 | | South Dakota | | | 13% | 327 | | Colorado | | | 16% | 410 | | Florida | | | 10% | 400 | | Tennessee | | | 5% | 407 | | Massachusetts | | | 2% | 410 | | Illinois | | | 11% | 406 | | Ohio | | | 9% | 408 | | Oklahoma | | | 7% | 405 | | Arkansas | | | 4% | 408 | | Delaware | | | 20% | 406 | | Minnesota | | | 8% | 411 | | Utah | | | 9% | 406 | | Nebraska | | | 0% | 414 | | California | | | 3% | 405 | | North Dakota | | | 11% | 348 | | Wisconsin | | | 6% | 403 | | Texas | | | 5% | 406 | | Wyoming | | | 10% | 306 | | South Carolina | | | 14% | 410 | | Indiana | | | 7% | 399 | | New York | | | 5% | 407 | | Georgia | | | 0% | 413 | | Pennsylvania | | | 4% | 405 | | National Average | | | 6% | 20,090 | | Kentucky | | | 12% | 404 | | Iowa | | | 9% | 407 | | Arizona | | | 10% | 410 | | New Jersey | | | 6% | 396 | | Alabama | | | 9% | 410 | | Kansas | | | 3% | 406 | | North Carolina | | | 14% | 403 | | Connecticut | | | -1% | 412 | | Montana | | | 5% | 331 | | Idaho | | | 4% | 427 | | New Mexico | | | 6% | 415 | | Louisiana | | | 5% | 405 | | Missouri | | | 10% | 413 | | Maryland | | | 5% | 401 | | Alaska | | | -2% | 329 | | Rhode Island | | | 2% | 392 | | Mississippi | | | -1% | 408 | | Virginia | | | 8% | 410 | | Hawaii | | | 14% | 334 | | Maine | | | 5% | 410 | | Washington | | | 10% | 402 | | New Hampshire | | | 9% | 413 | | Oregon | | | -3% | 417 | | Vermont | | | 3% | 301 | | West Virginia | | | -5% | 402 | | Nevada | | | -13% | 391 | Percentage answering would make the same choice QUESTION 2 SOCAN --- Q2: WOULD MAKE THE SAME CHOICE (CONT.) # NATIONAL RESULTS Percentage answering that if they could send their child to any school, they would send their child to the school they go to today ## Would Make the Same Choice by Child's Grades All A's ![img-75.jpeg](img-75.jpeg) Mostly A's and B's ![img-76.jpeg](img-76.jpeg) Mostly B's and C's ![img-77.jpeg](img-77.jpeg) Mostly C's and D's ![img-78.jpeg](img-78.jpeg) Mostly D's and F's ![img-79.jpeg](img-79.jpeg) ## Would Make the Same Choice by Special Education IEP and/or 504 ![img-80.jpeg](img-80.jpeg) ## Would Make the Same Choice by Child's Grade Level Elementary ![img-81.jpeg](img-81.jpeg) Middle School High School ## Would Make the Same Choice by Child's Gender Boy ![img-82.jpeg](img-82.jpeg) ## Would Make the Same Choice by Geographic Area Urban ![img-83.jpeg](img-83.jpeg) Suburban ![img-84.jpeg](img-84.jpeg) Rural/Small Town ![img-85.jpeg](img-85.jpeg) QUESTION 2 SOCAN --- Q2: WOULD MAKE THE SAME CHOICE (CONT.) # NATIONAL RESULTS Percentage answering that if they could send their child to any school, they would send their child to the school they go to today Would Make the Same Choice by Religious Attendance | At Least Once A Week | 70% | | --- | --- | | A Few Times A Month | 66% | | A Few Times A Year | 66% | | Only Special Occasions | 62% | | Rarely/Never | 59% | Would Make the Same Choice by Single/Dual Income Household ![img-86.jpeg](img-86.jpeg) Would Make the Same Choice by Marital Status ![img-87.jpeg](img-87.jpeg) Would Make the Same Choice by Voted in Last Presidential Election ![img-88.jpeg](img-88.jpeg) Would Make the Same Choice by Political Party Affiliation ![img-89.jpeg](img-89.jpeg) Would Make the Same Choice by Ideology on Social Issues ![img-90.jpeg](img-90.jpeg) QUESTION 2 SOCAN --- # Q3: FEEL THEY HAVE A CHOICE Percentage answering they feel like they have a choice in what school their child attends Surveyed July 8-August 22, 2024 Sample size (N) = 20,090 parents and guardians ![img-91.jpeg](img-91.jpeg) FEEL THEY HAVE A CHOICE BY STATE # NATIONAL RESULTS Feel They Have a Choice by Parent's Education High School or Less Some College, No Degree 2-Year College Degree 4-Year College Degree Postgraduate Degree ![img-92.jpeg](img-92.jpeg) Feel They Have a Choice by Household Income ![img-93.jpeg](img-93.jpeg) QUESTION 3 SOCAN --- # NATIONAL RESULTS ## Feel They Have a Choice by School Type Traditional Public ![img-94.jpeg](img-94.jpeg) Public Charter ![img-95.jpeg](img-95.jpeg) Parochial/Religious ![img-96.jpeg](img-96.jpeg) Homeschool ![img-97.jpeg](img-97.jpeg) ## Feel They Have a Choice by Race and Ethnicity White ![img-98.jpeg](img-98.jpeg) Black/African American ![img-99.jpeg](img-99.jpeg) American Indian or Alaska Native ![img-100.jpeg](img-100.jpeg) Public Magnet ![img-101.jpeg](img-101.jpeg) ![img-102.jpeg](img-102.jpeg) ![img-103.jpeg](img-103.jpeg) ![img-104.jpeg](img-104.jpeg) ## Feel They Have a Choice by Race and Ethnicity White ![img-105.jpeg](img-105.jpeg) Hispanic/Latino ![img-106.jpeg](img-106.jpeg) ## American Indian or Alaska Native 64% # FEEL THEY HAVE A CHOICE BY STATE &amp; INCOME | Low Income | State Average | Middle & High Income | Diff. | N Size | | --- | --- | --- | --- | --- | | District of Columbia | — | — | 10 | 309 | | Michigan | — | — | 5 | 412 | | Minnesota | — | — | 17 | 411 | | Arizona | — | — | 19 | 410 | | Florida | — | — | 10 | 400 | | Delaware | — | — | 19 | 406 | | Colorado | — | — | 21 | 410 | | Arkansas | — | — | 12 | 408 | | California | — | — | 17 | 405 | | Idaho | — | — | 14 | 427 | | Wisconsin | — | — | -1 | 403 | | Nebraska | — | — | -1 | 414 | | Ohio | — | — | -5 | 408 | | Massachusetts | — | — | -2 | 410 | | Oklahoma | — | — | 5 | 405 | | Utah | — | — | 11 | 406 | | Iowa | — | — | -1 | 407 | | Indiana | — | — | -1 | 399 | | New York | — | — | 1 | 407 | | South Carolina | — | — | 7 | 410 | | National Average | — | — | 6 | 20,090 | | South Dakota | — | — | 6 | 327 | | Georgia | — | — | -2 | 413 | | Tennessee | — | — | 4 | 407 | | New Mexico | — | — | 7 | 415 | | Hawaii | — | — | 3 | 334 | | Louisiana | — | — | 8 | 405 | | Kansas | — | — | -1 | 406 | | Alaska | — | — | -3 | 329 | | North Carolina | — | — | 9 | 403 | | Kentucky | — | — | 13 | 404 | | Texas | — | — | 2 | 406 | | New Jersey | — | — | 5 | 396 | | Wyoming | — | — | 7 | 306 | | Pennsylvania | — | — | 1 | 405 | | Connecticut | — | — | 3 | 412 | | Mississippi | — | — | 4 | 408 | | Montana | — | — | 10 | 331 | | North Dakota | — | — | 6 | 348 | | Maryland | — | — | 6 | 401 | | Illinois | — | — | 3 | 406 | | Oregon | — | — | 10 | 417 | | Alabama | — | — | 3 | 410 | | Washington | — | — | 10 | 402 | | Rhode Island | — | — | 4 | 392 | | Missouri | — | — | 15 | 413 | | Virginia | — | — | 3 | 410 | | Vermont | — | — | 17 | 301 | | Nevada | — | — | -3 | 391 | | West Virginia | — | — | -5 | 402 | | Maine | — | — | 2 | 410 | | New Hampshire | — | — | 11 | 413 | Percentage answering they feel like they have a choice QUESTION 3 SOCAN --- Q3: FEEL THEY HAVE A CHOICE (CONT.) # NATIONAL RESULTS Percentage answering they feel like they have a choice in what school their child attends ## Feel They Have a Choice by Child's Grades All A's ![img-107.jpeg](img-107.jpeg) Mostly A's and B's ![img-108.jpeg](img-108.jpeg) Mostly B's and C's ![img-109.jpeg](img-109.jpeg) Mostly C's and D's ![img-110.jpeg](img-110.jpeg) Mostly D's and F's ![img-111.jpeg](img-111.jpeg) ## Feel They Have a Choice by Special Education IEP and/or 504 ![img-112.jpeg](img-112.jpeg) ## Feel They Have a Choice by Child's Grade Level Elementary ![img-113.jpeg](img-113.jpeg) Middle School ![img-114.jpeg](img-114.jpeg) High School ![img-115.jpeg](img-115.jpeg) ## Feel They Have a Choice by Geographic Area Urban ![img-116.jpeg](img-116.jpeg) Suburban ![img-117.jpeg](img-117.jpeg) Rural/Small Town ![img-118.jpeg](img-118.jpeg) QUESTION 3 SOCAN --- Q3: FEEL THEY HAVE A CHOICE (CONT.) # NATIONAL RESULTS Percentage answering they feel like they have a choice in what school their child attends ![img-119.jpeg](img-119.jpeg) Feel They Have a Choice by Religious Attendance ![img-120.jpeg](img-120.jpeg) Feel They Have a Choice by Voted in Last Presidential Election ![img-121.jpeg](img-121.jpeg) Feel They Have a Choice by Single/Dual Income Household ![img-122.jpeg](img-122.jpeg) Feel They Have a Choice by Political Party Affiliation ![img-123.jpeg](img-123.jpeg) Feel They Have a Choice by Marital Status ![img-124.jpeg](img-124.jpeg) Feel They Have a Choice by Ideology on Social Issues QUESTION 3 SOCAN --- # Q4: TUTORING PARTICIPATION Percentage of children who have received academic tutoring in this past school year Surveyed July 8-August 22, 2024 Sample size $(N) = 20,090$ parents and guardians ![img-125.jpeg](img-125.jpeg) PARTICIPATION IN TUTORING BY STATE # NATIONAL RESULTS Participation in Tutoring by Parent's Education High School or Less Some College, No Degree 2-Year College Degree 4-Year College Degree Postgraduate Degree 15% 15% 16% 23% 24% Participation in Tutoring by Household Income Low Middle High 16% 20% 28% QUESTION 4 SOCAN --- # NATIONAL RESULTS ## Participation in Tutoring by School Type Traditional Public 16% Public Magnet 20% Public Charter 32% Private/Independent 36% Parochial/Religious 18% Homeschool 27% ## Participation in Tutoring by Race and Ethnicity White 15% Hispanic/Latino 26% Black/African American 24% Asian 26% American Indian or Alaska Native 38% # PARTICIPATION IN TUTORING BY STATE &amp; INCOME | Low Income | State Average | Middle & High Income | Diff. | N Size | | --- | --- | --- | --- | --- | | District of Columbia | | | 24 | 309 | | Arizona | | | 17 | 410 | | Hawaii | | | 10 | 334 | | North Carolina | | | 0 | 403 | | New Mexico | | | 9 | 415 | | Rhode Island | | | 16 | 392 | | New Jersey | | | 7 | 396 | | Florida | | | -1 | 400 | | California | | | 13 | 405 | | Maryland | | | 16 | 401 | | Texas | | | 8 | 406 | | Georgia | | | 6 | 413 | | New York | | | 9 | 407 | | Delaware | | | 10 | 406 | | Massachusetts | | | 7 | 410 | | Virginia | | | -1 | 410 | | Oklahoma | | | 12 | 405 | | New Hampshire | | | 9 | 413 | | National Average | | | 6 | 20,090 | | Connecticut | | | 7 | 412 | | Colorado | | | -1 | 410 | | Washington | | | 3 | 402 | | Indiana | | | 9 | 399 | | Mississippi | | | 11 | 408 | | Vermont | | | 5 | 301 | | South Carolina | | | 6 | 410 | | Louisiana | | | 13 | 405 | | Illinois | | | 6 | 406 | | Tennessee | | | -4 | 407 | | Alabama | | | 9 | 410 | | Nevada | | | 1 | 391 | | Arkansas | | | -3 | 408 | | Ohio | | | 0 | 408 | | Montana | | | 9 | 331 | | Kentucky | | | 12 | 404 | | South Dakota | | | 5 | 327 | | Alaska | | | 7 | 329 | | Wyoming | | | 10 | 306 | | Oregon | | | 6 | 417 | | Michigan | | | -4 | 412 | | Pennsylvania | | | 1 | 405 | | Missouri | | | 0 | 413 | | Kansas | | | 3 | 406 | | Idaho | | | 8 | 427 | | West Virginia | | | 5 | 402 | | Minnesota | | | 5 | 411 | | Wisconsin | | | 7 | 403 | | Maine | | | 4 | 410 | | Utah | | | 1 | 406 | | Iowa | | | 2 | 407 | | Nebraska | | | -5 | 414 | | North Dakota | | | 4 | 348 | Percentage in tutoring QUESTION 4 SOCAN --- Q4: TUTORING PARTICIPATION (CONT.) # NATIONAL RESULTS Percentage of children who have received academic tutoring in this past school year ## Participation in Tutoring by Child's Grades ![img-126.jpeg](img-126.jpeg) ## Participation in Tutoring by Special Education ![img-127.jpeg](img-127.jpeg) ## Participation in Tutoring by Child's Grade Level ![img-128.jpeg](img-128.jpeg) ## Participation in Tutoring by Children's Grade ![img-129.jpeg](img-129.jpeg) ## Participation in Tutoring by Geographic Area ![img-130.jpeg](img-130.jpeg) QUESTION 4 SOCAN 29 --- Q4: TUTORING PARTICIPATION (CONT.) # NATIONAL RESULTS Percentage of children who have received academic tutoring in this past school year ![img-131.jpeg](img-131.jpeg) Participation in Tutoring by Religious Attendance ![img-132.jpeg](img-132.jpeg) Participation in Tutoring by Single/Dual Income Household ![img-133.jpeg](img-133.jpeg) Participation in Tutoring by Marital Status ![img-134.jpeg](img-134.jpeg) Participation in Tutoring by Voted in Last Presidential Election ![img-135.jpeg](img-135.jpeg) Participation in Tutoring by Political Party Affiliation ![img-136.jpeg](img-136.jpeg) Participation in Tutoring by Ideology on Social Issues QUESTION 4 SOCAN --- # Q5: UNMET DEMAND FOR TUTORING Percentage of families who don't have a tutor who are very interested in tutoring Surveyed July 8-August 22, 2024 Sample size (N) = 15,472 parents and guardians whose child does not have a tutor ![img-137.jpeg](img-137.jpeg) UNMET DEMAND FOR TUTORING BY STATE SCALE % very interested - 18% or more - 14%-17% - 11%-13% - 10% or less # NATIONAL RESULTS Unmet Demand for Tutoring by Parent's Education High School or Less 19% Some College, No Degree 17% 2-Year College Degree 16% 4-Year College Degree 16% Postgraduate Degree 15% Unmet Demand for Tutoring by Household Income Low 19% Middle 15% High 14% QUESTION 5 SOCAN --- # NATIONAL RESULTS ## Unmet Demand for Tutoring by School Type Traditional Public 15% Public Magnet 24% Public Charter 21% Private/Independent 25% Parochial/Religious 11% Virtual/Online Public 16% Homeschool 10% Microschool 10% ## Unmet Demand for Tutoring by Race and Ethnicity White 12% Hispanic/Latino 22% Black/African American 30% Asian 22% American Indian or Alaska Native 19% ## UNMET DEMAND FOR TUTORING BY STATE &amp; INCOME | Low Income | State Average | Middle & High Income | Diff. | N Size | | --- | --- | --- | --- | --- | | District of Columbia | ●● | ● | -15 | 179 | | Georgia | ● | ● | 3 | 299 | | Hawaii | ● | ● | -1 | 229 | | New York | ●● | ● | -7 | 294 | | Texas | ●● | ●● | -11 | 290 | | Arizona | ●●● | ● | 9 | 291 | | Florida | ●●● | ● | -8 | 281 | | California | ● | ● | 0 | 306 | | Oregon | ● | ● | 0 | 345 | | Rhode Island | ●● | ● | 4 | 279 | | North Carolina | ● | ● | 0 | 285 | | Washington | ● | ● | 0 | 318 | | Arkansas | ●●● | ● | 12 | 321 | | National Average | ●● | ● | -4 | 15,472 | | New Jersey | ●● | ● | 3 | 280 | | Nevada | ●●● | ●● | -11 | 300 | | South Carolina | ●●● | ●● | -8 | 318 | | Louisiana | ●●● | ●● | -5 | 320 | | Tennessee | ●●● | ●● | -10 | 312 | | Connecticut | ● | ● | -1 | 312 | | Maryland | ●●● | ●● | -10 | 286 | | Virginia | ●●● | ●● | 5 | 292 | | Alaska | ●● | ● | -2 | 256 | | Ohio | ●●● | ●● | -9 | 327 | | Oklahoma | ●● | ● | -2 | 300 | | Mississippi | ●●● | ●● | -7 | 317 | | Illinois | ●●● | ●● | -5 | 318 | | Michigan | ●● | ● | 2 | 342 | | Colorado | ●● | ● | -3 | 313 | | New Mexico | ●● | ●● | -4 | 284 | | Minnesota | ●● | ●● | -4 | 337 | | Kentucky | ●●● | ●● | -8 | 329 | | Massachusetts | ●● | ●● | 3 | 306 | | Utah | ●●● | ●● | -10 | 323 | | West Virginia | ● | ● | -1 | 329 | | Indiana | ●● | ●● | -4 | 306 | | North Dakota | ●●● | ●● | -4 | 287 | | Alabama | ●●● | ●● | -10 | 320 | | Idaho | ● | ● | 0 | 359 | | Pennsylvania | ●● | ●● | 1 | 325 | | Delaware | ●● | ●● | -8 | 308 | | New Hampshire | ●●● | ●● | 2 | 313 | | Missouri | ● | ● | -1 | 322 | | Wisconsin | ●●● | ●● | -9 | 340 | | Nebraska | ● | ● | -1 | 345 | | South Dakota | ●● | ●● | -3 | 266 | | Kansas | ●●● | ●● | -5 | 327 | | Montana | ●●● | ●● | -4 | 269 | | Wyoming | ● | ● | 0 | 244 | | Iowa | ● | ● | -1 | 346 | | Vermont | ●● | ●● | 2 | 238 | | Maine | ● | ●● | 1 | 339 | Percentage very interested in tutoring QUESTION 5 SOCAN --- Q5: UNMET DEMAND FOR TUTORING (CONT.) # NATIONAL RESULTS Percentage of families who don't have a tutor who are very interested in tutoring ## Unmet Demand for Tutoring by Child's Grades ![img-138.jpeg](img-138.jpeg) ## Unmet Demand for Tutoring by Special Education ![img-139.jpeg](img-139.jpeg) ## Unmet Demand for Tutoring by Child's Grade Level ![img-140.jpeg](img-140.jpeg) ## Unmet Demand for Tutoring by Two-Stage Undergraduate ![img-141.jpeg](img-141.jpeg) ## Unmet Demand for Tutoring by Geographic Area ![img-142.jpeg](img-142.jpeg) QUESTION 5 SOCAN --- Q5: UNMET DEMAND FOR TUTORING (CONT.) # NATIONAL RESULTS Percentage of families who don't have a tutor who are very interested in tutoring ## Unmet Demand for Tutoring by Religious Attendance At Least Once A Week 22% A Few Times A Month 20% A Few Times A Year 18% Only Special Occasions 14% Rarely/Never 12% ## Unmet Demand for Tutoring by Single/Dual Income Household Single Income 19% 14% Dual Income ## Unmet Demand for Tutoring by Marital Status Married/Living with Partner 16% 19% Single/Divorced/Widowed ## Unmet Demand for Tutoring by Voted in Last Presidential Election Yes, Voted 17% 14% No, Didn't Vote ## Unmet Demand for Tutoring by Political Party Affiliation Democrat 20% Independent 17% Republican 14% Libertarian 11% ## Unmet Demand for Tutoring by Ideology on Social Issues Conservative 17% Moderate 17% Liberal 16% QUESTION 5 SOCAN --- # Q6: SUMMER PROGRAM PARTICIPATION Percentage of children who participated in a supervised summer program Surveyed July 8-August 22, 2024 Sample size (N) = 20,090 parents and guardians ![img-143.jpeg](img-143.jpeg) SUMMER PROGRAM PARTICIPATION BY STATE SCALE | % in summer program | | --- | | 44% or more | | 40%-43% | | 36%-39% | | 35% or less | # NATIONAL RESULTS ![img-144.jpeg](img-144.jpeg) Summer Program Participation by Parent's Education ![img-145.jpeg](img-145.jpeg) Summer Program Participation by Household Income QUESTION 6 SOCAN --- # NATIONAL RESULTS ## Summer Program Participation by School Type Traditional Public 38% Public Magnet ![img-146.jpeg](img-146.jpeg) Public Charter 48% Private/Independent ![img-147.jpeg](img-147.jpeg) Parochial/Religious 54% Virtual/Online Public ![img-148.jpeg](img-148.jpeg) Homeschool 21% Microschool ![img-149.jpeg](img-149.jpeg) ## Summer Program Participation by Race and Ethnicity White 39% Hispanic/Latino ![img-150.jpeg](img-150.jpeg) Black/African American 43% Asian ![img-151.jpeg](img-151.jpeg) American Indian or Alaska Native 47% Other ![img-152.jpeg](img-152.jpeg) ## SUMMER PROGRAM PARTICIPATION BY STATE &amp; INCOME | Low Income | State Average | Middle & High Income | Diff. | N Size | | --- | --- | --- | --- | --- | | District of Columbia | | | 16 | 309 | | New York | | | 24 | 407 | | Connecticut | | | 17 | 412 | | Vermont | | | 23 | 301 | | New Jersey | | | 14 | 396 | | Maine | | | 24 | 410 | | Illinois | | | 17 | 406 | | New Hampshire | | | 12 | 413 | | Minnesota | | | 20 | 411 | | Massachusetts | | | 17 | 410 | | Florida | | | 21 | 400 | | Maryland | | | 12 | 401 | | Rhode Island | | | 27 | 392 | | California | | | 22 | 405 | | Delaware | | | 17 | 406 | | Wisconsin | | | 13 | 403 | | Montana | | | 24 | 331 | | Arizona | | | 26 | 410 | | North Carolina | | | 20 | 403 | | Nebraska | | | 11 | 414 | | Pennsylvania | | | 1 | 405 | | National Average | | | 18 | 20,090 | | Virginia | | | 21 | 410 | | Washington | | | 23 | 402 | | Colorado | | | 14 | 410 | | Hawaii | | | 16 | 334 | | Tennessee | | | 17 | 407 | | Missouri | | | 8 | 413 | | North Dakota | | | 4 | 348 | | South Dakota | | | 21 | 327 | | Kansas | | | 8 | 406 | | Texas | | | 19 | 406 | | Georgia | | | 27 | 413 | | Iowa | | | 14 | 407 | | New Mexico | | | 14 | 415 | | Alaska | | | 20 | 329 | | Oregon | | | 14 | 417 | | South Carolina | | | 12 | 410 | | Louisiana | | | 21 | 405 | | Michigan | | | 7 | 412 | | Alabama | | | 14 | 410 | | Oklahoma | | | 12 | 405 | | Wyoming | | | 15 | 306 | | Indiana | | | 15 | 399 | | Mississippi | | | 14 | 408 | | Ohio | | | 8 | 408 | | Kentucky | | | 14 | 404 | | Idaho | | | 18 | 427 | | Arkansas | | | 13 | 408 | | Utah | | | 10 | 406 | | West Virginia | | | 18 | 402 | | Nevada | | | 0 | 391 | QUESTION 6 SOCAN --- Q6: SUMMER PROGRAM PARTICIPATION (CONT.) # NATIONAL RESULTS Percentage of children who participated in a supervised summer program ## Summer Program Participation by Child's Grades ![img-153.jpeg](img-153.jpeg) ## Summer Program Participation by Special Education ![img-154.jpeg](img-154.jpeg) ## Summer Program Participation by Child's Grade Level ![img-155.jpeg](img-155.jpeg) ## Summer Program Participation by Children's Gender ![img-156.jpeg](img-156.jpeg) ## Summer Program Participation by Geographic Area ![img-157.jpeg](img-157.jpeg) QUESTION 6 SOCAN --- Q6: SUMMER PROGRAM PARTICIPATION (CONT.) # NATIONAL RESULTS Percentage of children who participated in a supervised summer program ![img-158.jpeg](img-158.jpeg) Summer Program Participation by Religious Attendance ![img-159.jpeg](img-159.jpeg) Summer Program Participation by Voted in Last Presidential Election ![img-160.jpeg](img-160.jpeg) Summer Program Participation by Single/Dual Income Household ![img-161.jpeg](img-161.jpeg) Summer Program Participation by Political Party Affiliation ![img-162.jpeg](img-162.jpeg) Summer Program Participation by Marital Status ![img-163.jpeg](img-163.jpeg) Summer Program Participation by Ideology on Social Issues QUESTION 6 SOCAN --- # Q7: MENTAL HEALTH SATISFACTION Percentage answering they are very satisfied with how the school supports their child's emotional and mental health needs Surveyed July 8-August 22, 2024 Sample size $(N) = 20,090$ parents and guardians ![img-164.jpeg](img-164.jpeg) MENTAL HEALTH SATISFACTION BY STATE # NATIONAL RESULTS Mental Health Satisfaction by Parent's Education High School or Less Some College, No Degree 2-Year College Degree 4-Year College Degree Postgraduate Degree 39% 34% 35% 37% 42% Mental Health Satisfaction by Household Income Low Middle High 46% ![img-165.jpeg](img-165.jpeg) QUESTION 7 SOCAN --- # NATIONAL RESULTS ## Mental Health Satisfaction by School Type Traditional Public ![img-166.jpeg](img-166.jpeg) Public Charter ![img-167.jpeg](img-167.jpeg) Parochial/Religious ![img-168.jpeg](img-168.jpeg) Homeschool ![img-169.jpeg](img-169.jpeg) ## Mental Health Satisfaction by Race and Ethnicity White ![img-170.jpeg](img-170.jpeg) Black/African American ![img-171.jpeg](img-171.jpeg) American Indian or Alaska Native ![img-172.jpeg](img-172.jpeg) Public Magnet ![img-173.jpeg](img-173.jpeg) Private/Independent ![img-174.jpeg](img-174.jpeg) Virtual/Online Public ![img-175.jpeg](img-175.jpeg) Micoschool ![img-176.jpeg](img-176.jpeg) ## MENTAL HEALTH SATISFACTION BY STATE &amp; INCOME | ● Low Income | ● State Average | ● Middle & High Income | Diff. | N Size | | --- | --- | --- | --- | --- | | Kentucky | | | 13 | 404 | | District of Columbia | | | 4 | 309 | | Florida | | | 4 | 400 | | Delaware | | | 14 | 406 | | Michigan | | | 0 | 412 | | Arkansas | | | 5 | 408 | | Ohio | | | 4 | 408 | | South Carolina | | | 6 | 410 | | Nebraska | | | -9 | 414 | | Rhode Island | | | 6 | 392 | | California | | | 12 | 405 | | North Dakota | | | -4 | 348 | | Massachusetts | | | 2 | 410 | | Oklahoma | | | 11 | 405 | | Pennsylvania | | | 10 | 405 | | Minnesota | | | 13 | 411 | | Tennessee | | | 10 | 407 | | Vermont | | | 18 | 301 | | Alaska | | | 1 |\n\n[TRUNCATED - original 56463 words]",
+      "title": null,
+      "author": null,
+      "metadata": {
+        "_note": "metadata truncated for fixture size"
+      },
+      "generated_summary": "[Error summarizing chunk 1: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 2: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 3: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 4: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 5: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 6: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 7: wrong number of arguments (given 1, expected 0)]\n\n[Error summarizing chunk 8: wrong number of arguments (given 1, expected 0)]"
+    }
+  ],
+  "images": [
+    {
+      "source_url": "https://x.com/neetu_arnold/status/2018124442178576773",
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/HAHRe4vXYAEDYV7.jpg",
+      "visual_description": "This is a professional report cover or title slide with a dark blue-gray background and modern, clean design. The layout features two organizational logos at the top - 'EDGE research' on the left with a distinctive dot pattern logo, and '50CAN' on the right with a graduation cap icon. The main title is prominently displayed in large white and teal gradient text, creating a hierarchy of information. At the bottom, there's a subtle decorative element with curved shapes in teal and pink/purple colors. The overall design conveys a serious, academic tone appropriate for educational policy research, suggesting this is likely a comprehensive study about educational access and equity across the United States.",
+      "extracted_text": "EDGE\nresearch\n\n50CAN\n\nThe State of\nEducational Opportunity\nin America\n\nA 50-State Survey of 20,000 Parents\nOctober 2024",
+      "metadata": {
+        "width": 1119,
+        "format": "jpeg",
+        "height": 835,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2018124436596023297"
+      }
+    },
+    {
+      "source_url": "https://x.com/neetu_arnold/status/2018124442178576773",
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/HAHRe4sWEAAM0N8.jpg",
+      "visual_description": "This is an infographic chart displaying data on student participation in out-of-school activities organized by academic performance. The chart uses a blue gradient color scheme with darker blue for higher-performing students and lighter blue for lower-performing students. It's structured as a table with rows representing different activities (Organized Sports, Art/Dance/Music, Summer Program, etc.) and columns showing participation percentages across different grade categories (Total, All A's, Mostly A's and B's, etc.). The visual clearly demonstrates a correlation between higher academic performance and greater participation in extracurricular activities, with participation rates generally declining from left to right as grades decrease. The clean, professional design suggests this is from an educational or research publication.",
+      "extracted_text": "Participation in out of school activities by students' academic grades\n\n% Participate In | Total | All A's | Mostly A's and B's | Mostly B's and C's | Mostly C's and D's | D's and F's\n\nOrganized Sports | 59% | 66% | 62% | 51% | 40% | 24%\n\nArt, Dance or music | 51% | 58% | 55% | 42% | 31% | 27%\n\nSummer Program | 41% | 46% | 42% | 40% | 31% | 28%\n\nReligious Program | 32% | 39% | 33% | 27% | 29% | 22%\n\nCommunity Service | 30% | 40% | 30% | 23% | 20% | 22%\n\nAfterschool Program | 26% | 28% | 29% | 24% | 19% | 9%\n\nLeadership/Mentoring | 17% | 20% | 18% | 16% | 18% | 17%\n\nScouting | 14% | 16% | 14% | 14% | 15% | 14%",
+      "metadata": {
+        "width": 1020,
+        "format": "jpeg",
+        "height": 458,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2018124436583354368"
+      }
+    },
+    {
+      "source_url": "https://x.com/neetu_arnold/status/2018124442178576773",
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/HAHRe49WMAEq1Ug.jpg",
+      "visual_description": "This is an educational infographic presenting data on art, dance, and music participation across different demographics and geographic areas. The layout features multiple circular donut charts on the left showing participation rates by school type and race/ethnicity, with percentages prominently displayed in the center of each chart. On the right side is a horizontal dot plot showing state-by-state data with income level comparisons using different colored dots (light blue for low income, dark blue for state average, teal for middle/high income). The design uses a clean, professional color scheme of blues and teals against a white background. The data appears to be from a national survey (SOCAN) and shows participation rates ranging from around 39% to 75% depending on the demographic category, with notable disparities between income levels and school types.",
+      "extracted_text": "NATIONAL RESULTS\n\nArt, Dance or Music\nParticipation by School Type\n\nTraditional Public: 47%\nPublic Magnet: 63%\nPublic Charter: 59%\nPrivate/Independent: 75%\nParochial/Religious: 58%\nVirtual/Online Public: 39%\nHomeschool: 48%\nMicroschool: 48%\n\nArt, Dance or Music\nParticipation by Race/Ethnicity\n\nWhite: 49%\nHispanic/Latino: 54%\nBlack/African American: 53%\nAsian: 59%\nAmerican Indian or Alaska Native: 50%\n\nART, DANCE OR MUSIC PARTICIPATION BY STATE & INCOME\n\n• Low Income • State Average • Middle & High Income\n\nDistrict of Columbia: Diff. 9, N Size 309\nNew York: Diff. 18, N Size 407\nMaryland: Diff. 17, N Size 401\nArizona: Diff. 28, N Size 410\nCalifornia: Diff. 30, N Size 405\nNew Jersey: Diff. 5, N Size 396\nMassachusetts: Diff. 17, N Size 410\nNevada: Diff. 4, N Size 391\nVermont: Diff. 24, N Size 301\nConnecticut: Diff. 2, N Size 412\nColorado: Diff. 9, N Size 410\nDelaware: Diff. 11, N Size 406\nFlorida: Diff. 13, N Size 400\nRhode Island: Diff. 19, N Size 392\nIowa: Diff. 10, N Size 407\nAlaska: Diff. 11, N Size 329\nNational Average: Diff. 16, N Size 20,090\nWisconsin: Diff. 17, N Size 403\nMaine: Diff. 8, N Size 410\nSouth Carolina: Diff. 20, N Size 410\nGeorgia: Diff. 19, N Size 413\nNorth Dakota: Diff. 9, N Size 348\nIdaho: Diff. 25, N Size 427\nNew Hampshire: Diff. 11, N Size 413\nHawaii: Diff. 20, N Size 334\nMinnesota: Diff. 7, N Size 411\nTexas: Diff. 15, N Size 406\nVirginia: Diff. 15, N Size 410\nOregon: Diff. 9, N Size 417\nSouth Dakota: Diff. 11, N Size 327\nOklahoma: Diff. 8, N Size 405\nIllinois: Diff. 10, N Size 406\nNorth Carolina: Diff. 15, N Size 403\nIndiana: Diff. 9, N Size 399\nPennsylvania: Diff. 12, N Size 405\nUtah: Diff. 0, N Size 406\nWashington: Diff. 16, N Size 402\nNew Mexico: Diff. 8, N Size 415\nMichigan: Diff. 12, N Size 412\nKentucky: Diff. 23, N Size 404\nMississippi: Diff. 9, N Size 408\nArkansas: Diff. 13, N Size 408\nOhio: Diff. 9, N Size 408\nTennessee: Diff. 14, N Size 407\nMontana: Diff. 12, N Size 331\nWyoming: Diff. 15, N Size 306\nNebraska: Diff. -3, N Size 414\nAlabama: Diff. 7, N Size 410\nWest Virginia: Diff. 12, N Size 402\nLouisiana: Diff. 3, N Size 405\nKansas: Diff. 11, N Size 406\nMissouri: Diff. 3, N Size 413\n\n0% 25% 50% 75% 100%\nPercentage participating in art, dance or music in the past year\n\nQUESTION 11\n\nSOCAN\n\n56",
+      "metadata": {
+        "width": 978,
+        "format": "jpeg",
+        "height": 1200,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2018124436654665729"
+      }
+    },
+    {
+      "source_url": "https://x.com/neetu_arnold/status/2018124442178576773",
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/HAHRe4yWUAErcH9.jpg",
+      "visual_description": "This is an infographic displaying organized sports participation data across different demographics and school types. The layout features multiple circular charts on the left showing participation rates by school type (ranging from 25% for virtual/online public schools to 78% for private/independent schools) and by race/ethnicity (ranging from 54% for American Indian/Alaska Native to 63% for Asian students). On the right is a detailed state-by-state comparison chart showing participation rates by income level, with dots representing low income (light blue), state average (black), and middle & high income (dark green) populations. The design uses a clean, professional style with blue and green color scheme, suggesting this is from an educational or policy research organization (SOCAN is credited at bottom).",
+      "extracted_text": "NATIONAL RESULTS\n\nOrganized Sports Participation by School Type\n\nTraditional Public: 58%\nPublic Magnet: 64%\nPublic Charter: 59%\nPrivat/Independent: 78%\nParochial/Religious: 75%\nVirtual/Online Public: 25%\nHomeschool: 34%\nMicroschool: 52%\n\nOrganized Sports Participation by Race and Ethnicity\n\nWhite: 59%\nHispanic/Latino: 58%\nBlack/African American: 55%\nAsian: 63%\nAmerican Indian or Alaska Native: 54%\n\nORGANIZED SPORTS PARTICIPATION BY STATE & INCOME\n\n● Low Income ● State Average ● Middle & High Income\n\nNorth Dakota: 20, 348\nMinnesota: 20, 411\nHawaii: 29, 334\nDistrict of Columbia: 11, 309\nMassachusetts: 28, 410\nConnecticut: 23, 412\nPennsylvania: 27, 405\nMaryland: 26, 401\nIllinois: 26, 406\nNew Hampshire: 28, 413\nRhode Island: 35, 392\nArizona: 33, 410\nMaine: 22, 410\nNew Jersey: 21, 396\nOhio: 35, 408\nCalifornia: 39, 405\nSouth Dakota: 18, 327\nIowa: 29, 407\nMontana: 27, 331\nFlorida: 31, 400\nNew York: 24, 407\nWisconsin: 27, 403\nNational Average: 27, 20,090\nNebraska: 19, 414\nDelaware: 30, 406\nNorth Carolina: 29, 403\nIndiana: 23, 399\nLouisiana: 31, 405\nOklahoma: 16, 405\nKansas: 18, 406\nWashington: 28, 402\nMissouri: 10, 413\nTexas: 27, 406\nUtah: 16, 406\nMichigan: 23, 412\nGeorgia: 31, 413\nTennessee: 19, 407\nAlabama: 22, 410\nColorado: 19, 410\nVermont: 29, 301\nWyoming: 23, 306\nNew Mexico: 12, 415\nSouth Carolina: 29, 410\nMississippi: 28, 408\nAlaska: 29, 329\nWest Virginia: 27, 402\nNevada: 7, 391\nKentucky: 14, 404\nIdaho: 21, 427\nVirginia: 19, 410\nOregon: 13, 417\nArkansas: 16, 408\n\n0% 25% 50% 75% 100%\nPercentage who participated in sports in the last year\n\nQUESTION 10\n\nSOCAN\n\n52",
+      "metadata": {
+        "width": 968,
+        "format": "jpeg",
+        "height": 1200,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2018124436608536577"
+      }
+    },
+    {
+      "source_url": "https://x.com/herandrews/status/2017976763200963047",
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/HAFLK7DWkAAxl7v.jpg",
+      "visual_description": "This is a screenshot or excerpt of text from what appears to be a news article or opinion piece. The image shows a single paragraph of black text on a light beige or off-white background in a standard serif font. The text discusses trends in college applications and enrollment, specifically focusing on Southern universities gaining popularity among non-regional applicants. The layout is simple and straightforward, resembling typical online journalism formatting. The content addresses demographic changes in higher education and references the concept of 'white flight' in relation to college choice, suggesting a political or social commentary on racial dynamics in university admissions and attendance patterns.",
+      "extracted_text": "Some families are opting out of this new, more intense academic competition. Southern colleges are surging in popularity among applicants from outside the region, according to The Wall Street Journal, Axios, and The Free Press. The reason for this trend could be that southern schools are less woke or went less crazy during Covid lockdowns, but one likely factor is white flight. The southern universities cited as hot destinations—Clemson, Elon, Ole Miss, Furman, LSU, the University of Kentucky, the University of Tennessee, the University of Alabama, the University of South Carolina—are all less than 4 percent Asian, compared to elite northeastern and California schools' 20 to 40 percent.",
+      "metadata": {
+        "width": 1170,
+        "format": "jpeg",
+        "height": 978,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2017976759061221376"
+      }
+    },
+    {
+      "source_url": "https://x.com/herandrews/status/2017996587578872001",
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/HAFdM3PXYAABToj.jpg",
+      "visual_description": "This is a book cover with a stylized illustration depicting suburban segregation themes. The design uses a split color scheme - blue sky in the upper portion and green grass in the lower portion, divided by a white picket fence and what appears to be a train or transit system. Black silhouettes of people are shown, suggesting movement or migration. The visual elements symbolically represent the racial and geographic divisions discussed in the book's subject matter about Asian Americans and whites in suburban schools. The clean, minimalist design style emphasizes the stark divisions while the suburban imagery (picket fence, green lawn, soccer ball) represents the American Dream setting referenced in the subtitle.",
+      "extracted_text": "RACE\nAT\nTHE\nTOP\n\n\"AN ABSORBING WORK\nOF ETHNOGRAPHY.\"\n—CHICAGO TRIBUNE\n\nASIAN AMERICANS\nAND WHITES IN\n\nPURSUIT OF THE\nAMERICAN DREAM IN\nSUBURBAN SCHOOLS\n\nNATASHA WARIKOO",
+      "metadata": {
+        "width": 800,
+        "format": "jpeg",
+        "height": 1200,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2017996583606902784"
+      }
+    },
+    {
+      "source_url": "https://x.com/herandrews/status/2017996587578872001",
+      "media_type": "photo",
+      "original_url": "https://pbs.twimg.com/media/HAFdM3NXUAAKnxJ.jpg",
+      "visual_description": "This appears to be a screenshot of text from an academic document or research paper, likely displayed on a digital device or computer screen. The text is formatted in a standard paragraph style with black text on a light beige or cream-colored background. The content discusses differences in youth sports culture between the United States and Asia, highlighting how American upper-middle-class families invest heavily in children's sports while Asian educational systems prioritize academics over athletics. The text includes numbered footnote references (86, 87, 88, 89) indicating this is part of a larger scholarly work. The visual presentation is simple and academic in nature, focusing solely on conveying information rather than any decorative elements.",
+      "extracted_text": "ance.86 Upper-middle-class parents in the US are spending more than ever on developing their children's sports skills, a primary reason that the gap between wealthy and poor parents' spending on their children has grown.87 During the COVID-19 pandemic, many sports teams played interscholastic games even while their schools were shuttered for academic learning. In contrast, the sports industry in Asia struggles to gain a foothold.88 There, childhood sports are not the norm and most high schools do not have sports teams—which is presumably at least in part because Asian colleges pay little heed to athletic skills in their admissions process. Playing sports outside of school is associated with lower achievement in Asia (but higher achievement in the US).89 Parents also bring",
+      "metadata": {
+        "width": 1142,
+        "format": "jpeg",
+        "height": 1200,
+        "source": "x_api_sync",
+        "alt_text": null,
+        "media_key": "3_2017996583598510080"
+      }
+    },
+    {
+      "source_url": "https://50can.org/wp-content/uploads/2024/10/50CAN.EducationOpportunitySurvey.pdf",
+      "media_type": "pdf_chart",
+      "original_url": null,
+      "visual_description": "This is a professional headshot photograph showing a middle-aged bald man in business attire, wearing a dark suit jacket over a light blue dress shirt. He is smiling at the camera against a solid red background. The image appears to be a corporate or political portrait, with professional lighting and composition typical of executive headshots or campaign materials. The red background could suggest political affiliation or corporate branding, and the overall presentation conveys authority and approachability.",
+      "extracted_text": null,
+      "metadata": {
+        "page": 2,
+        "chart_type": "image",
+        "short_description": "img-0.jpeg",
+        "detailed_description": null
+      }
+    },
+    {
+      "source_url": "https://50can.org/wp-content/uploads/2024/10/50CAN.EducationOpportunitySurvey.pdf",
+      "media_type": "pdf_chart",
+      "original_url": null,
+      "visual_description": "This is a professional headshot photograph showing a bald man with glasses and a warm smile, wearing a dark navy or black suit jacket over a white collared shirt and blue undershirt or sweater. The image has a distinctive purple background and appears to be a corporate or political campaign-style portrait. The lighting is professional and even, creating a polished, approachable appearance typical of executive headshots or political candidate photos. The composition is a standard bust shot focused on the subject's face and upper torso, conveying professionalism and accessibility.",
+      "extracted_text": null,
+      "metadata": {
+        "page": 2,
+        "chart_type": "image",
+        "short_description": "img-1.jpeg",
+        "detailed_description": null
+      }
+    },
+    {
+      "source_url": "https://50can.org/wp-content/uploads/2024/10/50CAN.EducationOpportunitySurvey.pdf",
+      "media_type": "pdf_chart",
+      "original_url": null,
+      "visual_description": "This is a professional headshot photograph featuring a woman with dark hair pulled back, wearing what appears to be a light gray or beige blazer or cardigan. She has a warm, genuine smile and is wearing small earrings. The background is a solid teal or turquoise green color, creating a clean, professional appearance typical of corporate headshots, LinkedIn profiles, or official biographical photos. The lighting is even and flattering, and the overall composition and styling suggests this is likely a professional or political figure's official portrait.",
+      "extracted_text": null,
+      "metadata": {
+        "page": 2,
+        "chart_type": "image",
+        "short_description": "img-2.jpeg",
+        "detailed_description": null
+      }
+    },
+    {
+      "source_url": "https://50can.org/wp-content/uploads/2024/10/50CAN.EducationOpportunitySurvey.pdf",
+      "media_type": "pdf_chart",
+      "original_url": null,
+      "visual_description": "This is an infographic displaying a circular radial chart or polar area diagram with multiple colored segments radiating from the center. The chart appears to represent different categories of educational or developmental areas, with each segment rendered in distinct color gradients - including teal/green, purple, orange/red, yellow-green, and magenta/pink. The segments are arranged like pie slices but with concentric rings creating a layered, dimensional effect. Text labels are positioned around the outer edge of the circle identifying different focus areas. The overall design has a modern, professional appearance with vibrant colors and clean typography, suggesting this is likely used for educational assessment, student development tracking, or institutional reporting purposes.",
+      "extracted_text": "Out of School Activities\nInformation & Engagement\nCollege & Career Readiness\nTutoring, Summer & Mental Health\nSchool Quality & Opportunity",
+      "metadata": {
+        "page": 3,
+        "chart_type": "image",
+        "short_description": "img-3.jpeg",
+        "detailed_description": null
+      }
+    },
+    {
+      "source_url": "https://50can.org/wp-content/uploads/2024/10/50CAN.EducationOpportunitySurvey.pdf",
+      "media_type": "pdf_chart",
+      "original_url": null,
+      "visual_description": "This is an infographic presented as a circular radar/spider chart with a clean, modern design on a light gray background. The chart displays six educational categories arranged around the perimeter: 'School Quality & Opportunity', 'Out of School Activities', 'Information & Engagement', 'College & Career Readiness', 'Student & Mental Health', and 'Tutoring'. Each category appears to be represented by a colored segment radiating from the center, with colors including pink/magenta, teal, purple, coral, yellow-green, and darker pink. The chart uses concentric circles to show measurement scales, suggesting this is meant to visualize performance or achievement levels across these different educational domains. The visual design is professional and appears to be from an educational assessment or policy report, likely meant to show how a school, district, or educational system performs across multiple key indicators of student success and wellbeing.",
+      "extracted_text": "School Quality & Opportunity\nOut of School Activities\nInformation & Engagement\nCollege & Career Readiness\nTutoring Student & Mental Health",
+      "metadata": {
+        "page": 3,
+        "chart_type": "image",
+        "short_description": "img-4.jpeg",
+        "detailed_description": null
+      }
+    },
+    {
+      "source_url": "upload://a0f140cd-0e7b-42e4-9f2a-ad2f44a659d2",
+      "media_type": "photo",
+      "original_url": null,
+      "visual_description": "This is a stylized digital illustration depicting four diverse young people representing different academic and extracurricular pursuits in front of a classic American collegiate brick building with a clock tower and American flag. The image has a clean, promotional design typical of educational marketing materials. From left to right: a woman in a white lab coat using a microscope (representing STEM), an Asian man in a red basketball jersey holding a basketball (representing athletics), a bearded man in yellow holding an acoustic guitar (representing arts), and another man in a black hoodie working on a laptop with a rocket sticker (representing technology/entrepreneurship). The background features translucent data visualization graphics including bar charts, pie charts, and line graphs, suggesting academic achievement and institutional success metrics. The bright blue sky, clean illustration style, and diverse representation convey an optimistic, inclusive message about higher education opportunities and student life.",
+      "extracted_text": null,
+      "metadata": {
+        "width": 1536,
+        "height": 1024,
+        "source": "manual_upload"
+      }
+    }
+  ]
+}

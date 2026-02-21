@@ -49,4 +49,30 @@ class AntiAiWritingConcernTest < ActiveSupport::TestCase
     # Self-test instruction
     assert_includes @guide, "The test:"
   end
+
+  # --- dont_sound_like_ai_guide(article_type:) ---
+
+  test "dont_sound_like_ai_guide with nil article_type returns base guide without exemption" do
+    guide = @writer.dont_sound_like_ai_guide(article_type: nil)
+    assert_includes guide, "Richness Floor"
+    refute_includes guide, "Voice Energy Exemption"
+  end
+
+  test "dont_sound_like_ai_guide with community_defense includes Voice Energy Exemption" do
+    guide = @writer.dont_sound_like_ai_guide(article_type: "community_defense")
+    assert_includes guide, "Voice Energy Exemption"
+    assert_includes guide, "manifesto closings"
+    assert_includes guide, "crescendo"
+    assert_includes guide, "personal experience"
+  end
+
+  test "dont_sound_like_ai_guide with policy_argument does not include Voice Energy Exemption" do
+    guide = @writer.dont_sound_like_ai_guide(article_type: "policy_argument")
+    refute_includes guide, "Voice Energy Exemption"
+  end
+
+  test "dont_sound_like_ai_guide with tech_showcase does not include Voice Energy Exemption" do
+    guide = @writer.dont_sound_like_ai_guide(article_type: "tech_showcase")
+    refute_includes guide, "Voice Energy Exemption"
+  end
 end
