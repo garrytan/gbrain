@@ -114,16 +114,6 @@ The chat system has a `CandidateLookupTool` that references the old `Candidate` 
 - The tool should query `Person` and `Candidacy` instead
 - Include race history, endorsement status, and bio from Vote Smart data
 
-### District / address lookup for personalized ballot
-
-`/elections/ballot` shows a personalized ballot based on the user's districts, but the district data (`User#districts` jsonb field) is sparsely populated. To make this useful:
-
-- Need address -> district lookup (Google Civic API or Cicero API)
-- Build UI for users to enter their address on `/elections`
-- Map address to districts and store on user
-
-I ran this backfill script; it caught like 700 of the 800 folks with addresses. The other addresses were too vague (ex. just a city; or a country).
-
 ## What needs to be done next
 
 ### 1. Vote Smart API key
@@ -162,6 +152,14 @@ The current DB has candidates from the prod backup but many are sparse (no bio, 
 - **Manual admin entry** — for candidates Vote Smart doesn't cover
 
 See `docs/RACES_AND_CAMPAIGNS.md` for the full data source analysis and API comparison.
+
+### 6. District / address lookup for personalized ballot
+
+`/elections/ballot` shows a personalized ballot based on the user's districts, but the district data (`User#districts` jsonb field) is sparsely populated. To make this useful:
+
+- Need address -> district lookup (Google Civic API or Cicero API)
+- Build UI for users to enter their address on `/elections`
+- Map address to districts and store on user
 
 ### 7. Turn on the feature flag in production
 

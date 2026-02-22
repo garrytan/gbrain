@@ -77,10 +77,7 @@ class DigestContextBuilder
       follow_ups: build_follow_ups,
 
       # Personalization history (what personal touches we already used)
-      personalization_history: build_personalization_history,
-
-      # Election info
-      election_context: build_election_context
+      personalization_history: build_personalization_history
     }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
@@ -182,17 +179,6 @@ class DigestContextBuilder
           references: email.personal_references
         }
       end
-  end
-
-  def build_election_context
-    election = Election.upcoming.first
-    return nil unless election && @user.districts.present?
-    return nil unless election.date <= 60.days.from_now.to_date
-
-    return nil unless Race.for_user_ballot(election, @user).any? ||
-      election.ballot_measures.where.not(gl_position: :no_position).any?
-
-    election.to_prompt_text(user: @user)
   end
 
   # Enrich post catalog with per-user data

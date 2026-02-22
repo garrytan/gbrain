@@ -86,10 +86,6 @@ class ChatContextBuilder
     channel_prefs_context = build_channel_prefs_context
     parts << channel_prefs_context if channel_prefs_context.present?
 
-    # Election context
-    election_context = build_election_context
-    parts << election_context if election_context.present?
-
     parts.join("\n")
   end
 
@@ -190,18 +186,6 @@ class ChatContextBuilder
     parts << "Supports: #{supported.map { |p| p.channel.display_name }.join(', ')}" if supported.any?
     parts << "Opposes: #{opposed.map { |p| p.channel.display_name }.join(', ')}" if opposed.any?
     parts.join("\n")
-  end
-
-  # Election context — inject when an election is within 30 days
-  def build_election_context
-    election = Election.upcoming.first
-    return nil unless election && @user.districts.present?
-    return nil unless election.date <= 60.days.from_now.to_date
-
-    return nil unless Race.for_user_ballot(election, @user).any? ||
-      election.ballot_measures.where.not(gl_position: :no_position).any?
-
-    "\n## Upcoming Election\n" + election.to_prompt_text(user: @user)
   end
 
   # Build the greeting instruction based on user state

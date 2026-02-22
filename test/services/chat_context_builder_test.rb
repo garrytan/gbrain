@@ -178,32 +178,6 @@ class ChatContextBuilderTest < ActiveSupport::TestCase
     assert_includes instruction, "address or nearest cross streets"
   end
 
-  # build_election_context tests
-  test "build_election_context included when user has districts and election within 60 days" do
-    @user.update!(districts: { "sf_supervisor" => "8" })
-    travel_to elections(:november_2026).date - 30.days do
-      context = @builder.build_user_context
-      assert_includes context, "Upcoming Election"
-      assert_includes context, "November 2026 General Election"
-    end
-  end
-
-  test "build_election_context excluded when user has no districts" do
-    travel_to elections(:november_2026).date - 30.days do
-      @user.update!(districts: nil)
-      context = @builder.build_user_context
-      refute_includes context, "Upcoming Election"
-    end
-  end
-
-  test "build_election_context excluded when election is more than 60 days away" do
-    @user.update!(districts: { "sf_supervisor" => "8" })
-    travel_to elections(:november_2026).date - 90.days do
-      context = @builder.build_user_context
-      refute_includes context, "Upcoming Election"
-    end
-  end
-
   # format_district_label tests
   test "formats sf_supervisor label" do
     label = @builder.format_district_label("sf_supervisor")
