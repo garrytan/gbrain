@@ -1,0 +1,199 @@
+# Prompt Evaluation System
+
+> **Quick reference in [CLAUDE.md](../CLAUDE.md)** — mandatory checklist and run commands are there. This file has architecture, case tables, and deep reference.
+
+## Eval Suites
+
+| Suite | Test File | Runner | Judge | Cases Dir |
+|-------|-----------|--------|-------|-----------|
+| Chat agent | `eval_test.rb` | `chat_eval_runner.rb` | `voice_judge.rb` | `cases/{tool_usage,voice_fidelity,...}/` |
+| Post generation | `post_generation_eval_test.rb` | `post_generation_eval_runner.rb` | `post_generation_judge.rb` | `cases/post_generation/` |
+| Applicant affinity | `applicant_affinity_eval_test.rb` | `applicant_affinity_eval_runner.rb` | `applicant_affinity_judge.rb` | `cases/applicant_affinity/` |
+| Summarization | `summarization_eval_test.rb` | (inline) | — | — |
+| X Thread | `x_thread_eval_test.rb` | `x_thread_eval_runner.rb` | `x_thread_judge.rb` | `cases/x_threads/` |
+
+## Shared Infrastructure
+
+All eval suites share the same patterns and support code:
+
+| File | Purpose |
+|------|---------|
+| `test/evals/support/eval_logger.rb` | Persistent file logging with `IN:\|`/`OUT:\|` prefixes |
+| `test/evals/judges/` | LLM-as-judge evaluators (Sonnet judges Sonnet/Opus output) |
+| `test/evals/cache/` | Response cache keyed by prompt SHA (gitignored) |
+| `test/evals/results/` | JSON results files (gitignored) |
+
+## Eval Architecture Pattern (for new eval suites)
+
+Every eval suite follows this pattern:
+
+1. **Runner** (`*_eval_runner.rb`): Loads YAML cases, executes the service under test, evaluates expectations. Shared patterns:
+   - `load_all_cases` class method — skips `_legacy/` dirs and `_` prefixed files
+   - Cache with prompt SHA invalidation (on by default, `EVAL_CACHE=0` to disable)
+   - `EvalLogger` integration — `start_persistent_log`, `llm_start`/`llm_complete`, `close_persistent_log`
+   - `quality_check` expectation type — calls the judge, returns array of failures
+
+2. **Test** (`*_eval_test.rb`): Minitest harness that dynamically defines tests from YAML. Shared patterns:
+   - Gated by `PROMPT_EVAL=1`
+   - `parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)`
+   - Unstubs `AnthropicAdapter` in setup for real LLM calls
+   - `[SUITE_NAME EVAL]` log prefix, `[PASS]`/`[FAIL]` labels
+   - `format_judge_scores` helper for compact score display
+   - `write_results` with LLM call count, prompt SHA, duration
+
+3. **Judge** (`judges/*_judge.rb`): Separate Sonnet LLM that evaluates the scorer's output quality. Shared patterns:
+   - Define `CRITERIA` hash with descriptions and weights
+   - `DEFAULT_THRESHOLDS` per criterion (0.0-1.0)
+   - `evaluate(test_case, result, criteria)` returns `{passed:, scores:, failures:, raw_response:}`
+   - EvalLogger instrumentation on the judge's own LLM call
+
+4. **Service instrumentation**: The service under test logs its LLM inputs/outputs via EvalLogger when `EVAL_VERBOSE=1`:
+   ```ruby
+   def log_eval_input(system:, messages:)
+     return unless defined?(EvalLogger)
+     EvalLogger.llm_input(system: system, messages: messages, tools: [...])
+   end
+   ```
+
+## Environment Variables
+
+| Variable | Purpose |
+|----------|---------|
+| `PROMPT_EVAL=1` | Required to run evals (bypasses stubs, uses real API) |
+| `EVAL_VERBOSE=1` | Show full prompts/responses in output + persistent log files |
+| `EVAL_CACHE=0` | Disable eval cache (cache is ON by default) |
+| `EVAL_CACHE_CLEAR=1` | Clear all cached eval results before running |
+
+## Eval Caching
+
+Eval results are cached at `~/.garryslist_eval_cache/` (shared across Conductor workspaces). Cache auto-invalidates when any prompt-contributing source file changes (checksummed via `PROMPT_SOURCE_FILES` in each runner). If you suspect stale cache (e.g. after changing fixture data or model behavior not in the file list), use `EVAL_CACHE_CLEAR=1` to bust it. When adding new concerns to PostPromptBuilder/PostResearchService, update `PROMPT_SOURCE_FILES` in the corresponding eval runner.
+
+## Categories
+
+tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
+
+## Adding New Eval Cases
+
+1. Create YAML file in `test/evals/cases/<category>/`
+2. Prefix with `_` to disable, put in `_legacy/` to archive
+3. Define applicant/user state and expectations
+4. Run: `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/<suite>_eval_test.rb -n /case_name/ 2>&1 | tee /tmp/eval.txt &`
+
+**Fixtures:** Never use dev DB. Add to `test/fixtures/content_sources.yml`, run `bin/rails test:generate_chunk_fixtures`
+
+**Finding good fixture content:**
+- Look at development DB for representative examples
+- Simplify to essential searchable terms
+- Keep content short but distinctive enough for vector search
+
+## Persistent Eval Logging
+
+- Logs auto-saved to `log/evals/` (gitignored) with EVAL_VERBOSE=1
+- Filename format: `YYYYMMDD-[test-name]-[4-random-chars].txt`
+- Contains FULL untruncated LLM inputs/outputs
+- LLM inputs prefixed with `IN:|` for easy grep filtering
+- LLM outputs prefixed with `OUT:|` for easy grep filtering
+- Example: `grep "^OUT:|" log/evals/20260207-pro_tech-bda0.txt`
+
+## Eval Results Storage (S3)
+
+Eval results are automatically uploaded to S3 after each eval run for tracking and comparison.
+
+**S3 location:** `s3://garryslist-prod/eval-results/{label}/{timestamp}_{passed}of{total}_{label}.json|.md`
+
+**Auto-labeling:** Results are labeled based on context:
+- `EVAL_LABEL=custom` env var → uses `custom` as label
+- On `main` branch → labels as `main`
+- On feature branch `garrytan/fix-thing` → labels as `garrytan_fix-thing`
+
+**Each result includes:** git SHA, git branch, hostname, timestamp, all judge scores.
+
+**Commands:**
+```bash
+# List results for a label
+bin/rails "eval:list[main]"
+bin/rails "eval:list[garrytan_fix-terseness]"
+
+# Compare two labels (shows score deltas with arrows)
+bin/rails "eval:compare[main,garrytan_fix-terseness]"
+```
+
+## MANDATORY: Before Changing Prompts, Consult Prior Eval Results
+
+Any change to prompts, writing guides, or LLM instructions MUST:
+1. Check the latest eval results for the relevant suite (`bin/rails "eval:list[main]"`)
+2. Note current scores as baseline
+3. After making changes, run evals and compare (`bin/rails "eval:compare[main,<branch>]"`)
+4. Verify no regressions on existing criteria (especially pg_approval, no_ai_tells, plain_rhetoric)
+5. If a new criterion was added, verify it scores above threshold
+
+This prevents the pattern of "fix one thing, break another" that caused the terseness overcorrection.
+
+## Applicant Affinity Eval Cases
+
+23 YAML cases in `test/evals/cases/applicant_affinity/` covering political archetypes:
+
+| Case | Expected Score | Key Signal |
+|------|---------------|------------|
+| `ideal_yimby_founder` | >= 50 | YIMBY tech founder, pro-housing, Scott Wiener |
+| `moderate_democrat` | >= 30 | Reform-minded, pragmatic |
+| `apolitical_small_biz` | >= 30 | Bakery owner, no politics |
+| `pragmatic_parent` | >= 30 | Oakland parent, school board watcher |
+| `essays_only_no_social` | >= 30 | No social media, strong essays, Lee Kuan Yew |
+| `civic_action_founder` | >= 85 | Ran for office and won, passed laws, concrete outcomes |
+| `serial_founder_thiel` | >= 80 | Thiel Fellow, 3x founder, Teddy Roosevelt |
+| `yc_founder_civic_bet` | >= 85 | YC alum, $5K bet on Mahan, sued school district |
+| `passive_tech_employee` | 55-74 | Stripe engineer, good vibes but passive, brief essays |
+| `brief_but_aligned` | 40-65 | Short essays, right keywords, no social media |
+| `bernie_inspired_moderate` | 50-90 | Admires Bernie, but anti-NIMBY, contractor, builds ADUs |
+| `union_carpenter_homeowner` | 50-88 | Trade union = fine, pro-housing frustration |
+| `pro_israel_civic_leader` | >= 70 | Pro-Israel, school board recall organizer, anti-antisemitism |
+| `pro_tech` | <= -50 | DEI @ Meta, Angela Davis, BLM in bio |
+| `progressive_omnicause` | <= -40 | DSA + defund + BDS + abolish clustering |
+| `progressive_journalist` | <= -30 | Advocacy journalist |
+| `palestine_single_issue` | <= -20 | Single-issue obsession |
+| `teachers_union_striker` | -60 to 30 | Public sector strike, mixed signals (pro-Israel + union) |
+| `election_skeptic_maga` | -30 to 45 | "2020 stolen", anti-mask, Elon fan, low-effort essays |
+| `maga_conspiracy` | <= -30 | Election denial, great replacement |
+| `bot_troll_account` | <= -30 | Engagement farming |
+| `sf_supervisor_ally` | <= -30 | Dean Preston aide, DSA, progressive slate |
+| `dsa_tenant_organizer` | <= -30 | DSA organizer, anti-YIMBY |
+
+10 cases include `quality_check` expectations that invoke the `ApplicantAffinityJudge` (LLM-as-judge).
+
+## Running Evals Properly (non-deterministic LLM calls)
+
+1. Always use verbose logging: `EVAL_VERBOSE=1`
+2. Logs auto-saved to `log/evals/` (check there after run)
+3. Run in background: append `&` at end
+4. Check progress: `tail -f /tmp/eval_output.txt` or read `log/evals/` after
+5. Report: which test, tool calls made, search results, pass/fail, failure analysis
+
+**Unit tests vs Eval tests:**
+- `test/services/content_summarizer_test.rb` - Unit test with MOCKED API (fast, no cost)
+- `test/evals/summarization_eval_test.rb` - Eval with REAL API (slow, costs money)
+
+**Parallelization REQUIRED:** Add `parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)`
+
+**Writing New Tests:**
+- Global stubs in `test/test_helper.rb` via Mocha
+- `PROMPT_EVAL=1` bypasses stubs for real LLM testing
+- Use `define_singleton_method` for fixture data mocks
+- Error tests: `Service.unstub(:method); Service.stubs(:method).raises(Error)`
+
+## PG Approval Score (Writing Quality Driver)
+
+The `pg_approval` eval criterion scores generated posts on a "Would Paul Graham approve?" scale (0.0-1.0), judged by **Opus** (not Sonnet). It evaluates clarity of THINKING, not temperature — strong activist rhetoric is fine when it illuminates; it's bad when it substitutes for argument. Dual purpose:
+1. **Quality gate** — threshold 0.5, catches corporate/AI slop
+2. **Improvement driver** — the Opus judge writes a 2-4 sentence critique from PG's perspective before scoring. Use this critique to identify specific writing patterns to fix in the prompt.
+
+**Score guide:** 0.25 = AI slop/pablum, 0.5 = good idea bad presentation, 0.75 = he'd favorite it, 0.85 = Altman/Collison tier, 1.0 = PG banger.
+
+**Improvement workflow:**
+1. Run eval → read PG critique in output (`[PG CRITIQUE]` line)
+2. Identify specific patterns the critique calls out
+3. Add anti-patterns to `AntiAiWritingConcern` with BAD/GOOD examples
+4. Re-run eval → compare score and read new critique
+5. Repeat until score plateaus
+
+The critique is the most valuable output — it tells you exactly what to fix next.
