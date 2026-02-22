@@ -2493,7 +2493,9 @@ CREATE TABLE public.processing_runs (
     research_response text,
     generation_prompt text,
     generation_response text,
-    user_id bigint
+    user_id bigint,
+    phase_3_started_at timestamp(6) without time zone,
+    phase_3_completed_at timestamp(6) without time zone
 );
 
 
@@ -7844,6 +7846,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260222175218'),
+('20260222092105'),
 ('20260222074302'),
 ('20260222061108'),
 ('20260222034803'),

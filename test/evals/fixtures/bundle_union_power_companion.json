@@ -1,0 +1,59 @@
+{
+  "bundle": {
+    "id": 96310,
+    "bundle_type": "single",
+    "feed_eligible": true,
+    "post_worthy": true
+  },
+  "content_sources": [
+    {
+      "role": "root",
+      "source_type": "tweet",
+      "source_url": "https://x.com/sfstandard/status/9990000100",
+      "raw_content": "Breaking: AFSCME Local 1021 authorizes strike vote for 15,000 SF city workers. The union is demanding a 12% pay raise over 3 years, while the city has offered 6%. Controller warns it would add $340M to the city's $921M budget deficit.\n\nThis follows the UESF teacher strike earlier this month, raising concerns about coordinated public-sector union action in San Francisco.",
+      "title": "Tweet by @sfstandard",
+      "author": "SF Standard",
+      "conversation_id": "9990000100",
+      "thread_position": 1,
+      "metadata": {
+        "tweet_id": "9990000100",
+        "author_id": "1234567",
+        "tweet_type": "original",
+        "author_name": "SF Standard",
+        "author_username": "sfstandard",
+        "public_metrics": {
+          "like_count": 45,
+          "quote_count": 3,
+          "reply_count": 12,
+          "retweet_count": 8,
+          "bookmark_count": 5,
+          "impression_count": 15000
+        }
+      }
+    },
+    {
+      "role": "linked_article",
+      "source_type": "article",
+      "source_url": "https://sfchronicle.com/bayarea/article/sfusd-teachers-schools-strike-21340667.php",
+      "raw_content": "San Francisco teachers went on strike Monday after negotiations between the United Educators of San Francisco and the school district broke down over the weekend. The strike affects 49,000 students across 131 schools. UESF president Cassondra Curiel said teachers are striking for smaller class sizes and mental health support staff. Superintendent Matt Wayne called the strike 'unnecessary' given the district's $100 million budget shortfall. Mayor Daniel Lurie offered to mediate. Parents scrambled to find childcare as picket lines formed at schools across the city. The California Teachers Association, UESF's parent union, pledged $2 million in strike support funds.",
+      "title": "SF teachers strike: 49,000 students affected as negotiations collapse",
+      "author": "SF Chronicle Staff",
+      "metadata": {
+        "author_name": "SF Chronicle",
+        "published_at": "2026-02-10"
+      }
+    },
+    {
+      "role": "linked_article",
+      "source_type": "article",
+      "source_url": "https://missionlocal.org/2026/02/afscme-strike-authorization-sf/",
+      "raw_content": "AFSCME Local 1021 voted overwhelmingly to authorize a strike, with 87% of members approving. The vote comes after six months of stalled contract negotiations with the city. Workers are demanding a 12% raise over three years, citing inflation that has eroded their purchasing power by 18% since 2020. The city has offered 6% over the same period. City Controller Ben Rosenfield warned the union's demands would add $340 million to the city's budget over three years, atop an existing $921 million projected deficit. A strike would affect sanitation, parks, libraries, and building inspection services.",
+      "title": "AFSCME Local 1021 authorizes strike for 15,000 SF city workers",
+      "author": "Mission Local Staff",
+      "metadata": {
+        "author_name": "Mission Local",
+        "published_at": "2026-02-16"
+      }
+    }
+  ]
+}

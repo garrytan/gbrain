@@ -1,0 +1,27 @@
+{
+  "results": [
+    {
+      "title": "SF Transit Workers Union Votes 12-1 Against Waymo Expansion",
+      "url": "https://www.sfchronicle.com/bayarea/article/sf-transit-union-waymo-vote-19234567.html",
+      "content": "The San Francisco Municipal Transportation Agency's transit workers union voted 12-1 on Monday to oppose Waymo's expansion of autonomous taxi service in the city. The lone dissenting vote came from a newer member who argued the technology could reduce traffic accidents. Union president Maria Rodriguez called the measure 'essential to protecting good-paying transit jobs.' The vote follows similar anti-AV resolutions in San Diego and Los Angeles, where transit unions have organized coordinated opposition to robotaxi expansion.",
+      "published_date": "2026-02-18T09:00:00Z",
+      "score": 0.92
+    },
+    {
+      "title": "AFSCME Local 1021 Authorizes Strike Over Contract Dispute",
+      "url": "https://missionlocal.org/2026/02/afscme-strike-authorization-sf/",
+      "content": "AFSCME Local 1021, representing 15,000 San Francisco city workers, authorized a strike with 87% approval after months of stalled contract negotiations. The workers are demanding a 12% pay increase over three years, citing inflation and the city's rising cost of living. The city has offered 6% over the same period. City Controller Ben Rosenfield warned that the union's demands would add $340 million to the city's budget deficit, which already stands at $921 million for the next fiscal year.",
+      "published_date": "2026-02-16T11:30:00Z",
+      "score": 0.88
+    },
+    {
+      "title": "California Assembly Passes AB 789 Union Transparency Act",
+      "url": "https://calmatters.org/economy/labor/2026/02/ab-789-union-transparency/",
+      "content": "The California Assembly passed AB 789, the Union Financial Transparency Act, on a 45-30 vote Tuesday. The bill requires public-sector unions with more than 5,000 members to publish annual financial statements including executive compensation, political spending, and legal fees. Opponents, led by the California Labor Federation, called the measure 'union-busting dressed up as transparency.' Supporters, including a bipartisan coalition of reformers, pointed to recent scandals at SEIU Local 2015, where $45 million in member dues was allegedly misspent.",
+      "published_date": "2026-02-14T08:45:00Z",
+      "score": 0.85
+    }
+  ],
+  "query": "union vote SF transit workers",
+  "total": 3
+}

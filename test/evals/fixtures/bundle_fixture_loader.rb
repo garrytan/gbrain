@@ -140,8 +140,9 @@ class BundleFixtureLoader
       linking_tweet = linking_tweet_data ? linking_tweet_data[:source] : sources.find { |s| s[:role] == "root" }[:source]
 
       # Create tweet_link relationship — idempotent
-      TweetLink.find_or_create_by!(tweet: linking_tweet, linked_content: article) do |tl|
-        tl.x_account = x_account
+      # Uniqueness is on (linked_content_id, x_account_id), so look up by that scope
+      TweetLink.find_or_create_by!(linked_content: article, x_account: x_account) do |tl|
+        tl.tweet = linking_tweet
         tl.sentiment = :neutral
       end
 

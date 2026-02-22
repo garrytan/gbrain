@@ -701,4 +701,88 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert entry.key?(:output), "tool_log entry should have :output (formatted text)"
     assert_includes entry[:output], "Found 1 web results"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # discover_related_content tool
+  # ─────────────────────────────────────────────────────────
+
+  test "discover_related_content tool is in tool_definitions" do
+    tools = @service.send(:tool_definitions)
+    tool_names = tools.map { |t| t[:name] }
+    assert_includes tool_names, "discover_related_content"
+  end
+
+  test "discover_related_content dispatches and returns formatted results" do
+    RelatedBundleDiscovery.any_instance.stubs(:discover).returns([
+      {
+        bundle_id: 999,
+        relevance_score: 8,
+        argument_role: "case_study",
+        how_it_helps: "Oakland's housing reform mirrors SF",
+        best_source_ids: [123]
+      }
+    ])
+
+    result = @service.send(:execute_single_tool, {
+      id: "tool_123",
+      name: "discover_related_content",
+      input: {}
+    })
+
+    assert_includes result[:result], "Case study"
+    assert_includes result[:result], "Oakland"
+  end
+
+  test "discover_related_content records tool_log entry" do
+    RelatedBundleDiscovery.any_instance.stubs(:discover).returns([])
+
+    @service.send(:execute_single_tool, {
+      id: "tool_456",
+      name: "discover_related_content",
+      input: {}
+    })
+
+    entries = @service.tool_log.select { |t| t[:tool] == "discover_related_content" }
+    assert_equal 1, entries.size
+    assert entries.first.key?(:duration_ms)
+  end
+
+  test "discover_related_content returns message when no results" do
+    RelatedBundleDiscovery.any_instance.stubs(:discover).returns([])
+
+    result = @service.send(:execute_single_tool, {
+      id: "tool_789",
+      name: "discover_related_content",
+      input: {}
+    })
+
+    assert_includes result[:result], "No related content found"
+  end
+
+  test "discover_related_content removed from tools after first call" do
+    RelatedBundleDiscovery.any_instance.stubs(:discover).returns([])
+
+    # Before call: tool is available
+    tools_before = @service.send(:tool_definitions).map { |t| t[:name] }
+    assert_includes tools_before, "discover_related_content"
+
+    # Execute the tool
+    @service.send(:execute_single_tool, {
+      id: "tool_once",
+      name: "discover_related_content",
+      input: {}
+    })
+
+    # After call: tool is removed
+    tools_after = @service.send(:tool_definitions).map { |t| t[:name] }
+    refute_includes tools_after, "discover_related_content"
+  end
+
+  test "discover_related_content not offered for ephemeral bundles" do
+    ephemeral_bundle = ContentBundle.new(display_headline: "Test ephemeral")
+    service = PostResearchService.new(ephemeral_bundle)
+
+    tools = service.send(:tool_definitions).map { |t| t[:name] }
+    refute_includes tools, "discover_related_content"
+  end
 end

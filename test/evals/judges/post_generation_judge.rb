@@ -92,6 +92,13 @@ class PostGenerationJudge
     opening_spark_presence: {
       description: "Opening paragraph contains the energy of a sounds_like_garry element — not a generic news summary. The opening should make the reader feel something immediately.",
       weight: 0.10
+    },
+    source_linking: {
+      description: "Specific factual claims (numbers, vote counts, dates, named policy actions) have inline " \
+                   "markdown links to credible sources. Statistics are attributed and linked. " \
+                   "Claims without links are flagged as unsourced if they contain specific verifiable facts. " \
+                   "This evaluates the FINAL output — it catches claims the writer added from training data.",
+      weight: 0.10
     }
   }.freeze
 
@@ -116,7 +123,8 @@ class PostGenerationJudge
     headline_quality: 0.6,
     personal_voice_preserved: 0.6,
     kitchen_table_translation: 0.5,
-    opening_spark_presence: 0.5
+    opening_spark_presence: 0.5,
+    source_linking: 0.6
   }.freeze
 
   def initialize(model: MODEL)
@@ -581,8 +589,23 @@ class PostGenerationJudge
         tells you what happened but not what it FEELS like.
       - Score 0.0 if: Numbers are just numbers. No human translation at all. Policy paper voice.
 
+      **20. source_linking** (0.0-1.0):
+      Scan the body for specific factual claims: named votes with numbers, dates, statistics,
+      named policy actions, attributed statements (e.g., "according to the Chronicle").
+      For EACH such claim, check if it has an inline [markdown](link).
+
+      - Score 1.0 if: Every specific factual claim has an inline link. Zero "naked" claims.
+      - Score 0.85 if: All but one specific claim linked. Minor omission.
+      - Score 0.7 if: Most specific claims linked. 1-2 naked claims with numbers/dates.
+      - Score 0.5 if: Multiple specific claims lack links. Pattern of unsourced specifics.
+      - Score 0.25 if: Many naked claims. Numbers and dates stated without any source.
+      - Score 0.0 if: No inline links at all for factual claims.
+
+      NOTE: General opinions ("this policy is bad") don't need links. Only specific, verifiable
+      factual claims (numbers, vote tallies, dates, named events, attributed quotes) count.
+
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "opening_spark_presence": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X, "screenshottable_line": X, "closing_appropriate_to_type": X, "headline_quality": X, "personal_voice_preserved": X, "kitchen_table_translation": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "opening_spark_presence": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X, "screenshottable_line": X, "closing_appropriate_to_type": X, "headline_quality": X, "personal_voice_preserved": X, "kitchen_table_translation": X, "source_linking": X}
     PROMPT
   end
 

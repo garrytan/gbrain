@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.6.0] - 2026-02-22
+
+### Added
+- **Phase 3 Source Audit** — After Phase 2 writes the post body, a new Phase 3 scans for unsourced factual claims (numbers, votes, dates) and patches them with Exa-sourced inline links. Configurable via `config/constants.yml` under `source_audit`. Non-fatal: errors are captured and the post ships without patching.
+- **Related Bundle Discovery** — Phase 1 research now has a `discover_related_content` tool that finds sources from other posts (draft/published/rejected) evaluated by argument role (supporting evidence, case studies, counter-narratives). Called once per research session, early in iteration 1-2.
+- **`source_linking` judge criterion** — New eval criterion that scores whether specific factual claims have inline markdown links. Catches unsourced statistics and named events.
+- **`source_audit_ran` eval expectation** — Verifies Phase 3 executed (claims extracted, even if Exa unavailable in eval).
+
+### Changed
+- **Eval cache auto-versioning** — `CACHED_POST_FIELDS` constant is the single source of truth for cached post fields. Adding/removing a field auto-invalidates all cache entries via `cache_fields_sha` in the cache key. Eliminates stale-cache failures.
+- **Eval parallel aggregation** — Workers write partials on every teardown (not just last test). `Minitest.after_run` in parent merges all worker partials into one JSON + one S3 upload. S3 filenames include `{passed}of{total}` counts.
+- **`has_featured_image` eval check** — Now checks `featured_content_media_id` column value (works for cached posts) instead of only the ActiveRecord association (which fails when ContentMedia record doesn't exist in test DB).
+- **`bundle_fixture_loader` TweetLink lookup** — Fixed uniqueness constraint: looks up by `(linked_content_id, x_account_id)` instead of `(tweet, linked_content)`.
+
 ## [1.6.5.0] - 2026-02-22
 
 ### Added
