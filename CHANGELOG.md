@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.0.0] - 2026-02-22
+
+### Added
+- **X Thread Posting System** — Full pipeline for promoting Garry's List articles to X as threads from @garrytan
+- **XThread model** — JSONB tweets array with state machine (draft→scheduled→posting→posted/failed), partial posting recovery
+- **XThreadDesignerService** — Agentic tool-using loop (Opus 4.6) with 7 tools: search_knowledge, search_garry_takes, search_x_posts, get_story_context, grok_x_search, get_thread_examples, create_thread. Includes nudge retry: if the loop ends without create_thread, sends one more call with full conversation context and only the create_thread tool
+- **XThreadEditService** — Single-tweet operations: regenerate (Opus), rewrite_to_fit (Sonnet), split (Sonnet). Server-save pattern prevents auto-save races.
+- **XThreadPostingService** — Posts threads to X via OAuth 2.0 user tokens. Resumes from first un-posted tweet on retry.
+- **XApiService write methods** — `create_tweet` (X API v2) and `upload_media` (v1.1 multipart)
+- **GrokSearchService** — Real-time X search via Grok API (x_search tool), 10 searches per generation cap
+- **XThreadPromptBuilder** — Packages Post data (title, body, outline, research_context, media, quotable tweets) into thread design prompt with voice rules and opener archetypes
+- **Admin::XThreadsController** — Full CRUD + regenerate, edit_tweet, schedule, unschedule, post_now, upload_media, generation_status
+- **XThreadDesigner React component** — Full-page thread editor with useReducer state, twitter-text character counting, auto-save (500ms debounce), generation polling, image paste upload, schedule/post controls
+- **Background jobs** — XThreadDesignJob, XThreadPostJob (high queue), ScheduledPostPublishJob, ScheduledThreadPostJob (low queue, recurring 5min)
+- **OAuth scope upgrade** — Added `tweet.write media.write` to X OAuth scope (re-auth required)
+- **twitter-text** — Ruby gem + npm package for accurate weighted character counting (URLs=23, emoji=2)
+- **X Thread eval suite** — Judge with 5 criteria (hook_quality, thread_coherence, voice_fidelity, engagement_potential, no_ai_tells), 3 fixture posts, 3 YAML test cases
+- **publish_at on Posts** — New column + ScheduledPostPublishJob for scheduled post publishing
+- **Admin sidebar** — "X Threads" nav item with scheduled count badge
+- **"Design X Thread" button** on admin post show pages
+- **ToolCallingLoop nudge support** — Exposes `@_last_loop_messages` for post-loop retry patterns (used by designer nudge)
+
 ## [1.5.2.0] - 2026-02-22
 
 ### Added
