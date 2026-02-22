@@ -2039,7 +2039,8 @@ CREATE TABLE public.news_scans (
     article_count integer DEFAULT 0,
     cluster_count integer DEFAULT 0,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    channel_id bigint
 );
 
 
@@ -5920,6 +5921,13 @@ CREATE INDEX index_news_scan_clusters_on_worthiness_score ON public.news_scan_cl
 
 
 --
+-- Name: index_news_scans_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scans_on_channel_id ON public.news_scans USING btree (channel_id);
+
+
+--
 -- Name: index_news_scans_on_completed_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7327,6 +7335,14 @@ ALTER TABLE ONLY public.article_analyses
 
 
 --
+-- Name: news_scans fk_rails_61a532fc6a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scans
+    ADD CONSTRAINT fk_rails_61a532fc6a FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+
+--
 -- Name: user_channel_preferences fk_rails_61da68148e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7957,6 +7973,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260222210645'),
 ('20260222175218'),
 ('20260222092105'),
 ('20260222085713'),

@@ -11,15 +11,26 @@
 # "failed" means the entire pipeline crashed.
 # Per-channel errors are logged in error_message but don't fail the scan.
 class NewsScan < ApplicationRecord
+  belongs_to :channel, optional: true  # nil = cron scan (all channels), set = single-channel admin scan
+
   has_many :news_scan_articles, dependent: :destroy
   has_many :news_scan_clusters, dependent: :destroy
 
   STATUSES = %w[pending searching clustering complete failed].freeze
+  STALE_THRESHOLD = 15.minutes
 
   validates :status, inclusion: { in: STATUSES }
 
   scope :complete, -> { where(status: "complete") }
   scope :recent, -> { order(created_at: :desc) }
+  scope :in_progress, -> { where(status: %w[pending searching clustering]) }
+  scope :not_stale, -> { where("created_at > ?", STALE_THRESHOLD.ago) }
+  scope :active, -> { in_progress.not_stale }
+  scope :for_channel, ->(channel) { where(channel: channel) }
+
+  def stale?
+    status.in?(%w[pending searching clustering]) && created_at < STALE_THRESHOLD.ago
+  end
 
   def searching!
     update!(status: "searching", started_at: Time.current)
