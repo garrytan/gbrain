@@ -87,7 +87,7 @@ class Post < ApplicationRecord
 
   VISIBILITIES = %w[public].freeze
   STATUSES = %w[draft published archived rejected hidden].freeze
-  GENERATION_STATUSES = %w[manual generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write generated edited failed].freeze
+  GENERATION_STATUSES = %w[manual generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit generated edited failed].freeze
 
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
@@ -106,7 +106,7 @@ class Post < ApplicationRecord
   scope :public_posts, -> { where(visibility: "public") }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
   scope :generating_or_failed, -> {
-    where(generation_status: %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write failed])
+    where(generation_status: %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit failed])
   }
   scope :newest_first, -> { order(Arel.sql("COALESCE(posts.display_date, posts.created_at) DESC")) }
   # Feed-eligible: only published posts (not archived, rejected, or hidden)

@@ -177,6 +177,14 @@ class ProcessingRun < ApplicationRecord
     update_columns(attrs)
   end
 
+  def start_phase_3!
+    update_columns(phase_3_started_at: Time.current)
+  end
+
+  def complete_phase_3!
+    update_columns(phase_3_completed_at: Time.current)
+  end
+
   # Phase durations in seconds
   def phase_1_duration
     return nil unless phase_1_started_at && phase_1_completed_at
@@ -186,6 +194,11 @@ class ProcessingRun < ApplicationRecord
   def phase_2_duration
     return nil unless phase_2_started_at && phase_2_completed_at
     (phase_2_completed_at - phase_2_started_at).round(1)
+  end
+
+  def phase_3_duration
+    return nil unless phase_3_started_at && phase_3_completed_at
+    (phase_3_completed_at - phase_3_started_at).round(1)
   end
 
   private

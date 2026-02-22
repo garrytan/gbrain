@@ -18,16 +18,16 @@ class EvalResultStorageTest < ActiveSupport::TestCase
 
     assert_match %r{eval-results/test-branch/}, urls[:json_key]
     assert_match %r{eval-results/test-branch/}, urls[:md_key]
-    assert_match(/\.json$/, urls[:json_key])
-    assert_match(/\.md$/, urls[:md_key])
+    assert_match(/_1of1_test-branch\.json$/, urls[:json_key])
+    assert_match(/_1of1_test-branch\.md$/, urls[:md_key])
   end
 
   test "list returns sorted JSON keys for label" do
     mock_client = mock("s3_client")
     mock_resp = OpenStruct.new(contents: [
-      OpenStruct.new(key: "eval-results/main/2026-02-20_120000.json"),
-      OpenStruct.new(key: "eval-results/main/2026-02-20_120000.md"),
-      OpenStruct.new(key: "eval-results/main/2026-02-19_100000.json")
+      OpenStruct.new(key: "eval-results/main/2026-02-20_120000_5of5_main.json"),
+      OpenStruct.new(key: "eval-results/main/2026-02-20_120000_5of5_main.md"),
+      OpenStruct.new(key: "eval-results/main/2026-02-19_100000_4of5_main.json")
     ])
     mock_client.stubs(:list_objects_v2).returns(mock_resp)
     EvalResultStorage.stubs(:s3_client).returns(mock_client)
@@ -35,14 +35,14 @@ class EvalResultStorageTest < ActiveSupport::TestCase
 
     keys = EvalResultStorage.list("main")
     assert_equal 2, keys.count  # only .json files
-    assert_equal "eval-results/main/2026-02-19_100000.json", keys.first  # sorted ascending
-    assert_equal "eval-results/main/2026-02-20_120000.json", keys.last
+    assert_equal "eval-results/main/2026-02-19_100000_4of5_main.json", keys.first  # sorted ascending
+    assert_equal "eval-results/main/2026-02-20_120000_5of5_main.json", keys.last
   end
 
   test "latest fetches and parses most recent JSON" do
     mock_client = mock("s3_client")
     mock_list = OpenStruct.new(contents: [
-      OpenStruct.new(key: "eval-results/main/2026-02-20_120000.json")
+      OpenStruct.new(key: "eval-results/main/2026-02-20_120000_5of5_main.json")
     ])
     mock_body = OpenStruct.new(body: StringIO.new('{"total": 5}'))
     mock_client.stubs(:list_objects_v2).returns(mock_list)

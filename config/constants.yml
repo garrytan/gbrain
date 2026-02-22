@@ -210,6 +210,36 @@ default: &default
 
   rag_discovery:
     max_sources_per_bundle: 5
+    related_bundles:
+      max_bundles: 5
+      max_sources_per_related: 5
+      max_candidates: 8
+      cosine_threshold: 0.45
+      time_range_days: 90
+      min_relevance_score: 6
+
+  # ===========================================================================
+  # SOURCE AUDIT - Phase 3 post-generation source verification
+  # ===========================================================================
+  # Used by: SourceAuditService
+  #
+  # After Phase 2 writes the post body, Phase 3 scans for specific factual
+  # claims (numbers, votes, dates, named events) that lack inline links.
+  # Uses Haiku to extract claims + Exa to find sources + Haiku to patch body.
+  #
+  # enabled: Master toggle for Phase 3
+  # max_searches: Max Exa API calls per audit (parallel)
+  # min_body_words: Skip audit for very short posts
+  # min_relevance_score: Minimum Exa result score to consider a match (0.0-1.0)
+  # blocked_domains: Domains to exclude from source results
+  #
+  source_audit:
+    enabled: true
+    max_searches: 8
+    min_body_words: 100
+    min_relevance_score: 0.5
+    blocked_domains:
+      - medium.com
 
   post_generation:
     word_threshold_for_summary: 10000

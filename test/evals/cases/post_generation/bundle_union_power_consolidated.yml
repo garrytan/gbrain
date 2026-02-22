@@ -50,6 +50,9 @@ expectations:
       - "/^>.*@garrytan/im"
       - "/^>.*Garry Tan/im"
 
+  # Phase 3 source audit should run (Exa unavailable in eval, but claims extracted)
+  - type: source_audit_ran
+
   # Quality check — policy_argument archetype
   - type: quality_check
     criteria:
