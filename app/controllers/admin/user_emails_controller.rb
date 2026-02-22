@@ -26,6 +26,15 @@ class Admin::UserEmailsController < Admin::BaseController
     user = @digest_email.user
     screening = user.applicant_screening
 
+    # Load delivery events for sent emails (1 query, no N+1)
+    delivery_events = if @digest_email.sent_message_id.present?
+      EmailEvent.where(resend_email_id: @digest_email.sent_message_id)
+        .order(:created_at)
+        .map { |e| { event_type: e.event_type, at: e.created_at.iso8601 } }
+    else
+      []
+    end
+
     render json: {
       id: @digest_email.id,
       user_id: @digest_email.user_id,
@@ -60,7 +69,8 @@ class Admin::UserEmailsController < Admin::BaseController
       error_message: @digest_email.error_message,
       generated_at: @digest_email.generated_at,
       approved_at: @digest_email.approved_at,
-      sent_at: @digest_email.sent_at
+      sent_at: @digest_email.sent_at,
+      delivery_events: delivery_events
     }
   end
 
