@@ -172,6 +172,35 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert_empty safety_post[:user_channel_match]
   end
 
+  # Election context tests
+  test "includes election context when user has districts and election within 60 days" do
+    @user.update!(districts: { "sf_supervisor" => "8" })
+    travel_to elections(:november_2026).date - 30.days do
+      result = DigestContextBuilder.build(@user, @post_catalog)
+      ctx = result[:user_context]
+      assert ctx[:election_context].present?
+      assert_includes ctx[:election_context], "November 2026 General Election"
+    end
+  end
+
+  test "excludes election context when user has no districts" do
+    travel_to elections(:november_2026).date - 30.days do
+      @user.update!(districts: nil)
+      result = DigestContextBuilder.build(@user, @post_catalog)
+      ctx = result[:user_context]
+      assert_nil ctx[:election_context]
+    end
+  end
+
+  test "excludes election context when election is more than 60 days away" do
+    @user.update!(districts: { "sf_supervisor" => "8" })
+    travel_to elections(:november_2026).date - 90.days do
+      result = DigestContextBuilder.build(@user, @post_catalog)
+      ctx = result[:user_context]
+      assert_nil ctx[:election_context]
+    end
+  end
+
   test "returns nil for rejected users" do
     @user.membership.update_columns(status: "rejected")
 

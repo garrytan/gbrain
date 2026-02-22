@@ -161,6 +161,32 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result[:user_message], "First digest: yes"
   end
 
+  # --- Election context ---
+
+  test "user message includes election context when present" do
+    ctx = @user_context.merge(election_context: "# November 2026 General Election\nDate: November 3, 2026")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    msg = builder.build[:user_message]
+
+    assert_includes msg, "## Upcoming Election"
+    assert_includes msg, "November 2026 General Election"
+  end
+
+  test "user message excludes election section when no election context" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    msg = builder.build[:user_message]
+
+    refute_includes msg, "## Upcoming Election"
+  end
+
+  test "system prompt includes election guidance" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "ELECTION:"
+    assert_includes system, "endorsements or ballot measure positions"
+  end
+
   # --- Section 2: Voice ban list ---
 
   test "voice section bans AI tells" do
