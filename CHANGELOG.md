@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.7.0] - 2026-02-22
+
+### Changed
+- **CLAUDE.md slimmed from 1216 → ~500 lines** — Extracted deep reference content into secondary docs while preserving all critical rules and safety constraints inline
+- **docs/EVALS.md** — New file with eval architecture, case tables, S3 storage, PG approval score, and full eval infrastructure docs
+- **docs/BATCH_PROCESSING.md** — New file with rake task boilerplate, logging patterns, visual log format, and kill files table
+- **docs/TESTING.md** — Added stubbing patterns section (Mocha dangers, defensive patterns, API credential paths)
+- **MAINTENANCE.md** — Expanded workspace management, stuck worker recovery, ProcessJob telemetry, Sentry daily loop
+
 ## [1.6.6.0] - 2026-02-22
 
 ### Added

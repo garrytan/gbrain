@@ -599,6 +599,68 @@ bin/rails queue:clear_failed   # Clear failed jobs without retrying
 - Workers with no heartbeat in 11+ minutes are flagged as dead
 - Claimed jobs running less than 10 minutes are normal
 
+### Stuck/Dead Worker Recovery
+
+```bash
+# Check claimed jobs (being processed)
+bin/rails runner "SolidQueue::ClaimedExecution.includes(:job).each { |c| puts c.job.class_name }"
+
+# Release stuck claimed jobs (only if >16 min old)
+bin/rails runner "SolidQueue::ClaimedExecution.where('created_at < ?', 16.minutes.ago).find_each { |c| c.job.prepare_for_execution; c.destroy }"
+
+# Clear dead worker registrations (16+ min stale heartbeat)
+bin/rails runner "SolidQueue::Process.where('last_heartbeat_at < ?', 16.minutes.ago).destroy_all"
+```
+
+### ProcessJob Telemetry
+
+```bash
+# Find what an XPost is doing
+bin/rails runner "xp = XPost.find(ID); puts xp.processing_step; puts ProcessingRun.where(x_post: xp).last&.status"
+
+# See outcomes for a specific run
+bin/rails runner "ProcessingRun.find(ID).outcomes.each { |o| puts \"#{o.operation_type}: #{o.outcome} (#{o.duration_ms}ms)\" }"
+
+# Recent errors across all runs
+bin/rails runner "ProcessingOutcome.where(outcome: 'api_error').order(created_at: :desc).limit(10).each { |o| puts o.error_message }"
+
+# IngestLog timeline for an XPost
+bin/rails runner "IngestLog.where(x_post_id: ID).order(:created_at).each { |l| puts \"[#{l.level}] #{l.step}: #{l.message}\" }"
+```
+
+### Research Telemetry (PostReingestJob)
+
+```bash
+# See tool call progress during Phase 1 research
+bin/rails runner "run = ProcessingRun.last; puts run.current_step_detail"
+# Output: {"tool_call_count"=>5, "last_tool"=>"search_knowledge", "last_tool_at"=>"2026-02-02T10:30:00Z"}
+
+# Phase timing
+bin/rails runner "run = ProcessingRun.last; puts \"Phase 1: #{run.phase_1_duration}s, Phase 2: #{run.phase_2_duration}s\""
+
+# Full research prompt/response
+bin/rails runner "run = ProcessingRun.last; puts run.research_prompt.truncate(500)"
+```
+
+### Telemetry Rake Tasks
+
+```bash
+rake telemetry:verify   # Check if all posts have ProcessingRuns
+rake telemetry:backfill # Create ProcessingRuns from existing Post data
+rake telemetry:stats    # Show ProcessingRun statistics
+```
+
+**Admin UI:** `/admin/processing_runs` — visual dashboard for job runs and outcomes.
+
+### Sentry Daily Loop
+
+1. `rake sentry:issues` — check for unresolved errors
+2. Read stack trace, understand root cause
+3. Fix the code
+4. Re-run affected job (idempotent)
+5. Verify fix in Sentry
+6. `rake sentry:resolve[ID]`
+
 ### X Sync Pipeline
 
 The hourly sync triggers a full content pipeline:
@@ -790,13 +852,27 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/welcome_email_eval_test.rb -n /id
 ## Rake Tasks
 
 ### Workspace Management
+
+Each Conductor workspace or Claude Code worktree uses its own database via the `INSTANCE` env var. Databases are named `garryslist_development_{name}` (e.g., `garryslist_development_hongkong`).
+
 ```bash
 bin/setup-workspace                    # Setup workspace (auto-detects Conductor vs Claude Code worktree)
+bin/setup-workspace kolkata            # Setup with specific name
 bin/setup-workspace --restore          # Force prod backup restore (even outside worktree)
 bin/teardown-workspace                 # Drop all databases for this workspace
 bin/teardown-workspace --remove        # Also remove git worktree
 bin/rails workspace:selftest           # Verify setup/teardown scripts work
 ```
+
+**What `bin/setup-workspace` does:**
+- Creates `.env` with `INSTANCE=<name>`
+- Creates development and test databases
+- Runs migrations
+- Copies credential keys (walks up directory tree to find sibling workspace keys)
+- For Claude Code worktrees: restores latest prod backup, writes `.claude/launch.json` with deterministic port (4000-4999 range, hashed from worktree name)
+- Non-interactive backup restore uses `CONFIRM_RESTORE=1` internally
+
+**Claude Code worktrees:** Created by `EnterWorktree` at `.claude/worktrees/<name>`. Run `bin/setup-workspace` after creating a worktree — it auto-detects the worktree context.
 
 ### X (Twitter) Sync
 
