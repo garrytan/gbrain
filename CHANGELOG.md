@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.0.1] - 2026-02-21
+
+### Fixed
+- **Admin chats pagination crash** — `/admin/chats` crashed with `undefined method 'pagy_nav'`. Changed to `pagy.series_nav` matching all other admin views.
+
 ## [1.5.0.0] - 2026-02-21
 
 ### Added
