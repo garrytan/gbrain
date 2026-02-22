@@ -133,10 +133,10 @@ namespace :news do
       puts "─" * 60
       recent_scans.each do |scan|
         status_icon = case scan.status
-                      when "complete" then "✓"
-                      when "failed" then "✗"
-                      else "▶"
-                      end
+        when "complete" then "✓"
+        when "failed" then "✗"
+        else "▶"
+        end
         duration = scan.duration_ms ? "#{scan.duration_ms}ms" : "—"
         time = scan.created_at.strftime("%b %d %H:%M")
         puts "  #{status_icon} ##{scan.id} [#{time}] #{scan.status.ljust(10)} " \
