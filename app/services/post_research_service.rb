@@ -1182,6 +1182,8 @@ class PostResearchService
                              "policy_argument: specific action CTA with MECHANISM for change (legal precedent, ballot measure, " \
                              "legislative pathway, who to call). A policy article that diagnoses without prescribing treatment is incomplete. " \
                              "If the source has a first-person proposal from the author, it belongs here. " \
+                             "If the source contains a specific mechanism (ballot measure, legal precedent, legislative pathway), NAME IT. " \
+                             "If no mechanism exists in the source, note 'no mechanism in source' — do NOT invent one. " \
                              "tech_showcase: vision/wonder ('What does this mean for the future?'). " \
                              "community_defense: crescendo manifesto (build to it, then let it rip). " \
                              "profile_piece: end with a human moment, not a policy point."

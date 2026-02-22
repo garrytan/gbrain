@@ -215,6 +215,10 @@ class PostPromptBuilder
       Articles marked `is_summarized: true` have been summarized to preserve the BEST content. The verbatim
       quotes in these summaries have already been curated - use them.
 
+      **PDF SOURCES:** When citing specific numbers, percentages, or findings from a PDF source,
+      create a markdown link: [the finding](pdf_url). Stating "the report says X" without a
+      hyperlink is NOT sufficient — the reader needs to be able to click through to verify.
+
       #{format_length_guidance}
 
       **Example structure for article-based posts:**
@@ -490,21 +494,21 @@ class PostPromptBuilder
 
       ### USE SOUNDS_LIKE_GARRY ELEMENTS (CRITICAL)
 
-      **Category A — Voice Sparks** (bold_claim, cross_domain_connection, spicy_take, etc.):
-      Capture the ENERGY and IDEAS — but restate in your own plain words. These are sparks
-      to build from, not sentences to paste.
+      Your opening paragraph is your AUDITION. If a reader sees a generic news summary, they
+      bounce. The opening MUST contain the energy of a high-scoring (75+) sounds_like_garry
+      element — a bold claim, a shocking number, a spicy take, or a cross-domain connection.
+      If the opening reads like a news article lead, you missed the assignment.
 
-      **Category B — Author Proposals** (first_person_proposal, vulnerability with "I"):
-      PRESERVE THESE. First-person proposals, personal policy mechanisms, and "I think/I believe"
-      statements are the author's distinctive voice doing policy work. They are NOT fat to trim.
-      Include them in the article, edited for flow but NOT rephrased into third-person or removed
-      for "tightness." "I think there's a pathway via ballot measure" IS the voice. Cutting it
-      destroys the voice.
+      For ALL voice elements: capture the ENERGY and IDEAS, but restate in your own plain
+      words. These are sparks to build from, not sentences to paste. NEVER copy an element
+      verbatim as a thesis statement. Absorb the idea, write it fresh.
 
-      - Weave the best Voice Spark into your OPENING — rephrase naturally
-      - Author Proposals go in the CLOSING or wherever the outline placed them
+      - Weave the BEST element's idea into your OPENING — rephrase naturally
+      - Put another strong element's energy in your CLOSING
       - Cross-domain connections should be visible, not buried
-      - NEVER copy a Voice Spark verbatim. ALWAYS preserve an Author Proposal's substance.
+      - Exception: if you see a first_person_proposal trait, preserve its substance in the
+        closing. "I think there's a pathway via ballot measure" IS the voice — don't rephrase
+        it into third-person or cut it for tightness.
 
       Use the create_post tool to return your post.
       #{format_user_prompt}
@@ -1392,9 +1396,9 @@ class PostPromptBuilder
 
     # Sounds Like Garry elements (MUST USE PROMINENTLY)
     if @outline[:sounds_like_garry].present?
-      parts << "### Sounds Like Garry (CAPTURE THE ENERGY)"
-      parts << "Voice Sparks (bold_claim, spicy_take, etc.): restate in your own words. Don't paste as thesis statements."
-      parts << "Author Proposals (first_person_proposal): PRESERVE the substance. These are the author's voice doing policy work."
+      parts << "### Sounds Like Garry (CAPTURE THE ENERGY — OPENING IS YOUR AUDITION)"
+      parts << "Restate in your own words. Don't paste as thesis statements. Best element → OPENING, another → CLOSING."
+      parts << "Exception: first_person_proposal traits — PRESERVE the substance. These are the author's voice doing policy work."
       parts << ""
       @outline[:sounds_like_garry].each do |elem|
         elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
@@ -1499,9 +1503,28 @@ class PostPromptBuilder
         what legal precedent enables it, what ballot measure could fix it. A policy article that
         diagnoses without prescribing treatment is a B-grade article at best.
 
+        **CLOSING QUALITY TIERS:**
+
+        BAD (rallying cry, scores 0.4):
+        > Outcomes beat intentions. The builders who stay will own the decade.
+
+        BETTER (CTA without mechanism, scores 0.7):
+        > Read the full report and ask your supervisor what they plan to do about it.
+
+        BEST (CTA + mechanism, scores 1.0):
+        Policy closing = [SPECIFIC ACTION sentence] + [MECHANISM sentence].
+        Sentence 1: What to do (call, sign, show up, vote).
+        Sentence 2: Why it works — the legal/structural lever from the source material.
+        IMPORTANT: The mechanism MUST come from the source material. If no mechanism exists
+        in the source, use the BETTER pattern. Do NOT fabricate legal precedents, ballot
+        measures, or legislative pathways.
+
         If the source material contains a first-person policy proposal from the author
         ("I think there's a pathway...", "Here's what I'd do..."), it MUST appear in the closing.
         The author proposing a specific mechanism IS the closing. Don't cut it.
+
+        Do NOT end a policy article with a rhetorical question. Questions dodge the responsibility
+        of taking a position. End with a statement.
       TYPE
     end
 
