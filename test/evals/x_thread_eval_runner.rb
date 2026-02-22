@@ -1,0 +1,277 @@
+# frozen_string_literal: true
+
+require_relative "fixtures/x_thread_fixture_loader"
+require_relative "judges/x_thread_judge"
+require_relative "support/eval_cache"
+
+# Runs a single X thread eval case:
+#   1. Loads fixture → Post with all fields
+#   2. Creates XThread and runs XThreadDesignerService
+#   3. Evaluates structural expectations (tweet count, char limits, link)
+#   4. Runs XThreadJudge for quality_check expectations
+#
+# Cache: Keyed by fixture name + prompt SHA. Stores the generated thread
+# so re-runs with unchanged prompts skip the expensive LLM call.
+class XThreadEvalRunner
+  PROMPT_SOURCE_FILES = %w[
+    app/services/x_thread_designer_service.rb
+    app/services/x_thread_prompt_builder.rb
+    app/services/x_thread_tools/create_thread_tool.rb
+    app/services/x_thread_tools/get_thread_examples_tool.rb
+  ].freeze
+
+  EvalResult = Struct.new(:name, :category, :passed, :failures, :duration, :judge_scores, keyword_init: true) do
+    def to_h
+      {
+        name: name,
+        category: category,
+        passed: passed,
+        failures: failures,
+        duration_ms: (duration * 1000).round,
+        judge_scores: judge_scores
+      }
+    end
+  end
+
+  class << self
+    def load_all_cases(base_path = nil)
+      base_path ||= Rails.root.join("test/evals/cases/x_threads")
+      cases = []
+
+      Dir.glob("#{base_path}/**/*.yml").each do |file|
+        next if file.include?("/_legacy/")
+        next if File.basename(file).start_with?("_")
+
+        yaml = YAML.safe_load(File.read(file), permitted_classes: [Symbol])
+        yaml["file_path"] = file
+        yaml["category"] = "x_threads"
+        cases << yaml
+      end
+
+      cases
+    end
+  end
+
+  def initialize(test_case, cache_enabled: true)
+    @test_case = test_case
+    @cache_enabled = cache_enabled
+    @cache_dir = Pathname.new(ENV.fetch("HOME", "/tmp")).join(".garryslist_eval_cache", "x_threads")
+  end
+
+  def run
+    start_time = Time.current
+
+    EvalLogger.start_persistent_log(@test_case["name"]) if defined?(EvalLogger) && EvalLogger.respond_to?(:start_persistent_log) && EvalLogger.enabled?
+
+    # Load fixture → Post
+    fixture_name = @test_case["fixture_name"]
+    log "Loading fixture: #{fixture_name}"
+    post = XThreadFixtureLoader.load(fixture_name)
+    user = post.author
+
+    # Check cache for generated thread
+    cache_key = generate_cache_key
+    cached = read_cache(cache_key) if @cache_enabled
+
+    if cached
+      log "Cache HIT (key: #{cache_key})"
+      tweets = cached[:tweets]
+    else
+      log "Cache MISS — running XThreadDesignerService"
+
+      # Create XThread
+      x_thread = XThread.create!(
+        post: post,
+        created_by: user,
+        tweets: [],
+        generation_status: "generating"
+      )
+
+      # Run the designer service (real LLM call)
+      service = XThreadDesignerService.new(x_thread)
+      service.design!
+      x_thread.reload
+
+      tweets = x_thread.tweets
+
+      # Cache the result
+      write_cache(cache_key, { tweets: tweets }) if @cache_enabled
+      log "Cached result (key: #{cache_key})"
+    end
+
+    # Log the generated thread
+    log "\n--- Generated Thread (#{tweets.length} tweets) ---"
+    tweets.each_with_index do |tweet, i|
+      log "  [#{i + 1}] #{tweet["text"]}"
+    end
+    log "---\n"
+
+    # Evaluate expectations
+    failures = evaluate_expectations(tweets, post)
+
+    duration = Time.current - start_time
+
+    # Extract judge scores if quality_check was run
+    judge_scores = nil
+    quality_failure = failures.find { |f| f[:type] == :quality_check }
+    if quality_failure
+      judge_scores = quality_failure[:scores]
+    end
+
+    result = EvalResult.new(
+      name: @test_case["name"],
+      category: "x_threads",
+      passed: failures.empty?,
+      failures: failures,
+      duration: duration,
+      judge_scores: judge_scores
+    )
+
+    if defined?(EvalLogger) && EvalLogger.respond_to?(:close_persistent_log)
+      EvalLogger.close_persistent_log(passed: result.passed, failures: result.failures)
+    end
+
+    result
+  end
+
+  private
+
+  def evaluate_expectations(tweets, post)
+    failures = []
+    expectations = @test_case["expectations"] || []
+
+    expectations.each do |expectation|
+      failure = evaluate_expectation(expectation, tweets, post)
+      failures << failure if failure
+    end
+
+    failures
+  end
+
+  def evaluate_expectation(expectation, tweets, post)
+    case expectation["type"]
+    when "has_tweets"
+      evaluate_has_tweets(expectation, tweets)
+    when "char_limits"
+      evaluate_char_limits(tweets)
+    when "link_in_last_tweet"
+      evaluate_link_in_last_tweet(tweets, post)
+    when "quality_check"
+      evaluate_quality_check(expectation, tweets, post)
+    else
+      { type: :unknown, error: "Unknown expectation type: #{expectation["type"]}" }
+    end
+  end
+
+  def evaluate_has_tweets(expectation, tweets)
+    min = expectation["min_count"] || 3
+    max = expectation["max_count"] || 8
+    count = tweets.length
+
+    if count < min || count > max
+      { type: :has_tweets, error: "Expected #{min}-#{max} tweets, got #{count}" }
+    end
+  end
+
+  def evaluate_char_limits(tweets)
+    require "twitter-text"
+
+    over_limit = tweets.select do |tweet|
+      text = tweet["text"].to_s
+      next false if text.empty?
+      result = Twitter::TwitterText::Validation.parse_tweet(text)
+      result[:weighted_length] > 280
+    end
+
+    if over_limit.any?
+      details = over_limit.map { |t|
+        result = Twitter::TwitterText::Validation.parse_tweet(t["text"].to_s)
+        "Tweet #{t["position"].to_i + 1}: #{result[:weighted_length]} chars"
+      }.join(", ")
+      { type: :char_limits, error: "Tweets over 280 chars: #{details}" }
+    end
+  end
+
+  def evaluate_link_in_last_tweet(tweets, post)
+    return { type: :link_in_last_tweet, error: "No tweets to check" } if tweets.empty?
+
+    last_tweet = tweets.max_by { |t| t["position"] }
+    slug = post.to_param
+
+    unless last_tweet["text"].include?("garryslist.org") || last_tweet["text"].include?(slug)
+      { type: :link_in_last_tweet, error: "Last tweet missing article link. Text: #{last_tweet["text"].truncate(100)}" }
+    end
+  end
+
+  def evaluate_quality_check(expectation, tweets, post)
+    criteria = (expectation["criteria"] || {}).transform_keys(&:to_sym)
+
+    judge = XThreadJudge.new
+    result = judge.evaluate(
+      tweets,
+      { title: post.title, tldr: post.tldr },
+      criteria
+    )
+
+    log "Judge scores: #{result[:scores]}"
+
+    if result[:failures].any?
+      details = result[:failures].map { |f|
+        "#{f[:criterion]}: #{f[:score].round(2)} < #{f[:threshold]}"
+      }.join(", ")
+
+      {
+        type: :quality_check,
+        error: "Quality check failed: #{details}",
+        scores: result[:scores],
+        failures: result[:failures]
+      }
+    end
+  end
+
+  # ─── Cache ──────────────────────────────────────────────────
+
+  def generate_cache_key
+    input = {
+      name: @test_case["name"],
+      fixture: @test_case["fixture_name"],
+      prompt_sha: prompt_sha
+    }
+    Digest::SHA256.hexdigest(input.to_json)[0..15]
+  end
+
+  def prompt_sha
+    return @prompt_sha if defined?(@prompt_sha)
+
+    content = PROMPT_SOURCE_FILES.map { |f|
+      path = Rails.root.join(f)
+      File.exist?(path) ? File.read(path) : ""
+    }.join
+
+    @prompt_sha = Digest::SHA256.hexdigest(content)[0..7]
+  end
+
+  def read_cache(key)
+    cache_file = @cache_dir.join("#{key}.json")
+    return nil unless File.exist?(cache_file)
+
+    JSON.parse(File.read(cache_file), symbolize_names: true)
+  rescue JSON::ParserError
+    nil
+  end
+
+  def write_cache(key, data)
+    FileUtils.mkdir_p(@cache_dir)
+    cache_file = @cache_dir.join("#{key}.json")
+    File.write(cache_file, JSON.pretty_generate(data))
+  end
+
+  # ─── Logging ────────────────────────────────────────────────
+
+  def log(msg)
+    puts "  #{msg}" if ENV["EVAL_VERBOSE"] == "1"
+    if defined?(EvalLogger) && EvalLogger.respond_to?(:step)
+      EvalLogger.step(msg)
+    end
+  end
+end

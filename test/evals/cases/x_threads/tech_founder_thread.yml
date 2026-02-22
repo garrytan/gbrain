@@ -1,0 +1,24 @@
+name: tech_founder_thread
+description: |
+  Tests thread generation for a philosophical founder essay.
+  Should have a bold opener, reference specific experience (YC, funding),
+  and sound authentic — not like AI-generated content marketing.
+
+fixture_name: post_tech_founder
+
+expectations:
+  - type: has_tweets
+    min_count: 3
+    max_count: 8
+
+  - type: char_limits
+
+  - type: link_in_last_tweet
+
+  - type: quality_check
+    criteria:
+      hook_quality: 0.6
+      thread_coherence: 0.7
+      voice_fidelity: 0.6
+      engagement_potential: 0.5
+      no_ai_tells: 0.7
