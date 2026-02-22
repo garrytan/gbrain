@@ -62,3 +62,5 @@ expectations:
       closing_appropriate_to_type: 0.6
       headline_quality: 0.6
       kitchen_table_translation: 0.5
+      sounds_like_garry_usage: 0.5
+      opening_spark_presence: 0.5

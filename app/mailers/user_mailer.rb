@@ -9,9 +9,18 @@ class UserMailer < ApplicationMailer
     @magic_link_urls = build_magic_link_urls(user_email.user)
     @body = user_email.body
 
+    # Dynamic from-address: use the admin who approved the membership
+    # (same pattern as response mailer lines 56-60)
+    admin = user_email.user&.membership&.approved_by
+    from_addr = if admin&.email_address&.ends_with?("@garryslist.org")
+      "#{admin.name} <#{admin.email_address}>"
+    else
+      "Garry Tan <garry@garryslist.org>"
+    end
+
     mail(
       to: user_email.user.email_address,
-      from: "Garry Tan <garry@garryslist.org>",
+      from: from_addr,
       reply_to: user_email.reply_to_address,
       subject: user_email.subject
     ) do |format|

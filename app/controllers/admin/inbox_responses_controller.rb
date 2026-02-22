@@ -23,7 +23,11 @@ class Admin::InboxResponsesController < Admin::BaseController
 
   # Queue only — marks approved but does NOT send.
   # Frontend [a] key uses this. Use send_single for immediate send.
+  #
+  # State guard: reject sending/sent/bounced (allow failed — admin can edit & re-approve)
   def approve
+    return render_immutable_guard! if @response.status.in?(%w[sending sent bounced])
+
     apply_edits!
     @response.update!(edited_by: current_user)
     @response.resolve_signoff!(current_user)
@@ -37,7 +41,11 @@ class Admin::InboxResponsesController < Admin::BaseController
   end
 
   # Approve + send immediately (single item "Approve & Send" button)
+  #
+  # State guard: same as approve — reject sending/sent/bounced (allow failed)
   def send_single
+    return render_immutable_guard! if @response.status.in?(%w[sending sent bounced])
+
     unless current_user.email_address.ends_with?("@garryslist.org")
       render json: { error: "Cannot send: your email (#{current_user.email_address}) is not a @garryslist.org address" }, status: :unprocessable_entity
       return
@@ -56,7 +64,10 @@ class Admin::InboxResponsesController < Admin::BaseController
     render json: { status: "approved", sent: true }
   end
 
+  # State guard: reject sending/sent (can skip generated/approved/failed)
   def skip
+    return render_immutable_guard! if @response.status.in?(%w[sending sent])
+
     reply = @response.in_response_to_reply
     reply.update!(inbox_status: "skipped", admin_read_at: Time.current)
 
@@ -91,7 +102,10 @@ class Admin::InboxResponsesController < Admin::BaseController
     render json: { status: "unskipped" }
   end
 
+  # State guard: reject sending/sent (can regenerate generated/approved/failed)
   def regenerate
+    return render_immutable_guard! if @response.status.in?(%w[sending sent])
+
     reply = @response.in_response_to_reply
     @response.destroy!
     GenerateResponseJob.perform_later(reply.id)
@@ -102,6 +116,10 @@ class Admin::InboxResponsesController < Admin::BaseController
 
   def set_response
     @response = UserEmail.responses.find(params[:id])
+  end
+
+  def render_immutable_guard!
+    render json: { error: "Cannot modify — email is #{@response.status}" }, status: :unprocessable_entity
   end
 
   def apply_edits!

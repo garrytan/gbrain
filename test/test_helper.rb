@@ -24,6 +24,16 @@ module ActiveSupport
 
     # Add more helper methods to be used by all tests here...
 
+    # Helper: build a 1536-dim embedding with value in first two dims, rest zeros.
+    # Useful for testing vector search — chunks with similar dim values
+    # will have low cosine distance to each other.
+    def make_embedding(first_dim_value, second_dim_value = 0.0)
+      emb = [0.0] * 1536
+      emb[0] = first_dim_value
+      emb[1] = second_dim_value
+      emb
+    end
+
     # Enable Rails caching with an in-memory store for cache integration tests
     def with_caching
       old_store = Rails.cache

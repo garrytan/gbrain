@@ -237,7 +237,7 @@ module GarryVoiceConcern
   def sounds_like_garry_schema
     {
       type: "array",
-      description: "Elements from the source content that sound like Garry's distinctive voice. Look for: cross-domain connections, bold claims, personal vulnerability, spicy takes, direct challenges, naming villains, historical references, and punchy standalone sentences. Score based on how characteristic the element is of Garry's voice (100 = unmistakably Garry).",
+      description: "Elements from the source content that sound like Garry's distinctive voice. Look for: cross-domain connections, bold claims, personal vulnerability, spicy takes, direct challenges, naming villains, historical references, punchy standalone sentences, and first-person policy proposals. First-person proposals ('I think there's a pathway...', 'Here's what I'd do...') are HIGH-VALUE voice markers — score 85+ and flag as MUST-PRESERVE. Score based on how characteristic the element is of Garry's voice (100 = unmistakably Garry).",
       items: {
         type: "object",
         properties: {
@@ -260,7 +260,8 @@ module GarryVoiceConcern
               "genuine_curiosity",    # "What if...", "I wonder...", asking real questions
               "celebration",          # Genuine admiration for achievement
               "observational_humor",  # Wry, specific humor about a situation
-              "narrative_tension"     # Sustained effort arc, "He drove there every month for a year"
+              "narrative_tension",    # Sustained effort arc, "He drove there every month for a year"
+              "first_person_proposal" # "I think there's a pathway...", personal policy mechanism, builder proposing a fix
             ],
             description: "Which signature Garry voice trait this exemplifies. " \
                          "KEY DISTINCTION: name_the_villain = names a SPECIFIC person or organization as responsible " \

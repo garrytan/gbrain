@@ -23,3 +23,8 @@ expectations:
       voice_fidelity: 0.6
       concept_richness: 0.5
       pg_approval: 0.5
+      headline_quality: 0.6
+      closing_appropriate_to_type: 0.6
+      screenshottable_line: 0.5
+      sounds_like_garry_usage: 0.5
+      opening_spark_presence: 0.5

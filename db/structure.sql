@@ -939,7 +939,9 @@ CREATE TABLE public.chat_messages (
     created_at timestamp(6) without time zone NOT NULL,
     metadata jsonb,
     role character varying,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    channel_id bigint,
+    classified_at timestamp(6) without time zone
 );
 
 
@@ -1914,7 +1916,8 @@ CREATE TABLE public.memberships (
     evaluation_data jsonb DEFAULT '{}'::jsonb,
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
-    skipped_at timestamp(6) without time zone
+    skipped_at timestamp(6) without time zone,
+    approved_by_id bigint
 );
 
 
@@ -4904,10 +4907,24 @@ CREATE INDEX index_chat_conversations_on_user_id ON public.chat_conversations US
 
 
 --
+-- Name: index_chat_messages_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_chat_messages_on_channel_id ON public.chat_messages USING btree (channel_id);
+
+
+--
 -- Name: index_chat_messages_on_chat_conversation_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX index_chat_messages_on_chat_conversation_id ON public.chat_messages USING btree (chat_conversation_id);
+
+
+--
+-- Name: index_chat_messages_on_role_and_channel; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_chat_messages_on_role_and_channel ON public.chat_messages USING btree (role, channel_id) WHERE (((role)::text = 'user'::text) AND (channel_id IS NOT NULL));
 
 
 --
@@ -5573,6 +5590,13 @@ CREATE UNIQUE INDEX index_jurisdictions_on_code ON public.jurisdictions USING bt
 --
 
 CREATE INDEX index_jurisdictions_on_parent_id ON public.jurisdictions USING btree (parent_id);
+
+
+--
+-- Name: index_memberships_on_approved_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_memberships_on_approved_by_id ON public.memberships USING btree (approved_by_id);
 
 
 --
@@ -7042,6 +7066,21 @@ ALTER TABLE ONLY public.stripe_payments
     ADD CONSTRAINT fk_rails_78909a4d7b FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
+-- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memberships
+    ADD CONSTRAINT fk_rails_84e8ff2dbd FOREIGN KEY (approved_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: chat_messages fk_rails_887067f772; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_messages
+    ADD CONSTRAINT fk_rails_887067f772 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+
 --
 -- Name: tweet_links fk_rails_8971acb326; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
@@ -7513,6 +7552,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260222034803'),
+('20260222014652'),
 ('20260221155207'),
 ('20260221033334'),
 ('20260221022940'),

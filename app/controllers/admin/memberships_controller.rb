@@ -56,7 +56,7 @@ class Admin::MembershipsController < Admin::BaseController
 
   def approve
     @membership = Membership.find(params[:id])
-    @membership.approve!
+    @membership.approve!(approved_by: current_user)
 
     if params[:send_welcome] || params[:queue_welcome]
       # Use explicit welcome_email_id when provided (prevents cross-person bugs from stale UI state).
@@ -192,8 +192,7 @@ class Admin::MembershipsController < Admin::BaseController
 
   def retry_failed_welcomes
     failed = UserEmail.welcomes.where(status: "failed")
-    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
-    results = ResendBatchSender.new.send_batch!(failed.reload,
+    results = ResendBatchSender.retry_failed!(failed,
       mailer_method: ->(email) { UserMailer.welcome(email) }
     )
     render json: results

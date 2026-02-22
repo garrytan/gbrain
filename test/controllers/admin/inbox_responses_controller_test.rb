@@ -405,6 +405,84 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Edited by admin.\n\n-Shaudi", @inbox_response.final_body
   end
 
+  # ─── State guards (prevent modifying immutable emails) ────────────
+
+  test "approve rejects sent email" do
+    @inbox_response.update_columns(status: "sent", sent_at: Time.current)
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert_includes data["error"], "sent"
+  end
+
+  test "approve rejects sending email" do
+    @inbox_response.update_columns(status: "sending")
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "approve rejects bounced email" do
+    @inbox_response.update_columns(status: "bounced")
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "approve allows failed email (admin re-approve path)" do
+    @inbox_response.update_columns(status: "failed", error_message: "Previous failure")
+
+    post approve_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :success
+
+    @inbox_response.reload
+    assert_equal "approved", @inbox_response.status
+  end
+
+  test "send_single rejects sent email" do
+    @inbox_response.update_columns(status: "sent", sent_at: Time.current)
+
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "send_single rejects sending email" do
+    @inbox_response.update_columns(status: "sending")
+
+    post send_single_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "skip rejects sent email" do
+    @inbox_response.update_columns(status: "sent", sent_at: Time.current)
+
+    post skip_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "skip rejects sending email" do
+    @inbox_response.update_columns(status: "sending")
+
+    post skip_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "regenerate rejects sent email" do
+    @inbox_response.update_columns(status: "sent", sent_at: Time.current)
+
+    post regenerate_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "regenerate rejects sending email" do
+    @inbox_response.update_columns(status: "sending")
+
+    post regenerate_admin_inbox_response_path(@inbox_response), as: :json
+    assert_response :unprocessable_entity
+  end
+
   # ─── auth guard ──────────────────────────────────────────────────
 
   test "non-admin user is rejected" do

@@ -121,4 +121,61 @@ class SearchServiceTest < ActiveSupport::TestCase
     results = SearchService.new("Published Test Post").call
     assert_kind_of Array, results
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Semantic fallback
+  # ─────────────────────────────────────────────────────────
+
+  test "semantic fallback fires when keyword returns fewer than 3 results" do
+    # "zyxnonexistent" won't match any tsvector, so keyword returns 0
+    # Semantic should fire and find anything from RAG
+    mock_chunk = mock("chunk")
+    mock_source = mock("source")
+    mock_source.stubs(:metadata).returns({ "post_id" => posts(:rag_test_housing_post).id })
+    mock_chunk.stubs(:content_source).returns(mock_source)
+
+    ContentChunk.expects(:search).once.returns([mock_chunk])
+
+    results = SearchService.new("zyxnonexistent", semantic: true).call
+    titles = results.map { |r| r[:title] }
+
+    assert_includes titles, "Why Housing Matters for San Francisco's Future"
+  end
+
+  test "semantic fallback does not fire when keyword returns 3+ results" do
+    # Create enough published posts matching "infrastructure" to exceed threshold
+    3.times do |i|
+      post = Post.create!(
+        title: "Infrastructure Policy #{i} #{SecureRandom.hex(4)}",
+        status: :published,
+        published_at: i.days.ago,
+        author: users(:admin_user)
+      )
+      # Force search_vector rebuild for this post
+      ActiveRecord::Base.connection.execute(
+        "UPDATE posts SET search_vector = posts_build_search_vector(posts.*) WHERE id = #{post.id}"
+      )
+    end
+
+    ContentChunk.expects(:search).never
+
+    results = SearchService.new("infrastructure", semantic: true).call
+
+    assert results.length >= 3, "Keyword should return enough results to skip semantic"
+  end
+
+  test "semantic fallback does not fire for typeahead" do
+    ContentChunk.expects(:search).never
+
+    SearchService.new("zyxnonexistent", typeahead: true, semantic: true).call
+  end
+
+  test "semantic fallback degrades gracefully when embedding fails" do
+    EmbeddingService.unstub(:embed)
+    EmbeddingService.stubs(:embed).returns(nil)
+
+    # Should not raise, just return keyword results (possibly empty)
+    results = SearchService.new("zyxnonexistent", semantic: true).call
+    assert_kind_of Array, results
+  end
 end

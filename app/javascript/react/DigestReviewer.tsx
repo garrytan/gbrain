@@ -10,6 +10,8 @@ import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
+import DeliveryTimeline from './shared/DeliveryTimeline';
+import type { DeliveryEvent } from './shared/DeliveryTimeline';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -71,6 +73,7 @@ interface EmailDetail {
   generated_at: string | null;
   approved_at: string | null;
   sent_at: string | null;
+  delivery_events?: DeliveryEvent[];
 }
 
 interface EmbeddablePost {
@@ -956,6 +959,13 @@ function DigestReviewer({
                   </button>
                 )}
               </div>
+
+              {/* Delivery timeline for sent emails */}
+              {detail.delivery_events && detail.delivery_events.length > 0 && (
+                <div className="mb-3">
+                  <DeliveryTimeline events={detail.delivery_events} />
+                </div>
+              )}
 
               {/* Generating indicator */}
               {(detail.status === 'pending' || detail.status === 'generating') && !editBody && (

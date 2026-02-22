@@ -1,5 +1,6 @@
 class ChatMessage < ApplicationRecord
   belongs_to :chat_conversation, touch: true, counter_cache: :message_count
+  belongs_to :channel, optional: true
 
   ROLES = %w[user assistant system].freeze
 
@@ -39,8 +40,10 @@ class ChatMessage < ApplicationRecord
   #
   # Data flow:
   #   tool_calls_since(90d) → raw tool_call hashes
-  #       ├─→ knowledge_gap_summary() → [{query, count, found_results, last_asked}]
-  #       └─→ topic_summary()         → [{display_name, channel_type, count}]
+  #       └─→ knowledge_gap_summary()        → [{query, count, found_results, last_asked}]
+  #
+  #   classified_topic_summary(channels)     → [{display_name, channel_type, count}]
+  #       (queries channel_id FK set by ChatMessageClassifierService)
   # ──────────────────────────────────────────────────────────
 
   # Pluck only tool_calls JSONB arrays for efficiency (not full metadata)
@@ -83,52 +86,44 @@ class ChatMessage < ApplicationRecord
       .sort_by { |g| -g[:count] }
   end
 
-  # Match search queries against Channel keywords to build topic heatmap
-  # Returns array sorted by activity count desc:
+  # LLM-classified topic distribution from channel_id FK on user messages.
+  # Returns array sorted by count desc:
   #   [{display_name: "Housing & YIMBY", channel_type: "issue", count: 12}, ...]
-  def self.topic_summary(tool_calls_data, channels)
-    search_calls = tool_calls_data.select { |tc| tc.dig("name") == "search_knowledge" }
-    return [] if search_calls.empty?
+  # Includes "Other" row for messages classified but with no channel (unclear).
+  def self.classified_topic_summary(channels, since: 90.days.ago)
+    classified = where(role: "user")
+      .where.not(classified_at: nil)
+      .where("created_at >= ?", since)
 
-    # Build keyword → channel lookup from preloaded channels
-    keyword_map = {}
-    channels.each do |ch|
-      next if ch.name == "ignored"
-      Array(ch.keywords).each { |kw| keyword_map[kw.to_s.downcase] = ch }
-      keyword_map[ch.name.downcase] = ch
-      keyword_map[ch.display_name.downcase] = ch if ch.display_name.present?
-    end
+    # Count by channel_id (NULL = classified but unclear)
+    raw_counts = classified.group(:channel_id).count
 
-    channel_counts = Hash.new(0)
-    unmatched_count = 0
+    # Build channel lookup
+    channel_map = channels.index_by(&:id)
 
-    search_calls.each do |tc|
-      query = tc.dig("input", "query").to_s.strip.downcase
-      next if query.blank?
+    results = []
+    other_count = 0
 
-      # Check explicit channel filter first
-      explicit_channel = tc.dig("input", "channel").to_s.strip.downcase
-      if explicit_channel.present? && keyword_map[explicit_channel]
-        channel_counts[keyword_map[explicit_channel]] += 1
+    raw_counts.each do |channel_id, count|
+      if channel_id.nil?
+        other_count += count
         next
       end
 
-      # Keyword match: find first channel whose keyword appears in the query
-      matched = keyword_map.find { |kw, _| query.include?(kw) && kw.length >= 3 }
-      if matched
-        channel_counts[matched[1]] += 1
-      else
-        unmatched_count += 1
-      end
+      ch = channel_map[channel_id]
+      next unless ch && !ch.ignored?
+
+      results << {
+        display_name: ch.display_name,
+        channel_type: ch.channel_type,
+        count: count
+      }
     end
 
-    results = channel_counts.map { |ch, count|
-      { display_name: ch.display_name, channel_type: ch.channel_type, count: count }
-    }.sort_by { |t| -t[:count] }
+    results.sort_by! { |t| -t[:count] }
 
-    # Add unmatched bucket at the end
-    if unmatched_count > 0
-      results << { display_name: "Unmatched queries", channel_type: nil, count: unmatched_count }
+    if other_count > 0
+      results << { display_name: "Other", channel_type: nil, count: other_count }
     end
 
     results
