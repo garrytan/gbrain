@@ -437,7 +437,8 @@ CREATE TABLE public.applicant_screenings (
     last_error text,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    admin_summary text
+    admin_summary text,
+    web_search_results jsonb
 );
 
 
@@ -7066,6 +7067,7 @@ ALTER TABLE ONLY public.stripe_payments
     ADD CONSTRAINT fk_rails_78909a4d7b FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
+--
 -- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7552,6 +7554,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260222061108'),
 ('20260222034803'),
 ('20260222014652'),
 ('20260221155207'),

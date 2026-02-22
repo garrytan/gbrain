@@ -202,6 +202,8 @@ default: &default
     default_results: 3
     max_content_chars: 2000
     chat_rate_limit_per_hour: 10
+    max_preprocess_searches_per_applicant: 2
+    max_followup_searches_per_applicant: 3
 
   rag:
     distance_threshold: 1.0
