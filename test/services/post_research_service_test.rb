@@ -648,4 +648,57 @@ class PostResearchServiceTest < ActiveSupport::TestCase
 
     assert_nil entry
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Web search: raw_results return shape
+  # ─────────────────────────────────────────────────────────
+
+  test "execute_search_web returns hash with text and raw_results" do
+    WebSearchService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "Test Article", url: "https://example.com/test",
+          content: "Test content here.", published_date: "2026-02-20", score: 0.9 }
+      ],
+      query: "test query", total: 1
+    })
+
+    result = @service.send(:execute_search_web, { "query" => "test query" })
+
+    assert_kind_of Hash, result
+    assert result.key?(:text), "Result should have :text key"
+    assert result.key?(:raw_results), "Result should have :raw_results key"
+    assert_includes result[:text], "Found 1 web results"
+    assert_equal 1, result[:raw_results].size
+    assert_equal "Test Article", result[:raw_results].first[:title]
+  end
+
+  test "search_web tool_log entry includes raw_results" do
+    WebSearchService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "SF Housing", url: "https://example.com/housing",
+          content: "Housing update.", published_date: "2026-02-20", score: 0.85 }
+      ],
+      query: "housing", total: 1
+    })
+
+    tool_use = {
+      id: "test_id_123",
+      name: "search_web",
+      input: { "query" => "SF housing policy" }
+    }
+
+    @service.send(:execute_single_tool, tool_use)
+
+    web_entries = @service.tool_log.select { |t| t[:tool] == "search_web" }
+    assert_equal 1, web_entries.size
+
+    entry = web_entries.first
+    assert entry.key?(:raw_results), "tool_log entry should have :raw_results"
+    assert_equal 1, entry[:raw_results].size
+    assert_equal "SF Housing", entry[:raw_results].first[:title]
+    assert entry.key?(:output), "tool_log entry should have :output (formatted text)"
+    assert_includes entry[:output], "Found 1 web results"
+  end
 end

@@ -34,6 +34,49 @@
       </div>
     </div>
 
+    <%# Web Search Results (derived from tool_log) %>
+    <%
+      tool_log = @post.research_context["tool_log"] || []
+      web_searches = tool_log.select { |t| t["tool"] == "search_web" }
+    %>
+    <% if web_searches.any? %>
+      <details open style="margin-top: 12px; margin-bottom: 12px;">
+        <summary style="cursor: pointer; font-size: 11px; color: var(--hills); user-select: none;">
+          Web Search Results (<%= web_searches.size %> search<%= web_searches.size == 1 ? "" : "es" %>)
+        </summary>
+        <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 12px;">
+          <% web_searches.each_with_index do |ws, idx| %>
+            <div style="border: 1px solid var(--fog-dark); border-radius: 6px; padding: 10px; background: #FAFAFA;">
+              <div style="font-size: 11px; font-weight: 600; color: var(--earth-dark); margin-bottom: 6px;">
+                Search <%= idx + 1 %>: "<%= ws.dig("input", "query") %>"
+                <% if ws["duration_ms"] %>
+                  <span style="font-weight: 400; color: var(--hills);"> (<%= ws["duration_ms"] %>ms)</span>
+                <% end %>
+              </div>
+              <% if ws["raw_results"].present? %>
+                <% ws["raw_results"].each_with_index do |r, ri| %>
+                  <div style="margin-bottom: 6px; padding-left: 8px; border-left: 2px solid var(--fog-dark);">
+                    <div style="font-size: 11px; font-weight: 500;">
+                      <%= ri + 1 %>. <%= r["title"] || "Untitled" %>
+                    </div>
+                    <div style="font-size: 10px; color: var(--hills);">
+                      <a href="<%= r["url"] %>" target="_blank" style="color: var(--bridge);"><%= r["url"]&.truncate(80) %></a>
+                      <% if r["published_date"] %> &middot; <%= r["published_date"] %><% end %>
+                    </div>
+                    <% if r["content"].present? %>
+                      <div style="font-size: 10px; color: var(--earth-mid); margin-top: 2px;"><%= r["content"].truncate(200) %></div>
+                    <% end %>
+                  </div>
+                <% end %>
+              <% else %>
+                <div style="font-size: 10px; color: var(--hills);">No raw results stored</div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </details>
+    <% end %>
+
     <%# Collapsible debug section with tool log and formatted output %>
     <details open style="margin-top: 12px;">
       <summary style="cursor: pointer; font-size: 11px; color: var(--hills); user-select: none;">
