@@ -13,7 +13,7 @@
       </div>
     <% end %>
 
-    <%= form_with model: @membership, url: membership_path, method: :post, class: "space-y-6", data: { controller: "membership-form", action: "submit->membership-form#clearStorage", server_step: @membership.persisted? ? @membership.current_step : nil, "1p-ignore": "" } do |form| %>
+    <%= form_with model: @membership, url: membership_path, method: :post, class: "space-y-6", data: { controller: "membership-form", action: "submit->membership-form#validateAndSubmit", server_step: @membership.persisted? ? @membership.current_step : nil, "1p-ignore": "" } do |form| %>
       <% if @membership.errors.any? %>
         <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
           <ul class="list-disc list-inside">

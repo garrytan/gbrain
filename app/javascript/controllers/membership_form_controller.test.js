@@ -1835,4 +1835,206 @@ describe("MembershipFormController", () => {
       expect(hint.classList.contains("hint-attention")).toBe(false)
     })
   })
+
+  describe("validateAndSubmit (submit-time validation)", () => {
+    it("prevents submit and jumps to step 0 when name is missing", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+      // Restore to review step with empty name
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("your name")
+    })
+
+    it("prevents submit and jumps to step 0 when location is missing", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("your address")
+    })
+
+    it("adds ring highlight to the missing field", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      expect(locationField.classList.contains("ring-2")).toBe(true)
+    })
+
+    it("clears storage and allows submit when all fields are filled", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+      controller.saveToStorage()
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    })
+
+    it("prevents submit when TOS not accepted", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip.textContent).toContain("Terms of Service")
+    })
+
+    it("allows submit when TOS is accepted", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+      // Check both TOS checkboxes (step 0 + nav)
+      document.querySelectorAll("[name='accept_tos']").forEach(cb => { cb.checked = true })
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    })
+
+    it("prioritizes name over location when both are missing", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+      // Both name and location empty
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip.textContent).toContain("your name")
+      expect(tooltip.textContent).not.toContain("your address")
+    })
+
+    it("treats whitespace-only name as missing", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='user[name]']").value = "   "
+      document.querySelector("[name='membership[location]']").value = "123 Main St"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(tooltip()).toContain("your name")
+      function tooltip() { return document.querySelector(".continue-tooltip")?.textContent }
+    })
+
+    it("treats whitespace-only location as missing", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='membership[location]']").value = "  \t  "
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip.textContent).toContain("your address")
+    })
+
+    it("focuses the missing field", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      const focusSpy = vi.spyOn(locationField, "focus")
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(focusSpy).toHaveBeenCalled()
+    })
+
+    it("skips name check when name field is not rendered", async () => {
+      // showNameField: false means user already has a name in DB
+      const el = await startApp(buildFormHTML({ showNameField: false }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='membership[location]']").value = "123 Main St, SF"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    })
+
+    it("ring highlight clears after 2 seconds", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      vi.useFakeTimers()
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      expect(locationField.classList.contains("ring-2")).toBe(true)
+
+      vi.advanceTimersByTime(2100)
+      expect(locationField.classList.contains("ring-2")).toBe(false)
+
+      vi.useRealTimers()
+    })
+
+    it("works when called from any step, not just review", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      // On step 2 (essays), simulate a direct form submit
+      controller.showStep(2)
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+    })
+  })
 })

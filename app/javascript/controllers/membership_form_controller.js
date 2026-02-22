@@ -361,6 +361,43 @@ export default class extends Controller {
     try { localStorage.removeItem(STORAGE_KEY) } catch {}
   }
 
+  // Intercept form submit to validate all steps (catches localStorage restore with missing fields)
+  validateAndSubmit(event) {
+    // Check step 0 required fields: name (if present) and location
+    const nameField = this.element.querySelector("[name='user[name]']")
+    const locationField = this.element.querySelector("[name='membership[location]']")
+
+    const missingName = nameField && !nameField.value.trim()
+    const missingLocation = locationField && !locationField.value.trim()
+
+    if (missingName || missingLocation) {
+      event.preventDefault()
+      this.showStep(0)
+
+      const field = missingName ? nameField : locationField
+      const label = missingName ? "your name" : "your address"
+
+      // Highlight and focus the missing field
+      field.classList.add("ring-2", "ring-bridge/50")
+      field.focus()
+      setTimeout(() => field.classList.remove("ring-2", "ring-bridge/50"), 2000)
+
+      this.showContinueTooltip(`Please fill in ${label} before submitting.`)
+      return
+    }
+
+    // TOS check
+    const tosCheckboxes = this.element.querySelectorAll("[name='accept_tos']")
+    if (tosCheckboxes.length > 0 && ![...tosCheckboxes].some(cb => cb.checked)) {
+      event.preventDefault()
+      this.showStep(0)
+      this.showContinueTooltip("Please accept the Terms of Service before submitting.")
+      return
+    }
+
+    this.clearStorage()
+  }
+
   // ── Google Places Autocomplete ──
 
   initAutocomplete() {
