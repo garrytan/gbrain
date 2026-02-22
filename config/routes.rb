@@ -307,9 +307,10 @@ Rails.application.routes.draw do
         post :reingest_all
       end
     end
-    resources :channels, only: [:index, :edit, :update] do
+    resources :channels, only: [:index, :show, :edit, :update] do
       member do
         post :regenerate_summary
+        post :scan_now
       end
     end
     resources :content_bundles, only: [:index, :show] do
