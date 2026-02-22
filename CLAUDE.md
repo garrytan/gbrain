@@ -973,6 +973,7 @@ OUTPUT:
 | Article Images | `.kill.images` |
 | Media Import | `.kill.media_import` |
 | Channel Classifier | `.kill.classifier` |
+| News Scan | `.kill.news_scan` |
 | YouTube Transcript | `.kill.youtube` |
 | PDF Extraction | `.kill.pdf` |
 | URL Fetcher | `.kill.url_fetcher` |
