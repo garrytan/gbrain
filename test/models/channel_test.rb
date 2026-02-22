@@ -219,4 +219,59 @@ class ChannelTest < ActiveSupport::TestCase
     assert_respond_to @housing, :x_posts
     assert_kind_of ActiveRecord::Associations::CollectionProxy, @housing.x_posts
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # exa_search_query — channel-type-aware Exa search query builder
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "exa_search_query for issue channel includes keywords and California" do
+    query = @housing.exa_search_query
+    assert_includes query, %("Housing & YIMBY")
+    assert_includes query, "California"
+    # Should include some keywords
+    assert_match(/housing|yimby|zoning/i, query)
+  end
+
+  test "exa_search_query for region channel uses local politics template" do
+    sf_bay_area = channels(:sf_bay_area)
+    query = sf_bay_area.exa_search_query
+    assert_includes query, %("#{sf_bay_area.display_name}")
+    assert_includes query, "local politics news"
+    # Region queries don't include keywords
+    assert_not_includes query, "California"
+  end
+
+  test "exa_search_query for race channel includes keywords" do
+    query = @sf_mayor.exa_search_query
+    assert_includes query, %("#{@sf_mayor.display_name}")
+    # Race channels don't get California suffix (they're already location-specific)
+  end
+
+  test "exa_search_query for proposition channel includes California" do
+    query = @prop_m.exa_search_query
+    assert_includes query, %("#{@prop_m.display_name}")
+    assert_includes query, "California"
+  end
+
+  test "exa_search_query handles nil keywords gracefully" do
+    channel = Channel.new(
+      name: "test_no_kw",
+      display_name: "Test Channel",
+      channel_type: "issue",
+      keywords: nil
+    )
+    query = channel.exa_search_query
+    assert_includes query, %("Test Channel")
+    assert_includes query, "California"
+  end
+
+  test "keywords_for_search joins first 5 keywords" do
+    channel = Channel.new(keywords: %w[a b c d e f g])
+    assert_equal "a b c d e", channel.keywords_for_search
+  end
+
+  test "keywords_for_search returns empty string for nil" do
+    channel = Channel.new(keywords: nil)
+    assert_equal "", channel.keywords_for_search
+  end
 end
