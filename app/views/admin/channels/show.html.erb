@@ -142,14 +142,34 @@
   }
   .article-card:last-child { border-bottom: none; }
 
-  /* Past briefings */
-  .past-briefing {
-    font-size: 12px;
-    color: var(--color-hills);
-    padding: 4px 0;
-    border-bottom: 1px solid #3a3730;
+  /* Scan selector pills */
+  .scan-selector {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    margin-bottom: 12px;
+    padding-bottom: 4px;
+    scrollbar-width: none;
   }
-  .past-briefing:last-child { border-bottom: none; }
+  .scan-selector::-webkit-scrollbar { display: none; }
+  .scan-pill {
+    display: inline-block;
+    font-size: 11px;
+    padding: 4px 10px;
+    border: 1px solid var(--color-fog-dark);
+    border-radius: 12px;
+    color: var(--color-water);
+    text-decoration: none;
+    white-space: nowrap;
+    transition: all 0.15s;
+    flex-shrink: 0;
+  }
+  .scan-pill:hover { border-color: var(--color-earth); color: var(--color-earth); }
+  .scan-pill.active {
+    background: var(--color-earth-dark);
+    color: #fff;
+    border-color: var(--color-earth-dark);
+  }
 
   /* Tabs */
   .channel-tabs { display: flex; gap: 0; border-bottom: 2px solid var(--color-fog); margin-bottom: 20px; }
@@ -274,13 +294,25 @@
       <div class="wire-room">
         <%# ─── Wire Feed (Left) ─── %>
         <div>
-          <% if @latest_scan %>
+          <%# Scan selector pills %>
+          <% if @recent_scans.any? %>
+            <div class="scan-selector">
+              <% @recent_scans.each do |scan| %>
+                <%= link_to admin_channel_path(@channel, scan_id: scan.id),
+                      class: "scan-pill #{'active' if scan == @selected_scan}" do %>
+                  <%= scan.created_at.strftime("%b %d %-I:%M%P") %> &middot; <%= scan.article_count %>a <%= scan.cluster_count %>c
+                <% end %>
+              <% end %>
+            </div>
+          <% end %>
+
+          <% if @selected_scan %>
             <div class="text-xs text-muted mb-3">
-              <%= @latest_scan.created_at.strftime("%b %d %-I:%M%P") %>
-              &middot; <%= @latest_scan.article_count %> articles
+              <%= @selected_scan.created_at.strftime("%b %d %-I:%M%P") %>
+              &middot; <%= @selected_scan.article_count %> articles
               &middot; <%= @clusters.where(dismissed: false).count %> clusters
-              <% if @latest_scan.error_message.present? %>
-                <span style="color: var(--color-bridge);" title="<%= @latest_scan.error_message %>">&middot; partial errors</span>
+              <% if @selected_scan.error_message.present? %>
+                <span style="color: var(--color-bridge);" title="<%= @selected_scan.error_message %>">&middot; partial errors</span>
               <% end %>
             </div>
           <% end %>
@@ -459,20 +491,6 @@
             <% end %>
           </div>
 
-          <%# Past briefings %>
-          <% if @recent_scans.any? %>
-            <div class="mt-4" style="padding: 0 4px;">
-              <div class="text-xs text-muted mb-2" style="text-transform: uppercase; letter-spacing: 0.05em;">Past Briefings</div>
-              <% @recent_scans.limit(5).each do |scan| %>
-                <div class="past-briefing">
-                  <%= scan.created_at.strftime("%b %d %-I:%M%P") %>
-                  <span class="text-xs" style="color: var(--color-water-light);">
-                    (<%= scan.article_count %> articles, <%= scan.cluster_count %> clusters)
-                  </span>
-                </div>
-              <% end %>
-            </div>
-          <% end %>
         </div>
       </div>
     <% end %>

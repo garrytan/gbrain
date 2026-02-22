@@ -11,19 +11,30 @@ module Admin
     end
 
     def show
-      @recent_scans = NewsScan.complete.recent.limit(10)
-      @latest_scan = @recent_scans.first
+      # Scans that have results for this channel (articles or clusters)
+      @recent_scans = NewsScan.complete.recent
+        .joins(:news_scan_articles)
+        .where(news_scan_articles: { channel_id: @channel.id })
+        .distinct
+        .limit(10)
+
+      # Select a specific scan or default to latest
+      @selected_scan = if params[:scan_id].present?
+        NewsScan.find_by(id: params[:scan_id]) || @recent_scans.first
+      else
+        @recent_scans.first
+      end
 
       # Check for in-progress scan for this channel
       @active_scan = NewsScan.where(status: %w[pending searching clustering]).recent.first
 
-      # Load clusters and unclustered articles for this channel from the latest scan
-      if @latest_scan
-        @clusters = @latest_scan.news_scan_clusters
+      # Load clusters and unclustered articles for this channel from the selected scan
+      if @selected_scan
+        @clusters = @selected_scan.news_scan_clusters
           .for_channel(@channel)
           .by_score
           .includes(:news_scan)
-        @unclustered_articles = @latest_scan.news_scan_articles
+        @unclustered_articles = @selected_scan.news_scan_articles
           .for_channel(@channel)
           .where.not(id: @clusters.flat_map(&:article_ids))
           .order(published_date: :desc)

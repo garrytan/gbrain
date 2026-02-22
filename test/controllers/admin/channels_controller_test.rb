@@ -71,6 +71,31 @@ class Admin::ChannelsControllerTest < ActionDispatch::IntegrationTest
     assert_match "85", response.body
   end
 
+  test "show with scan_id loads that scan's clusters" do
+    # Create two scans with data for this channel
+    old_scan = NewsScan.create!(status: "complete", started_at: 2.hours.ago, completed_at: 2.hours.ago)
+    old_article = old_scan.news_scan_articles.create!(channel: @channel, url: "https://example.com/old", title: "Old Article")
+    old_scan.news_scan_clusters.create!(
+      channel: @channel, headline: "Old Cluster", worthiness_score: 70,
+      article_ids: [old_article.id], why_interesting: "Old news"
+    )
+    old_scan.update!(article_count: 1, cluster_count: 1)
+
+    new_scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    new_article = new_scan.news_scan_articles.create!(channel: @channel, url: "https://example.com/new", title: "New Article")
+    new_scan.news_scan_clusters.create!(
+      channel: @channel, headline: "New Cluster", worthiness_score: 90,
+      article_ids: [new_article.id], why_interesting: "New news"
+    )
+    new_scan.update!(article_count: 1, cluster_count: 1)
+
+    # Request with old scan_id — should show old cluster, not new
+    get admin_channel_path(@channel, scan_id: old_scan.id)
+    assert_response :success
+    assert_match "Old Cluster", response.body
+    assert_no_match "New Cluster", response.body
+  end
+
   test "scan_now queues job and redirects" do
     assert_enqueued_with(job: NewsScanChannelJob) do
       post scan_now_admin_channel_path(@channel)
