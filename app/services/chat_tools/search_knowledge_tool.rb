@@ -76,7 +76,7 @@ module ChatTools
       # Build source_scope from filters
       source_scope = build_source_scope(source_type, channel_name)
 
-      chunks = ContentChunk.search(query, limit: limit, weight_by_affinity: true, source_scope: source_scope)
+      chunks = ContentChunk.hybrid_search(query, limit: limit, source_scope: source_scope, user: user)
 
       if chunks.empty?
         return "No relevant content found in the knowledge base for: \"#{query}\""
