@@ -52,6 +52,7 @@ module Chat
             )
           end
 
+          enqueue_classification_job
           render turbo_stream: streams
         end
 
@@ -61,6 +62,7 @@ module Chat
             user_message: user_message
           )
           service.call(stream: false)
+          enqueue_classification_job
           redirect_to chat_conversation_path(@conversation)
         end
       end
@@ -231,6 +233,7 @@ module Chat
       assistant_msg&.reload
       rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
       sse_write("done", { id: assistant_msg&.id, html: rendered_html })
+      enqueue_classification_job
 
     rescue ActionController::Live::ClientDisconnected
       # Client disconnected, cleanup
@@ -291,6 +294,16 @@ module Chat
       else
         "Completed"
       end
+    end
+
+    # Enqueue channel classification with cache-based dedup (5-min window).
+    # Prevents re-enqueuing on every message in rapid conversation.
+    def enqueue_classification_job
+      cache_key = "chat_classify_pending:#{@conversation.id}"
+      return if Rails.cache.exist?(cache_key)
+
+      Rails.cache.write(cache_key, true, expires_in: 5.minutes)
+      ChatMessageClassificationJob.set(wait: 5.minutes).perform_later(@conversation.id)
     end
   end
 end

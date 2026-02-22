@@ -9,10 +9,12 @@ class Admin::ChatsController < Admin::BaseController
     @messages_per_day = ChatMessage.where("created_at >= ?", 30.days.ago)
                           .group("DATE(created_at)").count
 
-    # Shared scan for Sections 2+3: Knowledge Gaps + Topic Heatmap
+    # Section 2: Knowledge Gaps (from tool call metadata)
     tool_calls_data = ChatMessage.tool_calls_since(90.days.ago, limit: 5000)
     @knowledge_gaps = ChatMessage.knowledge_gap_summary(tool_calls_data)
-    @topic_counts = ChatMessage.topic_summary(tool_calls_data, Channel.active.to_a)
+
+    # Section 3: Topic Heatmap (from LLM-classified channel_id on user messages)
+    @topic_counts = ChatMessage.classified_topic_summary(Channel.active.to_a)
 
     # Section 4: Recent Chats
     @pagy, @recent_chats = pagy(

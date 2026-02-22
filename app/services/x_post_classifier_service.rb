@@ -7,7 +7,7 @@
 # - channel_id = nil, classified_at set → unclear, still ingest (PostWorthinessEvaluator decides)
 #
 class XPostClassifierService
-  include LlmResponseParser
+  include ChannelClassifier
 
   def initialize(verbose: false)
     @verbose = verbose
@@ -66,17 +66,6 @@ class XPostClassifierService
   end
 
   private
-
-  def load_channels!
-    @ignored_channel = Channel.find_or_create_ignored!
-    @channels = Channel.active.where.not(name: "ignored").pluck(:name, :display_name, :id).map do |name, display, id|
-      { name: name, display_name: display, id: id }
-    end
-  end
-
-  def channel_list_for_prompt
-    @channels.map { |c| "- #{c[:name]}: #{c[:display_name]}" }.join("\n")
-  end
 
   def system_prompt
     <<~PROMPT
@@ -145,84 +134,6 @@ class XPostClassifierService
     Sentry.capture_exception(e, level: :warning, extra: { batch_size: batch.size })
     log "  ERROR: #{e.message}"
     Array.new(batch.size) { { channel_name: "ignored", confidence: "low", reasoning: e.message.truncate(100) } }
-  end
-
-  def parse_results(response, expected_count)
-    text = strip_markdown_code_block(response[:content] || "")
-    json_match = text.match(/\[[\s\S]*\]/)
-    return Array.new(expected_count) { nil } unless json_match
-
-    parsed = JSON.parse(json_match[0])
-    results = Array.new(expected_count)
-
-    parsed.each do |item|
-      idx = (item["index"] || 0) - 1
-      next if idx < 0 || idx >= expected_count
-
-      results[idx] = {
-        channel_name: item["channel"],  # string, "ignored", or nil
-        confidence: item["confidence"]&.to_s || "medium",
-        reasoning: item["reasoning"]&.to_s || ""
-      }
-    end
-
-    results
-  rescue JSON::ParserError
-    Array.new(expected_count) { nil }
-  end
-
-  # Common LLM mistakes → correct channel name
-  CHANNEL_ALIASES = {
-    "ca_politicians" => "state_politicians",
-    "california_politicians" => "state_politicians",
-    "local_politicians" => "sf_politicians",
-    "national_politicians" => "federal_politicians",
-    "us_politicians" => "federal_politicians",
-    "politics" => "ideas",
-    "policy" => "ideas",
-    "taxes" => "fiscal",
-    "tax_policy" => "fiscal",
-    "crime" => "public_safety",
-    "safety" => "public_safety",
-    "homeless" => "homelessness",
-    "real_estate" => "housing",
-    "zoning" => "housing",
-    "tech" => "tech_regulation",
-    "antitrust" => "tech_antitrust",
-    "innovation" => "techno_optimism",
-    "technology" => "techno_optimism",
-    "tech_progress" => "techno_optimism",
-    "progress" => "techno_optimism",
-    "abundance" => "techno_optimism"
-  }.freeze
-
-  def resolve_channel(channel_name)
-    return nil if channel_name.nil?                     # unclear
-    return @ignored_channel if channel_name == "ignored" # not political
-
-    # Normalize the channel name
-    normalized = channel_name.to_s.downcase.strip
-
-    # Check aliases first
-    if CHANNEL_ALIASES[normalized]
-      normalized = CHANNEL_ALIASES[normalized]
-      Rails.logger.info "[XPostClassifier] Alias match: '#{channel_name}' → '#{normalized}'"
-    end
-
-    # Find the real channel by name (exact match)
-    ch = @channels.find { |c| c[:name] == normalized }
-    return Channel.find(ch[:id]) if ch
-
-    # Fuzzy fallback: try partial match
-    ch = @channels.find { |c| c[:name].include?(normalized) || normalized.include?(c[:name]) }
-    if ch
-      Rails.logger.warn "[XPostClassifier] Fuzzy channel match: '#{channel_name}' → '#{ch[:name]}'"
-      return Channel.find(ch[:id])
-    end
-
-    # Unknown channel name from LLM → treat as unclear
-    Rails.logger.warn "[XPostClassifier] Unknown channel name from LLM: '#{channel_name}' → treating as unclear"
-    nil
   end
 
   # Map channel to the legacy worthy boolean for backward compatibility
