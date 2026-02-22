@@ -58,7 +58,7 @@ class BulkJobTest < ActiveSupport::TestCase
     SolidQueue::Job.stubs(:where).returns(mock_relation)
     mock_relation.stubs(:where).returns(mock_relation)
 
-    assert_enqueued_with(job: BulkJob, args: [ "ArticleBiasAnalysisJob", 99999 ]) do
+    assert_enqueued_with(job: BulkJob, args: ["ArticleBiasAnalysisJob", 99999]) do
       BulkJob.perform_later("ArticleBiasAnalysisJob", 99999)
     end
   end
@@ -79,7 +79,7 @@ class BulkJobTest < ActiveSupport::TestCase
     # Simulate queue DB not available (e.g. test env)
     SolidQueue::Job.stubs(:where).raises(ActiveRecord::StatementInvalid.new("table not found"))
 
-    assert_enqueued_with(job: BulkJob, args: [ "ArticleBiasAnalysisJob", 77777 ]) do
+    assert_enqueued_with(job: BulkJob, args: ["ArticleBiasAnalysisJob", 77777]) do
       BulkJob.perform_later("ArticleBiasAnalysisJob", 77777)
     end
   end

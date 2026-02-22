@@ -636,6 +636,27 @@ This creates `.env` with `INSTANCE=<name>` and databases like `garryslist_develo
 bin/rails "db:backup:restore[latest,prod]"
 ```
 
+### Claude Code Worktrees
+
+Claude Code's `EnterWorktree` creates git worktrees at `.claude/worktrees/<name>` inside the current workspace. `bin/setup-workspace` handles both Conductor workspaces and Claude Code worktrees — it auto-detects worktrees and does extra steps (prod backup restore, deterministic port assignment).
+
+**After creating a worktree, run:**
+```bash
+bin/setup-workspace
+```
+
+This does everything: copies credential keys (walks up directory tree to find them), creates `.env` with INSTANCE, creates databases, runs migrations, sets up test lanes, restores latest prod backup, and writes `.claude/launch.json` with a deterministic port (4000-4999 range, hashed from worktree name).
+
+**Teardown (drops all databases):**
+```bash
+bin/teardown-workspace                # Drop databases only
+bin/teardown-workspace --remove       # Also remove git worktree
+```
+
+**Non-interactive backup restore:** `bin/setup-workspace` uses `CONFIRM_RESTORE=1` to bypass the interactive prompt in `db:backup:restore`.
+
+**Selftest:** `bin/rails workspace:selftest` verifies database create/drop works and credential discovery is functional.
+
 ### Database Backups
 
 **Restore from production:**

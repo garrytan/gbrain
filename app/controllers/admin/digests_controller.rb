@@ -1,5 +1,5 @@
 class Admin::DigestsController < Admin::BaseController
-  before_action :set_digest_run, only: [ :show, :generation_status, :send_queued, :regenerate, :retry_failed, :destroy, :approve_all ]
+  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :destroy, :approve_all]
 
   def index
     @pagy, @digest_runs = pagy(DigestRun.recent, limit: 20)

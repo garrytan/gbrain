@@ -14,7 +14,7 @@ class HealthController < ApplicationController
 
     # Only database and redis are critical for web process health.
     # SQ is informational — web doesn't depend on workers being alive.
-    critical_ok = [ checks[:checks][:database], checks[:checks][:redis] ].all? { |c| c[:status] == "ok" }
+    critical_ok = [checks[:checks][:database], checks[:checks][:redis]].all? { |c| c[:status] == "ok" }
     checks[:status] = critical_ok ? "ok" : "degraded"
 
     render json: checks, status: critical_ok ? :ok : :service_unavailable

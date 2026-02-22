@@ -1,87 +1,227 @@
 #!/bin/bash
 set -e
 
-# Conductor workspace setup script
-# Creates isolated database for this workspace
+# Workspace setup script — works for both Conductor workspaces and Claude Code worktrees.
+# Creates isolated database, copies credentials, sets up test lanes.
+# For Claude Code worktrees: also restores prod backup and writes launch.json.
+#
+#   ┌─────────────────────────┐
+#   │ Copy credential keys    │  (walk up from pwd to find keys)
+#   └────────┬────────────────┘
+#            ▼
+#   ┌─────────────────────────┐
+#   │ Create .env + INSTANCE  │
+#   └────────┬────────────────┘
+#            ▼
+#   ┌─────────────────────────┐
+#   │ npm install             │
+#   └────────┬────────────────┘
+#            ▼
+#   ┌─────────────────────────┐
+#   │ Create 4 databases      │
+#   └────────┬────────────────┘
+#            ▼
+#   ┌─────────────────────────┐
+#   │ Run migrations          │
+#   └────────┬────────────────┘
+#            ▼
+#   ┌─────────────────────────┐
+#   │ Setup test lanes        │  (calls bin/setup-test-lanes)
+#   └────────┬────────────────┘
+#            ▼
+#      ┌─────────────┐
+#      │ worktree?   │  auto-detect: pwd contains /.claude/worktrees/
+#      └──┬──────┬───┘
+#    YES  │      │ NO
+#         ▼      ▼
+#   ┌───────────┐  Done
+#   │ Restore   │  CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
+#   │ prod DB   │
+#   ├───────────┤
+#   │ Re-migrate│  bin/rails db:migrate (bring to branch HEAD)
+#   ├───────────┤
+#   │ Write     │  hash(worktree_name) % 1000 + 4000
+#   │launch.json│
+#   └───────────┘
+#
+# Usage:
+#   bin/setup-workspace              # Auto-detect name from pwd
+#   bin/setup-workspace my-name      # Explicit name
+#   bin/setup-workspace --restore    # Force prod backup restore (even outside worktree)
 
-WORKSPACE_NAME="${1:-$(basename $(pwd))}"
+WORKSPACE_NAME=""
+FORCE_RESTORE=0
 
-echo "Setting up workspace: $WORKSPACE_NAME"
+# Parse arguments
+for arg in "$@"; do
+  case "$arg" in
+    --restore) FORCE_RESTORE=1 ;;
+    -*) echo "Unknown flag: $arg"; exit 1 ;;
+    *) WORKSPACE_NAME="$arg" ;;
+  esac
+done
 
-# Copy credential keys from canonical repo or sibling workspaces
-CANONICAL_CREDS="$HOME/git/garryslist/config/credentials"
+WORKSPACE_NAME="${WORKSPACE_NAME:-$(basename $(pwd))}"
+
+# Auto-detect Claude Code worktree
+IS_WORKTREE=0
+if [[ "$(pwd)" == */.claude/worktrees/* ]]; then
+  IS_WORKTREE=1
+fi
+
+echo "═══════════════════════════════════════════════"
+echo "▶ Setting up workspace: $WORKSPACE_NAME"
+if [ "$IS_WORKTREE" = "1" ]; then
+  echo "  (Claude Code worktree detected)"
+fi
+echo "═══════════════════════════════════════════════"
+echo ""
+
+# ─── Step 1: Credential keys ───────────────────────────────────
+echo "▶ Step 1: Copying credential keys"
+
+# Walk up from pwd to find credential keys in parent directories
+find_credential() {
+  local keyfile="$1"
+  local dir="$(pwd)"
+  while [ "$dir" != "$HOME" ] && [ "$dir" != "/" ]; do
+    dir="$(dirname "$dir")"
+    if [ -f "$dir/config/credentials/$keyfile" ]; then
+      echo "$dir/config/credentials/$keyfile"
+      return 0
+    fi
+  done
+  return 1
+}
 
 for keyfile in development.key production.key; do
   if [ ! -f "config/credentials/$keyfile" ]; then
     # Try canonical repo first
+    CANONICAL_CREDS="$HOME/git/garryslist/config/credentials"
     if [ -f "$CANONICAL_CREDS/$keyfile" ]; then
       cp "$CANONICAL_CREDS/$keyfile" config/credentials/
-      echo "Copied $keyfile from $CANONICAL_CREDS"
+      echo "  Copied $keyfile from $CANONICAL_CREDS"
     else
-      # Fall back to sibling workspaces
-      for dir in ../*/; do
-        if [ -f "${dir}config/credentials/$keyfile" ]; then
-          cp "${dir}config/credentials/$keyfile" config/credentials/
-          echo "Copied $keyfile from ${dir}"
-          break
-        fi
-      done
+      # Walk up directory tree to find it
+      found=$(find_credential "$keyfile")
+      if [ -n "$found" ]; then
+        cp "$found" config/credentials/
+        echo "  Copied $keyfile from $(dirname $(dirname "$found"))"
+      else
+        echo "  WARNING: No $keyfile found."
+      fi
     fi
-
-    if [ ! -f "config/credentials/$keyfile" ]; then
-      echo "WARNING: No $keyfile found. You'll need to copy it manually."
-    fi
+  else
+    echo "  $keyfile already exists"
   fi
 done
 
 # test.yml.enc is a symlink to development.yml.enc, so test.key should match
 if [ ! -e config/credentials/test.key ] && [ -f config/credentials/development.key ]; then
-  ln -s development.key config/credentials/test.key
-  echo "Created test.key symlink -> development.key"
+  cd config/credentials && ln -sf development.key test.key && cd ../..
+  echo "  Created test.key symlink -> development.key"
 fi
 
 # staging.yml.enc is a symlink to production.yml.enc, so staging.key should match
 if [ ! -e config/credentials/staging.key ] && [ -f config/credentials/production.key ]; then
-  ln -s production.key config/credentials/staging.key
-  echo "Created staging.key symlink -> production.key"
+  cd config/credentials && ln -sf production.key staging.key && cd ../..
+  echo "  Created staging.key symlink -> production.key"
 fi
+echo ""
 
-# Create/update .env with INSTANCE
+# ─── Step 2: .env with INSTANCE ────────────────────────────────
+echo "▶ Step 2: Setting INSTANCE=$WORKSPACE_NAME"
+
 if [ -f .env ]; then
   if grep -q "^INSTANCE=" .env; then
     sed -i '' "s/^INSTANCE=.*/INSTANCE=$WORKSPACE_NAME/" .env
-    echo "Updated INSTANCE in .env"
+    echo "  Updated INSTANCE in .env"
   else
     echo "INSTANCE=$WORKSPACE_NAME" >> .env
-    echo "Added INSTANCE to .env"
+    echo "  Added INSTANCE to .env"
   fi
 else
   echo "INSTANCE=$WORKSPACE_NAME" > .env
-  echo "Created .env with INSTANCE=$WORKSPACE_NAME"
+  echo "  Created .env with INSTANCE=$WORKSPACE_NAME"
 fi
 
-# PORT is managed by Conductor — bin/dev falls back to 3000 if not set
-
-# Source the env
 export INSTANCE=$WORKSPACE_NAME
-
-# Install dependencies
-echo "Installing node dependencies..."
-npm install --silent
-
-# Create databases
-echo "Creating databases: garryslist_development_$WORKSPACE_NAME"
-createdb "garryslist_development_$WORKSPACE_NAME" 2>/dev/null || echo "Database already exists"
-createdb "garryslist_development_${WORKSPACE_NAME}_queue" 2>/dev/null || echo "Queue database already exists"
-createdb "garryslist_test_$WORKSPACE_NAME" 2>/dev/null || echo "Test database already exists"
-createdb "garryslist_test_${WORKSPACE_NAME}_queue" 2>/dev/null || echo "Test queue database already exists"
-
-# Run migrations
-echo "Running migrations..."
-bin/rails db:migrate
-
 echo ""
+
+# ─── Step 3: npm install ───────────────────────────────────────
+echo "▶ Step 3: Installing node dependencies"
+npm install --silent
+echo ""
+
+# ─── Step 4: Create databases ──────────────────────────────────
+echo "▶ Step 4: Creating databases"
+createdb "garryslist_development_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_development_$WORKSPACE_NAME" || echo "  garryslist_development_$WORKSPACE_NAME already exists"
+createdb "garryslist_development_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_development_${WORKSPACE_NAME}_queue" || echo "  Queue database already exists"
+createdb "garryslist_test_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_test_$WORKSPACE_NAME" || echo "  Test database already exists"
+createdb "garryslist_test_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_test_${WORKSPACE_NAME}_queue" || echo "  Test queue database already exists"
+echo ""
+
+# ─── Step 5: Run migrations ────────────────────────────────────
+echo "▶ Step 5: Running migrations"
+bin/rails db:migrate
+echo ""
+
+# ─── Step 6: Setup test lanes ──────────────────────────────────
+echo "▶ Step 6: Setting up test lanes"
+bin/setup-test-lanes
+echo ""
+
+# ─── Worktree-only steps ───────────────────────────────────────
+if [ "$IS_WORKTREE" = "1" ] || [ "$FORCE_RESTORE" = "1" ]; then
+  # Step 7: Restore prod backup
+  echo "▶ Step 7: Restoring latest production backup"
+  if [ -f config/credentials/production.key ]; then
+    CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
+    echo ""
+    echo "▶ Step 7b: Running migrations (bring restored DB to current branch)"
+    bin/rails db:migrate
+  else
+    echo "  SKIPPED: No production.key — using empty DB with migrations already applied"
+  fi
+  echo ""
+
+  # Step 8: Write launch.json with deterministic port
+  echo "▶ Step 8: Configuring launch.json"
+  hash=$(echo -n "$WORKSPACE_NAME" | md5 -q)
+  port=$((16#${hash:0:4} % 1000 + 4000))
+
+  mkdir -p .claude
+  cat > .claude/launch.json << EOF
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "bin/rails",
+      "runtimeArgs": ["server"],
+      "port": $port,
+      "autoPort": true
+    }
+  ]
+}
+EOF
+  echo "  Port: $port (from hash of '$WORKSPACE_NAME')"
+  echo "  Written to .claude/launch.json"
+  echo ""
+fi
+
+# ─── Done ───────────────────────────────────────────────────────
+echo "═══════════════════════════════════════════════"
 echo "✓ Workspace '$WORKSPACE_NAME' ready!"
 echo ""
-echo "To load production data:"
-echo "  bin/rails \"db:backup:restore[latest,prod]\""
+echo "  INSTANCE:  $WORKSPACE_NAME"
+echo "  Database:  garryslist_development_$WORKSPACE_NAME"
+if [ "$IS_WORKTREE" = "1" ]; then
+  echo "  Port:      $port"
+fi
+echo ""
+if [ "$IS_WORKTREE" = "0" ] && [ "$FORCE_RESTORE" = "0" ]; then
+  echo "  To load production data:"
+  echo "    bin/rails \"db:backup:restore[latest,prod]\""
+fi
+echo "═══════════════════════════════════════════════"

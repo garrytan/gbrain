@@ -83,7 +83,7 @@
 
     <% if local_assigns[:show_pagination] && defined?(pagy) && pagy&.last.to_i > 1 %>
       <div class="mt-3">
-        <%== pagy_nav(pagy) %>
+        <%== pagy.series_nav %>
       </div>
     <% end %>
   <% end %>

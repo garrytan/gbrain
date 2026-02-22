@@ -1,0 +1,81 @@
+#!/bin/bash
+# Teardown script for workspaces (Conductor or Claude Code worktrees).
+# Drops all databases for this workspace's INSTANCE. Safe to run multiple times.
+#
+# Usage:
+#   bin/teardown-workspace                     # Auto-detect name from pwd
+#   bin/teardown-workspace naughty-feynman     # Explicit name
+#   bin/teardown-workspace --remove            # Also remove git worktree
+
+WORKSPACE_NAME=""
+REMOVE_WORKTREE=0
+
+# Parse arguments
+for arg in "$@"; do
+  case "$arg" in
+    --remove) REMOVE_WORKTREE=1 ;;
+    -*) echo "Unknown flag: $arg"; exit 1 ;;
+    *) WORKSPACE_NAME="$arg" ;;
+  esac
+done
+
+WORKSPACE_NAME="${WORKSPACE_NAME:-$(basename $(pwd))}"
+
+echo "═══════════════════════════════════════════════"
+echo "▶ Tearing down workspace: $WORKSPACE_NAME"
+echo "═══════════════════════════════════════════════"
+echo ""
+
+# ─── Step 1: Drop development databases ────────────────────────
+echo "▶ Step 1: Dropping development databases"
+dropdb --if-exists "garryslist_development_$WORKSPACE_NAME" 2>/dev/null && echo "  Dropped garryslist_development_$WORKSPACE_NAME" || echo "  garryslist_development_$WORKSPACE_NAME did not exist"
+dropdb --if-exists "garryslist_development_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Dropped garryslist_development_${WORKSPACE_NAME}_queue" || echo "  Queue database did not exist"
+echo ""
+
+# ─── Step 2: Drop test databases ───────────────────────────────
+echo "▶ Step 2: Dropping test databases"
+dropdb --if-exists "garryslist_test_$WORKSPACE_NAME" 2>/dev/null && echo "  Dropped garryslist_test_$WORKSPACE_NAME" || echo "  garryslist_test_$WORKSPACE_NAME did not exist"
+dropdb --if-exists "garryslist_test_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Dropped garryslist_test_${WORKSPACE_NAME}_queue" || echo "  Test queue did not exist"
+echo ""
+
+# ─── Step 3: Drop test lane databases ──────────────────────────
+echo "▶ Step 3: Dropping test lane databases"
+for suffix in a b; do
+  instance="${WORKSPACE_NAME}_${suffix}"
+  dropdb --if-exists "garryslist_test_${instance}" 2>/dev/null
+  dropdb --if-exists "garryslist_test_${instance}_queue" 2>/dev/null
+  echo "  Dropped lane ${suffix} databases"
+
+  # Drop parallelized worker databases (-0 through -7)
+  for i in $(seq 0 7); do
+    dropdb --if-exists "garryslist_test_${instance}-${i}" 2>/dev/null
+    dropdb --if-exists "garryslist_test_${instance}-${i}_queue" 2>/dev/null
+  done
+done
+echo "  (including worker databases -0 through -7)"
+echo ""
+
+# ─── Step 4: Clean up .env ─────────────────────────────────────
+echo "▶ Step 4: Cleaning up .env"
+if [ -f .env ]; then
+  rm .env
+  echo "  Removed .env"
+else
+  echo "  No .env to clean up"
+fi
+echo ""
+
+# ─── Step 5: Optionally remove git worktree ────────────────────
+if [ "$REMOVE_WORKTREE" = "1" ]; then
+  echo "▶ Step 5: Removing git worktree"
+  WORKTREE_PATH="$(pwd)"
+  cd ..
+  git worktree remove "$WORKTREE_PATH" --force 2>/dev/null && echo "  Removed worktree at $WORKTREE_PATH" || echo "  Failed to remove worktree (may need manual cleanup)"
+else
+  echo "▶ Step 5: Skipping worktree removal (use --remove to also remove git worktree)"
+fi
+echo ""
+
+echo "═══════════════════════════════════════════════"
+echo "✓ Teardown complete for '$WORKSPACE_NAME'"
+echo "═══════════════════════════════════════════════"

@@ -324,7 +324,7 @@ class RagContentTypesTest < ActiveSupport::TestCase
           when :article then "https://example.com/search_#{SecureRandom.hex(4)}"
           when :pdf_document then "https://example.com/search_#{SecureRandom.hex(4)}.pdf"
           when :youtube_video then "https://youtube.com/watch?v=search_#{SecureRandom.hex(4)}"
-          end
+    end
 
     source = ContentSource.create!(
       source_url: url,
