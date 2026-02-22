@@ -253,8 +253,8 @@ module GarryVoiceConcern
               "vulnerability",        # Personal stake, "I donated", "I was wrong"
               "optimistic_action",    # "It's not too late", "we're going to win"
               "spicy_take",          # Controversial but defensible position
-              "direct_challenge",     # "Your days are numbered"
-              "name_the_villain",     # Specific person called out
+              "direct_challenge",     # Confrontational demand to an audience: "Your days are numbered"
+              "name_the_villain",     # Names a specific person/org as responsible: "THE CTA KILLED IT"
               "historical_reference", # Gandhi, Star Trek, etc.
               "punchy_standalone",    # "That's him." "We won." "Let's dive deeper."
               "genuine_curiosity",    # "What if...", "I wonder...", asking real questions
@@ -262,7 +262,12 @@ module GarryVoiceConcern
               "observational_humor",  # Wry, specific humor about a situation
               "narrative_tension"     # Sustained effort arc, "He drove there every month for a year"
             ],
-            description: "Which signature Garry voice trait this exemplifies"
+            description: "Which signature Garry voice trait this exemplifies. " \
+                         "KEY DISTINCTION: name_the_villain = names a SPECIFIC person or organization as responsible " \
+                         "(e.g. 'The CTA killed it', 'Preston, Peskin, Chan'). " \
+                         "direct_challenge = confrontational demand to audience WITHOUT naming a specific responsible party " \
+                         "(e.g. 'Your days are numbered', 'We're coming for you'). " \
+                         "When content names a specific villain, ALWAYS use name_the_villain."
           },
           score: {
             type: "integer",

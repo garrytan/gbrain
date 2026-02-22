@@ -473,6 +473,8 @@ class PostGenerationEvalRunner
       title: post.title,
       subtitle: post.subtitle,
       structured_content: post.structured_content,
+      outline: post.outline,
+      image_caption: post.image_caption,
       featured_content_media_id: post.featured_content_media_id,
       featured_media_id: post.structured_content&.dig("featured_media_id")
     }
@@ -482,7 +484,10 @@ class PostGenerationEvalRunner
     Post.new(
       title: cached[:title],
       subtitle: cached[:subtitle],
-      structured_content: cached[:structured_content]&.deep_stringify_keys
+      structured_content: cached[:structured_content]&.deep_stringify_keys,
+      outline: cached[:outline]&.deep_stringify_keys,
+      image_caption: cached[:image_caption],
+      featured_content_media_id: cached[:featured_content_media_id]
     )
   end
 
