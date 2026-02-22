@@ -92,6 +92,7 @@ expectations:
     criteria:
       voice_fidelity: 0.75
       sounds_like_garry_usage: 0.7
+      opening_spark_presence: 0.6
     skip_if_no_articles:
       - uses_article_facts
       - attribution_accuracy

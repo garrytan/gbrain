@@ -88,6 +88,10 @@ class PostGenerationJudge
     kitchen_table_translation: {
       description: "When citing macro statistics or policy numbers, immediately follows with what it means for one person. Pairs data with felt human consequences.",
       weight: 0.10
+    },
+    opening_spark_presence: {
+      description: "Opening paragraph contains the energy of a sounds_like_garry element — not a generic news summary. The opening should make the reader feel something immediately.",
+      weight: 0.10
     }
   }.freeze
 
@@ -111,7 +115,8 @@ class PostGenerationJudge
     closing_appropriate_to_type: 0.6,
     headline_quality: 0.6,
     personal_voice_preserved: 0.6,
-    kitchen_table_translation: 0.5
+    kitchen_table_translation: 0.5,
+    opening_spark_presence: 0.5
   }.freeze
 
   def initialize(model: MODEL)
@@ -199,12 +204,13 @@ class PostGenerationJudge
       applicable.delete(:caption_quality)
     end
 
-    # Skip sounds_like_garry_usage if post has no sounds_like_garry elements in outline
+    # Skip sounds_like_garry_usage and opening_spark_presence if post has no sounds_like_garry elements in outline
     if post
       outline = post.outline || {}
       sounds_like_garry = outline["sounds_like_garry"]
       if sounds_like_garry.blank? || (sounds_like_garry.is_a?(Array) && sounds_like_garry.empty?)
         applicable.delete(:sounds_like_garry_usage)
+        applicable.delete(:opening_spark_presence)
       end
     end
 
@@ -368,6 +374,14 @@ class PostGenerationJudge
       - Score 0.75 if: At least one high-score element in opening OR closing, most are visible
       - Score 0.5 if: Elements present but buried in middle paragraphs, not prominent
       - Score 0.0 if: Elements not used at all, or appear only in passing at the very end
+      Note: If no sounds_like_garry elements were in the outline, skip this criterion.
+
+      **8b. opening_spark_presence** (0.0-1.0):
+      Look at the FIRST paragraph of the post body.
+      - Score 1.0 if: Opening contains energy from a sounds_like_garry element — a bold claim, spicy take, cross-domain connection, or shocking number. Reader feels something immediately.
+      - Score 0.7 if: Opening has some energy but leads with context before the spark.
+      - Score 0.4 if: Opening is a news summary or context-setting paragraph ("In recent months...").
+      - Score 0.0 if: Opening is generic and could be any article. No voice spark present.
       Note: If no sounds_like_garry elements were in the outline, skip this criterion.
 
       **9. builds_to_crescendo** (0.0-1.0):
@@ -568,7 +582,7 @@ class PostGenerationJudge
       - Score 0.0 if: Numbers are just numbers. No human translation at all. Policy paper voice.
 
       Respond with ONLY a JSON object:
-      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X, "screenshottable_line": X, "closing_appropriate_to_type": X, "headline_quality": X, "personal_voice_preserved": X, "kitchen_table_translation": X}
+      {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "opening_spark_presence": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X, "screenshottable_line": X, "closing_appropriate_to_type": X, "headline_quality": X, "personal_voice_preserved": X, "kitchen_table_translation": X}
     PROMPT
   end
 

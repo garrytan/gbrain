@@ -26,3 +26,5 @@ expectations:
       headline_quality: 0.6
       closing_appropriate_to_type: 0.6
       screenshottable_line: 0.5
+      sounds_like_garry_usage: 0.5
+      opening_spark_presence: 0.5
