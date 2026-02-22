@@ -1349,22 +1349,59 @@ describe("MembershipFormController", () => {
   })
 
   describe("getFailureMessage", () => {
-    it("returns static essay message on essay step regardless of feedback", async () => {
-      const el = await startApp(buildFormHTML())
+    it("names specific essays that are too short", async () => {
+      const el = await startApp(buildFormHTML({ fieldValues: { grew_up: "short" } }))
       const controller = getController(el)
       controller.showStep(2)
 
-      // Simulate a passing evaluation with green checkmark on grew_up
+      const message = controller.getFailureMessage()
+      expect(message).toContain("Still needs work:")
+      expect(message).toContain("Where you're from (5/80 chars)")
+      expect(message).toContain("Anger story")
+      expect(message).toContain("Most broken thing")
+      expect(message).toContain("Influential leader")
+    })
+
+    it("shows 'add more detail' for essays over 80 chars but not approved", async () => {
+      const longText = "A".repeat(100)
+      const el = await startApp(buildFormHTML({ fieldValues: {
+        grew_up: longText, civic_anger_story: longText,
+        most_broken: longText, influential_leader: longText
+      }}))
+      const controller = getController(el)
+      controller.showStep(2)
+      // No essays approved
+      const message = controller.getFailureMessage()
+      expect(message).toContain("Where you're from \u2014 add more detail")
+    })
+
+    it("excludes approved essays from failure message", async () => {
+      const longText = "A".repeat(100)
+      const el = await startApp(buildFormHTML({ fieldValues: {
+        grew_up: longText, civic_anger_story: longText,
+        most_broken: longText, influential_leader: longText
+      }}))
+      const controller = getController(el)
+      controller.showStep(2)
       controller.essayApprovals["grew_up"] = true
-      const grewUpDiv = document.querySelector("[data-evaluatable-step='grew_up']")
-      const feedbackEl = grewUpDiv.querySelector(".step-feedback")
-      feedbackEl.textContent = "\u2713 Thank you for trusting us!"
-      feedbackEl.classList.remove("hidden")
-      feedbackEl.classList.add("text-green-700")
+      controller.essayApprovals["civic_anger_story"] = true
+      controller.essayApprovals["most_broken"] = true
 
       const message = controller.getFailureMessage()
-      expect(message).toBe("Please answer all four questions (80 characters minimum each).")
-      expect(message).not.toContain("Thank you")
+      expect(message).not.toContain("Where you're from")
+      expect(message).not.toContain("Anger story")
+      expect(message).not.toContain("Most broken thing")
+      expect(message).toContain("Influential leader")
+    })
+
+    it("returns finishing message when all essays are actually approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals = { grew_up: true, civic_anger_story: true, most_broken: true, influential_leader: true }
+
+      const message = controller.getFailureMessage()
+      expect(message).toContain("Finishing review")
     })
 
     it("returns static civic message on civic step", async () => {
@@ -1594,6 +1631,146 @@ describe("MembershipFormController", () => {
 
       const data = getStoredData()
       expect(data).not.toHaveProperty("referral_source")
+    })
+  })
+
+  describe("btn-blocked class on Continue button", () => {
+    it("adds btn-blocked when essay step is blocked", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("btn-blocked")).toBe(true)
+    })
+
+    it("removes btn-blocked when all essays are approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals = { grew_up: true, civic_anger_story: true, most_broken: true, influential_leader: true }
+      controller.updateContinueState()
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("btn-blocked")).toBe(false)
+    })
+
+    it("adds btn-blocked when civic step is not approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("btn-blocked")).toBe(true)
+    })
+
+    it("does not use opacity-50 (uses btn-blocked instead)", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("opacity-50")).toBe(false)
+      expect(btn.classList.contains("btn-blocked")).toBe(true)
+    })
+  })
+
+  describe("essay progress status", () => {
+    it("shows 'X of 4 reviewed' on essay step when some approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals["grew_up"] = true
+      controller.essayApprovals["civic_anger_story"] = true
+      controller.updateContinueState()
+
+      const status = document.querySelector(".eval-status")
+      expect(status).not.toBeNull()
+      expect(status.textContent).toContain("2 of 4 reviewed")
+    })
+
+    it("shows 'Reviewing...' when evaluations are in-flight", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      // Simulate in-flight evaluation
+      controller.evaluationPromises["grew_up"] = new Promise(() => {})
+      controller.updateContinueState()
+
+      const status = document.querySelector(".eval-status")
+      expect(status).not.toBeNull()
+      expect(status.textContent).toContain("Reviewing your answers")
+    })
+
+    it("removes status when all essays are approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      // First show status
+      controller.essayApprovals["grew_up"] = true
+      controller.updateContinueState()
+      expect(document.querySelector(".eval-status")).not.toBeNull()
+
+      // Approve all
+      controller.essayApprovals = { grew_up: true, civic_anger_story: true, most_broken: true, influential_leader: true }
+      controller.updateContinueState()
+      expect(document.querySelector(".eval-status")).toBeNull()
+    })
+
+    it("is hidden on non-essay steps", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      expect(document.querySelector(".eval-status")).toBeNull()
+    })
+
+    it("shows status with 0 of 4 when no essays are approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.updateContinueState()
+
+      const status = document.querySelector(".eval-status")
+      expect(status).not.toBeNull()
+      expect(status.textContent).toContain("0 of 4 reviewed")
+    })
+  })
+
+  describe("scroll to first problem essay", () => {
+    it("calls scrollIntoView on the first unapproved essay", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals["grew_up"] = true
+
+      // Mock scrollIntoView on the second essay's container
+      const angerDiv = document.querySelector("[data-evaluatable-step='civic_anger_story']")
+      angerDiv.scrollIntoView = vi.fn()
+
+      controller.scrollToFirstProblemEssay()
+      expect(angerDiv.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "center" })
+    })
+
+    it("adds ring highlight to the problem textarea", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const grewUpDiv = document.querySelector("[data-evaluatable-step='grew_up']")
+      grewUpDiv.scrollIntoView = vi.fn()
+
+      vi.useFakeTimers()
+      controller.scrollToFirstProblemEssay()
+      const textarea = grewUpDiv.querySelector("textarea")
+      expect(textarea.classList.contains("ring-2")).toBe(true)
+
+      // Ring removed after 2s
+      vi.advanceTimersByTime(2100)
+      expect(textarea.classList.contains("ring-2")).toBe(false)
+
+      vi.useRealTimers()
     })
   })
 })

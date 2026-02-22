@@ -552,6 +552,16 @@
     color: var(--color-bridge-dark);
   }
 
+  /* Blocked Continue button on membership form */
+  .btn-blocked {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .btn-blocked:hover {
+    background-color: var(--color-bridge) !important;
+  }
+
   /* Continue button speech bubble flash */
   .continue-tooltip {
     position: relative;
