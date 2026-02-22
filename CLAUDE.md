@@ -638,17 +638,24 @@ bin/rails "db:backup:restore[latest,prod]"
 
 ### Claude Code Worktrees
 
-Claude Code's `EnterWorktree` creates git worktrees at `.claude/worktrees/<name>` inside the current workspace. These worktrees share the parent workspace's database (no `.env` = inherits parent's `INSTANCE`), which is fine for code-only changes.
+Claude Code's `EnterWorktree` creates git worktrees at `.claude/worktrees/<name>` inside the current workspace. `bin/setup-workspace` handles both Conductor workspaces and Claude Code worktrees — it auto-detects worktrees and does extra steps (prod backup restore, deterministic port assignment).
 
-**CRITICAL: Credential keys must be copied manually.** `EnterWorktree` does NOT run `bin/setup-workspace`, so the worktree will be missing `config/credentials/development.key` and tests will fail with 300+ errors (AWS, OpenAI, Firecrawl, etc. all need decrypted credentials).
-
-**After creating a worktree, immediately run:**
+**After creating a worktree, run:**
 ```bash
-cp ../../config/credentials/development.key config/credentials/
-cd config/credentials && ln -sf development.key test.key && cd ../..
+bin/setup-workspace
 ```
 
-This copies the key from the parent workspace. No need to run `bin/setup-workspace` unless you need a separate database.
+This does everything: copies credential keys (walks up directory tree to find them), creates `.env` with INSTANCE, creates databases, runs migrations, sets up test lanes, restores latest prod backup, and writes `.claude/launch.json` with a deterministic port (4000-4999 range, hashed from worktree name).
+
+**Teardown (drops all databases):**
+```bash
+bin/teardown-workspace                # Drop databases only
+bin/teardown-workspace --remove       # Also remove git worktree
+```
+
+**Non-interactive backup restore:** `bin/setup-workspace` uses `CONFIRM_RESTORE=1` to bypass the interactive prompt in `db:backup:restore`.
+
+**Selftest:** `bin/rails workspace:selftest` verifies database create/drop works and credential discovery is functional.
 
 ### Database Backups
 

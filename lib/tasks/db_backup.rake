@@ -225,13 +225,16 @@ namespace :db do
       puts "WARNING: This will DROP and recreate the database '#{database}'"
       puts "Environment: #{Rails.env}"
       puts ""
-      print "Type 'yes' to continue: "
-      confirmation = $stdin.gets&.strip
 
-      unless confirmation == "yes"
-        puts "Aborted."
-        File.delete(local_path) if File.exist?(local_path)
-        exit 1
+      unless ENV["CONFIRM_RESTORE"] == "1"
+        print "Type 'yes' to continue: "
+        confirmation = $stdin.gets&.strip
+
+        unless confirmation == "yes"
+          puts "Aborted."
+          File.delete(local_path) if File.exist?(local_path)
+          exit 1
+        end
       end
 
       # Drop connections and recreate database
