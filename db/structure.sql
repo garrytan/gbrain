@@ -183,7 +183,8 @@ CREATE TABLE public.posts (
     view_count_synced_at timestamp(6) without time zone,
     median_time_on_page_7d double precision,
     median_time_on_page double precision,
-    search_vector tsvector
+    search_vector tsvector,
+    publish_at timestamp(6) without time zone
 );
 
 
@@ -3418,6 +3419,51 @@ ALTER SEQUENCE public.x_posts_id_seq OWNED BY public.x_posts.id;
 
 
 --
+-- Name: x_threads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.x_threads (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    created_by_id bigint NOT NULL,
+    tweets jsonb DEFAULT '[]'::jsonb NOT NULL,
+    status character varying DEFAULT 'draft'::character varying NOT NULL,
+    scheduled_at timestamp(6) without time zone,
+    posted_at timestamp(6) without time zone,
+    direction text,
+    generation_prompt text,
+    generation_response text,
+    generation_status character varying,
+    generated_at timestamp(6) without time zone,
+    last_error text,
+    error_count integer DEFAULT 0 NOT NULL,
+    last_attempted_at timestamp(6) without time zone,
+    root_tweet_id character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: x_threads_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.x_threads_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: x_threads_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.x_threads_id_seq OWNED BY public.x_threads.id;
+
+
+--
 -- Name: action_group_memberships id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3975,6 +4021,13 @@ ALTER TABLE ONLY public.x_accounts ALTER COLUMN id SET DEFAULT nextval('public.x
 --
 
 ALTER TABLE ONLY public.x_posts ALTER COLUMN id SET DEFAULT nextval('public.x_posts_id_seq'::regclass);
+
+
+--
+-- Name: x_threads id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads ALTER COLUMN id SET DEFAULT nextval('public.x_threads_id_seq'::regclass);
 
 
 --
@@ -4631,6 +4684,14 @@ ALTER TABLE ONLY public.x_accounts
 
 ALTER TABLE ONLY public.x_posts
     ADD CONSTRAINT x_posts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: x_threads x_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT x_threads_pkey PRIMARY KEY (id);
 
 
 --
@@ -6083,6 +6144,13 @@ CREATE INDEX index_posts_on_generation_status ON public.posts USING btree (gener
 
 
 --
+-- Name: index_posts_on_publish_at_drafts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_publish_at_drafts ON public.posts USING btree (publish_at) WHERE ((publish_at IS NOT NULL) AND ((status)::text = 'draft'::text));
+
+
+--
 -- Name: index_posts_on_search_vector; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6825,6 +6893,34 @@ CREATE INDEX index_x_posts_on_x_account_id_and_tweeted_at ON public.x_posts USIN
 
 
 --
+-- Name: index_x_threads_on_created_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_created_by_id ON public.x_threads USING btree (created_by_id);
+
+
+--
+-- Name: index_x_threads_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_post_id ON public.x_threads USING btree (post_id);
+
+
+--
+-- Name: index_x_threads_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_status ON public.x_threads USING btree (status);
+
+
+--
+-- Name: index_x_threads_on_status_and_scheduled_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_status_and_scheduled_at ON public.x_threads USING btree (status, scheduled_at);
+
+
+--
 -- Name: content_sources content_sources_search_vector_update; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -6916,6 +7012,14 @@ ALTER TABLE ONLY public.action_group_memberships
 
 ALTER TABLE ONLY public.posts
     ADD CONSTRAINT fk_rails_04d13ef8c7 FOREIGN KEY (author_id) REFERENCES public.users(id);
+
+
+--
+-- Name: x_threads fk_rails_0a289097a8; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_0a289097a8 FOREIGN KEY (created_by_id) REFERENCES public.users(id);
 
 
 --
@@ -7372,6 +7476,14 @@ ALTER TABLE ONLY public.content_bundle_items
 
 ALTER TABLE ONLY public.candidates
     ADD CONSTRAINT fk_rails_8b69f7bf42 FOREIGN KEY (race_id) REFERENCES public.races(id);
+
+
+--
+-- Name: x_threads fk_rails_8b71891d34; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_8b71891d34 FOREIGN KEY (post_id) REFERENCES public.posts(id);
 
 
 --
@@ -7847,6 +7959,8 @@ SET search_path TO "$user", public;
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260222175218'),
 ('20260222092105'),
+('20260222085713'),
+('20260222085712'),
 ('20260222074302'),
 ('20260222061108'),
 ('20260222034803'),

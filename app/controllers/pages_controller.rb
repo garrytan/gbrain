@@ -8,12 +8,23 @@ class PagesController < ApplicationController
       load_homepage_content
     else
       cache_hit = true
+      self_healed = false
       @homepage_cached = Rails.cache.fetch(Post::HOMEPAGE_CACHE_KEY) do
         cache_hit = false
         load_homepage_content
         render_to_string(partial: "pages/homepage_body")
       end
-      Rails.logger.info "[CACHE] Homepage #{cache_hit ? 'HIT' : 'MISS'}"
+      # Self-heal: if cache has stale empty content but posts exist, bust and rebuild
+      if cache_hit && @homepage_cached.include?("No stories yet") && Post.for_homepage.exists?
+        Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
+        self_healed = true
+        @homepage_cached = Rails.cache.fetch(Post::HOMEPAGE_CACHE_KEY) do
+          load_homepage_content
+          render_to_string(partial: "pages/homepage_body")
+        end
+      end
+      cache_status = self_healed ? "SELF-HEALED (stale empty)" : (cache_hit ? "HIT" : "MISS")
+      Rails.logger.info "[CACHE] Homepage #{cache_status}"
     end
   end
 

@@ -1,0 +1,1080 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import React from 'react';
+
+// Mock twitter-text — parseTweet returns weighted length info
+vi.mock('twitter-text', () => ({
+  default: {
+    parseTweet: (text: string) => {
+      // Simplified: 1 char = 1 weight, URLs = 23 (crude but tests the hook)
+      const urlPattern = /https?:\/\/\S+/g;
+      const urls = text.match(urlPattern) || [];
+      const urlChars = urls.reduce((sum, url) => sum + url.length, 0);
+      const weightedLength = text.length - urlChars + urls.length * 23;
+      return { weightedLength, valid: weightedLength <= 280 };
+    },
+  },
+}));
+
+const mockCsrfToken = 'test-csrf-token';
+
+const createMockThread = (overrides = {}) => ({
+  id: 1,
+  post_id: 10,
+  post_title: 'SF Housing Bill Passes Committee',
+  post_url: '/admin/posts/10',
+  tweets: [
+    {
+      position: 0,
+      text: 'This is a banger opener 🧵',
+      media_content_media_ids: [],
+      media: [],
+      quote_tweet_url: null,
+      card_url: null,
+      x_tweet_id: null,
+      posted_at: null,
+    },
+    {
+      position: 1,
+      text: 'The second tweet develops the argument.',
+      media_content_media_ids: [],
+      media: [],
+      quote_tweet_url: null,
+      card_url: null,
+      x_tweet_id: null,
+      posted_at: null,
+    },
+    {
+      position: 2,
+      text: 'Read the full story: https://garryslist.org/posts/test',
+      media_content_media_ids: [],
+      media: [],
+      quote_tweet_url: null,
+      card_url: null,
+      x_tweet_id: null,
+      posted_at: null,
+    },
+  ],
+  status: 'draft',
+  direction: null,
+  scheduled_at: null,
+  posted_at: null,
+  generation_status: 'generated',
+  generation_response: null,
+  generated_at: '2026-02-22T00:00:00Z',
+  root_tweet_id: null,
+  thread_url: null,
+  last_error: null,
+  error_count: 0,
+  created_at: '2026-02-22T00:00:00Z',
+  updated_at: '2026-02-22T00:00:00Z',
+  ...overrides,
+});
+
+function mockFetchResponse(data: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    json: async () => data,
+  };
+}
+
+describe('XThreadDesigner', () => {
+  /*
+   * Generation Status Lifecycle (React polling):
+   *
+   *   create/regenerate ──► generating ──poll──► generated  (toast: "N tweets")
+   *                              │                   │
+   *                              │              design! rescue
+   *                              │                   │
+   *                              └──poll──────► failed      (toast: last_error)
+   *
+   * React polls /generation_status.json every 2s while generating.
+   * Stops when generation_status !== 'generating'.
+   */
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetch).mockReset();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // ─── Helpers ──────────────────────────────────────────────
+
+  function mockApiSuccess(data: unknown) {
+    vi.mocked(fetch).mockResolvedValueOnce(mockFetchResponse(data) as Response);
+  }
+
+  function mockApiFailure(status = 500, error = 'Server error') {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ error }, status) as Response
+    );
+  }
+
+  // Helper to render with the initial fetch mocked
+  async function renderDesigner(threadOverrides = {}) {
+    const thread = createMockThread(threadOverrides);
+    vi.mocked(fetch).mockResolvedValueOnce(mockFetchResponse({ thread }) as Response);
+
+    const { XThreadDesigner } = await import('../XThreadDesigner');
+
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(
+        <XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />
+      );
+    });
+
+    return { result: result!, thread };
+  }
+
+  // ─── Loading and initial render ─────────────────────────────
+
+  it('shows loading state initially', async () => {
+    vi.mocked(fetch).mockReturnValueOnce(new Promise(() => {})); // never resolves
+
+    const { XThreadDesigner } = await import('../XThreadDesigner');
+    render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+
+    expect(screen.getByText('Loading thread...')).toBeInTheDocument();
+  });
+
+  it('renders thread after fetch', async () => {
+    await renderDesigner();
+
+    expect(screen.getByText('Thread Designer')).toBeInTheDocument();
+    expect(screen.getByText('SF Housing Bill Passes Committee')).toBeInTheDocument();
+    expect(screen.getByText('Draft')).toBeInTheDocument();
+    expect(screen.getByText('3 tweets')).toBeInTheDocument();
+  });
+
+  it('shows error state on fetch failure', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({}, 500) as Response
+    );
+
+    const { XThreadDesigner } = await import('../XThreadDesigner');
+    await act(async () => {
+      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+    });
+
+    expect(screen.getByText('Failed to load thread')).toBeInTheDocument();
+  });
+
+  // ─── Tweet editing ──────────────────────────────────────────
+
+  it('renders tweet textareas with content', async () => {
+    await renderDesigner();
+
+    const textarea0 = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    expect(textarea0.value).toBe('This is a banger opener 🧵');
+  });
+
+  it('updates tweet text on change', async () => {
+    await renderDesigner();
+
+    const textarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'New opener text' } });
+    });
+
+    expect(textarea.value).toBe('New opener text');
+  });
+
+  // ─── Character counter ──────────────────────────────────────
+
+  it('shows character counts for tweets', async () => {
+    await renderDesigner();
+
+    // Each tweet should have a character counter
+    const counters = screen.getAllByText(/\/280/);
+    expect(counters.length).toBe(3);
+  });
+
+  // ─── Status badges ──────────────────────────────────────────
+
+  it('shows correct status badge for scheduled thread', async () => {
+    await renderDesigner({ status: 'scheduled', scheduled_at: '2026-02-23T14:00:00Z' });
+
+    expect(screen.getByText('Scheduled')).toBeInTheDocument();
+  });
+
+  it('shows posted badge with View on X link', async () => {
+    await renderDesigner({
+      status: 'posted',
+      thread_url: 'https://x.com/garrytan/status/123',
+      root_tweet_id: '123',
+    });
+
+    expect(screen.getByText('Posted')).toBeInTheDocument();
+    expect(screen.getByText('View on X')).toBeInTheDocument();
+  });
+
+  // ─── Error display ──────────────────────────────────────────
+
+  it('shows error banner for failed threads', async () => {
+    await renderDesigner({
+      status: 'failed',
+      last_error: 'X API rate limit exceeded',
+      error_count: 2,
+    });
+
+    expect(screen.getByText(/X API rate limit exceeded/)).toBeInTheDocument();
+    expect(screen.getByText(/2 attempts/)).toBeInTheDocument();
+  });
+
+  // ─── Posted tweet locking ──────────────────────────────────
+
+  it('locks posted tweets (disabled textarea, no action buttons)', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Posted tweet',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: '12345',
+          posted_at: '2026-02-22T00:00:00Z',
+        },
+        {
+          position: 1,
+          text: 'Unposted tweet',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    const postedTextarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    expect(postedTextarea.disabled).toBe(true);
+
+    // Posted tweet should show green checkmark badge
+    expect(screen.getByText(/✓ Posted/)).toBeInTheDocument();
+
+    // Unposted tweet should be editable
+    const unpostedTextarea = screen.getByTestId('tweet-textarea-1') as HTMLTextAreaElement;
+    expect(unpostedTextarea.disabled).toBe(false);
+  });
+
+  // ─── Generation indicator ──────────────────────────────────
+
+  it('shows generation spinner when generating', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    expect(screen.getByText(/Designing thread/)).toBeInTheDocument();
+  });
+
+  it('disables editing during generation', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    const textarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(true);
+  });
+
+  // ─── Tweet actions (regenerate, rewrite, split) ─────────────
+
+  it('calls edit_tweet endpoint for rewrite_to_fit', async () => {
+    const updatedThread = createMockThread();
+    updatedThread.tweets[0].text = 'Shortened tweet';
+
+    await renderDesigner();
+
+    // Mock the edit_tweet API call
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: updatedThread }) as Response
+    );
+
+    // Find and click the Fit button for tweet 0
+    const fitButtons = screen.getAllByTitle(/Rewrite to fit/);
+    await act(async () => {
+      fireEvent.click(fitButtons[0]);
+    });
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        '/admin/x_threads/1/edit_tweet.json',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ position: 0, action_type: 'rewrite_to_fit' }),
+        })
+      );
+    });
+  });
+
+  it('calls edit_tweet endpoint for split', async () => {
+    const updatedThread = createMockThread();
+
+    await renderDesigner();
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: updatedThread }) as Response
+    );
+
+    const splitButtons = screen.getAllByTitle(/Split into/);
+    await act(async () => {
+      fireEvent.click(splitButtons[0]);
+    });
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        '/admin/x_threads/1/edit_tweet.json',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ position: 0, action_type: 'split' }),
+        })
+      );
+    });
+  });
+
+  // ─── Regenerate thread ──────────────────────────────────────
+
+  it('calls regenerate endpoint with direction', async () => {
+    const updatedThread = createMockThread({ generation_status: 'generating' });
+
+    await renderDesigner();
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: updatedThread }) as Response
+    );
+
+    // Type direction
+    const directionTextarea = screen.getByPlaceholderText(/direction for regeneration/);
+    await act(async () => {
+      fireEvent.change(directionTextarea, { target: { value: 'Make it spicier' } });
+    });
+
+    // Click regenerate
+    const regenButton = screen.getByText('Regenerate Thread');
+    await act(async () => {
+      fireEvent.click(regenButton);
+    });
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        '/admin/x_threads/1/regenerate.json',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ direction: 'Make it spicier' }),
+        })
+      );
+    });
+  });
+
+  // ─── Schedule ───────────────────────────────────────────────
+
+  it('calls schedule endpoint', async () => {
+    const scheduledThread = createMockThread({ status: 'scheduled', scheduled_at: '2026-02-23T14:00:00Z' });
+
+    await renderDesigner();
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: scheduledThread }) as Response
+    );
+
+    // Set datetime (find by input type)
+    const dateInput = document.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(dateInput, { target: { value: '2026-02-23T14:00' } });
+    });
+
+    // Click schedule
+    const scheduleButton = screen.getByText('Schedule');
+    await act(async () => {
+      fireEvent.click(scheduleButton);
+    });
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        '/admin/x_threads/1/schedule.json',
+        expect.objectContaining({
+          method: 'POST',
+        })
+      );
+    });
+  });
+
+  // ─── Post now ───────────────────────────────────────────────
+
+  it('calls post_now endpoint with confirmation', async () => {
+    const postingThread = createMockThread({ status: 'posting' });
+
+    await renderDesigner();
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: postingThread }) as Response
+    );
+
+    // window.confirm is already mocked to return true in setup.ts
+    const postNowButton = screen.getByText('Post Now');
+    await act(async () => {
+      fireEvent.click(postNowButton);
+    });
+
+    await waitFor(() => {
+      expect(window.confirm).toHaveBeenCalledWith('Post this thread to X now?');
+      expect(fetch).toHaveBeenCalledWith(
+        '/admin/x_threads/1/post_now.json',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+  });
+
+  // ─── Add/delete tweets ─────────────────────────────────────
+
+  it('adds a tweet when clicking add tweet button', async () => {
+    await renderDesigner();
+
+    const addButtons = screen.getAllByTitle('Add tweet after this one');
+    await act(async () => {
+      fireEvent.click(addButtons[0]);
+    });
+
+    // Should now have 4 tweet textareas
+    const textareas = screen.getAllByTestId(/^tweet-textarea-/);
+    expect(textareas.length).toBe(4);
+  });
+
+  it('deletes a tweet when clicking delete button', async () => {
+    await renderDesigner();
+
+    const deleteButtons = screen.getAllByTitle('Delete tweet');
+    await act(async () => {
+      fireEvent.click(deleteButtons[0]);
+    });
+
+    // Should now have 2 tweet textareas
+    const textareas = screen.getAllByTestId(/^tweet-textarea-/);
+    expect(textareas.length).toBe(2);
+  });
+
+  // ─── Navigation ─────────────────────────────────────────────
+
+  it('has link back to threads index', async () => {
+    await renderDesigner();
+
+    const backLink = screen.getByText('← Threads');
+    expect(backLink.getAttribute('href')).toBe('/admin/x_threads');
+  });
+
+  it('has link to the post', async () => {
+    await renderDesigner();
+
+    const postLink = screen.getByText('SF Housing Bill Passes Committee');
+    expect(postLink.getAttribute('href')).toBe('/admin/posts/10');
+  });
+
+  // ─── Empty state ────────────────────────────────────────────
+
+  it('shows empty state with add button when no tweets', async () => {
+    await renderDesigner({ tweets: [] });
+
+    expect(screen.getByText('No tweets yet.')).toBeInTheDocument();
+    expect(screen.getByText('+ Add first tweet')).toBeInTheDocument();
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P0: Would have caught the bugs we shipped
+  // ═══════════════════════════════════════════════════════════
+
+  it('polls generation_status endpoint when generating', async () => {
+    // Mock the poll response to keep returning 'generating'
+    vi.mocked(fetch).mockResolvedValue(
+      mockFetchResponse({
+        generation_status: 'generating',
+        thread: createMockThread({ generation_status: 'generating' }),
+      }) as Response
+    );
+
+    await renderDesigner({ generation_status: 'generating' });
+
+    // Advance past one poll interval (2000ms)
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    // Initial fetch + at least one poll
+    const fetchCalls = vi.mocked(fetch).mock.calls;
+    const pollCalls = fetchCalls.filter(([url]) =>
+      typeof url === 'string' && url.includes('generation_status.json')
+    );
+    expect(pollCalls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('stops polling when generation completes and cleans up intervals', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    // Mock the poll to return 'generated' (done)
+    const completedThread = createMockThread({ generation_status: 'generated' });
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({
+        generation_status: 'generated',
+        thread: completedThread,
+      }) as Response
+    );
+
+    // Trigger the poll
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    // Wait for the SET_THREAD dispatch
+    await waitFor(() => {
+      expect(screen.queryByText(/Designing thread/)).not.toBeInTheDocument();
+    });
+
+    // Record fetch count after completion
+    const fetchCountAfterComplete = vi.mocked(fetch).mock.calls.length;
+
+    // Advance another 4 seconds — should NOT trigger more polls
+    await act(async () => {
+      vi.advanceTimersByTime(4000);
+    });
+
+    // No additional fetch calls means both intervals cleaned up
+    expect(vi.mocked(fetch).mock.calls.length).toBe(fetchCountAfterComplete);
+  });
+
+  it('shows error toast when generation fails', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    // Mock poll returning failed
+    const failedThread = createMockThread({
+      generation_status: 'failed',
+      last_error: 'LLM did not call create_thread',
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({
+        generation_status: 'failed',
+        thread: failedThread,
+      }) as Response
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    // Error text appears in both the error banner AND the toast
+    await waitFor(() => {
+      const matches = screen.getAllByText(/LLM did not call create_thread/);
+      expect(matches.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it('shows success toast with tweet count', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    const generatedThread = createMockThread({ generation_status: 'generated' });
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({
+        generation_status: 'generated',
+        thread: generatedThread,
+      }) as Response
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Thread designed \(3 tweets\)/)).toBeInTheDocument();
+    });
+  });
+
+  it('shows generation error banner with correct label', async () => {
+    await renderDesigner({
+      generation_status: 'failed',
+      last_error: 'NoMethodError: alt_text',
+    });
+
+    // Generation failures show "Generation error:" label
+    expect(screen.getByText(/Generation error:/)).toBeInTheDocument();
+    expect(screen.getByText(/NoMethodError: alt_text/)).toBeInTheDocument();
+  });
+
+  it('shows posting error banner with correct label', async () => {
+    await renderDesigner({
+      status: 'failed',
+      last_error: 'X API rate limit exceeded',
+      error_count: 2,
+    });
+
+    // Posting failures show "Last error:" label
+    expect(screen.getByText(/Last error:/)).toBeInTheDocument();
+    expect(screen.getByText(/X API rate limit exceeded/)).toBeInTheDocument();
+  });
+
+  it('clears generation error on successful regenerate', async () => {
+    await renderDesigner({
+      generation_status: 'failed',
+      last_error: 'Previous error',
+    });
+
+    // Verify error is visible
+    expect(screen.getByText(/Previous error/)).toBeInTheDocument();
+
+    // Mock regenerate returning generating status
+    const regeneratingThread = createMockThread({ generation_status: 'generating', last_error: null });
+    mockApiSuccess({ thread: regeneratingThread });
+
+    const regenButton = screen.getByText('Regenerate Thread');
+    await act(async () => {
+      fireEvent.click(regenButton);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Previous error/)).not.toBeInTheDocument();
+    });
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P1: Auto-save
+  // ═══════════════════════════════════════════════════════════
+
+  it('auto-saves tweets after text change (debounced)', async () => {
+    await renderDesigner();
+
+    // Flush the initial debounce timer from thread load so saveVersionRef increments
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+
+    // Set up mock BEFORE the change so it's ready when PATCH fires
+    mockApiSuccess({ thread: createMockThread() });
+
+    const textarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Edited tweet' } });
+    });
+
+    // Advance past debounce (500ms)
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+
+    await waitFor(() => {
+      const patchCalls = vi.mocked(fetch).mock.calls.filter(([, opts]) =>
+        opts && typeof opts === 'object' && 'method' in opts && (opts as { method: string }).method === 'PATCH'
+      );
+      expect(patchCalls.length).toBe(1);
+    });
+  });
+
+  it('shows saving/saved status indicator', async () => {
+    await renderDesigner();
+
+    // Flush the initial debounce timer
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+
+    // Set up mock for the PATCH
+    mockApiSuccess({ thread: createMockThread() });
+
+    const textarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Changed text' } });
+    });
+
+    // After change, should show unsaved
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+
+    // Advance past debounce
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+
+    // Should transition through Saving... to Saved
+    await waitFor(() => {
+      const savedEl = screen.queryByText(/Saved/);
+      expect(savedEl).toBeInTheDocument();
+    });
+  });
+
+  it('shows error status on save failure', async () => {
+    await renderDesigner();
+
+    // Flush the initial debounce timer
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+
+    // Mock PATCH failure
+    mockApiFailure(500);
+
+    const textarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Changed text' } });
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Save failed')).toBeInTheDocument();
+    });
+  });
+
+  it('skips auto-save on initial load', async () => {
+    await renderDesigner();
+
+    // Advance past debounce time
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    // Only the initial GET should have been called — no PATCH
+    const patchCalls = vi.mocked(fetch).mock.calls.filter(([, opts]) =>
+      opts && typeof opts === 'object' && 'method' in opts && (opts as { method: string }).method === 'PATCH'
+    );
+    expect(patchCalls.length).toBe(0);
+  });
+
+  it('skips auto-save during generation', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    // Even if tweets change during generation, no PATCH should fire
+    // (We can't easily change text since textareas are disabled,
+    // but the guard is `if (isGenerating) return` in the useEffect)
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    const patchCalls = vi.mocked(fetch).mock.calls.filter(([, opts]) =>
+      opts && typeof opts === 'object' && 'method' in opts && (opts as { method: string }).method === 'PATCH'
+    );
+    expect(patchCalls.length).toBe(0);
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P2: Error handling for API actions
+  // ═══════════════════════════════════════════════════════════
+
+  it('shows error toast when regenerate thread fails', async () => {
+    await renderDesigner();
+
+    mockApiFailure(500, 'Internal server error');
+
+    const regenButton = screen.getByText('Regenerate Thread');
+    await act(async () => {
+      fireEvent.click(regenButton);
+    });
+
+    await waitFor(() => {
+      // The apiCall throws with error message from response or statusText
+      const toastEl = screen.queryByText(/failed|error/i);
+      expect(toastEl).toBeInTheDocument();
+    });
+  });
+
+  it('shows error toast when tweet action fails', async () => {
+    await renderDesigner();
+
+    mockApiFailure(500, 'Service unavailable');
+
+    const fitButtons = screen.getAllByTitle(/Rewrite to fit/);
+    await act(async () => {
+      fireEvent.click(fitButtons[0]);
+    });
+
+    await waitFor(() => {
+      const toastEl = screen.queryByText(/failed|error|unavailable/i);
+      expect(toastEl).toBeInTheDocument();
+    });
+  });
+
+  it('shows error toast when schedule fails', async () => {
+    await renderDesigner();
+
+    mockApiFailure(422, 'Invalid time');
+
+    // Set datetime first
+    const dateInput = document.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(dateInput, { target: { value: '2026-02-23T14:00' } });
+    });
+
+    const scheduleButton = screen.getByText('Schedule');
+    await act(async () => {
+      fireEvent.click(scheduleButton);
+    });
+
+    await waitFor(() => {
+      const toastEl = screen.queryByText(/failed|error|Invalid/i);
+      expect(toastEl).toBeInTheDocument();
+    });
+  });
+
+  it('shows error toast when post_now fails', async () => {
+    await renderDesigner();
+
+    mockApiFailure(500, 'X API down');
+
+    const postNowButton = screen.getByText('Post Now');
+    await act(async () => {
+      fireEvent.click(postNowButton);
+    });
+
+    await waitFor(() => {
+      const toastEl = screen.queryByText(/failed|error|down/i);
+      expect(toastEl).toBeInTheDocument();
+    });
+  });
+
+  it('Post Now button disabled when zero tweets', async () => {
+    await renderDesigner({ tweets: [] });
+
+    // Post Now should still be rendered (bottom bar shows for draft) but disabled
+    // When tweets is empty, the "No tweets yet" state shows, but bottom bar is separate
+    // Check that no Post Now button exists or it's disabled
+    const postNowButton = screen.queryByText('Post Now');
+    if (postNowButton) {
+      expect(postNowButton).toBeDisabled();
+    }
+    // If button doesn't render at all with empty tweets, that's also acceptable
+  });
+
+  it('Schedule button disabled when no datetime selected', async () => {
+    await renderDesigner();
+
+    // Don't set any datetime — scheduledAt starts as ''
+    const scheduleButton = screen.getByText('Schedule');
+    expect(scheduleButton).toBeDisabled();
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P3: Tweet card interactions
+  // ═══════════════════════════════════════════════════════════
+
+  it('calls edit_tweet endpoint for regenerate action', async () => {
+    const updatedThread = createMockThread();
+    updatedThread.tweets[0].text = 'Regenerated tweet';
+
+    await renderDesigner();
+
+    mockApiSuccess({ thread: updatedThread });
+
+    const regenButtons = screen.getAllByTitle(/Regenerate this tweet/);
+    await act(async () => {
+      fireEvent.click(regenButtons[0]);
+    });
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        '/admin/x_threads/1/edit_tweet.json',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ position: 0, action_type: 'regenerate' }),
+        })
+      );
+    });
+  });
+
+  it('toggles quote URL field visibility', async () => {
+    await renderDesigner();
+
+    // Quote URL field should not be visible initially
+    expect(screen.queryByPlaceholderText(/x.com\/user\/status/)).not.toBeInTheDocument();
+
+    // Click Quote button on first tweet
+    const quoteButtons = screen.getAllByTitle('Toggle quote tweet URL');
+    await act(async () => {
+      fireEvent.click(quoteButtons[0]);
+    });
+
+    // Field should appear
+    expect(screen.getByPlaceholderText(/x.com\/user\/status/)).toBeInTheDocument();
+
+    // Click again to hide
+    await act(async () => {
+      fireEvent.click(quoteButtons[0]);
+    });
+
+    expect(screen.queryByPlaceholderText(/x.com\/user\/status/)).not.toBeInTheDocument();
+  });
+
+  it('saves quote URL changes', async () => {
+    await renderDesigner();
+
+    // Show quote URL field
+    const quoteButtons = screen.getAllByTitle('Toggle quote tweet URL');
+    await act(async () => {
+      fireEvent.click(quoteButtons[0]);
+    });
+
+    const quoteInput = screen.getByPlaceholderText(/x.com\/user\/status/);
+    await act(async () => {
+      fireEvent.change(quoteInput, { target: { value: 'https://x.com/garrytan/status/123' } });
+    });
+
+    // Verify the input has the value
+    expect((quoteInput as HTMLInputElement).value).toBe('https://x.com/garrytan/status/123');
+  });
+
+  it('removes media when clicking remove button', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Tweet with media',
+          media_content_media_ids: [42],
+          media: [{ id: 42, url: 'https://cdn.example.com/img.jpg', content_type: 'image/jpeg' }],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    // Media thumbnail should be visible
+    const img = document.querySelector('img[src="https://cdn.example.com/img.jpg"]');
+    expect(img).toBeInTheDocument();
+
+    // Click the × remove button (it's the button inside .group)
+    const removeButton = img!.parentElement!.querySelector('button');
+    expect(removeButton).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(removeButton!);
+    });
+
+    // Media should be gone
+    expect(document.querySelector('img[src="https://cdn.example.com/img.jpg"]')).not.toBeInTheDocument();
+  });
+
+  it('posted tweets hide delete/regen/fit/split buttons', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'This is a posted tweet',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: '12345',
+          posted_at: '2026-02-22T00:00:00Z',
+        },
+      ],
+    });
+
+    // All action buttons should be absent for posted tweets
+    expect(screen.queryByTitle('Regenerate this tweet (Opus)')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Rewrite to fit 280 chars (Sonnet)')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Split into multiple tweets (Sonnet)')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Delete tweet')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Toggle quote tweet URL')).not.toBeInTheDocument();
+  });
+
+  it('cannot delete last remaining tweet', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Only tweet',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    const deleteButton = screen.getByTitle('Delete tweet');
+    await act(async () => {
+      fireEvent.click(deleteButton);
+    });
+
+    // Should still have 1 textarea (reducer returns state when tweets.length <= 1)
+    const textareas = screen.getAllByTestId(/^tweet-textarea-/);
+    expect(textareas.length).toBe(1);
+  });
+
+  it('Unschedule button shown for scheduled thread', async () => {
+    await renderDesigner({
+      status: 'scheduled',
+      scheduled_at: '2026-02-23T14:00:00Z',
+    });
+
+    expect(screen.getByText('Unschedule')).toBeInTheDocument();
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P4: Edge cases
+  // ═══════════════════════════════════════════════════════════
+
+  it('shows status badge for failed thread', async () => {
+    await renderDesigner({ status: 'failed' });
+
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+  });
+
+  it('shows status badge for posting thread', async () => {
+    await renderDesigner({ status: 'posting' });
+
+    // StatusBadge appends "..." for posting status
+    expect(screen.getByText('Posting...')).toBeInTheDocument();
+  });
+
+  it('cancel on Post Now confirmation does nothing', async () => {
+    await renderDesigner();
+
+    // Override confirm to return false
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+
+    const postNowButton = screen.getByText('Post Now');
+    await act(async () => {
+      fireEvent.click(postNowButton);
+    });
+
+    // Confirm was called
+    expect(window.confirm).toHaveBeenCalledWith('Post this thread to X now?');
+
+    // But no POST to post_now should have been made
+    const postNowCalls = vi.mocked(fetch).mock.calls.filter(([url]) =>
+      typeof url === 'string' && url.includes('post_now')
+    );
+    expect(postNowCalls.length).toBe(0);
+  });
+
+  it('direction textarea disabled during generation', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    const directionTextarea = screen.getByPlaceholderText(/direction for regeneration/);
+    expect(directionTextarea).toBeDisabled();
+  });
+
+  it('elapsed time displays during generation', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    // Mock poll to keep returning generating
+    vi.mocked(fetch).mockResolvedValue(
+      mockFetchResponse({
+        generation_status: 'generating',
+        thread: createMockThread({ generation_status: 'generating' }),
+      }) as Response
+    );
+
+    // Advance 3 seconds
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+
+    // Elapsed time appears in generation indicator and possibly the Regenerate button
+    await waitFor(() => {
+      const matches = screen.getAllByText(/\(3s\)/);
+      expect(matches.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+});

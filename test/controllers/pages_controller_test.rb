@@ -532,6 +532,23 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "homepage self-heals when cache has stale empty content but posts exist" do
+    with_caching do
+      # Simulate stale cache from before a DB restore: cached "No stories yet" page
+      stale_html = '<h2 class="font-display text-2xl text-earth-dark mb-4">No stories yet</h2>'
+      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, stale_html)
+
+      # Verify posts exist
+      assert Post.for_homepage.exists?, "Test requires published posts"
+
+      # Homepage should self-heal: detect stale empty cache, bust it, rebuild
+      get root_path
+      assert_response :success
+      assert_not_includes response.body, "No stories yet"
+      assert_includes response.body, @new_published.title
+    end
+  end
+
   # ─────────────────────────────────────────────────────────
   # capture_email Tests
   # ─────────────────────────────────────────────────────────

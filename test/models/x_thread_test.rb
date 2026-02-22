@@ -1,0 +1,295 @@
+require "test_helper"
+
+class XThreadTest < ActiveSupport::TestCase
+  setup do
+    @draft = x_threads(:draft_thread)
+    @scheduled = x_threads(:scheduled_thread)
+    @posted = x_threads(:posted_thread)
+    @failed = x_threads(:failed_thread)
+  end
+
+  # ─── Validations ─────────────────────────────────────────────
+
+  test "valid draft thread" do
+    assert @draft.valid?, @draft.errors.full_messages.join(", ")
+  end
+
+  test "invalid status rejected" do
+    @draft.status = "bogus"
+    assert_not @draft.valid?
+    assert @draft.errors[:status].any?
+  end
+
+  test "invalid generation_status rejected" do
+    @draft.generation_status = "bogus"
+    assert_not @draft.valid?
+    assert @draft.errors[:generation_status].any?
+  end
+
+  test "nil generation_status is valid" do
+    thread = XThread.new(
+      post: posts(:published_post),
+      created_by: users(:admin_user),
+      status: "draft",
+      tweets: []
+    )
+    assert thread.valid?, thread.errors.full_messages.join(", ")
+  end
+
+  # ─── Scopes ─────────────────────────────────────────────────
+
+  test "drafts scope" do
+    assert_includes XThread.drafts, @draft
+    assert_not_includes XThread.drafts, @scheduled
+  end
+
+  test "scheduled scope" do
+    assert_includes XThread.scheduled, @scheduled
+    assert_not_includes XThread.scheduled, @draft
+  end
+
+  test "posted scope" do
+    assert_includes XThread.posted, @posted
+    assert_not_includes XThread.posted, @draft
+  end
+
+  test "failed scope" do
+    assert_includes XThread.failed, @failed
+    assert_not_includes XThread.failed, @draft
+  end
+
+  test "ready_to_post returns scheduled threads past their time" do
+    @scheduled.update_column(:scheduled_at, 1.minute.ago)
+    assert_includes XThread.ready_to_post, @scheduled
+  end
+
+  test "ready_to_post excludes future scheduled threads" do
+    assert_not_includes XThread.ready_to_post, @scheduled
+  end
+
+  # ─── State Transitions: schedule! ───────────────────────────
+
+  test "schedule! transitions draft to scheduled" do
+    time = 2.hours.from_now
+    @draft.schedule!(time)
+
+    assert_equal "scheduled", @draft.status
+    assert_in_delta time, @draft.scheduled_at, 1.second
+  end
+
+  test "schedule! raises from non-draft status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @posted.schedule!(1.hour.from_now)
+    end
+  end
+
+  test "schedule! raises for past time" do
+    assert_raises(ArgumentError, "Cannot schedule in the past") do
+      @draft.schedule!(1.hour.ago)
+    end
+  end
+
+  # ─── State Transitions: unschedule! ─────────────────────────
+
+  test "unschedule! transitions scheduled to draft" do
+    @scheduled.unschedule!
+
+    assert_equal "draft", @scheduled.status
+    assert_nil @scheduled.scheduled_at
+  end
+
+  test "unschedule! raises from non-scheduled status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @draft.unschedule!
+    end
+  end
+
+  # ─── State Transitions: post_now! ───────────────────────────
+
+  test "post_now! transitions draft to posting" do
+    @draft.post_now!
+    assert_equal "posting", @draft.status
+  end
+
+  test "post_now! transitions scheduled to posting" do
+    @scheduled.post_now!
+    assert_equal "posting", @scheduled.status
+    assert_nil @scheduled.scheduled_at
+  end
+
+  test "post_now! raises from posted status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @posted.post_now!
+    end
+  end
+
+  # ─── State Transitions: mark_posting! ───────────────────────
+
+  test "mark_posting! transitions draft to posting" do
+    @draft.mark_posting!
+    assert_equal "posting", @draft.status
+  end
+
+  test "mark_posting! transitions scheduled to posting" do
+    @scheduled.mark_posting!
+    assert_equal "posting", @scheduled.status
+  end
+
+  test "mark_posting! raises from posted status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @posted.mark_posting!
+    end
+  end
+
+  # ─── State Transitions: mark_posted! ────────────────────────
+
+  test "mark_posted! sets posted status and timestamp" do
+    @draft.post_now!
+    @draft.mark_posted!
+
+    assert_equal "posted", @draft.status
+    assert_not_nil @draft.posted_at
+  end
+
+  test "mark_posted! raises from non-posting status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @draft.mark_posted!
+    end
+  end
+
+  # ─── State Transitions: mark_failed! ────────────────────────
+
+  test "mark_failed! sets error details" do
+    @draft.post_now!
+    @draft.mark_failed!("API rate limit")
+
+    assert_equal "failed", @draft.status
+    assert_equal "API rate limit", @draft.last_error
+    assert_equal 1, @draft.error_count
+    assert_not_nil @draft.last_attempted_at
+  end
+
+  test "mark_failed! raises from non-posting status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @draft.mark_failed!("should not work")
+    end
+  end
+
+  # ─── State Transitions: retry! ──────────────────────────────
+
+  test "retry! transitions failed to posting" do
+    @failed.retry!
+    assert_equal "posting", @failed.status
+    assert_nil @failed.last_error
+  end
+
+  test "retry! raises from non-failed status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @draft.retry!
+    end
+  end
+
+  # ─── State Transitions: cancel! ─────────────────────────────
+
+  test "cancel! transitions draft to cancelled" do
+    @draft.cancel!
+    assert_equal "cancelled", @draft.status
+  end
+
+  test "cancel! transitions scheduled to cancelled" do
+    @scheduled.cancel!
+    assert_equal "cancelled", @scheduled.status
+  end
+
+  test "cancel! raises from posted status" do
+    assert_raises(ActiveRecord::RecordInvalid) do
+      @posted.cancel!
+    end
+  end
+
+  # ─── State Transition Validation ────────────────────────────
+
+  test "posted cannot transition to draft" do
+    @posted.status = "draft"
+    assert_not @posted.valid?
+    assert @posted.errors[:status].any? { |e| e.include?("cannot transition") }
+  end
+
+  test "draft cannot transition directly to posted" do
+    @draft.status = "posted"
+    assert_not @draft.valid?
+    assert @draft.errors[:status].any? { |e| e.include?("cannot transition") }
+  end
+
+  # ─── Tweet Helpers ──────────────────────────────────────────
+
+  test "tweet_count returns number of tweets" do
+    assert_equal 3, @draft.tweet_count
+  end
+
+  test "thread_url returns nil when no root_tweet_id" do
+    assert_nil @draft.thread_url
+  end
+
+  test "thread_url returns X URL when root_tweet_id present" do
+    assert_equal "https://x.com/garrytan/status/1234567890", @posted.thread_url
+  end
+
+  test "posted_tweets returns tweets with x_tweet_id" do
+    assert_equal 2, @posted.posted_tweets.length
+    assert @posted.posted_tweets.all? { |t| t["x_tweet_id"].present? }
+  end
+
+  test "first_unposted_tweet_position for failed thread" do
+    assert_equal 1, @failed.first_unposted_tweet_position
+  end
+
+  test "first_unposted_tweet_position for fully posted thread" do
+    assert_nil @posted.first_unposted_tweet_position
+  end
+
+  # ─── Generation Helpers ─────────────────────────────────────
+
+  test "generating? predicate" do
+    @draft.generation_status = "generating"
+    assert @draft.generating?
+  end
+
+  test "generated? predicate" do
+    assert @draft.generated?
+  end
+
+  # ─── Serialization ─────────────────────────────────────────
+
+  test "as_json_for_editor includes all expected keys" do
+    json = @draft.as_json_for_editor
+
+    assert_equal @draft.id, json[:id]
+    assert_equal @draft.post_id, json[:post_id]
+    assert_equal @draft.post.title, json[:post_title]
+    assert_equal @draft.tweets, json[:tweets]
+    assert_equal "draft", json[:status]
+    assert_nil json[:thread_url]
+  end
+
+  test "as_json_for_editor includes thread_url for posted thread" do
+    json = @posted.as_json_for_editor
+    assert_equal "https://x.com/garrytan/status/1234567890", json[:thread_url]
+  end
+
+  # ─── Association ────────────────────────────────────────────
+
+  test "post has_many x_threads" do
+    post = posts(:published_post)
+    assert post.x_threads.count >= 1
+  end
+
+  test "destroying post destroys x_threads" do
+    post = posts(:published_post)
+    thread_ids = post.x_threads.pluck(:id)
+    assert thread_ids.any?
+
+    post.destroy
+    assert_equal 0, XThread.where(id: thread_ids).count
+  end
+end

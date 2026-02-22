@@ -1,0 +1,219 @@
+# XThread — a thread of tweets promoting a Post on X/Twitter.
+#
+# Each XThread belongs to a Post and contains a JSONB `tweets` array.
+# Threads are designed by an LLM agent (Opus), reviewed/edited in the admin UI,
+# then posted to X via the XThreadPostingService.
+#
+# ─── State Machine ───────────────────────────────────────────────
+#
+#   ┌─────────┐
+#   │  draft   │◄──── unschedule! ────┐
+#   └────┬─────┘                      │
+#    schedule! │  post_now!     ┌──────┴──────┐
+#        │     └──────────────►│             │
+#   ┌────▼─────┐               │             │
+#   │scheduled │──cron fires──►│   posting   │
+#   └──────────┘               └──┬───────┬──┘
+#                          success│       │error
+#                          ┌──────▼──┐ ┌──▼─────┐
+#                          │ posted  │ │ failed  │
+#                          └─────────┘ └────┬────┘
+#                                      retry!│
+#                                      (resumes from first un-posted tweet)
+#                                           └──► posting
+#
+# ─── Posting Recovery ────────────────────────────────────────────
+#
+# When posting fails partway through a thread, tweets already live on X
+# (those with x_tweet_id set) are locked and cannot be edited or re-posted.
+# retry! resumes from the first tweet without an x_tweet_id.
+#
+class XThread < ApplicationRecord
+  belongs_to :post
+  belongs_to :created_by, class_name: "User"
+
+  STATUSES = %w[draft scheduled posting posted failed cancelled].freeze
+  GENERATION_STATUSES = %w[generating generated failed].freeze
+
+  # Shared voice rules for all X thread LLM prompts (designer, editor, prompt builder).
+  # Single source of truth — update here, propagates everywhere.
+  VOICE_RULES = <<~VOICE.freeze
+    Voice rules for @garrytan on X (from analyzing 983 threads):
+    - NO hashtags. Ever.
+    - NO AI vocabulary (leverage, landscape, tapestry, delve, navigate, etc.)
+    - Short sentences. Written fast and hot. Punchy.
+    - Use specific names, numbers, dates — not vague claims
+    - Okay to use emoji sparingly (🫡, 🧵)
+    - Quote tweets are evidence, not decoration
+    - Name villains by name when warranted
+    - Mix short punchy tweets (< 50 chars) with longer argument tweets
+    - Engagement comes from CONTROVERSY + SPECIFICITY, not from length
+    - Sound like a founder who's seen things, not a content marketer
+    - First-person is fine. "I" is fine. Opinions are mandatory.
+    - URLs count as 23 characters (t.co wrapping)
+    - Emojis count as 2 characters each
+  VOICE
+
+  validates :status, inclusion: { in: STATUSES }
+  validates :generation_status, inclusion: { in: GENERATION_STATUSES }, allow_nil: true
+  validates :tweets, presence: true, unless: -> { draft? && tweets == [] }
+  validate :status_transition_valid, if: :status_changed?
+
+  # ─── Scopes ──────────────────────────────────────────────────
+
+  scope :drafts, -> { where(status: "draft") }
+  scope :scheduled, -> { where(status: "scheduled") }
+  scope :posting, -> { where(status: "posting") }
+  scope :posted, -> { where(status: "posted") }
+  scope :failed, -> { where(status: "failed") }
+  scope :cancelled, -> { where(status: "cancelled") }
+  scope :ready_to_post, -> { where(status: "scheduled").where("scheduled_at <= ?", Time.current) }
+  scope :newest_first, -> { order(created_at: :desc) }
+
+  # ─── Status Predicates ───────────────────────────────────────
+
+  def draft?() = status == "draft"
+  def scheduled?() = status == "scheduled"
+  def posting?() = status == "posting"
+  def posted?() = status == "posted"
+  def failed?() = status == "failed"
+  def cancelled?() = status == "cancelled"
+
+  # ─── State Transitions ──────────────────────────────────────
+
+  def schedule!(time)
+    raise_invalid_transition!("scheduled") unless draft?
+    raise ArgumentError, "Cannot schedule in the past" if time <= Time.current
+    update!(status: "scheduled", scheduled_at: time)
+  end
+
+  def unschedule!
+    raise_invalid_transition!("draft") unless scheduled?
+    update!(status: "draft", scheduled_at: nil)
+  end
+
+  def post_now!
+    raise_invalid_transition!("posting") unless draft? || scheduled?
+    update!(status: "posting", scheduled_at: nil)
+  end
+
+  def mark_posting!
+    raise_invalid_transition!("posting") unless draft? || scheduled?
+    update!(status: "posting")
+  end
+
+  def mark_posted!
+    raise_invalid_transition!("posted") unless posting?
+    update!(status: "posted", posted_at: Time.current)
+  end
+
+  def mark_failed!(error)
+    raise_invalid_transition!("failed") unless posting?
+    update!(
+      status: "failed",
+      last_error: error.to_s.truncate(2000),
+      error_count: error_count + 1,
+      last_attempted_at: Time.current
+    )
+  end
+
+  def retry!
+    raise_invalid_transition!("posting") unless failed?
+    update!(status: "posting", last_error: nil)
+  end
+
+  def cancel!
+    raise_invalid_transition!("cancelled") unless draft? || scheduled?
+    update!(status: "cancelled")
+  end
+
+  # ─── Tweet Helpers ───────────────────────────────────────────
+
+  def tweet_count
+    tweets.length
+  end
+
+  # URL of the posted thread on X (first tweet)
+  def thread_url
+    return nil unless root_tweet_id.present?
+    "https://x.com/garrytan/status/#{root_tweet_id}"
+  end
+
+  # Tweets that have been posted (have x_tweet_id)
+  def posted_tweets
+    tweets.select { |t| t["x_tweet_id"].present? }
+  end
+
+  # First tweet without x_tweet_id (resume point for retry)
+  def first_unposted_tweet_position
+    tweet = tweets.find { |t| t["x_tweet_id"].blank? }
+    tweet&.dig("position")
+  end
+
+  # ─── Generation Helpers ─────────────────────────────────────
+
+  def generating?
+    generation_status == "generating"
+  end
+
+  def generated?
+    generation_status == "generated"
+  end
+
+  def generation_failed?
+    generation_status == "failed"
+  end
+
+  # ─── Serialization ──────────────────────────────────────────
+
+  def as_json_for_editor
+    {
+      id: id,
+      post_id: post_id,
+      post_title: post.title,
+      post_url: "/admin/posts/#{post.to_param}",
+      tweets: tweets,
+      status: status,
+      direction: direction,
+      scheduled_at: scheduled_at&.iso8601,
+      posted_at: posted_at&.iso8601,
+      generation_status: generation_status,
+      generation_response: generation_response,
+      generated_at: generated_at&.iso8601,
+      root_tweet_id: root_tweet_id,
+      thread_url: thread_url,
+      last_error: last_error,
+      error_count: error_count,
+      created_at: created_at.iso8601,
+      updated_at: updated_at.iso8601
+    }
+  end
+
+  private
+
+  # Valid forward transitions
+  ALLOWED_TRANSITIONS = {
+    "draft" => %w[scheduled posting cancelled],
+    "scheduled" => %w[draft posting cancelled],
+    "posting" => %w[posted failed],
+    "posted" => [],
+    "failed" => %w[posting],
+    "cancelled" => %w[draft]
+  }.freeze
+
+  def status_transition_valid
+    return if new_record?
+    old_status = status_was
+    return unless old_status
+
+    allowed = ALLOWED_TRANSITIONS[old_status] || []
+    unless allowed.include?(status)
+      errors.add(:status, "cannot transition from #{old_status} to #{status}")
+    end
+  end
+
+  def raise_invalid_transition!(target)
+    raise ActiveRecord::RecordInvalid.new(self),
+      "Cannot transition XThread##{id} from #{status} to #{target}"
+  end
+end

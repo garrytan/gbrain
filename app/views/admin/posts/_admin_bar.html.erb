@@ -39,7 +39,13 @@
       }
     end,
     edit_url: edit_admin_post_path(post),
-    view_url: post_path(post)
+    view_url: post_path(post),
+    latest_x_thread: post.x_threads.last ? {
+      id: post.x_threads.last.id,
+      url: admin_x_thread_path(post.x_threads.last),
+      status: post.x_threads.last.status
+    } : nil,
+    can_design_thread: post.published? || post.generation_status.in?(%w[generated edited])
   }
 %>
 

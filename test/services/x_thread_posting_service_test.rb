@@ -1,0 +1,227 @@
+require "test_helper"
+
+class XThreadPostingServiceTest < ActiveSupport::TestCase
+  setup do
+    XApiService.any_instance.unstub(:create_tweet)
+    XApiService.any_instance.unstub(:upload_media)
+
+    @draft_thread = x_threads(:draft_thread)
+    # Ensure draft status for posting
+    @draft_thread.update_column(:status, "draft")
+  end
+
+  # ─── Happy path: all tweets post successfully ─────────────────
+
+  test "posts all tweets in thread and sets status to posted" do
+    tweet_counter = 0
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      tweet_counter += 1
+      true
+    }.returns(
+      { "data" => { "id" => "tweet_001", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "tweet_002", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "tweet_003", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+    assert_equal "tweet_001", result.root_tweet_id
+    assert result.posted_at.present?
+
+    # All tweets have x_tweet_id
+    result.tweets.each do |tweet|
+      assert tweet["x_tweet_id"].present?, "Tweet at position #{tweet["position"]} missing x_tweet_id"
+      assert tweet["posted_at"].present?, "Tweet at position #{tweet["position"]} missing posted_at"
+    end
+
+    assert_equal 3, tweet_counter
+  end
+
+  test "threads tweets with reply_to_tweet_id" do
+    reply_chain = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      reply_chain << kwargs[:reply_to_tweet_id]
+      true
+    }.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    # First tweet has no reply_to, second replies to first, third replies to second
+    assert_nil reply_chain[0]
+    assert_equal "t1", reply_chain[1]
+    assert_equal "t2", reply_chain[2]
+  end
+
+  # ─── Mid-failure: fails on tweet 2, tweets 0-1 saved ──────────
+
+  test "marks failed when posting fails mid-thread" do
+    call_count = 0
+    XApiService.any_instance.stubs(:create_tweet).with { |_|
+      call_count += 1
+      true
+    }.returns(
+      { "data" => { "id" => "ok_001", "text" => "first" } }
+    ).then.raises(
+      XApiService::ApiError.new("Rate limited on tweet 2")
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "Rate limited on tweet 2"
+
+    # First tweet was posted (saved as recovery point)
+    assert_equal "ok_001", result.tweets[0]["x_tweet_id"]
+    assert result.tweets[0]["posted_at"].present?
+
+    # Remaining tweets not posted
+    assert_nil result.tweets[1]["x_tweet_id"]
+    assert_nil result.tweets[2]["x_tweet_id"]
+  end
+
+  # ─── Retry from failure: resumes from first un-posted tweet ────
+
+  test "resumes from first unposted tweet on retry" do
+    # Set up a thread that failed partway — tweet 0 is posted, 1 is not
+    failed_thread = x_threads(:failed_thread)
+    # Status stays "failed" — service uses retry! to transition to posting
+
+    create_calls = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      create_calls << kwargs[:text]
+      true
+    }.returns(
+      { "data" => { "id" => "retry_001", "text" => "second" } }
+    )
+
+    service = XThreadPostingService.new(failed_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+
+    # Only the unposted tweet (position 1) should have been sent to API
+    assert_equal 1, create_calls.length
+    assert_equal "Second tweet not posted", create_calls[0]
+
+    # First tweet retains its original x_tweet_id
+    assert_equal "9999999990", result.tweets[0]["x_tweet_id"]
+
+    # Second tweet now has new x_tweet_id
+    assert_equal "retry_001", result.tweets[1]["x_tweet_id"]
+  end
+
+  test "retry threads correctly by replying to last posted tweet" do
+    failed_thread = x_threads(:failed_thread)
+    # Status stays "failed" — service uses retry!
+
+    reply_to_ids = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      reply_to_ids << kwargs[:reply_to_tweet_id]
+      true
+    }.returns(
+      { "data" => { "id" => "retry_001", "text" => "second" } }
+    )
+
+    service = XThreadPostingService.new(failed_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    # Should reply to the already-posted tweet's ID
+    assert_equal "9999999990", reply_to_ids[0]
+  end
+
+  # ─── Quote tweet extraction ────────────────────────────────────
+
+  test "extracts quote_tweet_id from URL" do
+    service = XThreadPostingService.new(@draft_thread)
+    id = service.send(:extract_quote_tweet_id, "https://x.com/garrytan/status/1234567890")
+    assert_equal "1234567890", id
+  end
+
+  test "returns nil for blank quote URL" do
+    service = XThreadPostingService.new(@draft_thread)
+    assert_nil service.send(:extract_quote_tweet_id, nil)
+    assert_nil service.send(:extract_quote_tweet_id, "")
+  end
+
+  test "returns nil for non-matching URL" do
+    service = XThreadPostingService.new(@draft_thread)
+    assert_nil service.send(:extract_quote_tweet_id, "https://google.com/something")
+  end
+
+  # ─── OAuth token errors ────────────────────────────────────────
+
+  test "does not mark failed when OAuth token fails before posting starts" do
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).raises(RuntimeError, "No active X social connection found")
+
+    result = service.post!
+
+    # Thread stays in draft because we never reached posting status
+    assert_equal "draft", result.status
+  end
+
+  test "marks failed when error occurs during posting" do
+    # Use a thread already in posting status
+    @draft_thread.update_column(:status, "posting")
+
+    XApiService.any_instance.stubs(:create_tweet).raises(
+      XApiService::ApiError.new("Server error")
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:transition_to_posting!) # Already in posting
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "Server error"
+  end
+
+  # ─── Quote tweet in create_tweet call ──────────────────────────
+
+  test "passes quote_tweet_id when tweet has quote_tweet_url" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[1]["quote_tweet_url"] = "https://x.com/elonmusk/status/9876543210"
+    @draft_thread.update!(tweets: tweets)
+
+    create_calls = []
+    call_idx = 0
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      call_idx += 1
+      create_calls << kwargs
+      true
+    }.returns(
+      { "data" => { "id" => "t#{call_idx}", "text" => "tweet" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    # Second tweet should have quote_tweet_id
+    assert_equal "9876543210", create_calls[1][:quote_tweet_id]
+    # First and third should not
+    assert_nil create_calls[0][:quote_tweet_id]
+  end
+end

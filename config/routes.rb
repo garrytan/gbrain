@@ -329,6 +329,17 @@ Rails.application.routes.draw do
         post :force_ingest
       end
     end
+    resources :x_threads do
+      member do
+        post :regenerate
+        post :edit_tweet
+        get :generation_status
+        post :upload_media
+        post :schedule
+        post :unschedule
+        post :post_now
+      end
+    end
     resources :processing_runs, only: [:index, :show] do
       member do
         post :retry

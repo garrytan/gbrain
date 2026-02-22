@@ -133,6 +133,9 @@ module ToolCallingLoop
       end
     end
 
+    # Expose accumulated messages for post-loop nudge/retry patterns
+    @_last_loop_messages = current_messages
+
     final_response.merge(tool_call_log: tool_call_log)
   end
 

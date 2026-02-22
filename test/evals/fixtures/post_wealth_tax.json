@@ -1,0 +1,55 @@
+{
+  "post": {
+    "title": "California's Wealth Tax Would Force Founders to Flee",
+    "subtitle": "ACA 3 would tax unrealized gains at 1.5%. Here's the math on why Larry and Sergey can't stay.",
+    "status": "published",
+    "generation_status": "generated",
+    "tldr": "California's proposed wealth tax (ACA 3) would tax unrealized capital gains at 1.5% annually. For Google's founders, that's a $60B tax bill per year — more than their total liquid assets. They'd have to sell shares every year just to pay the tax, losing majority control within a decade."
+  },
+  "outline": {
+    "hook": "Larry and Sergey can't stay in California if the wealth tax passes. The math is brutal.",
+    "screenshottable_lines": [
+      "$60B per year in wealth tax — more than their combined liquid assets",
+      "They'd have to sell shares every year, losing control of Alphabet within a decade",
+      "We should have more billionaires, not fewer. They build things."
+    ],
+    "sounds_like_garry": [
+      "Specific dollar amounts and calculations",
+      "Names Larry and Sergey specifically",
+      "Pro-billionaire stance backed by economic argument",
+      "Contrarian take that will generate engagement"
+    ],
+    "article_type": "policy_analysis"
+  },
+  "research_context": {
+    "prior_takes": [
+      "Wealth taxes don't work — France tried and reversed it",
+      "California already has the highest income tax. A wealth tax would break the camel's back.",
+      "We should have more billionaires, not fewer"
+    ],
+    "key_facts": [
+      "ACA 3 proposes 1.5% annual tax on unrealized gains over $50M",
+      "Larry Page's net worth: ~$130B, mostly in Alphabet stock",
+      "Sergey Brin's net worth: ~$120B, mostly in Alphabet stock",
+      "Combined wealth tax: ~$3.75B per year",
+      "France repealed its wealth tax (ISF) in 2017 after capital flight",
+      "California already has highest state income tax at 13.3%"
+    ]
+  },
+  "body_text": "California Assemblymember Alex Lee just introduced ACA 3, a constitutional amendment to tax unrealized capital gains at 1.5% for anyone worth over $50M. Let's do the math on what this means for California's biggest taxpayers.\n\nLarry Page is worth roughly $130B. Sergey Brin is worth $120B. Most of that wealth is in Alphabet stock — unrealized gains. Under ACA 3, they'd owe roughly $3.75B per year in wealth tax. Combined.\n\nThat's not income. That's a tax on paper gains. They'd have to sell billions in Alphabet shares every year just to pay the tax bill. Within a decade, they'd lose majority voting control of the company they founded.\n\nFrance tried this exact experiment. The ISF (solidarity tax on wealth) drove 42,000 millionaires out of the country before they repealed it in 2017. Every serious economist agrees: wealth taxes cause capital flight.\n\nWe should have more billionaires, not fewer. They build things. They employ people. They fund the innovation that makes everyone's life better. Taxing unrealized gains is taxing the future.",
+  "content_sources": [
+    {
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/1800000000000000020",
+      "raw_content": "Larry and Sergey can't stay in CA since the wealth tax would confiscate 50% of their Alphabet shares over a decade. The math is brutal.",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "role": "root",
+      "metadata": {
+        "tweet_id": "1800000000000000020",
+        "author_username": "garrytan",
+        "public_metrics": { "like_count": 17200, "retweet_count": 3400 }
+      }
+    }
+  ]
+}

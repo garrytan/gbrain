@@ -25,6 +25,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `TweetLink` - Tweet→article relationships with sentiment
 - `Channel` - Classification ontology (issue, race, proposition, politician, region, system). "ignored" = non-political
 - `XPost` - Cached tweets with `channel_id` FK
+- `XThread` - X thread posts designed by LLM from blog posts. JSONB `tweets` array (3-8 tweets). Status: draft/scheduled/posting/posted/failed/cancelled. `belongs_to :post`, `belongs_to :created_by`
 
 ### Key Services
 | Service | Purpose |
@@ -44,6 +45,11 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 | `PdfExtractionService` | Mistral OCR for PDF text + charts |
 | `PdfHostingService` | S3 hosting with content hash dedup |
 | `ContentSummarizer` | Long doc summarization (>20k words) |
+| `XThreadDesignerService` | Agentic Opus thread design from blog posts (tool-calling loop) |
+| `XThreadEditService` | Single-tweet operations: regenerate (Opus), rewrite_to_fit/split (Sonnet) |
+| `XThreadPostingService` | Posts threads to X via API v2 with resume-from-failure |
+| `XThreadPromptBuilder` | Packages Post data + voice rules for thread designer LLM |
+| `GrokSearchService` | Grok API x_search for real-time X search (capped 10/generation) |
 | `WebSearchService` | Exa API web search for post research and chat |
 
 ### Chat Tools
@@ -364,6 +370,7 @@ in the YAML case.
 | Post generation | `post_generation_eval_test.rb` | `post_generation_eval_runner.rb` | `post_generation_judge.rb` | `cases/post_generation/` |
 | Applicant affinity | `applicant_affinity_eval_test.rb` | `applicant_affinity_eval_runner.rb` | `applicant_affinity_judge.rb` | `cases/applicant_affinity/` |
 | Summarization | `summarization_eval_test.rb` | (inline) | — | — |
+| X Thread | `x_thread_eval_test.rb` | `x_thread_eval_runner.rb` | `x_thread_judge.rb` | `cases/x_threads/` |
 
 ### Shared Infrastructure
 

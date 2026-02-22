@@ -38,6 +38,7 @@ class Post < ApplicationRecord
   has_many :processing_runs, dependent: :nullify
   has_many :story_posts, dependent: :destroy
   has_many :stories, through: :story_posts
+  has_many :x_threads, dependent: :destroy
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
 
@@ -109,6 +110,7 @@ class Post < ApplicationRecord
     where(generation_status: %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit failed])
   }
   scope :newest_first, -> { order(Arel.sql("COALESCE(posts.display_date, posts.created_at) DESC")) }
+  scope :ready_to_publish, -> { drafts.where("publish_at IS NOT NULL AND publish_at <= ?", Time.current) }
   # Feed-eligible: only published posts (not archived, rejected, or hidden)
   scope :feed_eligible, -> { publicly_listed }
 
