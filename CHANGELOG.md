@@ -19,6 +19,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Walk-up credential search** — `bin/setup-workspace` now walks up directory tree to find credential keys, works for both Conductor workspaces and worktrees
 - **CONFIRM_RESTORE bypass** — `CONFIRM_RESTORE=1` env var skips interactive confirmation in `db:backup:restore` for automated scripts
 
+## [1.5.0.1] - 2026-02-21
+
+### Fixed
+- **Admin chats pagination crash** — `/admin/chats` crashed with `undefined method 'pagy_nav'`. Changed to `pagy.series_nav` matching all other admin views.
+
 ## [1.5.0.0] - 2026-02-21
 
 ### Added
