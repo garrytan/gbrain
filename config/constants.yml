@@ -185,6 +185,24 @@ default: &default
   #   to start — tune tighter after collecting distance distributions in production.
   #   Check logs for distance distributions after running for 1-2 weeks.
   #
+  # ===========================================================================
+  # WEB SEARCH - Exa API settings for post research and chat
+  # ===========================================================================
+  # Used by: WebSearchService, PostResearchService, ChatTools::WebSearchTool
+  #
+  # max_searches_per_research: Max web searches per post research run
+  # max_results_per_query: Hard cap on results per search
+  # default_results: Default number of results when not specified
+  # max_content_chars: Truncation limit per result (~500 tokens)
+  # chat_rate_limit_per_hour: Max web searches per user per hour in chat
+  #
+  web_search:
+    max_searches_per_research: 8
+    max_results_per_query: 5
+    default_results: 3
+    max_content_chars: 2000
+    chat_rate_limit_per_hour: 10
+
   rag:
     distance_threshold: 1.0
 
