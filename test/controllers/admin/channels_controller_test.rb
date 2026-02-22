@@ -96,20 +96,42 @@ class Admin::ChannelsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match "New Cluster", response.body
   end
 
+  test "show does not show spinner for other channel's active scan" do
+    other_channel = channels(:public_safety)
+    NewsScan.create!(status: "searching", started_at: Time.current, channel: other_channel)
+
+    get admin_channel_path(@channel)
+    assert_response :success
+    # The poll-scan active value should be false
+    assert_match 'data-poll-scan-active-value="false"', response.body
+  end
+
+  test "show does not show spinner for stale scan" do
+    NewsScan.create!(status: "searching", started_at: 20.minutes.ago, channel: @channel, created_at: 20.minutes.ago)
+
+    get admin_channel_path(@channel)
+    assert_response :success
+    assert_match 'data-poll-scan-active-value="false"', response.body
+  end
+
   test "scan_now queues job and redirects" do
     assert_enqueued_with(job: NewsScanChannelJob) do
       post scan_now_admin_channel_path(@channel)
     end
     assert_redirected_to admin_channel_path(@channel)
     assert_match "Scanning", flash[:notice]
+
+    # Verify channel_id is set on the scan
+    scan = NewsScan.last
+    assert_equal @channel.id, scan.channel_id
   end
 
   # ═══════════════════════════════════════════════════════════════
   # Scan Status (polling endpoint)
   # ═══════════════════════════════════════════════════════════════
 
-  test "scan_status returns in-progress status" do
-    NewsScan.create!(status: "searching", started_at: Time.current)
+  test "scan_status returns in-progress status for this channel" do
+    NewsScan.create!(status: "searching", started_at: Time.current, channel: @channel)
 
     get scan_status_admin_channel_path(@channel), as: :json
     assert_response :success
@@ -117,8 +139,30 @@ class Admin::ChannelsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "searching", data["status"]
   end
 
+  test "scan_status ignores active scans for other channels" do
+    other_channel = channels(:public_safety)
+    NewsScan.create!(status: "searching", started_at: Time.current, channel: other_channel)
+
+    get scan_status_admin_channel_path(@channel), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "none", data["status"]
+  end
+
+  test "scan_status treats stale scan as failed" do
+    # A scan stuck for 20 minutes should report as failed so the poll loop terminates
+    NewsScan.create!(status: "searching", started_at: 20.minutes.ago, channel: @channel, created_at: 20.minutes.ago)
+
+    get scan_status_admin_channel_path(@channel), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "failed", data["status"]
+    assert_equal "Scan timed out", data["error_message"]
+    assert_nil data["started_at"]
+  end
+
   test "scan_status returns complete when no active scan" do
-    NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, article_count: 5, cluster_count: 2)
+    NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, article_count: 5, cluster_count: 2, channel: @channel)
 
     get scan_status_admin_channel_path(@channel), as: :json
     assert_response :success

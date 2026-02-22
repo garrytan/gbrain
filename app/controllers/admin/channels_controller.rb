@@ -25,8 +25,8 @@ module Admin
         @recent_scans.first
       end
 
-      # Check for in-progress scan for this channel
-      @active_scan = NewsScan.where(status: %w[pending searching clustering]).recent.first
+      # Check for in-progress scan for this channel (ignore stale scans > 15 min)
+      @active_scan = NewsScan.active.for_channel(@channel).recent.first
 
       # Load clusters and unclustered articles for this channel from the selected scan
       if @selected_scan
@@ -61,13 +61,13 @@ module Admin
     end
 
     def scan_now
-      scan = NewsScan.create!
+      scan = NewsScan.create!(channel: @channel)
       NewsScanChannelJob.perform_later(scan.id, @channel.id)
       redirect_to admin_channel_path(@channel), notice: "Scanning #{@channel.display_name}..."
     end
 
     def scan_status
-      scan = NewsScan.where(status: %w[pending searching clustering]).recent.first
+      scan = NewsScan.active.for_channel(@channel).recent.first
 
       if scan
         render json: {
@@ -75,12 +75,13 @@ module Admin
           started_at: scan.started_at&.iso8601
         }
       else
-        latest = NewsScan.recent.first
+        latest = NewsScan.for_channel(@channel).recent.first
+        status = latest&.stale? ? "failed" : (latest&.status || "none")
         render json: {
-          status: latest&.status || "none",
+          status: status,
           article_count: latest&.article_count,
           cluster_count: latest&.cluster_count,
-          error_message: latest&.error_message
+          error_message: latest&.stale? ? "Scan timed out" : latest&.error_message
         }
       end
     end

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.6.7.0] - 2026-02-22
 
+### Fixed
+- **News Scan channel scoping** — `@active_scan` and `scan_status` polling endpoint now scoped to the current channel. A scan for Housing no longer blocks the UI on other channel pages.
+- **News Scan staleness timeout** — Scans stuck in pending/searching/clustering for >15 minutes are treated as failed. The polling loop terminates instead of spinning forever.
+
+### Added
+- `NewsScan.channel_id` nullable FK — nil for cron scans (all channels), set for single-channel admin scans
+- `NewsScan` scopes: `in_progress`, `not_stale`, `active`, `for_channel`
+
 ### Changed
 - **CLAUDE.md slimmed from 1216 → ~500 lines** — Extracted deep reference content into secondary docs while preserving all critical rules and safety constraints inline
 - **docs/EVALS.md** — New file with eval architecture, case tables, S3 storage, PG approval score, and full eval infrastructure docs
