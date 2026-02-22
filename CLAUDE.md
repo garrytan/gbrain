@@ -44,11 +44,13 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 | `PdfExtractionService` | Mistral OCR for PDF text + charts |
 | `PdfHostingService` | S3 hosting with content hash dedup |
 | `ContentSummarizer` | Long doc summarization (>20k words) |
+| `WebSearchService` | Exa API web search for post research and chat |
 
 ### Chat Tools
 - `SaveMemoryTool` - Saves user facts, links to channels via `channel_id` FK. Categories: issue, politician, group, personal, behavior, voting, civic, influence, product
 - `UpdateUserProfileTool` - Updates core political profile (positions, politicians)
 - `SearchKnowledgeTool` - RAG search for tweets, articles, policy content
+- `WebSearchTool` - Public web search via Exa API (rate limited per user)
 
 ### Auth
 - Rails 8 built-in auth + Google OAuth via `oauth2` gem
@@ -1052,6 +1054,7 @@ API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just
 | Embeddings | OpenAI | `openai.api_key` |
 | Video transcription | Groq Whisper | `groq.api_key` |
 | Districts | Cicero | `cicero.api_key` |
+| Web search | Exa | `exa.api_key` |
 
 ## Queue Monitoring
 

@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.2.0] - 2026-02-21
+
+### Added
+- **Web search via Exa API** — `WebSearchService` provides public web search for post research and chat. Uses raw Faraday, tiered caching (15min/1hr/6hr), error hierarchy matching FirecrawlService pattern.
+- **PostResearchService search_web tool** — 4th tool in Phase 1 agentic loop. Conditionally included when API key is configured. Max 8 web searches per article (configurable). Use freely alongside RAG, not just as fallback. Raw Exa results captured in tool_log for admin debugging.
+- **ChatTools::WebSearchTool** — Chat tool with per-user rate limiting (10/hour via Rails.cache.increment). Returns results with `{{card:URL}}` embeds.
+- **Post generation eval case** — `web_search_gap_fill.yml` tests web search integration with fixture'd Exa results when RAG returns empty.
+- **Exa API smoke test** — `test/smoke/external_apis_test.rb` covers search, content retrieval, and empty results.
+- **web_search config in constants.yml** — `max_searches_per_research`, `max_results_per_query`, `default_results`, `max_content_chars`, `chat_rate_limit_per_hour`.
+
+### Changed
+- **ChatResponderService TOOLS** — Conditionally includes `WebSearchTool` when `WebSearchService.available?`
+- **System prompt updates** — garry_agent.txt now includes web search guidance in tool usage and news browsing sections
+- **PostResearchService prompt** — Web search promoted from fallback to "use freely alongside search_knowledge". Limit raised from 3 to 8.
+- **AI Logs tab** — Web Search Results section shows per-query results with titles, URLs, and snippets. web_search_count derived from tool_log.
+- **Admin chat prompt hardening** — Expanded "don't end with questions" rule with explicit anti-patterns
+
 ## [1.5.1.0] - 2026-02-21
 
 ### Added
