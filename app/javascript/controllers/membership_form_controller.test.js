@@ -1346,6 +1346,45 @@ describe("MembershipFormController", () => {
       expect(tooltip).not.toBeNull()
       expect(tooltip.textContent).toContain("at least one civic issue")
     })
+
+    it("shows personalization message when checkbox selected but textarea empty", async () => {
+      const el = await startApp(buildFormHTML({ checkedIssues: ["Housing"] }))
+      const controller = getController(el)
+      controller.showStep(1)
+
+      // Don't fill in the textarea
+      await controller.next()
+
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("personalize your experience")
+      expect(tooltip.textContent).toContain("members who care about the same things")
+    })
+
+    it("shows combined message when no checkbox and no text", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      await controller.next()
+
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("Select at least one issue")
+      expect(tooltip.textContent).toContain("why it matters")
+    })
+
+    it("focuses textarea when clicking Continue with empty text", async () => {
+      const el = await startApp(buildFormHTML({ checkedIssues: ["Housing"] }))
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      const focusSpy = vi.spyOn(textarea, "focus")
+
+      await controller.next()
+      expect(focusSpy).toHaveBeenCalled()
+    })
   })
 
   describe("getFailureMessage", () => {
@@ -1771,6 +1810,29 @@ describe("MembershipFormController", () => {
       expect(textarea.classList.contains("ring-2")).toBe(false)
 
       vi.useRealTimers()
+    })
+
+    it("adds hint-attention to the hint text and persists until typing", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const grewUpDiv = document.querySelector("[data-evaluatable-step='grew_up']")
+      grewUpDiv.scrollIntoView = vi.fn()
+
+      controller.scrollToFirstProblemEssay()
+      const hint = grewUpDiv.querySelector("p")
+      expect(hint.classList.contains("hint-attention")).toBe(true)
+
+      // Still there after animation finishes (persists)
+      hint.dispatchEvent(new Event("animationend"))
+      expect(hint.classList.contains("hint-attention")).toBe(true)
+
+      // Cleared when user starts typing
+      const textarea = grewUpDiv.querySelector("textarea")
+      textarea.value = "typing something"
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      expect(hint.classList.contains("hint-attention")).toBe(false)
     })
   })
 })

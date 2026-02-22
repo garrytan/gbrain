@@ -532,6 +532,9 @@ export default class extends Controller {
     this.essayApprovals[essayName] = false
     this.updateContinueState()
     this.hideContinueTooltip()
+    // Clear attention highlight when user starts typing
+    const hintEl = essayDiv.querySelector("p")
+    if (hintEl) hintEl.classList.remove("hint-attention")
     this.saveToStorage()
 
     clearTimeout(this.debounceTimers[essayName])
@@ -757,6 +760,13 @@ export default class extends Controller {
             textarea.classList.add("ring-2", "ring-bridge/50")
             setTimeout(() => textarea.classList.remove("ring-2", "ring-bridge/50"), 2000)
           }
+          // Highlight the hint text below the textarea — persists until user types
+          const hintEl = essayDiv.querySelector("p")
+          if (hintEl) {
+            hintEl.classList.remove("hint-attention")
+            void hintEl.offsetWidth // force reflow to restart animation
+            hintEl.classList.add("hint-attention")
+          }
         }
         break
       }
@@ -860,7 +870,19 @@ export default class extends Controller {
       const textarea = this.stepTargets[stepIndex]?.querySelector("textarea")
       const hasText = textarea && textarea.value.trim().length > 0
 
-      if (hasText && !this.stepApprovals[stepIndex]) {
+      // No text yet — guide the user to the textarea
+      if (!hasText) {
+        const checkboxes = this.stepTargets[stepIndex]?.querySelectorAll("input[type='checkbox']:checked")
+        if (checkboxes?.length > 0) {
+          this.showContinueTooltip("Tell us more about what matters to you \u2014 we\u2019ll personalize your experience and connect you with members who care about the same things.")
+        } else {
+          this.showContinueTooltip("Select at least one issue and tell us why it matters to you.")
+        }
+        textarea?.focus()
+        return
+      }
+
+      if (!this.stepApprovals[stepIndex]) {
         this.hideContinueTooltip()
         this.showButtonSpinner()
         const generation = ++this.evaluationGeneration
