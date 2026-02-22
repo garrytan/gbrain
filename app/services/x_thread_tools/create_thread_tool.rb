@@ -1,0 +1,126 @@
+module XThreadTools
+  class CreateThreadTool < BaseTool
+    def self.name
+      "create_thread"
+    end
+
+    def self.description
+      "Compile your research and design into a structured thread. This is the TERMINAL tool — " \
+      "calling it ends the design loop and returns the thread. Each tweet must be ≤280 weighted characters. " \
+      "The thread must have 3-8 tweets, and the last tweet must include the article link."
+    end
+
+    def self.input_schema
+      {
+        type: "object",
+        properties: {
+          tweets: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                text: { type: "string", description: "Tweet text (max 280 weighted chars)" },
+                media_content_media_ids: {
+                  type: "array",
+                  items: { type: "integer" },
+                  description: "ContentMedia IDs to attach (from available media catalog)"
+                },
+                quote_tweet_url: {
+                  type: "string",
+                  description: "URL of tweet to quote (https://x.com/user/status/ID)"
+                },
+                card_url: {
+                  type: "string",
+                  description: "URL to generate a link card preview"
+                }
+              },
+              required: ["text"]
+            },
+            description: "Array of 3-8 tweets in thread order"
+          },
+          thread_rationale: {
+            type: "string",
+            description: "Brief explanation of your design choices: opener archetype, thread arc, key hooks"
+          }
+        },
+        required: ["tweets", "thread_rationale"]
+      }
+    end
+
+    def call(input)
+      tweets = input["tweets"] || input[:tweets] || []
+      rationale = input["thread_rationale"] || input[:thread_rationale] || ""
+
+      errors = validate_thread(tweets)
+      return "Thread validation failed:\n#{errors.join("\n")}" if errors.any?
+
+      # Return structured JSON for the service to parse
+      {
+        tweets: tweets.each_with_index.map do |t, i|
+          {
+            "position" => i,
+            "text" => t["text"] || t[:text],
+            "media_content_media_ids" => t["media_content_media_ids"] || t[:media_content_media_ids] || [],
+            "quote_tweet_url" => t["quote_tweet_url"] || t[:quote_tweet_url],
+            "card_url" => t["card_url"] || t[:card_url],
+            "x_tweet_id" => nil,
+            "posted_at" => nil
+          }
+        end,
+        rationale: rationale
+      }.to_json
+    end
+
+    private
+
+    def validate_thread(tweets)
+      errors = []
+
+      if tweets.length < 3
+        errors << "Thread must have at least 3 tweets (got #{tweets.length})"
+      end
+
+      if tweets.length > 8
+        errors << "Thread must have at most 8 tweets (got #{tweets.length})"
+      end
+
+      tweets.each_with_index do |tweet, i|
+        text = tweet["text"] || tweet[:text] || ""
+        char_count = weighted_char_count(text)
+        if char_count > 280
+          errors << "Tweet #{i + 1} is #{char_count} chars (max 280): #{text.truncate(50)}"
+        end
+      end
+
+      # Check last tweet has a link
+      last_text = (tweets.last&.dig("text") || tweets.last&.dig(:text) || "")
+      unless last_text.match?(%r{https?://})
+        errors << "Last tweet must include an article link"
+      end
+
+      errors
+    end
+
+    # Approximate weighted char count.
+    # Server-side validation uses twitter-text gem when available.
+    def weighted_char_count(text)
+      return 0 if text.blank?
+
+      # Replace URLs with 23-char placeholder (t.co wrapping)
+      normalized = text.gsub(%r{https?://\S+}, "x" * 23)
+
+      # Count: each emoji/CJK = 2, everything else = 1
+      count = 0
+      normalized.each_char do |c|
+        if c.ord > 0xFFFF || (c.ord >= 0x2600 && c.ord <= 0x27BF) || (c.ord >= 0x1F000)
+          count += 2
+        elsif c.ord >= 0x4E00 && c.ord <= 0x9FFF  # CJK
+          count += 2
+        else
+          count += 1
+        end
+      end
+      count
+    end
+  end
+end

@@ -470,6 +470,67 @@ class XApiService
     all_blocked
   end
 
+  # ─── Write operations (OAuth 2.0 user context) ─────────────────
+
+  # Create a tweet. Requires OAuth 2.0 user token with tweet.write scope.
+  #
+  # @param text [String] Tweet text (max 280 weighted chars)
+  # @param reply_to_tweet_id [String, nil] Tweet ID to reply to (for threading)
+  # @param quote_tweet_id [String, nil] Tweet ID to quote
+  # @param media_ids [Array<String>, nil] Media IDs to attach
+  # @param token [String] OAuth 2.0 user access token
+  # @return [Hash] { "data" => { "id" => "tweet_id", "text" => "..." } }
+  def create_tweet(text:, reply_to_tweet_id: nil, quote_tweet_id: nil, media_ids: nil, token:)
+    uri = URI("https://api.x.com/2/tweets")
+
+    body = { text: text }
+    body[:reply] = { in_reply_to_tweet_id: reply_to_tweet_id } if reply_to_tweet_id
+    body[:quote_tweet_id] = quote_tweet_id if quote_tweet_id
+    body[:media] = { media_ids: media_ids } if media_ids&.any?
+
+    log "[XApiService] POST /2/tweets (text=#{text.truncate(50)}, reply_to=#{reply_to_tweet_id || 'none'})"
+    make_authenticated_request(uri, body: body, token: token)
+  end
+
+  # Upload media (simple upload for images < 5MB).
+  # Uses v1.1 upload endpoint (v2 media upload not yet available).
+  #
+  # @param file_data [String] Base64-encoded media data
+  # @param media_type [String] MIME type (e.g., "image/jpeg")
+  # @param token [String] OAuth 2.0 user access token
+  # @return [Hash] { "media_id" => 12345, "media_id_string" => "12345" }
+  def upload_media(file_data:, media_type:, token:)
+    uri = URI("https://upload.twitter.com/1.1/media/upload.json")
+
+    log "[XApiService] POST /1.1/media/upload (type=#{media_type}, size=#{file_data.length} bytes base64)"
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 60
+
+    boundary = "----TwitterUpload#{SecureRandom.hex(16)}"
+    body = build_multipart_body(boundary, file_data, media_type)
+
+    request = Net::HTTP::Post.new(uri)
+    request["Authorization"] = "Bearer #{token}"
+    request["Content-Type"] = "multipart/form-data; boundary=#{boundary}"
+    request.body = body
+
+    response = http.request(request)
+
+    unless response.is_a?(Net::HTTPSuccess)
+      error_body = begin
+        JSON.parse(response.body)
+      rescue
+        { "error" => response.body }
+      end
+      raise ApiError.new("Media upload failed: #{response.code} - #{error_body}", response)
+    end
+
+    JSON.parse(response.body)
+  end
+
   private
 
   def make_request(uri, method: :get)
@@ -557,5 +618,48 @@ class XApiService
       host == "x.com" || host.end_with?(".x.com")
   rescue URI::InvalidURIError
     false
+  end
+
+  # POST with OAuth 2.0 user token (for write operations)
+  def make_authenticated_request(uri, body:, token:)
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 30
+
+    request = Net::HTTP::Post.new(uri)
+    request["Authorization"] = "Bearer #{token}"
+    request["Content-Type"] = "application/json"
+    request.body = body.to_json
+
+    response = http.request(request)
+
+    case response
+    when Net::HTTPSuccess, Net::HTTPCreated
+      JSON.parse(response.body)
+    when Net::HTTPTooManyRequests
+      raise RateLimitError.new("Rate limited", response, retry_count: @rate_limit_retry_count)
+    else
+      error_body = begin
+        JSON.parse(response.body)
+      rescue StandardError
+        { "error" => response.body }
+      end
+      raise ApiError.new("API error: #{response.code} - #{error_body}", response)
+    end
+  end
+
+  def build_multipart_body(boundary, file_data, media_type)
+    body = ""
+    body << "--#{boundary}\r\n"
+    body << "Content-Disposition: form-data; name=\"media_data\"\r\n\r\n"
+    body << file_data
+    body << "\r\n"
+    body << "--#{boundary}\r\n"
+    body << "Content-Disposition: form-data; name=\"media_type\"\r\n\r\n"
+    body << media_type
+    body << "\r\n"
+    body << "--#{boundary}--\r\n"
+    body
   end
 end
