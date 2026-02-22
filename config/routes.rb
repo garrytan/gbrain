@@ -372,6 +372,9 @@ Rails.application.routes.draw do
       resources :candidacies, only: [:update]
       resources :ballot_measures, only: [:update]
     end
+    resources :ballotpedia_imports, only: [:index, :show, :create] do
+      member { get :import_status }
+    end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create, :destroy] do
       member do

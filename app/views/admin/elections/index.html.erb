@@ -1,5 +1,10 @@
 <div class="admin-panel min-h-screen p-6">
-  <h1 class="text-xl font-semibold mb-4">Elections</h1>
+  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+    <h1 class="text-xl font-semibold">Elections</h1>
+    <%= link_to admin_ballotpedia_imports_path, class: "btn btn-primary", style: "font-size: 13px;" do %>
+      Import from Ballotpedia
+    <% end %>
+  </div>
 
   <% if @elections.empty? %>
     <div class="card p-8 text-center">
@@ -10,9 +15,7 @@
       <table>
         <thead>
           <tr>
-            <th>Election</th>
             <th>Date</th>
-            <th>Jurisdiction</th>
             <th>Races</th>
             <th>Measures</th>
             <th>Endorsed</th>
@@ -22,14 +25,7 @@
         <tbody>
           <% @elections.each do |election| %>
             <tr onclick="window.location='<%= admin_election_path(election) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
-              <td>
-                <span class="font-medium text-primary"><%= election.name %></span>
-                <% if election.election_type.present? %>
-                  <span class="badge badge-neutral ml-1"><%= election.election_type.titleize %></span>
-                <% end %>
-              </td>
-              <td class="text-light"><%= election.date.strftime("%b %-d, %Y") %></td>
-              <td class="text-light"><%= election.jurisdiction %></td>
+              <td><span class="font-medium text-primary"><%= election.date.strftime("%B %-d, %Y") %></span></td>
               <td><span class="font-medium"><%= @race_counts[election.id] || 0 %></span></td>
               <td><span class="font-medium"><%= @measure_counts[election.id] || 0 %></span></td>
               <td>

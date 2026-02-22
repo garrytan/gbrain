@@ -261,11 +261,11 @@ CREATE TABLE public.action_groups (
     name character varying NOT NULL,
     description text,
     join_info text,
-    emoji character varying,
     "position" integer DEFAULT 0 NOT NULL,
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    emoji character varying
 );
 
 
@@ -765,6 +765,46 @@ CREATE SEQUENCE public.ballot_measures_id_seq
 --
 
 ALTER SEQUENCE public.ballot_measures_id_seq OWNED BY public.ballot_measures.id;
+
+
+--
+-- Name: ballotpedia_imports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ballotpedia_imports (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    urls text[] DEFAULT '{}'::text[],
+    results jsonb DEFAULT '[]'::jsonb NOT NULL,
+    races_created integer DEFAULT 0 NOT NULL,
+    candidates_created integer DEFAULT 0 NOT NULL,
+    started_at timestamp(6) without time zone,
+    completed_at timestamp(6) without time zone,
+    duration_ms integer,
+    error_message text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: ballotpedia_imports_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.ballotpedia_imports_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: ballotpedia_imports_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.ballotpedia_imports_id_seq OWNED BY public.ballotpedia_imports.id;
 
 
 --
@@ -1419,6 +1459,41 @@ ALTER SEQUENCE public.districts_id_seq OWNED BY public.districts.id;
 
 
 --
+-- Name: election_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.election_sources (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    url character varying NOT NULL,
+    jurisdiction_code character varying NOT NULL,
+    active boolean DEFAULT true NOT NULL,
+    last_scraped_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: election_sources_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.election_sources_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: election_sources_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.election_sources_id_seq OWNED BY public.election_sources.id;
+
+
+--
 -- Name: elections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1428,9 +1503,6 @@ CREATE TABLE public.elections (
     date date,
     early_voting_end date,
     early_voting_start date,
-    election_type character varying,
-    jurisdiction character varying,
-    jurisdiction_id bigint,
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
@@ -2661,9 +2733,6 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
-    is_recall boolean DEFAULT false,
-    is_runoff boolean DEFAULT false,
-    is_special boolean DEFAULT false,
     jurisdiction character varying,
     name character varying,
     office_id bigint,
@@ -2673,7 +2742,8 @@ CREATE TABLE public.races (
     status character varying,
     total_votes integer,
     updated_at timestamp(6) without time zone NOT NULL,
-    verified boolean DEFAULT false
+    verified boolean DEFAULT false,
+    race_type character varying DEFAULT 'general'::character varying
 );
 
 
@@ -3603,6 +3673,13 @@ ALTER TABLE ONLY public.ballot_measures ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: ballotpedia_imports id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ballotpedia_imports ALTER COLUMN id SET DEFAULT nextval('public.ballotpedia_imports_id_seq'::regclass);
+
+
+--
 -- Name: blocked_accounts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3719,6 +3796,13 @@ ALTER TABLE ONLY public.digest_runs ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.districts ALTER COLUMN id SET DEFAULT nextval('public.districts_id_seq'::regclass);
+
+
+--
+-- Name: election_sources id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.election_sources ALTER COLUMN id SET DEFAULT nextval('public.election_sources_id_seq'::regclass);
 
 
 --
@@ -4199,6 +4283,14 @@ ALTER TABLE ONLY public.ballot_measures
 
 
 --
+-- Name: ballotpedia_imports ballotpedia_imports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ballotpedia_imports
+    ADD CONSTRAINT ballotpedia_imports_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: blocked_accounts blocked_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4332,6 +4424,14 @@ ALTER TABLE ONLY public.digest_runs
 
 ALTER TABLE ONLY public.districts
     ADD CONSTRAINT districts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: election_sources election_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.election_sources
+    ADD CONSTRAINT election_sources_pkey PRIMARY KEY (id);
 
 
 --
@@ -5108,6 +5208,20 @@ CREATE INDEX index_ballot_measures_on_jurisdiction_id ON public.ballot_measures 
 
 
 --
+-- Name: index_ballotpedia_imports_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ballotpedia_imports_on_status ON public.ballotpedia_imports USING btree (status);
+
+
+--
+-- Name: index_ballotpedia_imports_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ballotpedia_imports_on_user_id ON public.ballotpedia_imports USING btree (user_id);
+
+
+--
 -- Name: index_blocked_accounts_on_display_name; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5577,17 +5691,24 @@ CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_cod
 
 
 --
--- Name: index_elections_on_jurisdiction_id; Type: INDEX; Schema: public; Owner: -
+-- Name: index_election_sources_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX index_elections_on_jurisdiction_id ON public.elections USING btree (jurisdiction_id);
+CREATE INDEX index_election_sources_on_active ON public.election_sources USING btree (active);
 
 
 --
--- Name: index_elections_on_jurisdiction_id_and_date_and_election_type; Type: INDEX; Schema: public; Owner: -
+-- Name: index_election_sources_on_jurisdiction_code; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_elections_on_jurisdiction_id_and_date_and_election_type ON public.elections USING btree (jurisdiction_id, date, election_type) WHERE (jurisdiction_id IS NOT NULL);
+CREATE INDEX index_election_sources_on_jurisdiction_code ON public.election_sources USING btree (jurisdiction_code);
+
+
+--
+-- Name: index_elections_on_date; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_elections_on_date ON public.elections USING btree (date);
 
 
 --
@@ -7050,14 +7171,6 @@ ALTER TABLE ONLY public.candidacies
 
 
 --
--- Name: elections fk_rails_023aba1f70; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.elections
-    ADD CONSTRAINT fk_rails_023aba1f70 FOREIGN KEY (jurisdiction_id) REFERENCES public.jurisdictions(id);
-
-
---
 -- Name: action_group_memberships fk_rails_0307dc9595; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7898,6 +8011,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: ballotpedia_imports fk_rails_df2f00810e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ballotpedia_imports
+    ADD CONSTRAINT fk_rails_df2f00810e FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8075,9 +8196,13 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260223033340'),
 ('20260223012917'),
 ('20260223010342'),
+('20260222223456'),
+('20260222221315'),
 ('20260222220000'),
 ('20260222215856'),
+('20260222214812'),
 ('20260222210645'),
+('20260222201239'),
 ('20260222175218'),
 ('20260222092105'),
 ('20260222085713'),

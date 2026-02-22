@@ -6,10 +6,7 @@
   <div class="mb-6">
     <h1 class="text-xl font-semibold"><%= @election.name %></h1>
     <p class="text-light text-sm mt-1">
-      <%= @election.date.strftime("%B %-d, %Y") %> · <%= @election.jurisdiction %>
-      <% if @election.election_type.present? %>
-        · <span class="badge badge-neutral"><%= @election.election_type.titleize %></span>
-      <% end %>
+      <%= @election.date.strftime("%B %-d, %Y") %>
     </p>
   </div>
 

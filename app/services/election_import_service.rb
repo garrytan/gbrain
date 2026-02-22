@@ -1,16 +1,13 @@
 class ElectionImportService
   class << self
-    # Create or find an election for a given jurisdiction
+    # Create or find an election by date only — one election per date.
+    # Race-level type distinctions (special, primary) live on the Race.
+    # jurisdiction_code is accepted for caller convenience but not stored on election.
     def import_election(jurisdiction_code:, year:, month:, day:, name:, type: "general")
-      jurisdiction = Jurisdiction.find_by!(code: jurisdiction_code)
-
       election = Election.find_or_create_by!(
-        jurisdiction_record: jurisdiction,
-        date: Date.new(year, month, day),
-        election_type: type
+        date: Date.new(year, month, day)
       ) do |e|
         e.name = name
-        e.jurisdiction = jurisdiction.name  # Legacy field
       end
 
       puts "  Created/found election: #{election.name}"
@@ -19,7 +16,7 @@ class ElectionImportService
 
     # Import a race for an office
     def import_race(election:, office_title:, jurisdiction_code: nil, district_number: nil, district_type: nil, status: "completed")
-      jurisdiction_code ||= election.jurisdiction_record&.code || "ca_sf"
+      jurisdiction_code ||= "ca_sf"
       jurisdiction = Jurisdiction.find_by!(code: jurisdiction_code)
 
       office = Office.find_by!(title: office_title, jurisdiction: jurisdiction)
@@ -31,14 +28,17 @@ class ElectionImportService
         district = District.find_by(jurisdiction: jurisdiction, district_type: dt, number: district_number)
       end
 
-      race = Race.find_or_create_by!(
-        election: election,
-        office: office,
-        district: district
-      ) do |r|
-        r.name = district ? "#{office_title} District #{district_number}" : office_title
-        r.jurisdiction = election.jurisdiction
-        r.district_type = district_type || (district ? district.district_type : "citywide")
+      # Include district_number in lookup when present, so D2 and D4
+      # don't collapse into one race when no District FK record exists.
+      find_attrs = { election: election, office: office, district: district }
+      find_attrs[:district_number] = district_number if district_number.present?
+
+      resolved_district_type = district_type || (district ? district.district_type : nil) || infer_district_type(office_title)
+
+      race = Race.find_or_create_by!(find_attrs) do |r|
+        r.name = district_number.present? ? "#{office_title} District #{district_number}" : office_title
+        r.jurisdiction = jurisdiction.name
+        r.district_type = resolved_district_type
         r.district_number = district_number
         r.status = status
       end
@@ -84,13 +84,13 @@ class ElectionImportService
     end
 
     # Import a ballot measure
-    def import_ballot_measure(election:, identifier:, title:, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil)
+    def import_ballot_measure(election:, identifier:, title:, jurisdiction_code: nil, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil)
       measure = BallotMeasure.find_or_create_by!(
         election: election,
         identifier: identifier
       ) do |m|
         m.title = title
-        m.jurisdiction = election.jurisdiction_record
+        m.jurisdiction = Jurisdiction.find_by(code: jurisdiction_code || "ca_sf")
       end
 
       measure.update!(

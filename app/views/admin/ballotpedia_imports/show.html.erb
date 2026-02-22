@@ -1,0 +1,134 @@
+<div class="admin-panel min-h-screen p-6"
+     data-controller="poll-scan"
+     data-poll-scan-url-value="<%= import_status_admin_ballotpedia_import_path(@import) %>"
+     data-poll-scan-active-value="<%= @import.in_progress? %>">
+
+  <div class="mb-4">
+    <%= link_to "← Ballotpedia Imports", admin_ballotpedia_imports_path, style: "font-size: 13px; color: var(--earth-mid); text-decoration: none;" %>
+  </div>
+
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold">Ballotpedia Import #<%= @import.id %></h1>
+    <p class="text-light text-sm mt-1">
+      <%= @import.created_at.strftime("%B %-d, %Y at %l:%M %p") %>
+      · by <%= @import.user.name || @import.user.email_address %>
+      <% if @import.duration_ms %>
+        · <%= (@import.duration_ms / 1000.0).round(1) %>s
+      <% end %>
+    </p>
+  </div>
+
+  <%# ── Status + Summary ── %>
+  <div class="mb-6" style="display: flex; gap: 16px; align-items: center;">
+    <% case @import.status %>
+    <% when "complete" %>
+      <span class="badge badge-success">Complete</span>
+    <% when "failed" %>
+      <span class="badge badge-danger">Failed</span>
+    <% when "processing" %>
+      <span class="badge badge-warning" data-poll-scan-target="spinner">
+        <svg class="animate-spin" style="display: inline; width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px;" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+        Processing...
+      </span>
+    <% else %>
+      <span class="badge badge-neutral">Pending</span>
+    <% end %>
+
+    <span class="text-sm">
+      <strong><%= @import.races_created %></strong> races ·
+      <strong><%= @import.candidates_created %></strong> candidates ·
+      <strong><%= @import.urls.size %></strong> URL(s)
+    </span>
+  </div>
+
+  <% if @import.error_message.present? %>
+    <div class="card mb-4" style="padding: 12px; background: #fef2f2; border-color: #fecaca;">
+      <p class="text-sm" style="color: #991b1b;"><strong>Error:</strong> <%= @import.error_message %></p>
+    </div>
+  <% end %>
+
+  <%# ── Per-URL Results ── %>
+  <% if @import.results.present? %>
+    <h2 class="text-lg font-semibold mb-3">Results by URL</h2>
+
+    <% @import.results.each_with_index do |result, idx| %>
+      <div class="card mb-4">
+        <div style="padding: 10px 12px; background: var(--fog); border-bottom: 1px solid var(--fog-dark);">
+          <span class="font-medium text-primary" style="font-size: 13px;">
+            <%= result["page_title"] || result["url"] %>
+          </span>
+          <% if result["status"] == "complete" %>
+            <span class="badge badge-success ml-2">OK</span>
+          <% elsif result["status"] == "failed" %>
+            <span class="badge badge-danger ml-2">Failed</span>
+          <% end %>
+        </div>
+
+        <div style="padding: 12px;">
+          <p class="text-sm text-light mb-2" style="word-break: break-all;"><%= result["url"] %></p>
+
+          <% if result["error"].present? %>
+            <p class="text-sm" style="color: #991b1b;"><%= result["error"] %></p>
+          <% end %>
+
+          <%# Elections %>
+          <% if result["elections"]&.any? %>
+            <div class="mb-2">
+              <span class="text-sm font-medium">Elections:</span>
+              <% result["elections"].each do |el| %>
+                <span class="badge badge-neutral ml-1"><%= el["election_name"] %></span>
+              <% end %>
+            </div>
+          <% end %>
+
+          <%# Races + Candidates %>
+          <% result["races"]&.each do |race| %>
+            <div style="margin-bottom: 12px;">
+              <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">
+                <%= race["name"] %>
+                <span class="text-light" style="font-weight: 400;">(<%= race["candidates_imported"] %> candidates)</span>
+              </div>
+              <% if race["candidates"]&.any? %>
+                <div style="margin-left: 12px; font-size: 13px;">
+                  <% race["candidates"].each do |c| %>
+                    <div style="margin-bottom: 2px;">
+                      <%= c["name"] %>
+                      <% if c["is_incumbent"] %>
+                        <span class="badge badge-neutral" style="font-size: 10px;">incumbent</span>
+                      <% end %>
+                      <% if c["party"].present? && c["party"] != "Nonpartisan" %>
+                        <span class="text-light">· <%= c["party"] %></span>
+                      <% end %>
+                    </div>
+                  <% end %>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+
+          <%# Errors %>
+          <% if result["errors"]&.any? %>
+            <div class="mt-2">
+              <span class="text-sm font-medium" style="color: #b45309;">Warnings:</span>
+              <ul style="font-size: 12px; color: #92400e; margin: 4px 0 0 16px;">
+                <% result["errors"].each do |err| %>
+                  <li><%= err %></li>
+                <% end %>
+              </ul>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+  <% end %>
+
+  <%# ── URLs List ── %>
+  <h2 class="text-lg font-semibold mb-3">Input URLs</h2>
+  <div class="card" style="padding: 12px;">
+    <ul style="font-size: 13px; font-family: monospace;">
+      <% @import.urls.each do |url| %>
+        <li style="margin-bottom: 4px;"><%= url %></li>
+      <% end %>
+    </ul>
+  </div>
+</div>

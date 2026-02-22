@@ -114,6 +114,14 @@ The chat system has a `CandidateLookupTool` that references the old `Candidate` 
 - The tool should query `Person` and `Candidacy` instead
 - Include race history, endorsement status, and bio from Vote Smart data
 
+### 3. Add election context to chat + digest systems
+
+The chat agent and email digest should know about elections. This means:
+
+- Adding election data to the chat system prompt or making it available via tools
+- `ElectionPromptable` concern already exists (generates LLM-friendly election context)
+- The digest emails could mention upcoming elections and GL endorsements
+
 ## What needs to be done next
 
 ### 1. Vote Smart API key
@@ -134,14 +142,6 @@ vote_smart:
 Then `SYNC_MODE=force bin/rails election_data:sync` will enrich all candidates in the upcoming election with bios and interest group ratings.
 
 **Note:** Garry tried to get a key and said it wasn't straightforward. The registration page may require follow-up. This is not blocking other work.
-
-### 3. Add election context to chat + digest systems
-
-The chat agent and email digest should know about elections. This means:
-
-- Adding election data to the chat system prompt or making it available via tools
-- `ElectionPromptable` concern already exists (generates LLM-friendly election context)
-- The digest emails could mention upcoming elections and GL endorsements
 
 ### 5. Populate more candidate data
 

@@ -15,6 +15,9 @@ class Race < ApplicationRecord
   STATUSES = %w[filing_open upcoming counting completed certified canceled].freeze
   validates :status, inclusion: { in: STATUSES }, allow_nil: true
 
+  RACE_TYPES = %w[general primary special runoff recall].freeze
+  validates :race_type, inclusion: { in: RACE_TYPES }, allow_nil: true
+
   scope :for_district, ->(type, number) { where(district_type: type, district_number: number) }
   scope :by_status, ->(status) { where(status: status) }
   scope :upcoming, -> { where(status: %w[filing_open upcoming]) }
@@ -28,6 +31,7 @@ class Race < ApplicationRecord
   # District model uses plain types: "supervisor", "assembly"
   DISTRICT_KEY_MAP = {
     "sf_supervisor" => "supervisor",
+    "local" => "supervisor",
     "ca_assembly" => "assembly",
     "ca_senate" => "senate",
     "us_congress" => "congressional",

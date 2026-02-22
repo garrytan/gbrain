@@ -27,8 +27,8 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
   test "index lists elections ordered by date desc" do
     get admin_elections_path
     assert_response :success
-    assert_match "November 2024 General Election", response.body
-    assert_match "November 2026 General Election", response.body
+    assert_match "November 5, 2024", response.body
+    assert_match "November 3, 2026", response.body
   end
 
   test "index shows race and measure counts" do
