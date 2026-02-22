@@ -7,11 +7,16 @@
   <% if image_url %>
     <div class="overflow-hidden mb-3">
       <%= link_to polymorphic_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
+        <% media = post.featured_content_media %>
         <%= image_tag image_url,
             srcset: srcset,
             sizes: "(max-width: 768px) 100vw, 400px",
+            width: media&.metadata&.dig("width"),
+            height: media&.metadata&.dig("height"),
             class: "w-full aspect-[16/10] object-cover group-hover:scale-105 transition-transform duration-300",
-            alt: post.title %>
+            alt: post.title,
+            loading: "lazy",
+            decoding: "async" %>
       <% end %>
     </div>
   <% end %>

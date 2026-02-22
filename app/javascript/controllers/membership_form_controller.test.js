@@ -1346,25 +1346,101 @@ describe("MembershipFormController", () => {
       expect(tooltip).not.toBeNull()
       expect(tooltip.textContent).toContain("at least one civic issue")
     })
+
+    it("shows personalization message when checkbox selected but textarea empty", async () => {
+      const el = await startApp(buildFormHTML({ checkedIssues: ["Housing"] }))
+      const controller = getController(el)
+      controller.showStep(1)
+
+      // Don't fill in the textarea
+      await controller.next()
+
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("personalize your experience")
+      expect(tooltip.textContent).toContain("members who care about the same things")
+    })
+
+    it("shows combined message when no checkbox and no text", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      await controller.next()
+
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("Select at least one issue")
+      expect(tooltip.textContent).toContain("why it matters")
+    })
+
+    it("focuses textarea when clicking Continue with empty text", async () => {
+      const el = await startApp(buildFormHTML({ checkedIssues: ["Housing"] }))
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const textarea = document.querySelector("[name='membership[civic_issues]']")
+      const focusSpy = vi.spyOn(textarea, "focus")
+
+      await controller.next()
+      expect(focusSpy).toHaveBeenCalled()
+    })
   })
 
   describe("getFailureMessage", () => {
-    it("returns static essay message on essay step regardless of feedback", async () => {
-      const el = await startApp(buildFormHTML())
+    it("names specific essays that are too short", async () => {
+      const el = await startApp(buildFormHTML({ fieldValues: { grew_up: "short" } }))
       const controller = getController(el)
       controller.showStep(2)
 
-      // Simulate a passing evaluation with green checkmark on grew_up
+      const message = controller.getFailureMessage()
+      expect(message).toContain("Still needs work:")
+      expect(message).toContain("Where you're from (5/80 chars)")
+      expect(message).toContain("Anger story")
+      expect(message).toContain("Most broken thing")
+      expect(message).toContain("Influential leader")
+    })
+
+    it("shows 'add more detail' for essays over 80 chars but not approved", async () => {
+      const longText = "A".repeat(100)
+      const el = await startApp(buildFormHTML({ fieldValues: {
+        grew_up: longText, civic_anger_story: longText,
+        most_broken: longText, influential_leader: longText
+      }}))
+      const controller = getController(el)
+      controller.showStep(2)
+      // No essays approved
+      const message = controller.getFailureMessage()
+      expect(message).toContain("Where you're from \u2014 add more detail")
+    })
+
+    it("excludes approved essays from failure message", async () => {
+      const longText = "A".repeat(100)
+      const el = await startApp(buildFormHTML({ fieldValues: {
+        grew_up: longText, civic_anger_story: longText,
+        most_broken: longText, influential_leader: longText
+      }}))
+      const controller = getController(el)
+      controller.showStep(2)
       controller.essayApprovals["grew_up"] = true
-      const grewUpDiv = document.querySelector("[data-evaluatable-step='grew_up']")
-      const feedbackEl = grewUpDiv.querySelector(".step-feedback")
-      feedbackEl.textContent = "\u2713 Thank you for trusting us!"
-      feedbackEl.classList.remove("hidden")
-      feedbackEl.classList.add("text-green-700")
+      controller.essayApprovals["civic_anger_story"] = true
+      controller.essayApprovals["most_broken"] = true
 
       const message = controller.getFailureMessage()
-      expect(message).toBe("Please answer all four questions (80 characters minimum each).")
-      expect(message).not.toContain("Thank you")
+      expect(message).not.toContain("Where you're from")
+      expect(message).not.toContain("Anger story")
+      expect(message).not.toContain("Most broken thing")
+      expect(message).toContain("Influential leader")
+    })
+
+    it("returns finishing message when all essays are actually approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals = { grew_up: true, civic_anger_story: true, most_broken: true, influential_leader: true }
+
+      const message = controller.getFailureMessage()
+      expect(message).toContain("Finishing review")
     })
 
     it("returns static civic message on civic step", async () => {
@@ -1594,6 +1670,371 @@ describe("MembershipFormController", () => {
 
       const data = getStoredData()
       expect(data).not.toHaveProperty("referral_source")
+    })
+  })
+
+  describe("btn-blocked class on Continue button", () => {
+    it("adds btn-blocked when essay step is blocked", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("btn-blocked")).toBe(true)
+    })
+
+    it("removes btn-blocked when all essays are approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals = { grew_up: true, civic_anger_story: true, most_broken: true, influential_leader: true }
+      controller.updateContinueState()
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("btn-blocked")).toBe(false)
+    })
+
+    it("adds btn-blocked when civic step is not approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("btn-blocked")).toBe(true)
+    })
+
+    it("does not use opacity-50 (uses btn-blocked instead)", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const btn = document.querySelector("[data-membership-form-target='nextButton']")
+      expect(btn.classList.contains("opacity-50")).toBe(false)
+      expect(btn.classList.contains("btn-blocked")).toBe(true)
+    })
+  })
+
+  describe("essay progress status", () => {
+    it("shows 'X of 4 reviewed' on essay step when some approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals["grew_up"] = true
+      controller.essayApprovals["civic_anger_story"] = true
+      controller.updateContinueState()
+
+      const status = document.querySelector(".eval-status")
+      expect(status).not.toBeNull()
+      expect(status.textContent).toContain("2 of 4 reviewed")
+    })
+
+    it("shows 'Reviewing...' when evaluations are in-flight", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      // Simulate in-flight evaluation
+      controller.evaluationPromises["grew_up"] = new Promise(() => {})
+      controller.updateContinueState()
+
+      const status = document.querySelector(".eval-status")
+      expect(status).not.toBeNull()
+      expect(status.textContent).toContain("Reviewing your answers")
+    })
+
+    it("removes status when all essays are approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      // First show status
+      controller.essayApprovals["grew_up"] = true
+      controller.updateContinueState()
+      expect(document.querySelector(".eval-status")).not.toBeNull()
+
+      // Approve all
+      controller.essayApprovals = { grew_up: true, civic_anger_story: true, most_broken: true, influential_leader: true }
+      controller.updateContinueState()
+      expect(document.querySelector(".eval-status")).toBeNull()
+    })
+
+    it("is hidden on non-essay steps", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(1)
+
+      expect(document.querySelector(".eval-status")).toBeNull()
+    })
+
+    it("shows status with 0 of 4 when no essays are approved", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.updateContinueState()
+
+      const status = document.querySelector(".eval-status")
+      expect(status).not.toBeNull()
+      expect(status.textContent).toContain("0 of 4 reviewed")
+    })
+  })
+
+  describe("scroll to first problem essay", () => {
+    it("calls scrollIntoView on the first unapproved essay", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+      controller.essayApprovals["grew_up"] = true
+
+      // Mock scrollIntoView on the second essay's container
+      const angerDiv = document.querySelector("[data-evaluatable-step='civic_anger_story']")
+      angerDiv.scrollIntoView = vi.fn()
+
+      controller.scrollToFirstProblemEssay()
+      expect(angerDiv.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "center" })
+    })
+
+    it("adds ring highlight to the problem textarea", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const grewUpDiv = document.querySelector("[data-evaluatable-step='grew_up']")
+      grewUpDiv.scrollIntoView = vi.fn()
+
+      vi.useFakeTimers()
+      controller.scrollToFirstProblemEssay()
+      const textarea = grewUpDiv.querySelector("textarea")
+      expect(textarea.classList.contains("ring-2")).toBe(true)
+
+      // Ring removed after 2s
+      vi.advanceTimersByTime(2100)
+      expect(textarea.classList.contains("ring-2")).toBe(false)
+
+      vi.useRealTimers()
+    })
+
+    it("adds hint-attention to the hint text and persists until typing", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(2)
+
+      const grewUpDiv = document.querySelector("[data-evaluatable-step='grew_up']")
+      grewUpDiv.scrollIntoView = vi.fn()
+
+      controller.scrollToFirstProblemEssay()
+      const hint = grewUpDiv.querySelector("p")
+      expect(hint.classList.contains("hint-attention")).toBe(true)
+
+      // Still there after animation finishes (persists)
+      hint.dispatchEvent(new Event("animationend"))
+      expect(hint.classList.contains("hint-attention")).toBe(true)
+
+      // Cleared when user starts typing
+      const textarea = grewUpDiv.querySelector("textarea")
+      textarea.value = "typing something"
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+      expect(hint.classList.contains("hint-attention")).toBe(false)
+    })
+  })
+
+  describe("validateAndSubmit (submit-time validation)", () => {
+    it("prevents submit and jumps to step 0 when name is missing", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+      // Restore to review step with empty name
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("your name")
+    })
+
+    it("prevents submit and jumps to step 0 when location is missing", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain("your address")
+    })
+
+    it("adds ring highlight to the missing field", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      expect(locationField.classList.contains("ring-2")).toBe(true)
+    })
+
+    it("clears storage and allows submit when all fields are filled", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+      controller.saveToStorage()
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    })
+
+    it("prevents submit when TOS not accepted", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip.textContent).toContain("Terms of Service")
+    })
+
+    it("allows submit when TOS is accepted", async () => {
+      const el = await startApp(buildFormHTML({ showTos: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      locationField.value = "123 Main St, SF"
+      // Check both TOS checkboxes (step 0 + nav)
+      document.querySelectorAll("[name='accept_tos']").forEach(cb => { cb.checked = true })
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    })
+
+    it("prioritizes name over location when both are missing", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+      // Both name and location empty
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip.textContent).toContain("your name")
+      expect(tooltip.textContent).not.toContain("your address")
+    })
+
+    it("treats whitespace-only name as missing", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='user[name]']").value = "   "
+      document.querySelector("[name='membership[location]']").value = "123 Main St"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(tooltip()).toContain("your name")
+      function tooltip() { return document.querySelector(".continue-tooltip")?.textContent }
+    })
+
+    it("treats whitespace-only location as missing", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='membership[location]']").value = "  \t  "
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      const tooltip = document.querySelector(".continue-tooltip")
+      expect(tooltip.textContent).toContain("your address")
+    })
+
+    it("focuses the missing field", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      const focusSpy = vi.spyOn(locationField, "focus")
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(focusSpy).toHaveBeenCalled()
+    })
+
+    it("skips name check when name field is not rendered", async () => {
+      // showNameField: false means user already has a name in DB
+      const el = await startApp(buildFormHTML({ showNameField: false }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='membership[location]']").value = "123 Main St, SF"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    })
+
+    it("ring highlight clears after 2 seconds", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      controller.showStep(4)
+
+      vi.useFakeTimers()
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      const locationField = document.querySelector("[name='membership[location]']")
+      expect(locationField.classList.contains("ring-2")).toBe(true)
+
+      vi.advanceTimersByTime(2100)
+      expect(locationField.classList.contains("ring-2")).toBe(false)
+
+      vi.useRealTimers()
+    })
+
+    it("works when called from any step, not just review", async () => {
+      const el = await startApp(buildFormHTML())
+      const controller = getController(el)
+      // On step 2 (essays), simulate a direct form submit
+      controller.showStep(2)
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
     })
   })
 })

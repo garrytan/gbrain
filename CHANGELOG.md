@@ -4,6 +4,30 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.4.0] - 2026-02-22
+
+### Fixed
+- **Image LCP optimization** — Post cards were serving 1200px images for 400px display (3x oversized). Switched to card variant with srcset for proper responsive images.
+- **Below-fold lazy loading** — Added `loading="lazy"` and `decoding="async"` to homepage featured cards, lead cards, preview cards, and feed post cards. Frees bandwidth for above-fold content.
+- **Hero image priority** — Added `fetchpriority="high"` to hero images on post show pages and homepage hero card. Browser now fetches the LCP element first.
+- **Hero image preload** — Added `<link rel="preload">` in `<head>` for hero images on post show pages, starting the fetch before body parsing.
+- **CDN preconnect** — Added `<link rel="preconnect">` for CloudFront, eliminating DNS+TLS latency on first image request.
+- **Image dimensions for CLS** — Added `width`/`height` attributes from ContentMedia metadata to all card and hero images, preventing layout shift.
+- **AI-generated images missing dimensions** — `ImageGenerationService` now sets width/height (1536x1024) in metadata. Backfill migration fixes 7 existing posts.
+
+## [1.6.3.0] - 2026-02-22
+
+### Fixed
+- **Membership application rage-click UX** — PostHog showed 107+ rage clicks on `/membership`. Root cause: invisible evaluation state machine. Users hit 80 chars, saw green counter, and thought they were done while Haiku was still running or had rejected them.
+  - Replace subtle `opacity-50` with `btn-blocked` class (stronger dimming + `cursor-not-allowed`)
+  - Add persistent essay progress status below Continue button ("2 of 4 reviewed", "Reviewing your answers...")
+  - Per-field failure messages in tooltip ("Anger story — add more detail" instead of generic)
+  - Scroll to first problem essay with ring highlight on blocked Continue click
+  - Add hint-attention animation on essay hint text (persists until user types)
+- **Civic step empty textarea guidance** — Show contextual message when checkbox selected but textarea empty ("personalize your experience"), vs no checkbox ("select at least one issue").
+- **localStorage submit validation** — If localStorage restores form to a later step but name/address fields on step 0 are empty, submit now catches this, jumps back, highlights the missing field, and shows a tooltip.
+- **Consistent step-feedback text sizing** — Normalized all `.step-feedback` divs to `text-sm` to match counter text.
+
 ## [1.6.2.0] - 2026-02-22
 
 ### Added

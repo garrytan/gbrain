@@ -139,7 +139,11 @@ class ImageGenerationService
 
     @media.update!(
       content_hash: content_hash,
-      processing_status: :downloaded
+      processing_status: :downloaded,
+      metadata: @media.metadata.to_h.merge(
+        "width" => 1536,
+        "height" => 1024
+      )
     )
 
     log "[ImageGenerationService].attach_image - attached"
