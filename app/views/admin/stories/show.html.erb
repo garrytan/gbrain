@@ -1,3 +1,146 @@
+<style>
+  /* Wire Room: newsroom-meets-editor aesthetic (shared with channels show) */
+  .wire-room { display: grid; grid-template-columns: 1fr; gap: 24px; }
+  @media (min-width: 1024px) { .wire-room { grid-template-columns: 1fr 340px; } }
+
+  .composer-sidebar {
+    position: sticky;
+    top: 68px;
+    align-self: start;
+    max-height: calc(100vh - 84px);
+    overflow-y: auto;
+  }
+  .composer-panel {
+    background: var(--color-earth-dark);
+    color: #d4d0ca;
+    border-radius: 6px;
+    padding: 16px;
+  }
+  .composer-panel .composer-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-water);
+  }
+  .composer-panel .composer-count {
+    background: var(--color-bridge);
+    color: #fff;
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-weight: 600;
+  }
+  .composer-textarea {
+    width: 100%;
+    min-height: 200px;
+    background: #1a1815;
+    color: #c9c5c0;
+    border: 1px solid #3a3730;
+    border-radius: 4px;
+    padding: 12px;
+    font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    resize: none;
+    outline: none;
+  }
+  .composer-textarea:focus { border-color: var(--color-bridge); }
+  .composer-textarea::placeholder { color: #5a564f; }
+
+  .cluster-card {
+    border: 1px solid var(--color-fog-dark);
+    border-radius: 6px;
+    padding: 14px;
+    margin-bottom: 12px;
+    background: #fff;
+    transition: border-color 0.15s;
+  }
+  .cluster-card:hover { border-color: var(--color-water); }
+  .cluster-card .score-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 24px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .score-green { background: #dcfce7; color: #166534; }
+  .score-yellow { background: #fef9c3; color: #854d0e; }
+  .score-dim { background: #f1f5f9; color: #64748b; }
+  .score-hidden { background: #f1f0ee; color: #9e9a94; }
+
+  .add-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--color-fog-dark);
+    border-radius: 4px;
+    background: #fff;
+    color: var(--color-earth);
+    font-size: 16px;
+    cursor: pointer;
+    transition: all 0.15s;
+    flex-shrink: 0;
+    line-height: 1;
+  }
+  .add-btn:hover { background: var(--color-bridge); color: #fff; border-color: var(--color-bridge); }
+  .add-btn.composer-added { background: #166534; color: #fff; border-color: #166534; }
+
+  .evidence-item {
+    font-size: 12px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--color-fog);
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .evidence-item:last-child { border-bottom: none; }
+  .evidence-domain { color: var(--color-water); font-size: 11px; }
+  .evidence-quote { color: var(--color-hills); font-style: italic; font-size: 11px; margin-top: 2px; }
+
+  .brief-toggle {
+    font-size: 12px;
+    color: var(--color-water);
+    cursor: pointer;
+    user-select: none;
+    margin-top: 8px;
+    display: inline-block;
+  }
+  .brief-toggle:hover { color: var(--color-earth); }
+  .brief-content {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--color-earth-light);
+    margin-top: 8px;
+    padding: 10px;
+    background: var(--color-fog);
+    border-radius: 4px;
+    white-space: pre-wrap;
+  }
+
+  .channel-tab {
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-water);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -2px;
+    transition: all 0.15s;
+  }
+  .channel-tab:hover { color: var(--color-earth); }
+  .channel-tab.active { color: var(--color-earth-dark); border-bottom-color: var(--color-earth-dark); }
+</style>
+
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <%# Header %>
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
@@ -41,9 +184,10 @@
   </div>
 
   <%# ─── Tabs ─── %>
-  <div style="display: flex; gap: 0; border-bottom: 2px solid var(--color-fog, #E2DFDA); margin-bottom: 16px;" data-controller="tabs" data-tabs-default-value="posts">
-    <div data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="posts" class="channel-tab" style="padding: 8px 16px; font-size: 13px; font-weight: 500; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -2px; color: var(--color-earth-dark, #2F2C27);">Posts</div>
-    <div data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="finder" class="channel-tab" style="padding: 8px 16px; font-size: 13px; font-weight: 500; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -2px; color: var(--color-water, #9E9A94);">
+  <div data-controller="tabs" data-tabs-default-value="posts">
+  <div style="display: flex; gap: 0; border-bottom: 2px solid var(--color-fog, #E2DFDA); margin-bottom: 16px;">
+    <div data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="posts" class="channel-tab">Posts</div>
+    <div data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="finder" class="channel-tab">
       Story Finder
       <% if @story_clusters.any? %>
         <span class="badge badge-info" style="font-size: 10px; margin-left: 4px;"><%= @story_clusters.count %></span>
@@ -243,96 +387,169 @@
 
   <%# ─── Story Finder Tab ─── %>
   <div data-tabs-target="panel" data-tabs-id="finder" class="hidden" data-controller="story-composer">
-    <% if @story.channels.any? %>
-      <div class="text-xs text-muted mb-3">
-        Clusters from channels:
-        <% @story.channels.each do |ch| %>
-          <%= link_to ch.display_name, admin_channel_path(ch), class: "link" %><%= ", " unless ch == @story.channels.last %>
-        <% end %>
-      </div>
-    <% end %>
+    <%# Header: channels + scan button %>
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+      <% if @story.channels.any? %>
+        <div class="text-xs text-muted">
+          Channels:
+          <% @story.channels.each do |ch| %>
+            <%= link_to ch.display_name, admin_channel_path(ch), class: "link" %><%= ", " unless ch == @story.channels.last %>
+          <% end %>
+        </div>
+      <% end %>
+      <% if @story.channels.any? %>
+        <div data-controller="poll-scan"
+             data-poll-scan-url-value="<%= scan_status_admin_story_path(@story) %>"
+             data-poll-scan-active-value="<%= @story_active_scans > 0 %>">
+          <span data-poll-scan-target="button">
+            <%= button_to "Scan Channels", scan_channels_admin_story_path(@story), method: :post, class: "btn btn-primary", style: "font-size: 12px; padding: 4px 12px;", data: { turbo_confirm: "Scan #{@story.channels.count} channels for #{@story.title.truncate(30)}? This makes real API calls." } %>
+          </span>
+          <span data-poll-scan-target="spinner" class="<%= @story_active_scans > 0 ? '' : 'hidden' %>">
+            <span class="btn btn-primary" style="font-size: 12px; padding: 4px 12px; opacity: 0.7; pointer-events: none;">
+              <svg style="width: 14px; height: 14px; animation: spin 1s linear infinite; display: inline-block; vertical-align: middle; margin-right: 4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+              Scanning <%= @story.channels.count %> channels...
+            </span>
+          </span>
+        </div>
+      <% end %>
+    </div>
 
-    <% if @story_clusters.any? %>
-      <div style="display: grid; grid-template-columns: 1fr; gap: 24px;">
-        <div style="display: grid; grid-template-columns: 1fr 340px; gap: 24px;" class="hidden lg:grid">
-          <%# Wire Feed %>
-          <div>
-            <% @story_clusters.each do |cluster| %>
-              <div style="border: 1px solid var(--color-fog-dark, #C9C5C0); border-radius: 6px; padding: 14px; margin-bottom: 12px; background: #fff;">
-                <div class="flex items-start justify-between gap-3 mb-2">
-                  <div class="flex items-center gap-2">
-                    <span style="display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 24px; border-radius: 4px; font-size: 12px; font-weight: 700; flex-shrink: 0;
-                      <% case cluster.score_color
-                         when 'green' %> background: #dcfce7; color: #166534;
-                      <% when 'yellow' %> background: #fef9c3; color: #854d0e;
-                      <% when 'dim' %> background: #f1f5f9; color: #64748b;
-                      <% else %> background: #f1f0ee; color: #9e9a94;
-                      <% end %>"><%= cluster.worthiness_score %></span>
-                    <div>
-                      <div class="font-medium text-sm"><%= cluster.headline %></div>
-                      <div class="text-xs text-muted">
-                        <% if cluster.angle.present? %><%= cluster.angle %> &middot; <% end %>
-                        <%= cluster.channel.display_name %> &middot; <%= cluster.article_ids.length %> sources
-                      </div>
+    <% if @story_active_scans > 0 && @story_clusters.none? %>
+      <div class="text-center py-12">
+        <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite; display: inline-block; margin-bottom: 8px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+        <p class="text-muted text-sm">Scanning channels...</p>
+      </div>
+    <% elsif @story_clusters.any? %>
+      <div class="wire-room">
+        <%# Wire Feed (Left) %>
+        <div>
+          <% visible_clusters = @story_clusters.select { |c| !c.dismissed? } %>
+          <% visible_clusters.each do |cluster| %>
+            <div class="cluster-card">
+              <div class="flex items-start justify-between gap-3 mb-2">
+                <div class="flex items-center gap-2">
+                  <span class="score-badge score-<%= cluster.score_color %>"><%= cluster.worthiness_score %></span>
+                  <div>
+                    <div class="font-medium text-sm"><%= cluster.headline %></div>
+                    <div class="text-xs text-muted">
+                      <% if cluster.angle.present? %><%= cluster.angle %> &middot; <% end %>
+                      <%= cluster.channel.display_name %> &middot; <%= cluster.article_ids.length %> sources
                     </div>
                   </div>
-                  <button class="add-btn" style="display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 1px solid var(--color-fog-dark, #C9C5C0); border-radius: 4px; background: #fff; cursor: pointer; font-size: 16px;"
-                          data-action="story-composer#add"
-                          data-headline="<%= cluster.headline %>"
-                          data-urls="<%= cluster.article_urls.to_json %>"
-                          title="Add all URLs to composer">+</button>
                 </div>
-                <% if cluster.why_interesting.present? %>
-                  <p class="text-xs" style="color: var(--color-earth-light, #6B6355); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
-                <% end %>
-                <% if cluster.editorial_brief.present? %>
-                  <details>
-                    <summary class="text-xs" style="color: var(--color-water, #9E9A94); cursor: pointer; margin-top: 8px;">&#9656; LLM Brief</summary>
-                    <div class="text-xs" style="line-height: 1.6; color: var(--color-earth-light, #6B6355); margin-top: 8px; padding: 10px; background: var(--color-fog, #E2DFDA); border-radius: 4px; white-space: pre-wrap;"><%= cluster.editorial_brief %></div>
-                  </details>
-                <% end %>
+                <button class="add-btn"
+                        data-action="story-composer#add"
+                        data-headline="<%= cluster.headline %>"
+                        data-urls="<%= cluster.article_urls.to_json %>"
+                        title="Add all URLs to composer">+</button>
               </div>
-            <% end %>
-          </div>
 
-          <%# Composer Sidebar %>
-          <div style="position: sticky; top: 68px; align-self: start;">
-            <div style="background: var(--color-earth-dark, #2F2C27); color: #d4d0ca; border-radius: 6px; padding: 16px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--color-water, #9E9A94);">
-                <span>Story Brief <span style="background: var(--color-bridge, #B04A32); color: #fff; font-size: 10px; padding: 2px 8px; border-radius: 10px; font-weight: 600;" data-story-composer-target="count">0 items</span></span>
-                <button data-action="story-composer#clear" style="font-size: 11px; color: var(--color-water, #9E9A94); cursor: pointer; background: none; border: none;">clear</button>
-              </div>
-              <%= form_with url: generate_from_urls_admin_posts_path, method: :post, local: true do %>
-                <textarea name="prompt"
-                          data-story-composer-target="textarea"
-                          placeholder="Click + on clusters to add URLs. Write your editorial direction below."
-                          rows="12"
-                          style="width: 100%; min-height: 200px; background: #1a1815; color: #c9c5c0; border: 1px solid #3a3730; border-radius: 4px; padding: 12px; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px; line-height: 1.6; resize: none; outline: none;"><%= "For story: #{@story.title}\n\n" %></textarea>
-                <button type="submit" class="btn btn-primary w-full mt-3" style="font-size: 13px;">Generate Post &rarr;</button>
-              <% end %>
-            </div>
-          </div>
-        </div>
-
-        <%# Mobile: stacked layout %>
-        <div class="lg:hidden">
-          <% @story_clusters.each do |cluster| %>
-            <div style="border: 1px solid var(--color-fog-dark, #C9C5C0); border-radius: 6px; padding: 12px; margin-bottom: 10px; background: #fff;">
-              <div class="flex items-center gap-2 mb-1">
-                <span class="text-xs font-bold" style="color: <% case cluster.score_color when 'green' %>#166534<% when 'yellow' %>#854d0e<% else %>#64748b<% end %>;"><%= cluster.worthiness_score %></span>
-                <span class="text-sm font-medium"><%= cluster.headline %></span>
-              </div>
               <% if cluster.why_interesting.present? %>
-                <p class="text-xs text-muted"><%= cluster.why_interesting %></p>
+                <p class="text-xs" style="color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
+              <% end %>
+
+              <% if cluster.evidence_preview.present? %>
+                <div style="margin-bottom: 4px;">
+                  <% Array(cluster.evidence_preview).uniq { |e| e["url"] }.each do |evidence| %>
+                    <div class="evidence-item">
+                      <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
+                              data-action="story-composer#addSingle"
+                              data-url="<%= evidence['url'] %>"
+                              title="Add this URL">+</button>
+                      <div class="flex-1 min-w-0">
+                        <div class="text-xs font-medium" style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></div>
+                        <div class="evidence-domain">
+                          <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
+                          <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
+                        </div>
+                        <% if evidence["key_quote"].present? %>
+                          <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
+                        <% end %>
+                      </div>
+                    </div>
+                  <% end %>
+                </div>
+              <% end %>
+
+              <% if cluster.editorial_brief.present? %>
+                <details>
+                  <summary class="brief-toggle">&#9656; LLM Brief</summary>
+                  <div class="brief-content"><%= cluster.editorial_brief %></div>
+                </details>
               <% end %>
             </div>
           <% end %>
+
+          <%# Dismissed clusters %>
+          <% dismissed = @story_clusters.select(&:dismissed?) %>
+          <% if dismissed.any? %>
+            <details class="mb-4">
+              <summary class="text-xs text-muted cursor-pointer" style="margin-bottom: 8px;">
+                <%= dismissed.count %> dismissed (score &lt; 40)
+              </summary>
+              <% dismissed.each do |cluster| %>
+                <div class="cluster-card" style="opacity: 0.65;">
+                  <div class="flex items-start justify-between gap-3 mb-2">
+                    <div class="flex items-center gap-2">
+                      <span class="score-badge score-hidden"><%= cluster.worthiness_score %></span>
+                      <div>
+                        <div class="font-medium text-sm"><%= cluster.headline %></div>
+                        <% if cluster.angle.present? %>
+                          <div class="text-xs text-muted"><%= cluster.angle %> &middot; <%= cluster.channel.display_name %> &middot; <%= cluster.article_ids.length %> sources</div>
+                        <% end %>
+                      </div>
+                    </div>
+                    <button class="add-btn"
+                            data-action="story-composer#add"
+                            data-headline="<%= cluster.headline %>"
+                            data-urls="<%= cluster.article_urls.to_json %>"
+                            title="Add all URLs to composer">+</button>
+                  </div>
+                  <% if cluster.why_interesting.present? %>
+                    <p class="text-xs" style="color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
+                  <% end %>
+                  <% if cluster.editorial_brief.present? %>
+                    <details>
+                      <summary class="brief-toggle">&#9656; LLM Brief</summary>
+                      <div class="brief-content"><%= cluster.editorial_brief %></div>
+                    </details>
+                  <% end %>
+                </div>
+              <% end %>
+            </details>
+          <% end %>
+        </div>
+
+        <%# Composer (Right Sticky Sidebar) %>
+        <div class="composer-sidebar">
+          <div class="composer-panel">
+            <div class="composer-header">
+              <span>Story Brief <span class="composer-count" data-story-composer-target="count">0 items</span></span>
+              <button data-action="story-composer#clear" class="text-xs" style="color: var(--color-water); cursor: pointer; background: none; border: none;">clear</button>
+            </div>
+            <%= form_with url: generate_from_urls_admin_posts_path, method: :post, local: true do %>
+              <textarea name="prompt"
+                        class="composer-textarea"
+                        data-story-composer-target="textarea"
+                        placeholder="Click + on clusters or articles to add URLs here. Then write your editorial direction below the URLs."
+                        rows="12"><%= "For story: #{@story.title}\n\n" %></textarea>
+              <button type="submit" class="btn btn-primary w-full mt-3" style="font-size: 13px;">
+                Generate Post &rarr;
+              </button>
+            <% end %>
+          </div>
         </div>
       </div>
     <% else %>
       <div class="text-center py-12">
-        <p class="text-muted text-sm">No scan results yet. Run a scan on one of this story's channels.</p>
+        <p class="text-muted text-sm mb-4">No scan results yet for this story's channels.</p>
+        <% if @story.channels.any? %>
+          <%= button_to "Scan #{@story.channels.count} Channels", scan_channels_admin_story_path(@story), method: :post, class: "btn btn-primary" %>
+        <% else %>
+          <p class="text-xs text-muted">Assign channels to this story's posts first.</p>
+        <% end %>
       </div>
     <% end %>
   </div>
+  </div><%# Close tabs controller wrapper %>
 </div>
