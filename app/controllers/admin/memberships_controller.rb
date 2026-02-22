@@ -316,6 +316,24 @@ class Admin::MembershipsController < Admin::BaseController
     render json: { saved: true, edited: welcome.edited? }
   end
 
+  def rescore
+    @membership = Membership.find(params[:id])
+    user = @membership.user
+    screening = user.applicant_screening
+
+    if screening.nil?
+      redirect_to admin_membership_path(@membership), alert: "No screening record exists."
+      return
+    end
+
+    # Re-run scoring only (keeps existing social data, block list)
+    ApplicantScreeningService.new(user).rescore!
+    screening.reload
+    redirect_to admin_membership_path(@membership), notice: "Re-scored: #{screening.affinity_score} (#{screening.recommendation})"
+  rescue => e
+    redirect_to admin_membership_path(@membership), alert: "Rescore failed: #{e.message.truncate(100)}"
+  end
+
   def resync_linkedin
     @membership = Membership.find(params[:id])
     user = @membership.user

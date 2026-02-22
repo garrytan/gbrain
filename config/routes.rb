@@ -233,6 +233,7 @@ Rails.application.routes.draw do
         post :grant_lifetime
         post :resync_x
         post :resync_linkedin
+        post :rescore
         post :regenerate_welcome
         post :skip
         post :unskip

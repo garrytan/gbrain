@@ -81,7 +81,8 @@ class ApplicantAffinityEvalRunner
 
   # IMPORTANT: Update this list when changing scorer prompt sources.
   PROMPT_SOURCE_FILES = [
-    "app/services/applicant_affinity_scorer.rb"
+    "app/services/applicant_affinity_scorer.rb",
+    "app/services/chat_tools/score_applicant_tool.rb"
   ].freeze
 
   def initialize(test_case, cache_enabled: false)
@@ -172,6 +173,9 @@ class ApplicantAffinityEvalRunner
     EvalLogger.llm_start("ApplicantAffinityScorer", phase: "scoring")
 
     scorer = ApplicantAffinityScorer.new(screening)
+    # Stub preprocessing — ephemeral objects can't support memory extraction or DB queries.
+    # The agentic loop still runs live (LLM can call search_web during scoring).
+    scorer.define_singleton_method(:preprocess_web_context) { nil }
     score_start = Time.current
     result = scorer.score
     score_duration = Time.current - score_start

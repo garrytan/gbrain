@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.2.0] - 2026-02-22
+
+### Added
+- **Web search in applicant scoring** — Two-phase architecture: Phase 0 auto-searches for applicant name/org affiliations via Exa, Phase 1 agentic loop with `search_knowledge`, `search_web`, and `score_applicant` tools. Catches false positives where essays look good but public record shows misalignment.
+- **ScoreApplicantTool** — Terminal BaseTool for the scorer's ToolCallingLoop, following WriteReplyTool pattern. LLM calls it after researching to submit final score.
+- **Web search in email replies** — `WebSearchTool` added to `ResponseGenerationService` so reply agent can search for current events when RAG comes up empty.
+- **Admin re-score button** — On membership detail and index pages. Re-runs scorer without re-fetching social data. Uses new `ApplicantScreeningService#rescore!` method with proper status lifecycle.
+- **Web search results debug section** — Collapsible JSON view on admin membership detail showing raw Exa queries and results from scoring.
+- **`web_search_results` JSONB column** on `applicant_screenings` — Stores preprocessing and agentic search results for admin visibility.
+
+### Changed
+- **ApplicantAffinityScorer** — Rewritten to use `ToolCallingLoop` concern with max 4 iterations. Calls `ApplicationMemoryExtractor` inline for entity extraction. Falls back to single-shot scoring if loop ends without `score_applicant`.
+- **ApplicantScreeningService** — Stores `web_search_results` from scorer. New public `rescore!` method handles scoring-only re-runs with status lifecycle management.
+- **ResponsePromptBuilder** — Added `search_web` to tool instructions section.
+- **Scorer test suite** — Full rewrite with 18 test cases covering preprocessing, agentic loop, integration, prompt content, web search availability, and error handling.
+
 ## [1.6.1.0] - 2026-02-21
 
 ### Added

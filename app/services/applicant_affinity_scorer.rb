@@ -1,4 +1,39 @@
+# Scores membership applicant alignment with Garry's List community values.
+#
+# Two-phase architecture:
+#
+#   PHASE 0: PREPROCESSING (automatic, every applicant)
+#   ┌───────────────────────────────────────────────────────┐
+#   │ 1. ApplicationMemoryExtractor (Haiku)                 │
+#   │    → extracts groups, politicians, issues from essays  │
+#   │ 2. WebSearchService.search("[name] [city] politics")  │
+#   │    WebSearchService.search("[org name]") if available  │
+#   │ 3. Format as PUBLIC RECORD section in prompt          │
+#   │                                                       │
+#   │ Rescue all errors → score without web context         │
+#   └──────────────────────┬────────────────────────────────┘
+#                          │
+#   PHASE 1: AGENTIC SCORING (ToolCallingLoop, max 4 iterations)
+#   ┌──────────────────────▼────────────────────────────────┐
+#   │ LLM reads: profile + essays + PUBLIC RECORD           │
+#   │                                                       │
+#   │ Tools: search_knowledge, search_web, score_applicant  │
+#   │                                                       │
+#   │ LLM flow: verify suspicious claims → score            │
+#   │                                                       │
+#   │ Fallback: forced single-shot if loop ends without     │
+#   │   score_applicant (existing behavior)                 │
+#   └───────────────────────────────────────────────────────┘
+#
+# Usage:
+#   scorer = ApplicantAffinityScorer.new(screening)
+#   result = scorer.score
+#   # => { affinity_score:, reasoning:, flags:, recommendation:,
+#   #      admin_summary:, web_search_results: }
+#
 class ApplicantAffinityScorer
+  include ToolCallingLoop
+
   class Error < StandardError; end
 
   SYSTEM_PROMPT = <<~PROMPT.freeze
@@ -202,75 +237,197 @@ class ApplicantAffinityScorer
 
     If there's insufficient data to score (very few posts, no political content),
     score 0 and recommend flag_for_review.
-  PROMPT
 
-  SCORING_TOOL = {
-    name: "score_applicant",
-    description: "Score the applicant's alignment with Garry's List community values",
-    input_schema: {
-      type: "object",
-      properties: {
-        affinity_score: {
-          type: "integer",
-          description: "Score from -100 (strongly misaligned) to 100 (strongly aligned)"
-        },
-        reasoning: {
-          type: "string",
-          description: "2-3 sentence explanation of the score"
-        },
-        flags: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              category: { type: "string", description: "Flag category (e.g., union_ties, dsa_socialist, far_right_extremism, sf_progressive_machine, single_issue_obsession, bot_parody, pro_housing, founder_builder, cancel_culture, violent_speech, pro_tech, progressive_omnicause, pro_israel, civic_action)" },
-              severity: { type: "string", enum: %w[positive low medium high] },
-              detail: { type: "string", description: "Specific evidence for this flag" }
-            },
-            required: %w[category severity detail]
-          },
-          description: "Array of flags found in the applicant's profile"
-        },
-        recommendation: {
-          type: "string",
-          enum: %w[approve flag_for_review decline],
-          description: "approve (score 30+), flag_for_review (0-29), decline (< 0)"
-        },
-        admin_summary: {
-          type: "string",
-          description: "200-character max summary for admin quick-glance. Format: 'Role/identity, key stance, key interest. Location detail.' e.g. 'YIMBY tech founder, pro-housing, admires Wiener. Oakland parent, school board engaged.'"
-        }
-      },
-      required: %w[affinity_score reasoning flags recommendation admin_summary]
-    }
-  }.freeze
+    ## VERIFICATION — PUBLIC RECORD
+
+    If a PUBLIC RECORD section is included in the applicant data, it contains
+    auto-searched web results about this applicant. Pay close attention to:
+
+    - **Contradictions** between essays and public record. If they present
+      themselves as moderate but the public record shows DSA organizing,
+      progressive machine ties, or activist group leadership — flag it.
+    - **Unverifiable claims**. If they say "I ran for city council" but no
+      election records appear — note the discrepancy.
+    - **Hidden affiliations** not mentioned in essays. Board memberships,
+      activist groups, campaign involvement visible in public record but
+      absent from their application.
+
+    Use search_web for targeted follow-ups on specific claims the public record
+    raises questions about. Use search_knowledge for Garry's List internal
+    context about issues or politicians the applicant mentions.
+
+    After you've finished researching, call score_applicant with your final
+    assessment.
+  PROMPT
 
   def initialize(screening)
     @screening = screening
     @user = screening.user
+    @preprocessing_results = []
   end
 
   def score
-    prompt = build_prompt
+    web_context = preprocess_web_context
+    prompt = build_prompt(web_context: web_context)
     messages = [{ role: :user, content: prompt }]
-    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
 
     log_eval_input(system: SYSTEM_PROMPT, messages: messages)
-    start_time = Time.current
 
-    response = llm.chat(
+    response = run_tool_loop(messages)
+    tool_log = response[:tool_call_log] || []
+
+    result = extract_score_from_loop(tool_log)
+    result ||= fallback_single_shot_score(messages)
+
+    result.merge(web_search_results: build_web_results_hash(tool_log))
+  rescue => e
+    Rails.logger.error("[ApplicantAffinityScorer] Error: #{e.class} - #{e.message}")
+    raise Error, e.message
+  end
+
+  private
+
+  # ─── ToolCallingLoop interface ───
+
+  def tool_classes
+    @tool_classes ||= [
+      ChatTools::SearchKnowledgeTool,
+      (ChatTools::WebSearchTool if WebSearchService.available?),
+      ChatTools::ScoreApplicantTool
+    ].compact
+  end
+
+  def loop_system_prompt
+    SYSTEM_PROMPT
+  end
+
+  def loop_llm_client
+    @llm_client ||= LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+  end
+
+  def loop_user
+    @user
+  end
+
+  def loop_max_iterations
+    4
+  end
+
+  # ─── Phase 0: Preprocessing ───
+
+  def preprocess_web_context
+    return nil unless WebSearchService.available?
+
+    memories = extract_memories_for_search
+    queries = build_search_queries(memories)
+    return nil if queries.empty?
+
+    max_searches = AppConstants.web_search[:max_preprocess_searches_per_applicant] || 2
+    queries.first(max_searches).each do |query|
+      result = WebSearchService.search(query, num_results: 3)
+      @preprocessing_results << { query: query, results: result[:results] } if result[:results].present?
+    end
+
+    format_preprocessing_results
+  rescue => e
+    Rails.logger.warn("[ApplicantAffinityScorer] Preprocessing failed: #{e.class} - #{e.message}")
+    nil
+  end
+
+  def extract_memories_for_search
+    return [] unless @user.membership
+
+    # Run memory extraction (idempotent — skips if already done)
+    memories = ApplicationMemoryExtractor.new(@user).extract!
+
+    # If already extracted, load existing group/politician memories
+    if memories.empty?
+      source_context = "membership_application:#{@user.membership.id}"
+      memories = @user.memories.where(
+        source_context: source_context,
+        category: %w[group politician]
+      ).to_a
+    else
+      memories.select { |m| %w[group politician].include?(m.category) }
+    end
+  rescue => e
+    Rails.logger.warn("[ApplicantAffinityScorer] Memory extraction failed: #{e.class} - #{e.message}")
+    []
+  end
+
+  def build_search_queries(memories)
+    queries = []
+
+    name = extract_applicant_name
+    if name.present?
+      location = @user.membership&.location.presence || "San Francisco Bay Area"
+      queries << "#{name} #{location} politics civic"
+    end
+
+    memories.each do |mem|
+      content = mem.respond_to?(:content) ? mem.content : mem["content"]
+      queries << content if content.present?
+    end
+
+    queries.compact.uniq
+  end
+
+  def extract_applicant_name
+    snapshot = @screening.profile_snapshot || {}
+    snapshot.dig("x", "profile", "name") || @user.name
+  end
+
+  def format_preprocessing_results
+    return nil if @preprocessing_results.empty?
+
+    parts = ["PUBLIC RECORD (auto-searched web results):"]
+    @preprocessing_results.each do |search|
+      parts << "\nSearch: \"#{search[:query]}\""
+      search[:results].each_with_index do |r, i|
+        parts << "  #{i + 1}. #{r[:title] || 'Untitled'}"
+        parts << "     #{r[:content].truncate(300)}" if r[:content].present?
+        parts << "     URL: #{r[:url]}" if r[:url]
+      end
+    end
+
+    parts.join("\n")
+  end
+
+  # ─── Phase 1 result extraction ───
+
+  def extract_score_from_loop(tool_log)
+    score_call = tool_log.find { |t| t[:name] == "score_applicant" }
+    return nil unless score_call
+
+    input = score_call[:input]
+    return nil unless input
+
+    input = input.is_a?(Hash) ? input.symbolize_keys : input.to_h.symbolize_keys
+
+    {
+      affinity_score: input[:affinity_score].to_i.clamp(-100, 100),
+      reasoning: input[:reasoning],
+      flags: input[:flags] || [],
+      recommendation: input[:recommendation],
+      admin_summary: input[:admin_summary]&.truncate(200)
+    }
+  end
+
+  def fallback_single_shot_score(messages)
+    Rails.logger.info "[ApplicantAffinityScorer] Tool loop did not produce score, falling back to single-shot"
+
+    response = loop_llm_client.chat(
       system: SYSTEM_PROMPT,
       messages: messages,
-      tools: [SCORING_TOOL],
+      tools: [ChatTools::ScoreApplicantTool.to_tool_definition],
       tool_choice: { type: "tool", name: "score_applicant" },
       max_tokens: 1000
     )
 
-    duration = Time.current - start_time
-    log_eval_output(response, duration: duration)
+    log_eval_output(response, duration: 0)
 
     tool_use = response[:tool_use]&.first
-    raise Error, "No scoring response from LLM" unless tool_use
+    raise Error, "No scoring response from LLM (fallback)" unless tool_use
 
     input = tool_use[:input]
     input = input.is_a?(Hash) ? input.symbolize_keys : input.to_h.symbolize_keys
@@ -282,14 +439,24 @@ class ApplicantAffinityScorer
       recommendation: input[:recommendation],
       admin_summary: input[:admin_summary]&.truncate(200)
     }
-  rescue => e
-    Rails.logger.error("[ApplicantAffinityScorer] Error: #{e.class} - #{e.message}")
-    raise Error, e.message
   end
 
-  private
+  # ─── Web results storage ───
 
-  def build_prompt
+  def build_web_results_hash(tool_log)
+    agentic_searches = tool_log
+      .select { |t| t[:name] == "search_web" }
+      .map { |t| { query: t.dig(:input, "query") || t.dig(:input, :query), result_length: t[:result_length] } }
+
+    {
+      preprocessing: @preprocessing_results,
+      agentic: agentic_searches
+    }
+  end
+
+  # ─── Prompt building ───
+
+  def build_prompt(web_context: nil)
     snapshot = @screening.profile_snapshot || {}
     membership = @user.membership
 
@@ -320,6 +487,9 @@ class ApplicantAffinityScorer
       essay_parts << "Influential leader: #{membership.influential_leader}" if membership.influential_leader.present?
       parts << "APPLICATION ESSAYS:\n#{essay_parts.join("\n")}" if essay_parts.any?
     end
+
+    # Web search context from preprocessing
+    parts << web_context if web_context.present?
 
     if parts.empty?
       "No social media data available. Score 0 and recommend flag_for_review."
@@ -356,17 +526,15 @@ class ApplicantAffinityScorer
     parts.join("\n")
   end
 
-  # ============================================================
-  # Verbose Logging for Evals (EVAL_VERBOSE=1)
-  # ============================================================
+  # ─── Eval logging ───
 
   def log_eval_input(system:, messages:)
     return unless defined?(EvalLogger)
+    tool_names = tool_classes.map(&:name)
     EvalLogger.llm_input(
       system: system,
       messages: messages,
-      tools: [SCORING_TOOL[:name]],
-      tool_choice: { type: "tool", name: "score_applicant" }
+      tools: tool_names
     )
   end
 

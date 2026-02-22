@@ -52,6 +52,23 @@ class ApplicantScreeningService
     raise
   end
 
+  # Re-run scoring only (keeps existing social data, block list, etc.).
+  # Handles status lifecycle: scoring → completed/failed.
+  def rescore!
+    Rails.logger.info("[ApplicantScreeningService] Rescoring user ##{@user.id}")
+    result = score_affinity
+    if result.is_a?(Hash) && result["error"]
+      @screening.update!(screening_status: "failed", last_error: result["error"])
+    else
+      @screening.update!(screening_status: "completed", screened_at: Time.current)
+    end
+    @screening.reload
+  rescue => e
+    Rails.logger.error("[ApplicantScreeningService] Rescore failed for user ##{@user.id}: #{e.class} - #{e.message}")
+    @screening.update!(screening_status: "failed", last_error: "Rescore failed: #{e.message}")
+    raise
+  end
+
   private
 
   # Record a step outcome on the processing run.
@@ -390,7 +407,8 @@ class ApplicantScreeningService
           affinity_score: result[:affinity_score],
           affinity_reasoning: result[:reasoning],
           flags: result[:flags],
-          admin_summary: result[:admin_summary]
+          admin_summary: result[:admin_summary],
+          web_search_results: result[:web_search_results]
         )
 
         result
