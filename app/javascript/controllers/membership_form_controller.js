@@ -4,6 +4,14 @@ import autosize from "autosize"
 const STORAGE_KEY = "garryslist_membership_draft"
 const ESSAY_MIN_CHARS = 80
 
+const ESSAY_LABELS = {
+  grew_up: "Where you're from",
+  civic_anger_story: "Anger story",
+  most_broken: "Most broken thing",
+  influential_leader: "Influential leader"
+}
+const ESSAY_FIELDS = ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]
+
 const ENCOURAGEMENTS = {
   civic_issues: {
     under: [
@@ -353,6 +361,43 @@ export default class extends Controller {
     try { localStorage.removeItem(STORAGE_KEY) } catch {}
   }
 
+  // Intercept form submit to validate all steps (catches localStorage restore with missing fields)
+  validateAndSubmit(event) {
+    // Check step 0 required fields: name (if present) and location
+    const nameField = this.element.querySelector("[name='user[name]']")
+    const locationField = this.element.querySelector("[name='membership[location]']")
+
+    const missingName = nameField && !nameField.value.trim()
+    const missingLocation = locationField && !locationField.value.trim()
+
+    if (missingName || missingLocation) {
+      event.preventDefault()
+      this.showStep(0)
+
+      const field = missingName ? nameField : locationField
+      const label = missingName ? "your name" : "your address"
+
+      // Highlight and focus the missing field
+      field.classList.add("ring-2", "ring-bridge/50")
+      field.focus()
+      setTimeout(() => field.classList.remove("ring-2", "ring-bridge/50"), 2000)
+
+      this.showContinueTooltip(`Please fill in ${label} before submitting.`)
+      return
+    }
+
+    // TOS check
+    const tosCheckboxes = this.element.querySelectorAll("[name='accept_tos']")
+    if (tosCheckboxes.length > 0 && ![...tosCheckboxes].some(cb => cb.checked)) {
+      event.preventDefault()
+      this.showStep(0)
+      this.showContinueTooltip("Please accept the Terms of Service before submitting.")
+      return
+    }
+
+    this.clearStorage()
+  }
+
   // ── Google Places Autocomplete ──
 
   initAutocomplete() {
@@ -447,7 +492,11 @@ export default class extends Controller {
     const promiseKey = `step_${stepIndex}`
     const promise = this._doEvaluateCurrentStep(stepIndex)
     this.evaluationPromises[promiseKey] = promise
-    try { await promise } finally { delete this.evaluationPromises[promiseKey] }
+    this.updateContinueState()
+    try { await promise } finally {
+      delete this.evaluationPromises[promiseKey]
+      this.updateContinueState()
+    }
   }
 
   async _doEvaluateCurrentStep(stepIndex) {
@@ -520,6 +569,9 @@ export default class extends Controller {
     this.essayApprovals[essayName] = false
     this.updateContinueState()
     this.hideContinueTooltip()
+    // Clear attention highlight when user starts typing
+    const hintEl = essayDiv.querySelector("p")
+    if (hintEl) hintEl.classList.remove("hint-attention")
     this.saveToStorage()
 
     clearTimeout(this.debounceTimers[essayName])
@@ -529,7 +581,11 @@ export default class extends Controller {
   async evaluateEssay(essayName) {
     const promise = this._doEvaluateEssay(essayName)
     this.evaluationPromises[essayName] = promise
-    try { await promise } finally { delete this.evaluationPromises[essayName] }
+    this.updateContinueState()
+    try { await promise } finally {
+      delete this.evaluationPromises[essayName]
+      this.updateContinueState()
+    }
   }
 
   async _doEvaluateEssay(essayName) {
@@ -663,8 +719,7 @@ export default class extends Controller {
   }
 
   allEssaysApproved() {
-    const fields = ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]
-    return fields.every(f => this.essayApprovals[f])
+    return ESSAY_FIELDS.every(f => this.essayApprovals[f])
   }
 
   updateContinueState() {
@@ -680,9 +735,78 @@ export default class extends Controller {
     }
 
     if (blocked) {
-      this.nextButtonTarget.classList.add("opacity-50")
+      this.nextButtonTarget.classList.add("btn-blocked")
+      this.nextButtonTarget.classList.remove("opacity-50") // clean up legacy class
     } else {
-      this.nextButtonTarget.classList.remove("opacity-50")
+      this.nextButtonTarget.classList.remove("btn-blocked", "opacity-50")
+    }
+
+    this.updateEssayProgress()
+  }
+
+  // ── Essay progress status below Continue button ──
+
+  hasPendingEvaluations() {
+    return Object.keys(this.evaluationPromises).length > 0
+  }
+
+  updateEssayProgress() {
+    const buttonContainer = this.nextButtonTarget.closest(".pt-4")
+    if (!buttonContainer) return
+    let statusEl = buttonContainer.querySelector(".eval-status")
+
+    // Only show on essay step
+    if (!this.isEssayStep(this.currentValue)) {
+      if (statusEl) statusEl.remove()
+      return
+    }
+
+    const approvedCount = ESSAY_FIELDS.filter(f => this.essayApprovals[f]).length
+    const allApproved = approvedCount === ESSAY_FIELDS.length
+    const hasPending = this.hasPendingEvaluations()
+
+    // All approved — remove status, button is active
+    if (allApproved && !hasPending) {
+      if (statusEl) statusEl.remove()
+      return
+    }
+
+    // Create status element if needed
+    if (!statusEl) {
+      statusEl = document.createElement("p")
+      statusEl.className = "eval-status text-sm text-hills mt-2 text-right"
+      const buttonRow = this.nextButtonTarget.closest(".flex")
+      buttonRow.insertAdjacentElement("afterend", statusEl)
+    }
+
+    if (hasPending) {
+      statusEl.innerHTML = '<span class="inline-block animate-spin mr-1" style="font-size:0.6rem">&#9696;</span> Reviewing your answers\u2026'
+    } else {
+      statusEl.textContent = `${approvedCount} of ${ESSAY_FIELDS.length} reviewed \u2014 keep going`
+    }
+  }
+
+  scrollToFirstProblemEssay() {
+    for (const name of ESSAY_FIELDS) {
+      if (!this.essayApprovals[name]) {
+        const essayDiv = this.element.querySelector(`[data-evaluatable-step="${name}"]`)
+        if (essayDiv) {
+          essayDiv.scrollIntoView({ behavior: "smooth", block: "center" })
+          const textarea = essayDiv.querySelector("textarea")
+          if (textarea) {
+            textarea.classList.add("ring-2", "ring-bridge/50")
+            setTimeout(() => textarea.classList.remove("ring-2", "ring-bridge/50"), 2000)
+          }
+          // Highlight the hint text below the textarea — persists until user types
+          const hintEl = essayDiv.querySelector("p")
+          if (hintEl) {
+            hintEl.classList.remove("hint-attention")
+            void hintEl.offsetWidth // force reflow to restart animation
+            hintEl.classList.add("hint-attention")
+          }
+        }
+        break
+      }
     }
   }
 
@@ -751,7 +875,21 @@ export default class extends Controller {
   getFailureMessage() {
     const stepIndex = this.currentValue
     if (this.isEssayStep(stepIndex)) {
-      return "Please answer all four questions (80 characters minimum each)."
+      const problems = []
+      for (const name of ESSAY_FIELDS) {
+        if (this.essayApprovals[name]) continue
+        const essayDiv = this.element.querySelector(`[data-evaluatable-step="${name}"]`)
+        const textarea = essayDiv?.querySelector("textarea")
+        const len = textarea?.value?.trim().length || 0
+        const label = ESSAY_LABELS[name]
+        if (len < ESSAY_MIN_CHARS) {
+          problems.push(`${label} (${len}/${ESSAY_MIN_CHARS} chars)`)
+        } else {
+          problems.push(`${label} \u2014 add more detail`)
+        }
+      }
+      if (problems.length === 0) return "Finishing review of your answers\u2026"
+      return `Still needs work: ${problems.join(", ")}`
     }
     return "Please add a bit more detail."
   }
@@ -769,7 +907,19 @@ export default class extends Controller {
       const textarea = this.stepTargets[stepIndex]?.querySelector("textarea")
       const hasText = textarea && textarea.value.trim().length > 0
 
-      if (hasText && !this.stepApprovals[stepIndex]) {
+      // No text yet — guide the user to the textarea
+      if (!hasText) {
+        const checkboxes = this.stepTargets[stepIndex]?.querySelectorAll("input[type='checkbox']:checked")
+        if (checkboxes?.length > 0) {
+          this.showContinueTooltip("Tell us more about what matters to you \u2014 we\u2019ll personalize your experience and connect you with members who care about the same things.")
+        } else {
+          this.showContinueTooltip("Select at least one issue and tell us why it matters to you.")
+        }
+        textarea?.focus()
+        return
+      }
+
+      if (!this.stepApprovals[stepIndex]) {
         this.hideContinueTooltip()
         this.showButtonSpinner()
         const generation = ++this.evaluationGeneration
@@ -802,7 +952,7 @@ export default class extends Controller {
         const generation = ++this.evaluationGeneration
 
         const promises = []
-        for (const name of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
+        for (const name of ESSAY_FIELDS) {
           if (!this.essayApprovals[name]) {
             clearTimeout(this.debounceTimers[name])
             // Piggyback on in-flight promise or fire new
@@ -821,6 +971,7 @@ export default class extends Controller {
           }
         } else {
           this.showContinueTooltip(this.getFailureMessage())
+          this.scrollToFirstProblemEssay()
         }
         return
       }
