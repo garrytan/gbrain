@@ -1,0 +1,27 @@
+{
+  "results": [
+    {
+      "title": "California Teachers Association Opposes Education Reform Bill SB 1234",
+      "url": "https://www.sacbee.com/news/politics/article123456.html",
+      "content": "The California Teachers Association announced its opposition to SB 1234, a bill that would expand charter school authorization and reduce union bargaining requirements for new schools. CTA President David Goldberg called the measure 'a direct attack on public education and the teaching profession.' The bill, authored by Sen. Scott Wiener (D-San Francisco), would streamline the approval process for charter schools in districts where test scores fall below state averages. Supporters argue the bill gives parents more options in underperforming districts. The bill passed the Senate Education Committee on a 5-4 vote along party lines.",
+      "published_date": "2026-02-15T08:00:00Z",
+      "score": 0.94
+    },
+    {
+      "title": "Teachers Union Spending Tops $12M on California Education Lobbying",
+      "url": "https://calmatters.org/education/2026/02/cta-lobbying-spending/",
+      "content": "New filings show the California Teachers Association spent $12.3 million on lobbying in 2025, making it the state's largest single-issue lobbying spender for the third consecutive year. The spending focused on defeating charter school expansion bills and promoting increased education funding. CTA's political action committee also contributed $4.2 million to legislative candidates in the 2024 cycle, overwhelmingly favoring Democrats who opposed charter expansion. Education reform advocates say the spending helps explain why bills like SB 1234 face steep opposition despite bipartisan public support.",
+      "published_date": "2026-02-12T10:30:00Z",
+      "score": 0.89
+    },
+    {
+      "title": "Poll: 68% of California Parents Support Charter School Expansion",
+      "url": "https://edsource.org/2026/charter-school-poll-california/123456",
+      "content": "A new Berkeley IGS Poll finds that 68% of California parents support expanding charter school options, including 54% of parents who identify as Democrats. The poll of 1,200 likely voters found strong support across racial and income demographics, with the highest support (78%) among Black and Latino parents in urban areas. Despite the broad support, only 34% of state legislators have co-signed SB 1234, the main charter expansion bill this session. Poll director Mark DiCamillo noted the gap between public opinion and legislative action is 'one of the widest we've measured on any education issue.'",
+      "published_date": "2026-02-10T14:00:00Z",
+      "score": 0.91
+    }
+  ],
+  "query": "California Teachers Association education bill",
+  "total": 3
+}

@@ -91,7 +91,8 @@ class PostGenerationEvalRunner
     "app/services/concerns/token_budget_enforcement.rb",
     "app/services/concerns/article_content_cleaner.rb",
     "app/services/concerns/post_generation_core.rb",
-    "config/constants.yml"
+    "config/constants.yml",
+    "app/services/web_search_service.rb"
   ].freeze
 
   def initialize(test_case, cache_enabled: false)
@@ -317,6 +318,19 @@ class PostGenerationEvalRunner
     end
 
     ensure_garry_tan_exists
+
+    # Override web search stub with fixture data if specified
+    if @test_case["web_search_fixture"]
+      fixture_path = Rails.root.join("test/evals/fixtures/#{@test_case['web_search_fixture']}.json")
+      if File.exist?(fixture_path)
+        fixture_data = JSON.parse(File.read(fixture_path), symbolize_names: true)
+        WebSearchService.stubs(:search).returns(fixture_data)
+        WebSearchService.stubs(:available?).returns(true)
+        puts "    [RUNNER] Web search fixture loaded: #{@test_case['web_search_fixture']}"
+      else
+        puts "    [RUNNER] WARNING: Web search fixture not found: #{fixture_path}"
+      end
+    end
 
     # Check if this is a revision instructions test
     if @test_case["user_prompt"].present?
