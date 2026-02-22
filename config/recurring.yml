@@ -83,6 +83,12 @@ production:
     queue: low
     schedule: every hour at minute 45
 
+  # Stuck email detection - recover emails/runs stuck in "sending" (defensive cron)
+  stuck_email_recovery:
+    class: StuckEmailRecoveryJob
+    queue: low
+    schedule: every 5 minutes
+
   # RAG sync - daily maintenance at 4am (after db backup)
   # Uses bulk queue so it doesn't starve low-queue work (runs 30+ min)
   rag_sync_daily:
