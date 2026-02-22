@@ -158,6 +158,73 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Image Performance (LCP optimization)
+  # ─────────────────────────────────────────────────────────
+
+  test "index renders post card images with lazy loading" do
+    source = ContentSource.create!(source_url: "https://example.com/test", source_type: "article", title: "Test")
+    media = ContentMedia.create!(content_source: source, media_type: "photo", source_id: SecureRandom.uuid)
+    ContentMedia.any_instance.stubs(:display_image_url).returns("https://cdn.example.com/test.jpg")
+    ContentMedia.any_instance.stubs(:card_url).returns("https://cdn.example.com/test-card.jpg")
+    ContentMedia.any_instance.stubs(:web_url).returns("https://cdn.example.com/test-web.jpg")
+    @new_post.update!(featured_content_media: media)
+
+    get posts_path
+    assert_response :success
+    assert_match(/loading="lazy"/, response.body)
+    assert_match(/decoding="async"/, response.body)
+  end
+
+  test "show renders hero image with fetchpriority high" do
+    source = ContentSource.create!(source_url: "https://example.com/hero", source_type: "article", title: "Hero")
+    media = ContentMedia.create!(content_source: source, media_type: "photo", source_id: SecureRandom.uuid)
+    ContentMedia.any_instance.stubs(:display_image_url).returns("https://cdn.example.com/hero.jpg")
+    ContentMedia.any_instance.stubs(:public_url).returns("https://cdn.example.com/hero.jpg")
+    ContentMedia.any_instance.stubs(:web_url).returns("https://cdn.example.com/hero-web.jpg")
+    @new_post.update!(featured_content_media: media)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_match(/fetchpriority="high"/, response.body)
+    assert_match(/rel="preload" as="image"/, response.body)
+  end
+
+  test "show renders hero image with width and height when metadata has dimensions" do
+    source = ContentSource.create!(source_url: "https://example.com/dims", source_type: "article", title: "Dims")
+    media = ContentMedia.create!(
+      content_source: source, media_type: "photo", source_id: SecureRandom.uuid,
+      metadata: { "width" => 1536, "height" => 1024, "source" => "manual_upload" }
+    )
+    ContentMedia.any_instance.stubs(:display_image_url).returns("https://cdn.example.com/hero.jpg")
+    ContentMedia.any_instance.stubs(:public_url).returns("https://cdn.example.com/hero.jpg")
+    ContentMedia.any_instance.stubs(:web_url).returns("https://cdn.example.com/hero-web.jpg")
+    @new_post.update!(featured_content_media: media)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_match(/width="1536"/, response.body)
+    assert_match(/height="1024"/, response.body)
+  end
+
+  test "show renders hero image without width/height when metadata lacks dimensions" do
+    source = ContentSource.create!(source_url: "https://example.com/nodims", source_type: "article", title: "NoDims")
+    media = ContentMedia.create!(
+      content_source: source, media_type: "photo", source_id: SecureRandom.uuid,
+      metadata: { "source" => "recursive_ingestion", "og_image" => true }
+    )
+    ContentMedia.any_instance.stubs(:display_image_url).returns("https://cdn.example.com/hero.jpg")
+    ContentMedia.any_instance.stubs(:public_url).returns("https://cdn.example.com/hero.jpg")
+    ContentMedia.any_instance.stubs(:web_url).returns("https://cdn.example.com/hero-web.jpg")
+    @new_post.update!(featured_content_media: media)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    # Image should still render, just without explicit dimensions
+    assert_match(/fetchpriority="high"/, response.body)
+    assert_no_match(/width="[0-9]+".*height="[0-9]+"/, response.body)
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Show Page Caching
   # ─────────────────────────────────────────────────────────
 
