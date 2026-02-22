@@ -56,18 +56,17 @@ class Admin::DigestsController < Admin::BaseController
   end
 
   def send_queued
-    DigestSendService.new.send_approved!(@digest_run)
+    DigestSendJob.perform_later(@digest_run.id)
 
     respond_to do |format|
-      format.json { render json: { status: @digest_run.reload.status, sent_count: @digest_run.sent_count } }
+      format.json { render json: { status: "sending", sent_count: @digest_run.sent_count } }
       format.html { redirect_to admin_digest_path(@digest_run), notice: "Sending queued emails" }
     end
   end
 
   def retry_failed
     failed = @digest_run.digest_emails.where(status: "failed")
-    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
-    results = ResendBatchSender.new.send_batch!(failed.reload,
+    results = ResendBatchSender.retry_failed!(failed,
       mailer_method: ->(email) { DigestMailer.digest(email) },
       on_sent: ->(email) {
         email.user.update_columns(last_digest_sent_at: Time.current)

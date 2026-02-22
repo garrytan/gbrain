@@ -149,6 +149,19 @@ class PostPromptBuilder
          - If longer than 20 words, use **bold** on the single most important phrase (5-10 words)
          - Example: "The UC Regents have finally admitted what parents knew all along: **the SAT ban was a mistake**."
 
+      ### HEADLINE GENERATION (GENERATE 3, PICK 1)
+      Before finalizing the title, mentally generate 3 headline candidates. For each, check:
+      1. Can you say it in 3 seconds? (Under 10 words)
+      2. Does it make you FEEL something, not just THINK? ("Drowning" > "Controls")
+      3. Does it contain a specific number or proper noun?
+      4. Would someone outside the existing audience click this?
+
+      Pick the one that scores highest. If none pass all 4, try again.
+
+      The SUBHEAD complements the headline emotionally — it does NOT summarize the article's thesis.
+      If the subhead contains the article's core analytical framework, move that to the body.
+      Subheads should use vivid imagery, metaphor, or contrast. 1-2 sentences max.
+
       ### Body Content (CRITICAL - READ THIS CAREFULLY)
 
       **MANDATORY: USE THE LINKED ARTICLE CONTENT**
@@ -201,6 +214,10 @@ class PostPromptBuilder
 
       Articles marked `is_summarized: true` have been summarized to preserve the BEST content. The verbatim
       quotes in these summaries have already been curated - use them.
+
+      **PDF SOURCES:** When citing specific numbers, percentages, or findings from a PDF source,
+      create a markdown link: [the finding](pdf_url). Stating "the report says X" without a
+      hyperlink is NOT sufficient — the reader needs to be able to click through to verify.
 
       #{format_length_guidance}
 
@@ -477,13 +494,21 @@ class PostPromptBuilder
 
       ### USE SOUNDS_LIKE_GARRY ELEMENTS (CRITICAL)
 
-      If the outline has a "Sounds Like Garry" section, you MUST capture the ENERGY and IDEAS
-      of high-score (75+) elements — but restate them in your own plain words. These are sparks
-      to build from, not sentences to paste in.
-      - Weave the best element's idea into your OPENING — but rephrase it naturally
+      Your opening paragraph is your AUDITION. If a reader sees a generic news summary, they
+      bounce. The opening MUST contain the energy of a high-scoring (75+) sounds_like_garry
+      element — a bold claim, a shocking number, a spicy take, or a cross-domain connection.
+      If the opening reads like a news article lead, you missed the assignment.
+
+      For ALL voice elements: capture the ENERGY and IDEAS, but restate in your own plain
+      words. These are sparks to build from, not sentences to paste. NEVER copy an element
+      verbatim as a thesis statement. Absorb the idea, write it fresh.
+
+      - Weave the BEST element's idea into your OPENING — rephrase naturally
       - Put another strong element's energy in your CLOSING
       - Cross-domain connections should be visible, not buried
-      - NEVER copy an element verbatim as a thesis statement. Absorb the idea, write it fresh.
+      - Exception: if you see a first_person_proposal trait, preserve its substance in the
+        closing. "I think there's a pathway via ballot measure" IS the voice — don't rephrase
+        it into third-person or cut it for tightness.
 
       Use the create_post tool to return your post.
       #{format_user_prompt}
@@ -1371,21 +1396,22 @@ class PostPromptBuilder
 
     # Sounds Like Garry elements (MUST USE PROMINENTLY)
     if @outline[:sounds_like_garry].present?
-      parts << "### Sounds Like Garry (CAPTURE THE ENERGY)"
-      parts << "These elements exemplify Garry's voice. High-score (75+) IDEAS should appear in opening or closing —"
-      parts << "but restate them in your own plain words. Don't paste them as thesis statements. Absorb the idea, write it fresh:"
+      parts << "### Sounds Like Garry (CAPTURE THE ENERGY — OPENING IS YOUR AUDITION)"
+      parts << "Restate in your own words. Don't paste as thesis statements. Best element → OPENING, another → CLOSING."
+      parts << "Exception: first_person_proposal traits — PRESERVE the substance. These are the author's voice doing policy work."
       parts << ""
       @outline[:sounds_like_garry].each do |elem|
         elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
         score = elem[:score] || 0
         emphasis = score >= 75 ? "**FEATURE THIS**" : ""
         location = elem[:location_hint] ? " (best in #{elem[:location_hint]})" : ""
-        parts << "- **#{elem[:voice_trait]}** (score: #{score})#{location}: #{elem[:element]} #{emphasis}"
+        preserve_tag = elem[:voice_trait] == "first_person_proposal" ? " MUST-PRESERVE (author's voice)" : ""
+        parts << "- **#{elem[:voice_trait]}** (score: #{score})#{location}: #{elem[:element]} #{emphasis}#{preserve_tag}"
       end
       parts << ""
     end
 
-    parts << "**Every paragraph must add something new.** If two outline points say the same thing differently, pick the stronger one. Merge sections that don't have enough new material to stand alone. Drop a header if the section underneath is just restating what the reader already knows. Density over coverage — a tight 500-word post beats a padded 700-word one. BUILD TO THE CRESCENDO."
+    parts << "**Every paragraph must add something new.** If two outline points say the same thing differently, pick the stronger one. Merge sections that don't have enough new material to stand alone. Drop a header if the section underneath is just restating what the reader already knows. Density over coverage — a tight 500-word post beats a padded 700-word one. But strong existing material (hard data, real-world precedents, first-person proposals, counterargument disarmament) is NOT padding. Cut generic analysis, never cut specific evidence or author voice. Personal voice paragraphs ADD to evidence, they don't REPLACE it. BUILD TO THE CRESCENDO."
     parts << ""
     parts << "**CONCEPT RICHNESS (CRITICAL):**"
     parts << "A great article has a HOOK, develops AT LEAST 2-3 distinct ideas or concepts,"
@@ -1473,7 +1499,32 @@ class PostPromptBuilder
         Evidence carries the argument. You have permission for 2-3 killer one-liners that punch
         through the data. Numbers stay precise ($921M stays $921M, not "nearly $1B").
 
-        End with SPECIFIC ACTION: who to call, what to sign, where to show up.
+        End with a SPECIFIC PATHWAY for change: who to call, what to sign, where to show up,
+        what legal precedent enables it, what ballot measure could fix it. A policy article that
+        diagnoses without prescribing treatment is a B-grade article at best.
+
+        **CLOSING QUALITY TIERS:**
+
+        BAD (rallying cry, scores 0.4):
+        > Outcomes beat intentions. The builders who stay will own the decade.
+
+        BETTER (CTA without mechanism, scores 0.7):
+        > Read the full report and ask your supervisor what they plan to do about it.
+
+        BEST (CTA + mechanism, scores 1.0):
+        Policy closing = [SPECIFIC ACTION sentence] + [MECHANISM sentence].
+        Sentence 1: What to do (call, sign, show up, vote).
+        Sentence 2: Why it works — the legal/structural lever from the source material.
+        IMPORTANT: The mechanism MUST come from the source material. If no mechanism exists
+        in the source, use the BETTER pattern. Do NOT fabricate legal precedents, ballot
+        measures, or legislative pathways.
+
+        If the source material contains a first-person policy proposal from the author
+        ("I think there's a pathway...", "Here's what I'd do..."), it MUST appear in the closing.
+        The author proposing a specific mechanism IS the closing. Don't cut it.
+
+        Do NOT end a policy article with a rhetorical question. Questions dodge the responsibility
+        of taking a position. End with a statement.
       TYPE
     end
 
@@ -1503,6 +1554,21 @@ class PostPromptBuilder
       steps aside and the real person speaks. These are the moments readers remember. Don't polish
       them into corporate safety.
     KITCHEN
+
+    # Anti-zombie closing patterns (for all types)
+    voice += <<~ANTI_ZOMBIE
+
+      ### CLOSING ANTI-PATTERNS (HARD KILL)
+      Do NOT end with:
+      - "The brave new world awaits your prompt" or any variation
+      - Generic calls to adventure ("The future is here. Are you ready?")
+      - Thesis restatement that summarizes what the reader already read
+      - Any sentence that could end any blog post about any topic
+
+      The closing sentence should be SPECIFIC to this article's subject, the author's personal stake,
+      or a named mechanism for change. If you can swap it into a different article and it still works,
+      it's too generic.
+    ANTI_ZOMBIE
 
     voice
   end

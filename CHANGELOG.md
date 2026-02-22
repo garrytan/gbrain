@@ -4,6 +4,73 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.3.0] - 2026-02-22
+
+### Fixed
+- **DigestSendService never finalized run status** — `send_approved!` now calls `mark_sent!`/`mark_failed!` after batch send; production runs no longer stuck in "sending" forever
+- **ResendBatchSender rate-limit retry too weak** — `send_chunk!` now retries all transient errors (rate limit, 500, timeout) with exponential backoff (2s, 4s, 8s), 3 attempts max; prevents mass failures from temporary Resend outages
+- **ResendBatchSender nil response crash** — `process_permissive_response!` guards against nil/short data arrays from Resend API; logs warning on mismatch instead of TypeError
+- **Welcome email from-address hardcoded to Garry** — Dynamic from-address now uses `membership.approved_by` so emails say "from: Shaudi" or "from: Forrest" when they approve
+
+### Added
+- **Async batch email sending** — `send_queued` now enqueues `DigestSendJob` instead of blocking the web request; frontend polls for completion
+- **Stuck email detection** — `StuckEmailDetector` service + `StuckEmailRecoveryJob` cron (every 5 min) auto-recovers DigestRuns stuck >30min and UserEmails stuck >10min
+- **inbox_responses state guards** — Reject approve/send on already-sent/sending/bounced emails (422); allow re-approve on failed emails for one-off fixes
+- **DeliveryTimeline shared component** — Compact delivery event display (sent → delivered → opened → clicked) shared across InboxQueue, DigestReviewer, and MembershipReviewer
+- **Delivery events in inbox/digest JSON** — Batch-preloaded EmailEvents included in admin API responses (no N+1)
+- **`ResendBatchSender.retry_failed!` class method** — DRY extraction of reset-and-resend logic used by both digests and inbox controllers
+
+### Changed
+- **Membership model** — Added `approved_by` association + `approve!` accepts `approved_by:` kwarg
+- **DigestSendJob** — Accepts optional `run_id` param to separate cron vs controller paths
+
+## [1.5.2.0] - 2026-02-22
+
+### Added
+- **first_person_proposal voice trait** — Phase 1 detects first-person policy proposals ("I think there's a pathway...") as highest-value voice markers, scored 85+ with MUST-PRESERVE tag
+- **opening_spark_presence judge criterion** — Evaluates whether opening paragraph contains energy from a sounds_like_garry element, not a generic news summary. Tested in 3 cases.
+- **BAD/BETTER/BEST closing examples** — Policy argument engine now shows concrete examples of rallying cry (0.4), CTA without mechanism (0.7), and CTA+mechanism (1.0) closings with anti-hallucination guard
+- **PDF attribution instruction** — Explicit requirement to hyperlink specific numbers/findings from PDF sources
+- **Anti-question closing rule** — Policy articles must not end with rhetorical questions (scoped to policy_argument only)
+- **Anti-zombie closing instruction** — Hard kill on generic endings ("The brave new world awaits your prompt"), closings must be specific to article subject
+- **Headline generation process** — "GENERATE 3, PICK 1" with 4-point checklist (3-second test, emotional impact, specificity, audience breadth)
+
+### Changed
+- **Unified spark instruction** — Replaced Category A/B voice element split with single "audition" framing instruction. Opening MUST contain energy of a high-score spark. Restores v3.2 pattern with one-line proposal addendum.
+- **Phase 1 mechanism extraction** — Closing field schema now requires naming specific mechanisms from source material (or noting "no mechanism in source")
+- **Policy closing requires mechanism** — policy_argument articles must end with specific pathway for change (legal precedent, ballot measure, who to call), not just rallying cry
+- **Density rule qualified** — Strong existing material (hard data, precedents, first-person proposals) is NOT padding; cut generic analysis, never cut specific evidence or author voice
+- **personal_voice_preserved expanded** — Now applies to policy_argument (gated on first_person_proposal in outline), not just community_defense
+- **closing_appropriate_to_type rubric** — 4-tier scoring for policy_argument (1.0=mechanism+action, 0.7=CTA no mechanism, 0.4=rally cry, 0.0=summary)
+- **Eval body logging** — Generated article bodies now logged to EvalLogger persistent files (not just stdout)
+- **sounds_like_garry_usage expanded** — Added to bundle_mahan_housing_policy and simcity_tech_showcase cases (threshold 0.5)
+
+### Results (v3.2 → v3.31)
+- closing_appropriate_to_type: 0.20 → 0.55 (+0.35)
+- pg_approval: 0.55 → 0.61 (+0.06)
+- no_vague_attributions: 0.50 → 0.675 (+0.175)
+- attribution_accuracy: 0.25 → 0.35 (+0.10)
+- kitchen_table_translation: N/A → 0.50 (new)
+- opening_spark_presence: N/A → 0.95 (new)
+- voice_fidelity: 0.90 → 0.90 (held steady)
+- no_ai_tells: 0.70 → 0.70 (no regression)
+- 16/16 eval cases passing, 0 errors
+
+## [1.5.1.0] - 2026-02-21
+
+### Added
+- **result_count in tool_call_log** — SearchKnowledgeTool now logs how many results were returned, enabling search quality tracking
+- **Unified workspace setup/teardown** — `bin/setup-workspace` auto-detects worktrees (backup restore, launch.json, test lanes), `bin/teardown-workspace` drops all databases cleanly
+- **Workspace selftest** — `bin/rails workspace:selftest` automated verification of setup/teardown cycle
+
+### Fixed
+- **PostClassification inherited flag** — Admin-picked channels now correctly set `inherited: false` instead of inheriting from XPost
+- **Flaky ResendWebhooksControllerTest** — Replaced all 29 `.last` calls with deterministic `find_by!` lookups to prevent parallel test worker collisions
+
+### Changed
+- **Walk-up credential search** — `bin/setup-workspace` now walks up directory tree to find credential keys, works for both Conductor workspaces and worktrees
+- **CONFIRM_RESTORE bypass** — `CONFIRM_RESTORE=1` env var skips interactive confirmation in `db:backup:restore` for automated scripts
+
 ## [1.5.0.1] - 2026-02-21
 
 ### Fixed

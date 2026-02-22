@@ -789,6 +789,15 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/welcome_email_eval_test.rb -n /id
 
 ## Rake Tasks
 
+### Workspace Management
+```bash
+bin/setup-workspace                    # Setup workspace (auto-detects Conductor vs Claude Code worktree)
+bin/setup-workspace --restore          # Force prod backup restore (even outside worktree)
+bin/teardown-workspace                 # Drop all databases for this workspace
+bin/teardown-workspace --remove        # Also remove git worktree
+bin/rails workspace:selftest           # Verify setup/teardown scripts work
+```
+
 ### X (Twitter) Sync
 
 **Two main tasks:**

@@ -1,5 +1,6 @@
 class Membership < ApplicationRecord
   belongs_to :user
+  belongs_to :approved_by, class_name: "User", optional: true
 
   STATUSES = %w[draft applied approved active expired rejected].freeze
   TYPES = %w[standard lifetime].freeze
@@ -30,8 +31,8 @@ class Membership < ApplicationRecord
   def rejected?() = status == "rejected"
   def expired?() = status == "expired"
 
-  def approve!
-    update!(status: "approved", approved_at: Time.current)
+  def approve!(approved_by: nil)
+    update!(status: "approved", approved_at: Time.current, approved_by: approved_by)
   end
 
   def reject!

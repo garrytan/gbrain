@@ -24,7 +24,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :ok
 
-    event = EmailEvent.last
+    event = EmailEvent.find_by!(resend_email_id: "re_abc123")
     assert_equal @user.email_address, event.email_address
     assert_equal "sent", event.event_type
     assert_equal "re_abc123", event.resend_email_id
@@ -44,7 +44,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    assert_equal "bounced", EmailEvent.last.event_type
+    assert_equal "bounced", EmailEvent.find_by!(resend_email_id: "re_bounce1").event_type
   end
 
   test "creates email event for clicked webhook with URL" do
@@ -62,7 +62,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    event = EmailEvent.last
+    event = EmailEvent.find_by!(resend_email_id: "re_click1")
     assert_equal "clicked", event.event_type
     assert_equal "https://garryslist.org/article/1", event.clicked_url
   end
@@ -78,7 +78,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    assert_nil EmailEvent.last.user_id
+    assert_nil EmailEvent.find_by!(resend_email_id: "re_unknown").user_id
   end
 
   test "handles multiple recipients" do
@@ -156,7 +156,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       headers: { "Content-Type" => "application/json", "svix-id" => "msg_abc_xyz" }
 
     assert_response :ok
-    assert_equal "msg_abc_xyz", EmailEvent.last.webhook_id
+    assert_equal "msg_abc_xyz", EmailEvent.find_by!(resend_email_id: "re_svix1").webhook_id
   end
 
   # Inbound email (digest reply) tests
@@ -181,7 +181,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-test-1@mail.example.com>")
     assert_equal sent_email.id, reply.digest_email_id
     assert_equal sent_email.user_id, reply.user_id
     assert_equal "Great newsletter, thanks Garry!", reply.raw_body
@@ -206,7 +206,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-test-2@mail.example.com>")
     assert_equal "I agree about housing!", reply.extracted_body
     assert_includes reply.raw_body, "> Hi Admin"
   end
@@ -230,7 +230,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-test-3@mail.example.com>")
     assert_equal sent_email.id, reply.digest_email_id
   end
 
@@ -253,7 +253,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-test-4@mail.example.com>")
     assert_nil reply.user_email_id
     assert_nil reply.user_id
     assert_equal "stranger@example.com", reply.from_email
@@ -261,8 +261,8 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "needs_review", reply.inbox_status
     assert_not_nil reply.conversation_id  # self-assigned
 
-    # Cold draft should exist
-    draft = UserEmail.last
+    # Cold draft should exist — find by conversation_id to avoid parallel test races
+    draft = UserEmail.find_by!(conversation_id: reply.conversation_id, email_type: "response")
     assert_equal "response", draft.email_type
     assert_includes draft.generated_body, "apply"
   end
@@ -288,7 +288,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<cold-known-user@mail.example.com>")
     assert_nil reply.user_email_id
     assert_equal user.id, reply.user_id
     assert_equal "needs_review", reply.inbox_status
@@ -366,7 +366,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-api-test@mail.gmail.com>")
     assert_equal "Thanks for the welcome email!", reply.raw_body
     assert_equal "Thanks for the welcome email!", reply.extracted_body
     assert_equal sent_email.user_id, reply.user_id
@@ -397,7 +397,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-html-only@mail.gmail.com>")
     # raw_body should be stripped text (not raw HTML) — Apple Mail fix
     assert_equal "Great article about housing!", reply.raw_body
     # html_body preserves the original HTML
@@ -426,7 +426,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-empty-test@mail.gmail.com>")
     assert_equal "(no body)", reply.raw_body
   end
 
@@ -449,7 +449,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-no-body@mail.example.com>")
     assert_equal "(no body)", reply.raw_body
     assert_equal sent_email.id, reply.user_email_id
   end
@@ -474,7 +474,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-fallback-sending@mail.example.com>")
     assert_equal sending_welcome.id, reply.user_email_id
   end
 
@@ -591,7 +591,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-metadata-test@mail.gmail.com>")
 
     assert_equal ["email-#{sent_email.id}@reply.garryslist.org"], reply.to_addresses
     assert_equal ["cc-person@example.com"], reply.cc_addresses
@@ -624,7 +624,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
       post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     end
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-cc-api@mail.gmail.com>")
     assert_equal ["cc-from-api@example.com"], reply.cc_addresses
   end
 
@@ -663,7 +663,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-att-1@mail.example.com>")
     assert_equal resend_email_id, reply.resend_email_id
     assert_equal 2, reply.email_attachments.count
 
@@ -707,7 +707,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<inbound-no-att@mail.example.com>")
     assert_enqueued_with(job: ProcessUserReplyJob, args: [reply.id])
   end
 
@@ -733,7 +733,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<resend-id-test@mail.example.com>")
     assert_equal resend_email_id, reply.resend_email_id
   end
 
@@ -905,7 +905,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<discovery-failure@mail.example.com>")
     assert_equal "This should still work", reply.raw_body
   end
 
@@ -936,7 +936,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<html-parse-both@mail.example.com>")
     assert_equal "Hello Garry, great newsletter!", reply.raw_body
     assert_equal "<p>Hello Garry, great newsletter!</p>", reply.html_body
   end
@@ -964,7 +964,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<apple-mail-html@mail.example.com>")
     # raw_body should be stripped plain text, NOT raw HTML
     refute_includes reply.raw_body, "<div"
     refute_includes reply.raw_body, "<p>"
@@ -997,7 +997,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<apple-blockquote@mail.example.com>")
     # Body should have blockquote converted to > prefixed
     assert_includes reply.raw_body, ">"
     assert_includes reply.raw_body, "I agree!"
@@ -1029,7 +1029,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<nested-blockquote@mail.example.com>")
     # extracted_body should just be the non-quoted text
     assert_includes reply.extracted_body, "Totally!"
     refute_includes reply.extracted_body, "Alice wrote"
@@ -1058,7 +1058,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
 
-    reply = UserReply.last
+    reply = UserReply.find_by!(message_id: "<text-only@mail.example.com>")
     assert_equal "Just plain text reply", reply.raw_body
     assert_nil reply.html_body
   end
@@ -1094,7 +1094,7 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :ok
-    new_reply = UserReply.last
+    new_reply = UserReply.find_by!(message_id: "<skip-reentry@mail.example.com>")
     assert_equal "needs_review", new_reply.inbox_status
     assert_equal "Hey, I have another question!", new_reply.raw_body
 

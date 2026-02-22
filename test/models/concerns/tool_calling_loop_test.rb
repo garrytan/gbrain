@@ -402,6 +402,81 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
     assert_operator start_idx, :<, end_idx
   end
 
+  # ============================================
+  # result_count extraction from tool results
+  # ============================================
+
+  # Tool that mimics search_knowledge output format
+  class SearchTool
+    def self.name
+      "search_knowledge"
+    end
+
+    def self.description
+      "Searches knowledge base"
+    end
+
+    def self.input_schema
+      { type: "object", properties: { query: { type: "string" } } }
+    end
+
+    def self.to_tool_definition
+      { name: name, description: description, input_schema: input_schema }
+    end
+
+    attr_accessor :result_text
+
+    def initialize(user:)
+      @user = user
+      @result_text = "Found 3 source(s) for \"housing\":\n\n1. [tweet] SF housing policy..."
+    end
+
+    def call(input)
+      @result_text
+    end
+  end
+
+  test "result_count extracted from search_knowledge tool results" do
+    # Patch SearchTool to return a specific result
+    SearchTool.any_instance.stubs(:call).returns('Found 3 source(s) for "housing": ...')
+
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "search_knowledge", input: { query: "housing" } }] },
+      { content: "Here's what I found", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [SearchTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Tell me about housing" }])
+
+    assert_equal 3, result[:tool_call_log].first[:result_count]
+  end
+
+  test "result_count is nil for non-search tools" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "echo", input: { text: "hello" } }] },
+      { content: "Done", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Echo" }])
+
+    assert_nil result[:tool_call_log].first[:result_count]
+  end
+
+  test "result_count is 0 when no results found" do
+    SearchTool.any_instance.stubs(:call).returns('Found 0 source(s) for "quantum physics": No relevant content found.')
+
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "search_knowledge", input: { query: "quantum" } }] },
+      { content: "No results", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [SearchTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Search quantum" }])
+
+    assert_equal 0, result[:tool_call_log].first[:result_count]
+  end
+
   test "no legacy :iteration event emitted" do
     client = StubLlmClient.new([
       { content: "", tool_use: [{ id: "tu_1", name: "echo", input: { text: "test" } }] },
