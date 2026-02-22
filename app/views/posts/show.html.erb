@@ -47,6 +47,11 @@
   <% @post.channels.each do |channel| %>
     <meta property="article:tag" content="<%= channel.display_name %>">
   <% end %>
+
+  <%# Preload hero image so browser fetches it before parsing body HTML %>
+  <% if @post.featured_content_media.present? && !@post.hero_youtube? && !@post.hero_video? %>
+    <link rel="preload" as="image" href="<%= @post.featured_content_media.display_image_url %>">
+  <% end %>
 <% end %>
 
 <article class="max-w-5xl mx-auto px-4 sm:px-6 py-8">

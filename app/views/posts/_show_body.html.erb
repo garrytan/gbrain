@@ -94,8 +94,14 @@
             <source src="<%= @post.hero_media.public_url %>" type="video/mp4">
           </video>
         <% else %>
-          <%# Photo %>
-          <%= image_tag @post.hero_media.display_image_url, class: "max-w-full h-auto", style: "max-height: 80vh;" %>
+          <%# Photo — LCP element, prioritize loading %>
+          <%= image_tag @post.hero_media.display_image_url,
+              width: @post.hero_media.metadata&.dig("width"),
+              height: @post.hero_media.metadata&.dig("height"),
+              class: "max-w-full h-auto",
+              style: "max-height: 80vh;",
+              fetchpriority: "high",
+              decoding: "auto" %>
         <% end %>
       </div>
       <% if @post.image_caption.present? || featured_source_domain.present? %>

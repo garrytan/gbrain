@@ -150,6 +150,19 @@ class ImageGenerationServiceTest < ActiveSupport::TestCase
     assert prompt_captured.include?("16:9")
   end
 
+  test "sets width and height in metadata after generation" do
+    stub_image_api_url_response
+
+    service = ImageGenerationService.new(media: @media, concept: "A forest of doors")
+    service.generate!
+
+    @media.reload
+    assert_equal 1536, @media.metadata["width"]
+    assert_equal 1024, @media.metadata["height"]
+    # Preserves existing metadata
+    assert_equal "ai_generated", @media.metadata["source"]
+  end
+
   test "content hash is stored correctly" do
     stub_image_api_url_response
 

@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.4.0] - 2026-02-22
+
+### Fixed
+- **Image LCP optimization** — Post cards were serving 1200px images for 400px display (3x oversized). Switched to card variant with srcset for proper responsive images.
+- **Below-fold lazy loading** — Added `loading="lazy"` and `decoding="async"` to homepage featured cards, lead cards, preview cards, and feed post cards. Frees bandwidth for above-fold content.
+- **Hero image priority** — Added `fetchpriority="high"` to hero images on post show pages and homepage hero card. Browser now fetches the LCP element first.
+- **Hero image preload** — Added `<link rel="preload">` in `<head>` for hero images on post show pages, starting the fetch before body parsing.
+- **CDN preconnect** — Added `<link rel="preconnect">` for CloudFront, eliminating DNS+TLS latency on first image request.
+- **Image dimensions for CLS** — Added `width`/`height` attributes from ContentMedia metadata to all card and hero images, preventing layout shift.
+- **AI-generated images missing dimensions** — `ImageGenerationService` now sets width/height (1536x1024) in metadata. Backfill migration fixes 7 existing posts.
+
 ## [1.6.3.0] - 2026-02-22
 
 ### Fixed
