@@ -1,13 +1,31 @@
 class DigestSendJob < ApplicationJob
   queue_as :low
 
-  def perform
-    # Find the most recent run that's ready to send
+  # @param run_id [Integer, nil] specific run to send.
+  #   With run_id: sends that run (admin-triggered via controller).
+  #   Without run_id: cron path — finds latest ready run, auto-approves, then sends.
+  def perform(run_id = nil)
+    run = if run_id
+      DigestRun.find(run_id)
+    else
+      cron_find_and_approve!
+    end
+
+    return unless run
+
+    Rails.logger.info "[DigestSendJob] Sending run ##{run.id} (#{run.status}), #{run.digest_emails.count} emails"
+    DigestSendService.new.send_approved!(run)
+  end
+
+  private
+
+  # Cron behavior: find the most recent ready run and auto-approve generated emails
+  def cron_find_and_approve!
     run = DigestRun.where(status: %w[ready_for_review]).order(created_at: :desc).first
 
     unless run
       Rails.logger.info "[DigestSendJob] No ready_for_review runs found, skipping"
-      return
+      return nil
     end
 
     Rails.logger.info "[DigestSendJob] Found run ##{run.id} (#{run.status}), #{run.digest_emails.count} emails"
@@ -20,7 +38,6 @@ class DigestSendJob < ApplicationJob
       run.update!(approved_count: run.digest_emails.where(status: "approved").count)
     end
 
-    # Send
-    DigestSendService.new.send_approved!(run)
+    run
   end
 end

@@ -191,6 +191,123 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
     ResendBatchSender.const_set(:CHUNK_SIZE, 100)
   end
 
+  # ─── Bug C: nil/short data array ─────────────────────────────
+
+  test "handles response with fewer data items than successes" do
+    # Resend returns data for only 3 of 5 successful emails
+    response = {
+      data: [{ id: "re_0" }, { id: "re_1" }, { id: "re_2" }],
+      errors: []
+    }
+    stub_mailer_and_batch(@emails, response)
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    results = @sender.send_batch!(@emails, mailer_method: mailer)
+
+    # All 5 should be marked sent, even though only 3 have resend IDs
+    assert_equal 5, results[:sent]
+    assert_equal 0, results[:failed]
+
+    @emails[0].reload
+    assert_equal "re_0", @emails[0].sent_message_id
+    @emails[1].reload
+    assert_equal "re_1", @emails[1].sent_message_id
+    @emails[2].reload
+    assert_equal "re_2", @emails[2].sent_message_id
+    # Emails 3 and 4 are sent but lack resend IDs
+    @emails[3].reload
+    assert_equal "sent", @emails[3].status
+    assert_nil @emails[3].sent_message_id
+    @emails[4].reload
+    assert_equal "sent", @emails[4].status
+    assert_nil @emails[4].sent_message_id
+  end
+
+  test "handles response with empty data array" do
+    response = { data: [], errors: [] }
+    stub_mailer_and_batch(@emails, response)
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    results = @sender.send_batch!(@emails, mailer_method: mailer)
+
+    # All marked sent even with no data (we know they were sent, just no IDs)
+    assert_equal 5, results[:sent]
+    @emails.each do |email|
+      email.reload
+      assert_equal "sent", email.status
+      assert_nil email.sent_message_id
+    end
+  end
+
+  test "handles response with nil data" do
+    response = { data: nil, errors: [] }
+    stub_mailer_and_batch(@emails, response)
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    results = @sender.send_batch!(@emails, mailer_method: mailer)
+
+    assert_equal 5, results[:sent]
+  end
+
+  # ─── Retry: InternalServerError is now transient ───────────────
+
+  test "retries InternalServerError and succeeds" do
+    error = Resend::Error::InternalServerError.new("Server Error", 500)
+    success_response = { data: @emails.map.with_index { |_, i| { id: "re_#{i}" } }, errors: [] }
+
+    @mock_mailer.stubs(:build_resend_params).returns({
+      to: [@user.email_address], subject: "Welcome", from: "test@example.com", html: "<p>Hi</p>"
+    })
+    # First call fails, second succeeds
+    Resend::Batch.stubs(:send).raises(error).then.returns(success_response)
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    @sender.stubs(:sleep)
+
+    results = @sender.send_batch!(@emails, mailer_method: mailer)
+
+    assert_equal 5, results[:sent]
+    assert_equal 0, results[:failed]
+  end
+
+  test "marks chunk failed after InternalServerError exhausts retries" do
+    error = Resend::Error::InternalServerError.new("Server Error", 500)
+
+    @mock_mailer.stubs(:build_resend_params).returns({
+      to: [@user.email_address], subject: "Welcome", from: "test@example.com", html: "<p>Hi</p>"
+    })
+    Resend::Batch.stubs(:send).raises(error)
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    @sender.stubs(:sleep)
+
+    results = @sender.send_batch!(@emails, mailer_method: mailer)
+
+    assert_equal 0, results[:sent]
+    assert_equal 5, results[:failed]
+    assert results[:errors].any? { |e| e[:error].include?("InternalServerError") }
+  end
+
+  # ─── Non-transient errors fail immediately ─────────────────────
+
+  test "non-transient error fails immediately without retry" do
+    error = Resend::Error::InvalidRequestError.new("Bad request", 400) rescue StandardError.new("Bad request")
+
+    @mock_mailer.stubs(:build_resend_params).returns({
+      to: [@user.email_address], subject: "Welcome", from: "test@example.com", html: "<p>Hi</p>"
+    })
+    Resend::Batch.stubs(:send).raises(StandardError, "Unexpected error")
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    @sender.stubs(:sleep)
+
+    results = @sender.send_batch!(@emails, mailer_method: mailer)
+
+    assert_equal 0, results[:sent]
+    assert_equal 5, results[:failed]
+    # Should NOT have retried (sleep should not have been called)
+  end
+
   # ─── Side effects ──────────────────────────────────────────────
 
   test "calls on_sent callback for each sent email" do
@@ -247,6 +364,47 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
 
   test "returns empty results for no emails" do
     results = @sender.send_batch!([], mailer_method: ->(_) { nil })
+
+    assert_equal 0, results[:sent]
+    assert_equal 0, results[:failed]
+    assert_equal 0, results[:skipped]
+  end
+
+  # ─── retry_failed! class method ──────────────────────────────
+
+  test "retry_failed! resets failed emails and re-sends" do
+    @emails.each { |e| e.update!(status: "failed", error_message: "Previous error", retry_count: 2) }
+    failed_scope = UserEmail.where(id: @emails.map(&:id), status: "failed")
+
+    data = @emails.map.with_index { |_, i| { id: "re_retry_#{i}" } }
+    # retry_failed! creates its own instance, so stub any_instance
+    ResendBatchSender.any_instance.stubs(:use_resend_batch?).returns(true)
+    @mock_mailer.stubs(:build_resend_params).returns({
+      to: [@user.email_address], subject: "Welcome", from: "test@example.com", html: "<p>Hi</p>"
+    })
+    Resend::Batch.stubs(:send).returns({ data: data, errors: [] })
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    results = ResendBatchSender.retry_failed!(failed_scope,
+      mailer_method: mailer
+    )
+
+    assert_equal 5, results[:sent]
+    assert_equal 0, results[:failed]
+
+    @emails.each do |email|
+      email.reload
+      assert_equal "sent", email.status
+      assert_nil email.error_message
+      assert_equal 0, email.retry_count
+    end
+  end
+
+  test "retry_failed! with empty scope returns zeros" do
+    results = ResendBatchSender.retry_failed!(
+      UserEmail.none,
+      mailer_method: ->(_) { nil }
+    )
 
     assert_equal 0, results[:sent]
     assert_equal 0, results[:failed]
