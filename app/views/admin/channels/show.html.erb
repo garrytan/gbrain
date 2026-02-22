@@ -345,7 +345,7 @@
             </div>
           <% end %>
 
-          <%# Dismissed clusters (collapsed) %>
+          <%# Dismissed clusters (collapsed but fully interactive) %>
           <% dismissed = @clusters.where(dismissed: true) %>
           <% if dismissed.any? %>
             <details class="mb-4">
@@ -353,11 +353,59 @@
                 <%= dismissed.count %> dismissed (score &lt; 40)
               </summary>
               <% dismissed.each do |cluster| %>
-                <div class="cluster-card" style="opacity: 0.5;">
-                  <div class="flex items-center gap-2">
-                    <span class="score-badge score-hidden"><%= cluster.worthiness_score %></span>
-                    <span class="text-xs"><%= cluster.headline %></span>
+                <div class="cluster-card" style="opacity: 0.65;">
+                  <div class="flex items-start justify-between gap-3 mb-2">
+                    <div class="flex items-center gap-2">
+                      <span class="score-badge score-hidden"><%= cluster.worthiness_score %></span>
+                      <div>
+                        <div class="font-medium text-sm"><%= cluster.headline %></div>
+                        <% if cluster.angle.present? %>
+                          <div class="text-xs text-muted"><%= cluster.angle %> &middot; <%= cluster.article_ids.length %> sources</div>
+                        <% end %>
+                      </div>
+                    </div>
+                    <button class="add-btn"
+                            data-action="story-composer#add"
+                            data-headline="<%= cluster.headline %>"
+                            data-urls="<%= cluster.article_urls.to_json %>"
+                            title="Add all URLs to composer">+</button>
                   </div>
+
+                  <% if cluster.why_interesting.present? %>
+                    <p class="text-xs" style="color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
+                  <% end %>
+
+                  <% if cluster.evidence_preview.present? %>
+                    <div style="margin-bottom: 4px;">
+                      <% Array(cluster.evidence_preview).each do |evidence| %>
+                        <div class="evidence-item">
+                          <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
+                                  data-action="story-composer#addSingle"
+                                  data-url="<%= evidence['url'] %>"
+                                  title="Add this URL">+</button>
+                          <div class="flex-1 min-w-0">
+                            <div class="text-xs font-medium" style="color: var(--color-earth);">
+                              <%= evidence["title"]&.truncate(80) %>
+                            </div>
+                            <div class="evidence-domain">
+                              <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
+                              <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
+                            </div>
+                            <% if evidence["key_quote"].present? %>
+                              <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
+                            <% end %>
+                          </div>
+                        </div>
+                      <% end %>
+                    </div>
+                  <% end %>
+
+                  <% if cluster.editorial_brief.present? %>
+                    <details>
+                      <summary class="brief-toggle">&#9656; LLM Brief</summary>
+                      <div class="brief-content"><%= cluster.editorial_brief %></div>
+                    </details>
+                  <% end %>
                 </div>
               <% end %>
             </details>
