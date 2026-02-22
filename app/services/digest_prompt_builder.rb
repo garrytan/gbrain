@@ -126,6 +126,13 @@ class DigestPromptBuilder
       parts << "Opposes: #{ctx[:opposed_channels].map { |c| c[:name] }.join(', ')}"
     end
 
+    # Election context
+    if ctx[:election_context].present?
+      parts << ""
+      parts << "## Upcoming Election"
+      parts << ctx[:election_context]
+    end
+
     # Personalization history (exclusion list)
     if ctx[:personalization_history].present?
       parts << ""
@@ -205,6 +212,11 @@ class DigestPromptBuilder
         [Introducing Garry's List](https://garryslist.org/posts/introducing-garry-s-list)
       - Draft without TOS (started application but didn't finish): acknowledge they started their
         application. Be warm, share the stories. Save the finish-application pitch for the end.
+
+      ELECTION: If an "Upcoming Election" section appears below, mention it naturally.
+      Reference GL endorsements or ballot measure positions when relevant to the user's
+      interests. Don't make the whole email about the election — weave it in alongside
+      the stories.
 
       TOP 3 STORIES: Pick the 3 posts MOST relevant to this specific user. Flow naturally
       between stories. Do NOT use "First", "Second", "Third" or any numbered transitions.
