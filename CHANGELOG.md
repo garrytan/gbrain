@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.2.0] - 2026-02-22
+
+### Added
+- **opening_spark_presence judge criterion** — Evaluates whether opening paragraph contains energy from a sounds_like_garry element, not a generic news summary. Tested in 3 cases.
+- **BAD/BETTER/BEST closing examples** — Policy argument engine now shows concrete examples of rallying cry (0.4), CTA without mechanism (0.7), and CTA+mechanism (1.0) closings with anti-hallucination guard
+- **PDF attribution instruction** — Explicit requirement to hyperlink specific numbers/findings from PDF sources
+- **Anti-question closing rule** — Policy articles must not end with rhetorical questions (scoped to policy_argument only)
+
+### Changed
+- **Unified spark instruction** — Replaced Category A/B voice element split with single "audition" framing instruction. Opening MUST contain energy of a high-score spark. Restores v3.2 pattern with one-line proposal addendum.
+- **Phase 1 mechanism extraction** — Closing field schema now requires naming specific mechanisms from source material (or noting "no mechanism in source")
+- **Eval body logging** — Generated article bodies now logged to EvalLogger persistent files (not just stdout)
+- **sounds_like_garry_usage expanded** — Added to bundle_mahan_housing_policy and simcity_tech_showcase cases (threshold 0.5)
+
+### Results (v3.3 → v3.31)
+- closing_appropriate_to_type: 0.40 → 0.55 (+0.15)
+- pg_approval: 0.54 → 0.61 (+0.07)
+- kitchen_table_translation: 0.25 → 0.50 (+0.25)
+- voice_fidelity: 0.85 → 0.90 (+0.05)
+- opening_spark_presence: 0.95 (new)
+- 16/16 eval cases passing, 0 errors
+
 ## [1.5.1.0] - 2026-02-21
 
 ### Added

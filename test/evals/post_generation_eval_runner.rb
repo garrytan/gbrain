@@ -332,6 +332,9 @@ class PostGenerationEvalRunner
       if ENV["EVAL_VERBOSE"]
         body = post.structured_content&.dig("body") || ""
         EvalLogger.step("GENERATED ARTICLE BODY")
+        if body.present?
+          body.each_line { |line| EvalLogger.step(line.chomp) }
+        end
         puts "    " + "-" * 70
         puts body.presence || "(no body)"
         puts "    " + "=" * 70
