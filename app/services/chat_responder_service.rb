@@ -11,6 +11,7 @@ class ChatResponderService
     ChatTools::SetNameTool,
     ChatTools::SearchKnowledgeTool,
     ChatTools::NewsExplorerTool,
+    (ChatTools::WebSearchTool if WebSearchService.available?),
     ChatTools::ElectionResultsTool,
     # User memory and profile tools
     ChatTools::UpdateProfileTool,
@@ -18,7 +19,7 @@ class ChatResponderService
     ChatTools::RecallMemoriesTool,
     ChatTools::OrganizationRecommendationsTool,
     ChatTools::GetProfileContextTool
-  ].freeze
+  ].compact.freeze
 
   MAX_TOOL_ITERATIONS = 5
   MAX_TOOL_ITERATIONS_ADMIN = 10

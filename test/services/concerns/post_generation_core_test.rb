@@ -51,6 +51,28 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_nil result
   end
 
+  test "normalize_outline handles extra trailing brace from LLM stringification" do
+    # LLM sometimes leaks an extra } from the enclosing complete_research input
+    outline_hash = { "article_type" => "policy_argument", "hook" => "Great hook", "sections" => [], "featured_media_id" => 123 }
+    json_with_extra_brace = JSON.generate(outline_hash) + "}"
+
+    result = @harness.send(:normalize_outline, json_with_extra_brace)
+
+    assert_instance_of Hash, result
+    assert_equal "policy_argument", result["article_type"]
+    assert_equal 123, result["featured_media_id"]
+  end
+
+  test "normalize_outline handles multiple extra trailing braces" do
+    outline_hash = { "hook" => "Hook", "sections" => [] }
+    json_with_extra_braces = JSON.generate(outline_hash) + "}}"
+
+    result = @harness.send(:normalize_outline, json_with_extra_braces)
+
+    assert_instance_of Hash, result
+    assert_equal "Hook", result["hook"]
+  end
+
   # ─────────────────────────────────────────────────────────
   # build_research_context
   # ─────────────────────────────────────────────────────────

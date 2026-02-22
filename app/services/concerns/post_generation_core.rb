@@ -238,18 +238,39 @@ module PostGenerationCore
     log_info "Materialized #{created_count} rag_discovered items (#{rag_items.count} total)"
   end
 
-  # Normalize outline from research: parse JSON strings, pass through Hashes, nil otherwise
+  # Normalize outline from research: parse JSON strings, pass through Hashes, nil otherwise.
+  # The LLM sometimes stringifies the outline instead of returning a nested object.
+  # Worse, it occasionally includes an extra trailing } from the parent complete_research
+  # input — e.g. the outline string ends with "]}}}" instead of "]}}" because the LLM
+  # leaked the enclosing brace. We retry by trimming trailing } until it parses.
   def normalize_outline(outline)
     case outline
     when Hash
       outline
     when String
-      JSON.parse(outline)
+      parse_outline_string(outline)
     else
       outline
     end
+  end
+
+  def parse_outline_string(str)
+    JSON.parse(str)
   rescue JSON::ParserError
-    log_warn "Outline was a non-JSON string, discarding"
+    # LLM sometimes leaks extra trailing } from parent object — trim and retry
+    trimmed = str.rstrip
+    3.times do
+      break unless trimmed.end_with?("}")
+      trimmed = trimmed[0..-2].rstrip
+      begin
+        result = JSON.parse(trimmed)
+        log_warn "Outline string had extra trailing braces, fixed by trimming"
+        return result
+      rescue JSON::ParserError
+        next
+      end
+    end
+    log_warn "Outline was a non-JSON string, discarding (#{str.length} chars, starts: #{str[0..80]})"
     nil
   end
 

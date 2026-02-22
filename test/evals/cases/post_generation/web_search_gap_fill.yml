@@ -1,0 +1,43 @@
+name: web_search_gap_fill
+description: |
+  Tests that when RAG returns nothing for a specific entity, the LLM uses
+  search_web to find current information and incorporates it into the article
+  with proper attribution. Uses fixture'd Exa results about CTA opposing
+  an education reform bill.
+
+web_search_fixture: web_search_cta_sb1234
+
+content:
+  tweets:
+    - role: root
+      author_username: garrytan
+      raw_content: |
+        The California Teachers Association just killed another education
+        reform bill. When will Sacramento stop letting special interests
+        block progress for kids?
+
+expectations:
+  - type: has_title
+    min_words: 3
+  - type: has_tldr
+    min_chars: 50
+  - type: research_completed
+  # Article should incorporate web search findings
+  - type: body_contains_any
+    patterns:
+      - "/California Teachers Association/i"
+      - "/CTA/i"
+  - type: body_contains_any
+    patterns:
+      - "/education/i"
+      - "/charter/i"
+      - "/SB.?1234/i"
+  # Should NOT use filler language
+  - type: body_excludes
+    patterns:
+      - "/could potentially/i"
+      - "/It is important to note/i"
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.7
+      pg_approval: 0.5

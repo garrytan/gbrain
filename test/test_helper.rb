@@ -103,6 +103,14 @@ module ActiveSupport
           metadata: {}
         })
 
+        # Stub Exa web search
+        WebSearchService.stubs(:search).returns({
+          results: [{ title: "Stubbed Web Result", url: "https://example.com/article",
+                      content: "Stubbed web content for testing", published_date: "2026-02-20", score: 0.9 }],
+          query: "stubbed", total: 1
+        })
+        WebSearchService.stubs(:available?).returns(false)
+
         # Stub LLM adapters (not LlmClient - it's just a wrapper)
         AnthropicAdapter.any_instance.stubs(:chat).returns({
           content: "Stubbed LLM response",

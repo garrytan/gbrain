@@ -346,6 +346,56 @@ class ExternalApisTest < ActiveSupport::TestCase
     end
   end
 
+  # ============================================
+  # Exa Web Search API
+  # ============================================
+
+  test "exa api searches web" do
+    skip "EXA_API_KEY not configured" unless Rails.application.credentials.dig(:exa, :api_key) || ENV["EXA_API_KEY"]
+
+    # Unstub for this test
+    WebSearchService.unstub(:search)
+    WebSearchService.unstub(:available?)
+
+    assert WebSearchService.available?, "Expected WebSearchService to be available"
+
+    result = WebSearchService.search("San Francisco housing policy", num_results: 3)
+
+    assert result[:results].is_a?(Array), "Expected results array"
+    assert result[:results].length > 0, "Expected at least one result"
+    assert result[:results].first[:title].present?, "Expected result title"
+    assert result[:results].first[:url].present?, "Expected result URL"
+
+    puts "  [PASS] Exa search: #{result[:results].length} results, first: #{result[:results].first[:title].truncate(60)}"
+  end
+
+  test "exa api returns content with results" do
+    skip "EXA_API_KEY not configured" unless Rails.application.credentials.dig(:exa, :api_key) || ENV["EXA_API_KEY"]
+
+    WebSearchService.unstub(:search)
+    WebSearchService.unstub(:available?)
+
+    result = WebSearchService.search("California education reform", num_results: 2, include_content: true)
+
+    assert result[:results].any? { |r| r[:content].present? }, "Expected at least one result with content"
+
+    content_result = result[:results].find { |r| r[:content].present? }
+    puts "  [PASS] Exa content: #{content_result[:content].length} chars for '#{content_result[:title]&.truncate(40)}'"
+  end
+
+  test "exa api handles empty results gracefully" do
+    skip "EXA_API_KEY not configured" unless Rails.application.credentials.dig(:exa, :api_key) || ENV["EXA_API_KEY"]
+
+    WebSearchService.unstub(:search)
+    WebSearchService.unstub(:available?)
+
+    # Very obscure query unlikely to have results
+    result = WebSearchService.search("xyzzy987_nonexistent_topic_#{SecureRandom.hex(8)}", num_results: 1)
+
+    assert result[:results].is_a?(Array), "Expected results array even if empty"
+    puts "  [PASS] Exa empty query: #{result[:results].length} results (expected 0 or few)"
+  end
+
   # RAG smoke tests moved to test/smoke/rag_test.rb
   # Each test creates its own data, embeds with real OpenAI, and verifies retrieval
 end
