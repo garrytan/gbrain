@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.7.0] - 2026-02-22
+
+### Fixed
+- **News Scan channel scoping** — `@active_scan` and `scan_status` polling endpoint now scoped to the current channel. A scan for Housing no longer blocks the UI on other channel pages.
+- **News Scan staleness timeout** — Scans stuck in pending/searching/clustering for >15 minutes are treated as failed. The polling loop terminates instead of spinning forever.
+
+### Added
+- `NewsScan.channel_id` nullable FK — nil for cron scans (all channels), set for single-channel admin scans
+- `NewsScan` scopes: `in_progress`, `not_stale`, `active`, `for_channel`
+
 ## [1.6.6.0] - 2026-02-22
 
 ### Added
