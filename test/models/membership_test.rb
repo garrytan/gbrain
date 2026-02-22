@@ -85,6 +85,35 @@ class MembershipTest < ActiveSupport::TestCase
     assert_not_nil membership.approved_at
   end
 
+  test "approve! stores approved_by when admin provided" do
+    long_text = "a" * 140
+    admin = users(:admin_user)
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+
+    membership.approve!(approved_by: admin)
+
+    assert_equal "approved", membership.status
+    assert_equal admin, membership.approved_by
+  end
+
+  test "approve! works without approved_by (backward compatible)" do
+    long_text = "a" * 140
+    membership = @user.create_membership!(
+      status: "applied", location: "SF", civic_issues: "Housing",
+      civic_engagement: "Voted", grew_up: long_text, civic_anger_story: long_text,
+      most_broken: long_text, influential_leader: long_text, applied_at: Time.current
+    )
+
+    membership.approve!
+
+    assert_equal "approved", membership.status
+    assert_nil membership.approved_by
+  end
+
   test "reject! sets status to rejected and rejected_at" do
     long_text = "a" * 140
     membership = @user.create_membership!(

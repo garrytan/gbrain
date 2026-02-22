@@ -382,6 +382,75 @@ class Admin::StoriesControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Scan Channels (Story Finder)
+  # ─────────────────────────────────────────────────────────
+
+  test "scan_channels queues jobs for each channel and redirects" do
+    channel = channels(:housing)
+    @story.story_channels.create!(channel: channel) unless @story.channels.include?(channel)
+
+    assert_enqueued_jobs 1, only: NewsScanChannelJob do
+      post scan_channels_admin_story_path(@story)
+    end
+    assert_redirected_to admin_story_path(@story)
+    assert_match "Scanning", flash[:notice]
+  end
+
+  test "scan_channels with no channels redirects with alert" do
+    # Create a story with no posts/channels
+    empty_story = Story.create!(title: "No Channels Story", status: "draft")
+
+    post scan_channels_admin_story_path(empty_story)
+    assert_redirected_to admin_story_path(empty_story)
+    assert_match "No channels", flash[:alert]
+  end
+
+  test "scan_status returns scanning when active scans exist" do
+    NewsScan.create!(status: "searching", started_at: Time.current)
+
+    get scan_status_admin_story_path(@story), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "scanning", data["status"]
+    assert data["active_count"] >= 1
+  end
+
+  test "scan_status returns complete when no active scans" do
+    get scan_status_admin_story_path(@story), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "complete", data["status"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Story Finder Tab (Wire Room on Story Show)
+  # ─────────────────────────────────────────────────────────
+
+  test "show renders story finder tab with clusters" do
+    channel = channels(:housing)
+    @story.story_channels.create!(channel: channel) unless @story.channels.include?(channel)
+
+    scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    article = scan.news_scan_articles.create!(
+      channel: channel,
+      url: "https://example.com/story-test",
+      title: "Story Test Article"
+    )
+    scan.news_scan_clusters.create!(
+      channel: channel,
+      headline: "Story Finder Test Cluster",
+      worthiness_score: 75,
+      article_ids: [article.id],
+      why_interesting: "Testing story finder"
+    )
+
+    get admin_story_path(@story)
+    assert_response :success
+    assert_match "Story Finder", response.body
+    assert_match "Story Finder Test Cluster", response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Post Management Edge Cases
   # ─────────────────────────────────────────────────────────
 

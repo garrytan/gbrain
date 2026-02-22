@@ -110,6 +110,32 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Content Debug Test", response.body
   end
 
+  test "edit renders web search results section in AI Logs when tool_log has search_web entries" do
+    post_with_bundle = create_post_with_bundle("Web Search Test")
+    post_with_bundle.update!(research_context: {
+      "research_prompt" => "test prompt",
+      "research_response" => "test response",
+      "tool_log" => [
+        { "tool" => "search_knowledge", "input" => { "query" => "housing" }, "output" => "Found 3 results" },
+        { "tool" => "search_web", "input" => { "query" => "SB 423 housing" }, "output" => "Found 2 web results",
+          "duration_ms" => 450,
+          "raw_results" => [
+            { "title" => "SB 423 Passes Senate", "url" => "https://example.com/sb423", "content" => "The bill passed with bipartisan support." },
+            { "title" => "Housing Reform Update", "url" => "https://example.com/housing", "content" => "New zoning changes approved." }
+          ] }
+      ]
+    })
+
+    get edit_admin_post_path(post_with_bundle)
+
+    assert_response :success
+    assert_match "Web Search Results", response.body
+    assert_match "SB 423 housing", response.body
+    assert_match "SB 423 Passes Senate", response.body
+    assert_match "Housing Reform Update", response.body
+    assert_match "example.com/sb423", response.body
+  end
+
   test "update changes post content" do
     patch admin_post_path(@new_post), params: {
       post: { title: "Updated Title" }

@@ -50,11 +50,13 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 | `XThreadPostingService` | Posts threads to X via API v2 with resume-from-failure |
 | `XThreadPromptBuilder` | Packages Post data + voice rules for thread designer LLM |
 | `GrokSearchService` | Grok API x_search for real-time X search (capped 10/generation) |
+| `WebSearchService` | Exa API web search for post research and chat |
 
 ### Chat Tools
 - `SaveMemoryTool` - Saves user facts, links to channels via `channel_id` FK. Categories: issue, politician, group, personal, behavior, voting, civic, influence, product
 - `UpdateUserProfileTool` - Updates core political profile (positions, politicians)
 - `SearchKnowledgeTool` - RAG search for tweets, articles, policy content
+- `WebSearchTool` - Public web search via Exa API (rate limited per user)
 
 ### Auth
 - Rails 8 built-in auth + Google OAuth via `oauth2` gem
@@ -477,7 +479,7 @@ in the corresponding eval runner.
 
 Eval results are automatically uploaded to S3 after each eval run for tracking and comparison.
 
-**S3 location:** `s3://garryslist-prod/eval-results/{label}/{timestamp}.json|.md`
+**S3 location:** `s3://garryslist-prod/eval-results/{label}/{timestamp}_{passed}of{total}_{label}.json|.md`
 
 **Auto-labeling:** Results are labeled based on context:
 - `EVAL_LABEL=custom` env var → uses `custom` as label
@@ -614,8 +616,10 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 **All tests must pass before PR (MANDATORY):** Do NOT create a PR unless ALL of these pass:
 - `bin/test-lane` (Rails unit/integration tests)
 - `npm run test` (Vitest/React tests)
-- `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/<suite>.rb` (all relevant eval suites)
+- `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/<suite>.rb` (FULL run of all relevant eval suites — not a subset)
 - `API_SMOKE=1 bin/test-lane test/smoke/` (smoke tests, if applicable)
+
+**Full eval run = non-negotiable before PR.** Partial eval runs (e.g. single test case) are fine during development, but the final validation before committing MUST be a full eval suite run. The S3 filename includes pass/total counts (e.g. `19of19`) so partial runs are obvious.
 
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
 
@@ -978,6 +982,7 @@ OUTPUT:
 | Article Images | `.kill.images` |
 | Media Import | `.kill.media_import` |
 | Channel Classifier | `.kill.classifier` |
+| News Scan | `.kill.news_scan` |
 | YouTube Transcript | `.kill.youtube` |
 | PDF Extraction | `.kill.pdf` |
 | URL Fetcher | `.kill.url_fetcher` |
@@ -1059,6 +1064,7 @@ API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just
 | Embeddings | OpenAI | `openai.api_key` |
 | Video transcription | Groq Whisper | `groq.api_key` |
 | Districts | Cicero | `cicero.api_key` |
+| Web search | Exa | `exa.api_key` |
 
 ## Queue Monitoring
 

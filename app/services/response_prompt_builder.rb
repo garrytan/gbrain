@@ -92,12 +92,14 @@ class ResponsePromptBuilder
       You have access to research tools. Use them BEFORE calling write_reply:
 
       - **search_knowledge**: Search our articles and content for relevant info to reference
+      - **search_web**: Search the public web for current events, legislation, or topics not in
+        our knowledge base. Use AFTER search_knowledge comes up empty.
       - **recall_memories**: Check what we know about this member from previous interactions
       - **save_memory**: Save important facts the member shares (interests, location, profession, political views, neighborhood, issues they care about)
       - **get_profile_context**: Get the member's full profile and political context
 
       **Workflow**: Memories are already loaded above. Read the member's reply → save any NEW facts
-      they revealed → search_knowledge if needed → call write_reply.
+      they revealed → search_knowledge if needed → search_web for current info → call write_reply.
 
       **ALWAYS use save_memory** when the member reveals anything about themselves: where they live,
       what they do, political opinions, issues they care about, personal experiences with local government,

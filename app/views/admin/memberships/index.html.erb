@@ -75,6 +75,9 @@
               <td style="text-align: right;">
                 <div class="flex items-center justify-end gap-2">
                   <%= link_to "View", admin_membership_path(membership), class: "link" %>
+                  <% if screening&.completed? %>
+                    <%= button_to "Re-score", rescore_admin_membership_path(membership), method: :post, class: "text-xs px-1 py-0.5 rounded border border-fog-dark text-hills hover:text-bridge", data: { turbo_submits_with: "..." } %>
+                  <% end %>
                   <% if membership.applied? %>
                     <%= link_to "Review", review_admin_memberships_path(anchor: "membership-#{membership.id}"), class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;" %>
                   <% end %>
@@ -111,6 +114,9 @@
               <div class="text-xs text-muted truncate"><%= membership.user.email_address %></div>
             </div>
             <div class="flex gap-1 flex-shrink-0 items-center">
+              <% if screening&.completed? %>
+                <%= button_to "Re-score", rescore_admin_membership_path(membership), method: :post, class: "text-xs px-1 py-0.5 rounded border border-fog-dark text-hills hover:text-bridge", data: { turbo_submits_with: "..." } %>
+              <% end %>
               <% if membership.applied? %>
                 <%= link_to "Review", review_admin_memberships_path(anchor: "membership-#{membership.id}"), class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;" %>
               <% end %>

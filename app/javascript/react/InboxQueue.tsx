@@ -12,6 +12,8 @@ import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
+import DeliveryTimeline from './shared/DeliveryTimeline';
+import type { DeliveryEvent } from './shared/DeliveryTimeline';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -63,6 +65,7 @@ interface Message {
   final_cc?: string[] | null;
   final_bcc?: string[] | null;
   final_subject?: string | null;
+  delivery_events?: DeliveryEvent[];
 }
 
 interface Conversation {
@@ -340,6 +343,11 @@ function ThreadMessages({ conv }: { conv: Conversation }) {
                 {msg.attachments.map(att => (
                   <AttachmentDisplay key={att.id} attachment={att} />
                 ))}
+              </div>
+            )}
+            {!isInbound && msg.delivery_events && msg.delivery_events.length > 0 && (
+              <div className="mt-1.5 pl-3">
+                <DeliveryTimeline events={msg.delivery_events} />
               </div>
             )}
           </div>

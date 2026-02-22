@@ -1,6 +1,13 @@
 class DigestSendService
   include VerboseLogging
 
+  # Sends all approved emails for a digest run and finalizes the run status.
+  #
+  # Finalization flow:
+  #   send_batch! returns → results[:failed] == 0 → mark_sent!
+  #                       → results[:failed] > 0  → mark_failed!("N emails failed")
+  #   send_batch! raises  → rescue → mark_failed!(error) → re-raise
+  #
   def send_approved!(digest_run)
     log "[DigestSendService].send_approved! - run ##{digest_run.id}"
 
@@ -17,8 +24,21 @@ class DigestSendService
       }
     )
 
+    # Finalize run status based on results
+    if results[:failed] == 0
+      digest_run.mark_sent!
+      log "[DigestSendService].send_approved! - run ##{digest_run.id} marked sent"
+    else
+      digest_run.mark_failed!("#{results[:failed]} emails failed")
+      log "[DigestSendService].send_approved! - run ##{digest_run.id} marked failed (#{results[:failed]} failures)"
+    end
+
     log "[DigestSendService].send_approved! - results: sent=#{results[:sent]} failed=#{results[:failed]} skipped=#{results[:skipped]}"
     results
+  rescue => e
+    # If send_batch! raises (unexpected), mark the run failed so it doesn't stay stuck in "sending"
+    digest_run.mark_failed!("#{e.class}: #{e.message}") if digest_run.status == "sending"
+    raise
   end
 
   def send_single!(digest_email)

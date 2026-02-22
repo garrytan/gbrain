@@ -56,7 +56,7 @@ class Admin::MembershipsController < Admin::BaseController
 
   def approve
     @membership = Membership.find(params[:id])
-    @membership.approve!
+    @membership.approve!(approved_by: current_user)
 
     if params[:send_welcome] || params[:queue_welcome]
       # Use explicit welcome_email_id when provided (prevents cross-person bugs from stale UI state).
@@ -192,8 +192,7 @@ class Admin::MembershipsController < Admin::BaseController
 
   def retry_failed_welcomes
     failed = UserEmail.welcomes.where(status: "failed")
-    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
-    results = ResendBatchSender.new.send_batch!(failed.reload,
+    results = ResendBatchSender.retry_failed!(failed,
       mailer_method: ->(email) { UserMailer.welcome(email) }
     )
     render json: results
@@ -315,6 +314,24 @@ class Admin::MembershipsController < Admin::BaseController
     welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
     welcome.compute_diff!
     render json: { saved: true, edited: welcome.edited? }
+  end
+
+  def rescore
+    @membership = Membership.find(params[:id])
+    user = @membership.user
+    screening = user.applicant_screening
+
+    if screening.nil?
+      redirect_to admin_membership_path(@membership), alert: "No screening record exists."
+      return
+    end
+
+    # Re-run scoring only (keeps existing social data, block list)
+    ApplicantScreeningService.new(user).rescore!
+    screening.reload
+    redirect_to admin_membership_path(@membership), notice: "Re-scored: #{screening.affinity_score} (#{screening.recommendation})"
+  rescue => e
+    redirect_to admin_membership_path(@membership), alert: "Rescore failed: #{e.message.truncate(100)}"
   end
 
   def resync_linkedin

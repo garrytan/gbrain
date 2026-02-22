@@ -115,6 +115,7 @@
         <% if li_conn %>
           <%= button_to "Resync LinkedIn", resync_linkedin_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge", data: { turbo_submits_with: "Syncing..." } %>
         <% end %>
+        <%= button_to "Re-score", rescore_admin_membership_path(membership), method: :post, class: "text-xs px-2 py-1 rounded border border-fog-dark text-hills hover:text-bridge", data: { turbo_submits_with: "Scoring..." } %>
       </div>
     </div>
 
@@ -635,6 +636,16 @@
     <details>
       <summary class="text-sm font-semibold cursor-pointer text-muted">Full screening snapshot (debug)</summary>
       <pre class="mt-2 text-xs p-3 rounded overflow-x-auto max-h-96 overflow-y-auto" style="background: #f3f4f6; color: #374151; font-size: 11px; line-height: 1.4;"><%= JSON.pretty_generate(screening.profile_snapshot) %></pre>
+    </details>
+  </div>
+<% end %>
+
+<%# Web search results (debug, collapsible) %>
+<% if screening&.web_search_results.present? %>
+  <div class="card mt-4" style="padding: 16px;">
+    <details>
+      <summary class="text-sm font-semibold cursor-pointer text-muted">Web search results (debug)</summary>
+      <pre class="mt-2 text-xs p-3 rounded max-h-96 overflow-y-auto" style="background: #f3f4f6; color: #374151; font-size: 11px; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word;"><%= JSON.pretty_generate(screening.web_search_results) %></pre>
     </details>
   </div>
 <% end %>

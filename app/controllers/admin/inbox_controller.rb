@@ -46,8 +46,7 @@ class Admin::InboxController < Admin::BaseController
   # Retry all failed responses
   def retry_failed
     failed = UserEmail.where(email_type: "response", status: "failed")
-    failed.update_all(status: "approved", error_message: nil, retry_count: 0)
-    results = ResendBatchSender.new.send_batch!(failed.reload,
+    results = ResendBatchSender.retry_failed!(failed,
       mailer_method: ->(email) { UserMailer.response(email) },
       on_sent: ->(email) {
         email.in_response_to_reply&.update!(inbox_status: "responded")
@@ -117,6 +116,16 @@ class Admin::InboxController < Admin::BaseController
       .includes(:applicant_screening, :social_connections, :memories, :membership)
       .index_by(&:id)
 
+    # Batch preload delivery events for sent emails (1 query, no N+1)
+    sent_ids = emails.filter_map(&:sent_message_id)
+    delivery_events_by_id = if sent_ids.any?
+      EmailEvent.where(resend_email_id: sent_ids)
+        .order(:created_at)
+        .group_by(&:resend_email_id)
+    else
+      {}
+    end
+
     # Group by conversation
     emails_by_conv = emails.group_by(&:conversation_id)
     replies_by_conv = replies.group_by(&:conversation_id)
@@ -139,7 +148,7 @@ class Admin::InboxController < Admin::BaseController
       conv_emails.each do |email|
         next if email.email_type == "response" && email.status != "sent"
 
-        messages << {
+        msg = {
           direction: "outbound",
           from: "garry@garryslist.org",
           to: [user&.email_address || cold_from],
@@ -148,6 +157,14 @@ class Admin::InboxController < Admin::BaseController
           timestamp: email.created_at.iso8601,
           email_type: email.email_type
         }
+
+        # Include delivery events for sent emails
+        if email.sent_message_id.present?
+          events = delivery_events_by_id[email.sent_message_id] || []
+          msg[:delivery_events] = events.map { |e| { event_type: e.event_type, at: e.created_at.iso8601 } }
+        end
+
+        messages << msg
       end
 
       conv_replies.each do |reply|

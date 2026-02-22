@@ -851,6 +851,37 @@ bin/rails x:test     # Test X API connection
 - x:reingest NEVER deletes posts - preserves Post IDs for URL stability
 - Old x.rake backup at `lib/tasks/x_old.rake`
 
+### News Scan (Story Finder)
+
+Scans the web via Exa API for news articles per channel, then uses Sonnet to cluster results into scored story pitches with editorial briefs. Runs automatically 3x/day via cron, or manually via rake task.
+
+**Rake tasks:**
+```bash
+# Scan all active channels
+bin/rails news:scan
+
+# Scan a single channel (fuzzy name match)
+bin/rails "news:scan[Housing]"
+bin/rails "news:scan[Housing & YIMBY]"
+
+# Show scan statistics
+bin/rails news:status
+```
+
+**Kill file:** `touch tmp/.kill.news_scan`
+
+**Pipeline:**
+1. **Exa Search** — 20 results per channel, last 3 days, category=news
+2. **Dedup** — Skip articles seen in last 7 days
+3. **Sonnet Briefing** — For channels with 3+ new articles, cluster into scored story pitches
+4. **Auto-dismiss** — Clusters scoring below 40 are auto-dismissed
+
+**Safety:** Idempotent (7-day URL dedup prevents duplicates). Per-channel errors don't abort the scan.
+
+**Cron:** 6am, 12pm, 6pm PT (via `NewsScanJob` in `recurring.yml`)
+
+**Admin UI:** Story Finder tab on channel show (`/admin/channels/:id`) and story show (`/admin/stories/:id`) pages.
+
 ### News Bias Analysis (v3)
 
 v3 adds a commentary quality detector alongside the existing news bias detector. Articles are routed through one or both pipelines based on publication `outlet_mode` and per-article content classification.
@@ -1175,6 +1206,19 @@ Channel linking via Channel.find_for_issue (for issue/politician memories)
 ```bash
 bin/rails runner "User.find(ID).memories.where(\"source_context LIKE 'membership_application%'\").each { |m| puts \"[#{m.category}] #{m.content} (#{m.confidence}%)\" }"
 ```
+
+### Chat Message Classification
+
+Classify unclassified user chat messages into channels via Haiku LLM. Populates `channel_id` and `classified_at` on `chat_messages` for the `/admin/chats` topic heatmap.
+
+```bash
+bin/rails chat:classify    # Classify all unclassified user messages
+```
+
+- Uses `ChatMessageClassifierService` with Haiku (cheap, fast)
+- Log file: `log/chat_classify.log`
+- New messages are auto-classified via `ChatMessageClassificationJob` (5-min delayed, cache-deduped)
+- Run this once after deploy to backfill existing messages
 
 ### Recovery
 

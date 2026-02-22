@@ -249,7 +249,7 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
     @source.update!(affinity_score: 80)
 
     # Mock search to return our specific chunk
-    ContentChunk.stubs(:search).returns([@chunk])
+    ContentChunk.stubs(:hybrid_search).returns([@chunk])
 
     result = @tool.call({ query: "housing policy" })
 
@@ -260,7 +260,7 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
     org = Organization.create!(name: "Test Org #{SecureRandom.hex(4)}", gl_affinity_score: -60)
     @source.update!(affinity_score: nil, organization: org)
 
-    ContentChunk.stubs(:search).returns([@chunk])
+    ContentChunk.stubs(:hybrid_search).returns([@chunk])
 
     result = @tool.call({ query: "housing policy" })
 
@@ -270,20 +270,21 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
   test "output shows neutral affinity when no score available" do
     @source.update!(affinity_score: nil, organization: nil, publication: nil)
 
-    ContentChunk.stubs(:search).returns([@chunk])
+    ContentChunk.stubs(:hybrid_search).returns([@chunk])
 
     result = @tool.call({ query: "housing policy" })
 
     assert_includes result, "Affinity: 0 (neutral)"
   end
 
-  test "passes weight_by_affinity true to ContentChunk.search" do
-    ContentChunk.expects(:search).with("housing policy", limit: 5, weight_by_affinity: true, source_scope: nil).returns([])
+  test "passes user to ContentChunk.hybrid_search" do
+    ContentChunk.expects(:hybrid_search).with("housing policy", limit: 5, source_scope: nil, user: @user).returns([])
 
     result = @tool.call({ query: "housing policy" })
 
     assert_includes result, "No relevant content"
   end
+
 
   private
 

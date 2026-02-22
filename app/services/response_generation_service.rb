@@ -62,13 +62,14 @@ class ResponseGenerationService
     ChatTools::EndorsementsLookupTool,
     ChatTools::MyBallotTool,
     ChatTools::NewsExplorerTool,
+    (ChatTools::WebSearchTool if WebSearchService.available?),
     ChatTools::ElectionResultsTool,
     ChatTools::OrganizationRecommendationsTool,
     ChatTools::SetUserDistrictTool,
     ChatTools::SetAddressTool,
     ChatTools::SetNameTool,
     ChatTools::WriteReplyTool
-  ].freeze
+  ].compact.freeze
 
   MAX_TOOL_ITERATIONS = 8
 

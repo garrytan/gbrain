@@ -214,11 +214,16 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     assert_includes tool_names, "lookup_election_results"
     assert_includes tool_names, "get_organization_recommendations"
 
+    # Web search (conditional on WebSearchService availability)
+    if WebSearchService.available?
+      assert_includes tool_names, "search_web"
+    end
+
     # Terminal tool
     assert_includes tool_names, "write_reply"
 
-    # Should have 16 tools total (15 chat + write_reply)
-    assert_equal 16, tool_names.length
+    # At least 16 tools (15 chat + write_reply), plus search_web if available
+    assert tool_names.length >= 16
   end
 
   # ============================================

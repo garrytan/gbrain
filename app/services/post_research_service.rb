@@ -61,7 +61,7 @@ class PostResearchService
     @bundle_source_ids = @bundle.content_bundle_items.pluck(:content_source_id).to_set
 
     user_prompt = build_research_prompt
-    sys_prompt = system_prompt
+    sys_prompt = nil
     messages = [{ role: :user, content: user_prompt }]
     research_result = nil
     raw_response_json = nil
@@ -79,6 +79,10 @@ class PostResearchService
       end
 
       Rails.logger.info "[PostResearchService] Iteration #{iterations}/#{max_iter}"
+
+      # Recompute system prompt each iteration so dynamic sections
+      # (e.g. discover_related_content availability) reflect current state
+      sys_prompt = system_prompt
 
       # Verbose logging for evals
       if eval_verbose?
@@ -313,6 +317,10 @@ class PostResearchService
       6. **Counterpoint** — Search for the OTHER side of the argument. Strong articles address
          objections head-on.
       7. **Related policy** — Search for adjacent policies (housing → CEQA, crime → Prop 47)
+      8. **Web search** — Search the web for current information about named entities,
+         policies, or events. Web results are often more recent and detailed than the
+         knowledge base. Use alongside search_knowledge, not just as a fallback.
+         Attribute web results: "According to the SF Chronicle..." or "per a recent LAO report..."
 
       ### Search quality tips:
       - Use SPECIFIC terms, not vague ones ("SB 423 housing" not "California housing law")
@@ -898,6 +906,7 @@ class PostResearchService
       If we've already covered something, you need to know — both to avoid contradicting prior
       coverage and to build on it.
 
+      #{related_content_discovery_prompt}
       ## Efficiency
       You can call multiple search tools in a single response. When exploring a topic,
       issue 2-3 searches simultaneously. For example, call both search_garry_takes AND
@@ -920,8 +929,29 @@ class PostResearchService
     base_prompt
   end
 
+  def discover_related_available?
+    !@discover_related_called && @bundle.persisted?
+  end
+
+  def related_content_discovery_prompt
+    return "" unless discover_related_available?
+
+    <<~PROMPT
+      ## Related Content Discovery
+      You have access to `discover_related_content` which finds content from other posts (draft,
+      published, rejected) that could strengthen this article. It evaluates each source by its
+      ARGUMENT ROLE — how it would help this specific post. Call it early in research (iteration 1-2).
+      After reviewing results, use search_knowledge to pull in specific sources you want to incorporate.
+
+    PROMPT
+  end
+
   def tool_definitions
-    [search_knowledge_tool, search_garry_takes_tool, complete_research_tool]
+    tools = [search_knowledge_tool, search_garry_takes_tool]
+    tools << search_web_tool if WebSearchService.available?
+    tools << discover_related_content_tool if discover_related_available?
+    tools << complete_research_tool
+    tools
   end
 
   def search_knowledge_tool
@@ -977,6 +1007,55 @@ class PostResearchService
         },
         required: ["query"]
       }
+    }
+  end
+
+  def search_web_tool
+    {
+      name: "search_web",
+      description: "Search the public web for current information about people, policies, events, " \
+                   "or any topic you're researching. Use freely alongside search_knowledge — " \
+                   "web results often have more recent and detailed information. " \
+                   "Attribute web results properly (e.g., 'According to the SF Chronicle...').",
+      input_schema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Search query — use specific names, policies, or events " \
+                         "(e.g., 'California Teachers Association SB 1234', not 'education reform')"
+          },
+          num_results: {
+            type: "integer",
+            description: "Number of results (1-5, default 3)"
+          },
+          category: {
+            type: "string",
+            enum: %w[news company research github],
+            description: "Optional category filter. Use 'news' for current events, " \
+                         "'research' for academic/policy papers, 'company' for org info."
+          },
+          recency: {
+            type: "string",
+            enum: %w[day week month year],
+            description: "How recent the results should be. Use 'day' or 'week' for breaking news, " \
+                         "'month' for recent developments, 'year' for general context."
+          }
+        },
+        required: ["query"]
+      }
+    }
+  end
+
+  def discover_related_content_tool
+    {
+      name: "discover_related_content",
+      description: "Find content from related posts (draft, published, rejected) that could " \
+                   "strengthen this article's argument. Returns sources evaluated by HOW they " \
+                   "help: supporting evidence, case studies, counter-narratives, authority quotes, " \
+                   "or recent developments. Call ONCE, early in research. Follow up with " \
+                   "search_knowledge for specific sources you want to incorporate.",
+      input_schema: { type: "object", properties: {}, required: [] }
     }
   end
 
@@ -1259,15 +1338,27 @@ class PostResearchService
     entry = { tool: name, input: input.deep_dup, timestamp: start_time }
 
     begin
-      result_text = case name
+      raw_result = case name
       when "search_knowledge"
         execute_search_knowledge(input)
       when "search_garry_takes"
         execute_search_garry_takes(input)
+      when "search_web"
+        execute_search_web(input)
+      when "discover_related_content"
+        execute_discover_related_content(input)
       when "complete_research"
         "Research compiled successfully."
       else
         "Unknown tool: #{name}"
+      end
+
+      # search_web returns { text:, raw_results: } hash; extract text for LLM, store raw for debugging
+      if raw_result.is_a?(Hash)
+        result_text = raw_result[:text]
+        entry[:raw_results] = raw_result[:raw_results]
+      else
+        result_text = raw_result
       end
 
       duration_ms = ((Time.current - start_time) * 1000).round
@@ -1378,6 +1469,88 @@ class PostResearchService
     end
 
     "Found #{chunks.length} prior Garry takes for \"#{query}\":\n\n#{results.join("\n---\n")}"
+  end
+
+  def execute_search_web(input)
+    query = input["query"] || input[:query]
+    num_results = (input["num_results"] || input[:num_results] || 3).to_i.clamp(1, 5)
+    category = input["category"] || input[:category]
+    recency = input["recency"] || input[:recency]
+
+    return "Please provide a search query." if query.blank?
+
+    # Enforce per-research web search limit
+    @web_search_count ||= 0
+    max_searches = AppConstants.web_search[:max_searches_per_research] || 3
+    if @web_search_count >= max_searches
+      return "Web search limit reached (#{max_searches} per article). Use search_knowledge for additional research."
+    end
+    @web_search_count += 1
+
+    # Map recency to start_date
+    start_date = case recency
+    when "day" then 1.day.ago.to_date.iso8601
+    when "week" then 1.week.ago.to_date.iso8601
+    when "month" then 1.month.ago.to_date.iso8601
+    when "year" then 1.year.ago.to_date.iso8601
+    end
+
+    result = WebSearchService.search(query, num_results: num_results, category: category, start_date: start_date)
+
+    if result[:results].empty?
+      return "No web results found for: \"#{query}\""
+    end
+
+    formatted = result[:results].map.with_index(1) do |r, i|
+      parts = []
+      parts << "**Result #{i}: #{r[:title] || 'Untitled'}**"
+      parts << "URL: #{r[:url]}" if r[:url]
+      parts << "Published: #{r[:published_date]}" if r[:published_date]
+      if r[:content].present?
+        parts << r[:content]
+      else
+        parts << "(no content available)"
+      end
+      parts.join("\n")
+    end
+
+    formatted_text = "Found #{result[:results].size} web results for \"#{query}\":\n\n#{formatted.join("\n---\n")}"
+
+    # Return hash so caller can store raw results in tool_log for admin debugging
+    { text: formatted_text, raw_results: result[:results] }
+  rescue WebSearchService::Error => e
+    Rails.logger.warn "[PostResearchService] Web search failed: #{e.message}"
+    "Web search temporarily unavailable. Continue with search_knowledge for research."
+  end
+
+  def execute_discover_related_content(_input)
+    @discover_related_called = true
+    discovery = RelatedBundleDiscovery.new(
+      @bundle,
+      excluded_bundle_ids: [@bundle.id, *@associated_bundles.map(&:id)]
+    )
+    results = discovery.discover
+
+    return "No related content found that would strengthen this article." if results.empty?
+
+    formatted = results.map.with_index(1) do |r, i|
+      bundle = ContentBundle.find_by(id: r[:bundle_id])
+      post_info = bundle&.post ? " (Post: \"#{bundle.post.title}\")" : ""
+      source_info = if r[:best_source_ids].present?
+        sources = ContentSource.where(id: r[:best_source_ids]).pluck(:source_type, :title)
+        sources.map { |type, title| "  - [#{type}] #{title}" }.join("\n")
+      else
+        ""
+      end
+
+      parts = []
+      parts << "**#{i}. #{r[:argument_role].humanize}** (relevance: #{r[:relevance_score]}/10)#{post_info}"
+      parts << "#{r[:how_it_helps]}"
+      parts << "Key sources:\n#{source_info}" if source_info.present?
+      parts.join("\n")
+    end
+
+    "Found #{results.size} related content bundles:\n\n#{formatted.join("\n---\n")}"
   end
 
   # ============================================================

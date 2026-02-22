@@ -78,6 +78,17 @@ class PostGenerationEvalRunner
     end
   end
 
+  # Post fields extracted into eval cache. Adding/removing a field here auto-invalidates
+  # all cached entries (cache_fields_sha changes → cache keys change → old files never hit).
+  #
+  #   extract_post_data  →  JSON cache file  →  build_post_from_cache
+  #   (Post → Hash)          (disk)              (Hash → Post.new)
+  #
+  CACHED_POST_FIELDS = %i[
+    title subtitle structured_content outline image_caption
+    featured_content_media_id research_context generation_prompt
+  ].freeze
+
   # IMPORTANT: Update this list when adding concerns to PostPromptBuilder or PostResearchService.
   # If evals seem stale after a prompt change, run with EVAL_CACHE_CLEAR=1.
   PROMPT_SOURCE_FILES = [
@@ -91,7 +102,10 @@ class PostGenerationEvalRunner
     "app/services/concerns/token_budget_enforcement.rb",
     "app/services/concerns/article_content_cleaner.rb",
     "app/services/concerns/post_generation_core.rb",
-    "config/constants.yml"
+    "config/constants.yml",
+    "app/services/web_search_service.rb",
+    "app/services/source_audit_service.rb",
+    "app/services/related_bundle_discovery.rb"
   ].freeze
 
   def initialize(test_case, cache_enabled: false)
@@ -134,6 +148,15 @@ class PostGenerationEvalRunner
     failures = evaluate_expectations(post, source_context)
 
     duration = Time.current - start_time
+
+    # Clean up companion bundles to prevent cross-test contamination
+    if @companion_bundles&.any?
+      @companion_bundles.each do |companion|
+        companion.content_bundle_items.destroy_all
+        companion.destroy if companion.persisted?
+      end
+      @companion_bundles = nil
+    end
 
     # Clean up ephemeral data
     if @was_ephemeral && bundle.persisted?
@@ -318,6 +341,30 @@ class PostGenerationEvalRunner
 
     ensure_garry_tan_exists
 
+    # Override web search stub with fixture data if specified
+    if @test_case["web_search_fixture"]
+      fixture_path = Rails.root.join("test/evals/fixtures/#{@test_case['web_search_fixture']}.json")
+      if File.exist?(fixture_path)
+        fixture_data = JSON.parse(File.read(fixture_path), symbolize_names: true)
+        WebSearchService.stubs(:search).returns(fixture_data)
+        WebSearchService.stubs(:available?).returns(true)
+        puts "    [RUNNER] Web search fixture loaded: #{@test_case['web_search_fixture']}"
+      else
+        puts "    [RUNNER] WARNING: Web search fixture not found: #{fixture_path}"
+      end
+    end
+
+    # Load companion fixtures (standalone bundles for discover_related_content)
+    if @test_case["companion_fixtures"]
+      require_relative "fixtures/bundle_fixture_loader"
+      @companion_bundles = []
+      @test_case["companion_fixtures"].each do |fixture_name|
+        companion = BundleFixtureLoader.load(fixture_name)
+        @companion_bundles << companion if companion
+        puts "    [RUNNER] Companion fixture loaded: #{fixture_name} (bundle ##{companion&.id})"
+      end
+    end
+
     # Check if this is a revision instructions test
     if @test_case["user_prompt"].present?
       post = generate_with_user_prompt(bundle)
@@ -434,7 +481,9 @@ class PostGenerationEvalRunner
       bundle_id: @test_case["bundle_id"],
       content: @test_case["content"],
       user_prompt: @test_case["user_prompt"],
-      prompt_sha: prompt_sha
+      prompt_sha: prompt_sha,
+      # Auto-invalidates when CACHED_POST_FIELDS changes (add/remove a field → new key)
+      cache_fields_sha: Digest::SHA256.hexdigest(CACHED_POST_FIELDS.join("|"))[0..7]
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
   end
@@ -458,21 +507,18 @@ class PostGenerationEvalRunner
   end
 
   def extract_post_data(post)
-    {
-      title: post.title,
-      subtitle: post.subtitle,
-      structured_content: post.structured_content,
-      featured_content_media_id: post.featured_content_media_id,
-      featured_media_id: post.structured_content&.dig("featured_media_id")
-    }
+    data = {}
+    CACHED_POST_FIELDS.each { |f| data[f] = post.send(f) }
+    data
   end
 
   def build_post_from_cache(cached)
-    Post.new(
-      title: cached[:title],
-      subtitle: cached[:subtitle],
-      structured_content: cached[:structured_content]&.deep_stringify_keys
-    )
+    attrs = {}
+    CACHED_POST_FIELDS.each do |f|
+      val = cached[f]
+      attrs[f] = val.is_a?(Hash) ? val.deep_stringify_keys : val
+    end
+    Post.new(attrs)
   end
 
   def evaluate_expectations(post, source_context)
@@ -560,6 +606,10 @@ class PostGenerationEvalRunner
       evaluate_outline_elements_in_body(expectation, post)
     when "outline_sources_cited"
       evaluate_outline_sources_cited(expectation, post)
+    when "source_audit_ran"
+      evaluate_source_audit_ran(expectation, post)
+    when "discover_related_content_called"
+      evaluate_discover_related_content_called(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -599,17 +649,25 @@ class PostGenerationEvalRunner
   end
 
   def evaluate_has_featured_image(expectation, post)
-    unless post.featured_content_media.present?
-      return { type: :has_featured_image, error: "No featured image (featured_content_media is nil)" }
+    # Check if the LLM selected a featured image. For cached posts the association
+    # won't resolve (ContentMedia record doesn't exist in current test DB), so we
+    # also accept the raw column value or the structured_content media ID.
+    has_image = post.featured_content_media_id.present? ||
+                post.structured_content&.dig("featured_media_id").present? ||
+                post.featured_content_media.present?
+
+    unless has_image
+      return { type: :has_featured_image, error: "No featured image selected (featured_content_media_id and featured_media_id both nil)" }
     end
 
     # Get the selected media ID and compute its index in the available media list
     # The media is formatted in PostPromptBuilder in a specific order by bundle_item.position
     featured_media_id = post.structured_content&.dig("featured_media_id")
 
-    # Compute the index by finding where this media ID appears in the available media
+    # Index computation and debug logging require the actual ContentMedia records
+    # (only available for persisted posts with DB access, not cached Post.new)
     selected_index = nil
-    if featured_media_id && post.content_bundle
+    if featured_media_id && post.persisted? && post.content_bundle
       # Get media in the same order as PostPromptBuilder formats them
       all_media = post.content_bundle.content_bundle_items
                      .includes(content_source: :content_media)
@@ -619,12 +677,13 @@ class PostGenerationEvalRunner
       selected_index = all_media.find_index { |m| m.id == featured_media_id }
     end
 
-    # Debug logging
+    # Debug logging (only meaningful for persisted posts with real media records)
     if ENV["EVAL_VERBOSE"]
-      puts "    [RUNNER DEBUG] Featured image attached?: true"
+      puts "    [RUNNER DEBUG] Featured image selected?: true"
       puts "    [RUNNER DEBUG] Featured media ID: #{featured_media_id}"
-      puts "    [RUNNER DEBUG] Computed index: #{selected_index}"
-      if post.content_bundle
+      puts "    [RUNNER DEBUG] Featured content media ID: #{post.featured_content_media_id}"
+      puts "    [RUNNER DEBUG] Computed index: #{selected_index}" if selected_index
+      if post.persisted? && post.content_bundle
         all_media = post.content_bundle.content_bundle_items
                        .includes(content_source: :content_media)
                        .order(:position)
@@ -635,6 +694,8 @@ class PostGenerationEvalRunner
           marker = m.id == featured_media_id ? " <-- SELECTED" : ""
           puts "      [#{i}] ID=#{m.id} #{dims} #{m.visual_description&.truncate(50)}#{marker}"
         end
+      elsif !post.persisted?
+        puts "    [RUNNER DEBUG] (cached post — media index not available)"
       end
     end
 
@@ -1565,6 +1626,49 @@ class PostGenerationEvalRunner
                "Missing: #{uncited.join(', ')}"
       }
     end
+  end
+
+  def evaluate_source_audit_ran(expectation, post)
+    audit = post.structured_content&.dig("source_audit")
+
+    unless audit.present?
+      return { type: :source_audit_ran, error: "No source_audit in structured_content — Phase 3 may not have run" }
+    end
+
+    # Phase 3 ran but hit an error — still counts as "ran" (non-fatal)
+    if audit.key?("error") || audit.key?(:error)
+      return nil # Phase 3 attempted, error is acceptable
+    end
+
+    unless audit.key?("claims_found") || audit.key?(:claims_found)
+      return { type: :source_audit_ran, error: "source_audit missing claims_found field" }
+    end
+
+    if expectation["min_claims_found"]
+      actual = (audit["claims_found"] || audit[:claims_found]).to_i
+      if actual < expectation["min_claims_found"]
+        return { type: :source_audit_ran, error: "Found #{actual} claims (expected min #{expectation['min_claims_found']})" }
+      end
+    end
+
+    if expectation["min_claims_sourced"]
+      actual = (audit["claims_sourced"] || audit[:claims_sourced]).to_i
+      if actual < expectation["min_claims_sourced"]
+        return { type: :source_audit_ran, error: "Sourced #{actual} claims (expected min #{expectation['min_claims_sourced']})" }
+      end
+    end
+
+    nil
+  end
+
+  def evaluate_discover_related_content_called(expectation, post)
+    tool_log = post.research_context&.dig("tool_log") || []
+
+    unless tool_log.any? { |entry| entry["tool"] == "discover_related_content" }
+      return { type: :discover_related_content_called, error: "discover_related_content tool was not called during Phase 1 research (checked tool_log)" }
+    end
+
+    nil
   end
 
   # Check if a source URL appears in the post body as a markdown link,

@@ -1,14 +1,6 @@
 require "test_helper"
 
 class ContentChunkTest < ActiveSupport::TestCase
-  # Helper: build a 1536-dim embedding with value in first dim, rest zeros
-  def make_embedding(first_dim_value, second_dim_value = 0.0)
-    emb = [0.0] * 1536
-    emb[0] = first_dim_value
-    emb[1] = second_dim_value
-    emb
-  end
-
   setup do
     # Query embedding: points in [1, 0, 0, ...] direction
     @query_embedding = make_embedding(1.0)
@@ -381,5 +373,290 @@ class ContentChunkTest < ActiveSupport::TestCase
     texts = results.map(&:chunk_text)
 
     assert_not_includes texts, "chunk-test-draft-blog", "Draft blog post chunks should be excluded"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Hybrid search
+  # ─────────────────────────────────────────────────────────
+
+  test "hybrid_search returns results from both vector and keyword matches" do
+    # Source found ONLY via keyword (far embedding filtered by vector threshold, but title matches)
+    keyword_only_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-kw-only-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy reform in California",
+      garrylist_worthy: true,
+      raw_content: "Keyword content"
+    )
+    keyword_only_source.content_chunks.create!(
+      chunk_text: "chunk-test-keyword-only",
+      chunk_position: 0,
+      embedding: make_embedding(0.3, 0.9),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Source found ONLY via vector (close embedding, but title won't match "housing")
+    vector_only_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-vec-only-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Unrelated topic about technology",
+      garrylist_worthy: true,
+      raw_content: "Vector content"
+    )
+    vector_only_source.content_chunks.create!(
+      chunk_text: "chunk-test-vector-only",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    results = ContentChunk.hybrid_search("housing", limit: 10)
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-keyword-only", "Keyword-matched source should appear"
+    assert_includes texts, "chunk-test-vector-only", "Vector-matched source should appear"
+  end
+
+  test "hybrid_search deduplicates sources appearing in both lists" do
+    # Source with title matching keyword AND close embedding → appears in both lists
+    both_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-both-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy reform",
+      garrylist_worthy: true,
+      raw_content: "Both content"
+    )
+    both_source.content_chunks.create!(
+      chunk_text: "chunk-test-both-match",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    results = ContentChunk.hybrid_search("housing", limit: 10)
+
+    # Should appear exactly once (not duplicated from both lists)
+    matching = results.select { |r| r.content_source_id == both_source.id }
+    assert_equal 1, matching.length, "Same source should appear only once after RRF merge"
+  end
+
+  test "hybrid_search returns keyword-only results when embedding fails" do
+    EmbeddingService.unstub(:embed)
+    EmbeddingService.stubs(:embed).returns(nil)
+
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-kw-fallback-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy reform",
+      garrylist_worthy: true,
+      raw_content: "Keyword fallback content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-kw-fallback",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    results = ContentChunk.hybrid_search("housing", limit: 10)
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-kw-fallback", "Should still find via keyword when embedding fails"
+  end
+
+  test "hybrid_search returns vector-only results when keyword search empty" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-vec-fallback-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Unrelated title that will not match",
+      garrylist_worthy: true,
+      raw_content: "Vector fallback content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-vec-fallback",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Search term that won't match any title in tsvector
+    results = ContentChunk.hybrid_search("zyxwvutnonexistent", limit: 10)
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-vec-fallback", "Should find via vector when keyword returns nothing"
+  end
+
+  test "hybrid_search returns empty when both searches return nothing" do
+    EmbeddingService.unstub(:embed)
+    EmbeddingService.stubs(:embed).returns(nil)
+
+    results = ContentChunk.hybrid_search("zyxwvutnonexistent", limit: 10)
+    assert_empty results
+  end
+
+  test "hybrid_search with user applies interest boost" do
+    user = users(:verified_user)
+
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-interest-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy",
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-interest-boosted",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    ContentRelevanceService.expects(:derive_user_interests).with(user).returns(["housing policy"])
+    EmbeddingService.unstub(:embed_batch)
+    EmbeddingService.expects(:embed_batch).with(["housing policy"]).returns([make_embedding(1.0)])
+
+    with_caching do
+      results = ContentChunk.hybrid_search("housing", limit: 10, user: user)
+      assert results.any?, "Should return results with user interest boost"
+    end
+  end
+
+  test "hybrid_search with user without preferences returns results without boost" do
+    user = users(:verified_user)
+
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-noprefs-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy",
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-no-prefs",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    ContentRelevanceService.stubs(:derive_user_interests).returns([])
+    EmbeddingService.unstub(:embed_batch)
+    EmbeddingService.expects(:embed_batch).never
+
+    with_caching do
+      results = ContentChunk.hybrid_search("housing", limit: 10, user: user)
+      assert results.any?, "Should still return results even with no user interests"
+    end
+  end
+
+  test "hybrid_search respects source_scope filter" do
+    article_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-hscope-art-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing article content",
+      garrylist_worthy: true,
+      raw_content: "Article content"
+    )
+    article_source.content_chunks.create!(
+      chunk_text: "chunk-test-hscope-article",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    tweet_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-hscope-tw-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Housing tweet content",
+      garrylist_worthy: true,
+      raw_content: "Tweet content"
+    )
+    tweet_source.content_chunks.create!(
+      chunk_text: "chunk-test-hscope-tweet",
+      chunk_position: 0,
+      embedding: make_embedding(0.99),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    scope = ContentSource.where(source_type: "article")
+    results = ContentChunk.hybrid_search("housing", limit: 10, source_scope: scope)
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-hscope-article"
+    assert_not_includes texts, "chunk-test-hscope-tweet"
+  end
+
+  test "hybrid_search respects exclude_source_ids" do
+    included_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-hincl-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing included content",
+      garrylist_worthy: true,
+      raw_content: "Included content"
+    )
+    included_source.content_chunks.create!(
+      chunk_text: "chunk-test-hybrid-included",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    excluded_source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-hexcl-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing excluded content",
+      garrylist_worthy: true,
+      raw_content: "Excluded content"
+    )
+    excluded_source.content_chunks.create!(
+      chunk_text: "chunk-test-hybrid-excluded",
+      chunk_position: 0,
+      embedding: make_embedding(0.99),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    results = ContentChunk.hybrid_search("housing", limit: 10, exclude_source_ids: [excluded_source.id])
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-hybrid-included"
+    assert_not_includes texts, "chunk-test-hybrid-excluded"
+  end
+
+  test "hybrid_search caches interest embeddings across calls" do
+    user = users(:verified_user)
+
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-cache-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy",
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-cached",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    ContentRelevanceService.stubs(:derive_user_interests).returns(["housing policy"])
+    EmbeddingService.unstub(:embed_batch)
+    EmbeddingService.expects(:embed_batch).once.returns([make_embedding(1.0)])
+
+    with_caching do
+      ContentChunk.hybrid_search("housing", limit: 5, user: user)
+      ContentChunk.hybrid_search("housing", limit: 5, user: user)
+    end
   end
 end

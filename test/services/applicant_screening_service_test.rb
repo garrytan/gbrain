@@ -947,6 +947,32 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     assert screening.profile_snapshot.key?("x"), "Should fetch X data from active connection"
   end
 
+  # ─── Rescore (scoring-only re-run) ──────────────────────
+
+  test "rescore! re-runs scoring and sets completed status" do
+    screening = @user.create_applicant_screening!(screening_status: "completed", screened_at: 1.day.ago)
+
+    service = ApplicantScreeningService.new(@user)
+    result = service.rescore!
+
+    assert_equal "completed", result.screening_status
+    assert_equal 42, result.affinity_score
+    assert_equal "Test applicant looks reasonable", result.affinity_reasoning
+    # screened_at should be updated to now
+    assert result.screened_at > 1.minute.ago
+  end
+
+  test "rescore! sets failed status when scorer errors" do
+    screening = @user.create_applicant_screening!(screening_status: "completed", screened_at: 1.day.ago)
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("LLM down"))
+
+    service = ApplicantScreeningService.new(@user)
+    result = service.rescore!
+
+    assert_equal "failed", result.screening_status
+    assert_match "Scoring failed", result.last_error
+  end
+
   # ─── Stage 4: Channel assignment ─────────────────────────
 
   test "assigns channels after scoring" do

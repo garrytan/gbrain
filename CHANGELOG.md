@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.6.0.0] - 2026-02-22
+## [1.6.6.0] - 2026-02-22
 
 ### Added
 - **X Thread Posting System** — Full pipeline for promoting Garry's List articles to X as threads from @garrytan
@@ -25,6 +25,140 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Admin sidebar** — "X Threads" nav item with scheduled count badge
 - **"Design X Thread" button** on admin post show pages
 - **ToolCallingLoop nudge support** — Exposes `@_last_loop_messages` for post-loop retry patterns (used by designer nudge)
+- **Phase 3 Source Audit** — After Phase 2 writes the post body, a new Phase 3 scans for unsourced factual claims (numbers, votes, dates) and patches them with Exa-sourced inline links. Configurable via `config/constants.yml` under `source_audit`. Non-fatal: errors are captured and the post ships without patching.
+- **Related Bundle Discovery** — Phase 1 research now has a `discover_related_content` tool that finds sources from other posts (draft/published/rejected) evaluated by argument role (supporting evidence, case studies, counter-narratives). Called once per research session, early in iteration 1-2.
+- **`source_linking` judge criterion** — New eval criterion that scores whether specific factual claims have inline markdown links. Catches unsourced statistics and named events.
+- **`source_audit_ran` eval expectation** — Verifies Phase 3 executed (claims extracted, even if Exa unavailable in eval).
+
+### Added
+- **Phase 3 Source Audit** — After Phase 2 writes the post body, a new Phase 3 scans for unsourced factual claims (numbers, votes, dates) and patches them with Exa-sourced inline links. Configurable via `config/constants.yml` under `source_audit`. Non-fatal: errors are captured and the post ships without patching.
+- **Related Bundle Discovery** — Phase 1 research now has a `discover_related_content` tool that finds sources from other posts (draft/published/rejected) evaluated by argument role (supporting evidence, case studies, counter-narratives). Called once per research session, early in iteration 1-2.
+- **`source_linking` judge criterion** — New eval criterion that scores whether specific factual claims have inline markdown links. Catches unsourced statistics and named events.
+- **`source_audit_ran` eval expectation** — Verifies Phase 3 executed (claims extracted, even if Exa unavailable in eval).
+
+### Changed
+- **Eval cache auto-versioning** — `CACHED_POST_FIELDS` constant is the single source of truth for cached post fields. Adding/removing a field auto-invalidates all cache entries via `cache_fields_sha` in the cache key. Eliminates stale-cache failures.
+- **Eval parallel aggregation** — Workers write partials on every teardown (not just last test). `Minitest.after_run` in parent merges all worker partials into one JSON + one S3 upload. S3 filenames include `{passed}of{total}` counts.
+- **`has_featured_image` eval check** — Now checks `featured_content_media_id` column value (works for cached posts) instead of only the ActiveRecord association (which fails when ContentMedia record doesn't exist in test DB).
+- **`bundle_fixture_loader` TweetLink lookup** — Fixed uniqueness constraint: looks up by `(linked_content_id, x_account_id)` instead of `(tweet, linked_content)`.
+
+## [1.6.5.0] - 2026-02-22
+
+### Added
+- **Story Finder pipeline** — Automated news intelligence system: Exa API searches per channel (3x/day cron), Sonnet clusters articles into scored editorial briefs with evidence previews. Full 2-phase pipeline: search → cluster.
+- **Wire Room UI on channel show page** — Dense scrollable feed of scored clusters with [+] buttons to pull items into a sticky composer sidebar. Expandable LLM briefs, evidence cards with key quotes, unclustered articles section.
+- **Wire Room UI on story show page** — Cross-channel Story Finder tab aggregating clusters from all channels associated with a story, sorted by worthiness score.
+- **Browsable scan history** — Clickable pill nav above the wire feed lets admins browse past scan results. Controller accepts `scan_id` param to load any historical scan's clusters.
+- **Channel show page** — New admin show page with Overview + Story Finder tabs, replacing previous redirect-to-edit behavior. Channel names on index now link to show page.
+- **Async per-channel scanning** — "Scan Now" button triggers single-channel scan via background job with polling status indicator.
+- **ExaService** — Exa news search API wrapper with retry logic, rate limit handling, and configurable delay between requests.
+- **NewsScanService + NewsScanClusteringService** — Pipeline orchestrator and Sonnet briefing service with channel context (summary, recent posts, worthiness criteria, voice DNA).
+- **Rake tasks** — `news:scan[channel_name]` for manual scans with gold-standard logging and graceful shutdown; `news:status` for diagnostics.
+- **Data model** — `news_scans`, `news_scan_articles`, `news_scan_clusters` tables with state machine (pending → searching → clustering → complete/failed).
+- **Stimulus controllers** — `story_composer_controller` (add/clear URLs in composer), `poll_scan_controller` (async scan status polling), `tabs_controller` (tab switching).
+
+## [1.6.4.0] - 2026-02-22
+
+### Fixed
+- **Image LCP optimization** — Post cards were serving 1200px images for 400px display (3x oversized). Switched to card variant with srcset for proper responsive images.
+- **Below-fold lazy loading** — Added `loading="lazy"` and `decoding="async"` to homepage featured cards, lead cards, preview cards, and feed post cards. Frees bandwidth for above-fold content.
+- **Hero image priority** — Added `fetchpriority="high"` to hero images on post show pages and homepage hero card. Browser now fetches the LCP element first.
+- **Hero image preload** — Added `<link rel="preload">` in `<head>` for hero images on post show pages, starting the fetch before body parsing.
+- **CDN preconnect** — Added `<link rel="preconnect">` for CloudFront, eliminating DNS+TLS latency on first image request.
+- **Image dimensions for CLS** — Added `width`/`height` attributes from ContentMedia metadata to all card and hero images, preventing layout shift.
+- **AI-generated images missing dimensions** — `ImageGenerationService` now sets width/height (1536x1024) in metadata. Backfill migration fixes 7 existing posts.
+
+## [1.6.3.0] - 2026-02-22
+
+### Fixed
+- **Membership application rage-click UX** — PostHog showed 107+ rage clicks on `/membership`. Root cause: invisible evaluation state machine. Users hit 80 chars, saw green counter, and thought they were done while Haiku was still running or had rejected them.
+  - Replace subtle `opacity-50` with `btn-blocked` class (stronger dimming + `cursor-not-allowed`)
+  - Add persistent essay progress status below Continue button ("2 of 4 reviewed", "Reviewing your answers...")
+  - Per-field failure messages in tooltip ("Anger story — add more detail" instead of generic)
+  - Scroll to first problem essay with ring highlight on blocked Continue click
+  - Add hint-attention animation on essay hint text (persists until user types)
+- **Civic step empty textarea guidance** — Show contextual message when checkbox selected but textarea empty ("personalize your experience"), vs no checkbox ("select at least one issue").
+- **localStorage submit validation** — If localStorage restores form to a later step but name/address fields on step 0 are empty, submit now catches this, jumps back, highlights the missing field, and shows a tooltip.
+- **Consistent step-feedback text sizing** — Normalized all `.step-feedback` divs to `text-sm` to match counter text.
+
+## [1.6.2.0] - 2026-02-22
+
+### Added
+- **Web search in applicant scoring** — Two-phase architecture: Phase 0 auto-searches for applicant name/org affiliations via Exa, Phase 1 agentic loop with `search_knowledge`, `search_web`, and `score_applicant` tools. Catches false positives where essays look good but public record shows misalignment.
+- **ScoreApplicantTool** — Terminal BaseTool for the scorer's ToolCallingLoop, following WriteReplyTool pattern. LLM calls it after researching to submit final score.
+- **Web search in email replies** — `WebSearchTool` added to `ResponseGenerationService` so reply agent can search for current events when RAG comes up empty.
+- **Admin re-score button** — On membership detail and index pages. Re-runs scorer without re-fetching social data. Uses new `ApplicantScreeningService#rescore!` method with proper status lifecycle.
+- **Web search results debug section** — Collapsible JSON view on admin membership detail showing raw Exa queries and results from scoring.
+- **`web_search_results` JSONB column** on `applicant_screenings` — Stores preprocessing and agentic search results for admin visibility.
+
+### Changed
+- **ApplicantAffinityScorer** — Rewritten to use `ToolCallingLoop` concern with max 4 iterations. Calls `ApplicationMemoryExtractor` inline for entity extraction. Falls back to single-shot scoring if loop ends without `score_applicant`.
+- **ApplicantScreeningService** — Stores `web_search_results` from scorer. New public `rescore!` method handles scoring-only re-runs with status lifecycle management.
+- **ResponsePromptBuilder** — Added `search_web` to tool instructions section.
+- **Scorer test suite** — Full rewrite with 18 test cases covering preprocessing, agentic loop, integration, prompt content, web search availability, and error handling.
+
+## [1.6.1.0] - 2026-02-21
+
+### Added
+- **Web search via Exa API** — `WebSearchService` provides public web search for post research and chat. Uses raw Faraday, tiered caching (15min/1hr/6hr), error hierarchy matching FirecrawlService pattern.
+- **PostResearchService search_web tool** — 4th tool in Phase 1 agentic loop. Conditionally included when API key is configured. Max 8 web searches per article (configurable). Use freely alongside RAG, not just as fallback. Raw Exa results captured in tool_log for admin debugging.
+- **ChatTools::WebSearchTool** — Chat tool with per-user rate limiting (10/hour via Rails.cache.increment). Returns results with `{{card:URL}}` embeds.
+- **Post generation eval case** — `web_search_gap_fill.yml` tests web search integration with fixture'd Exa results when RAG returns empty.
+- **Exa API smoke test** — `test/smoke/external_apis_test.rb` covers search, content retrieval, and empty results.
+- **web_search config in constants.yml** — `max_searches_per_research`, `max_results_per_query`, `default_results`, `max_content_chars`, `chat_rate_limit_per_hour`.
+
+### Changed
+- **ChatResponderService TOOLS** — Conditionally includes `WebSearchTool` when `WebSearchService.available?`
+- **System prompt updates** — garry_agent.txt now includes web search guidance in tool usage and news browsing sections
+- **PostResearchService prompt** — Web search promoted from fallback to "use freely alongside search_knowledge". Limit raised from 3 to 8.
+- **AI Logs tab** — Web Search Results section shows per-query results with titles, URLs, and snippets. web_search_count derived from tool_log.
+- **Admin chat prompt hardening** — Expanded "don't end with questions" rule with explicit anti-patterns
+
+### Fixed
+- **Outline parsing against LLM stringification** — LLM sometimes returns outline as JSON string with extra trailing `}` from parent object; retry logic trims trailing braces
+- **Voice trait misclassification** — Disambiguated `name_the_villain` vs `direct_challenge` in enum description so LLM correctly identifies named villains
+- **Eval cache data loss** — `extract_post_data`/`build_post_from_cache` now store/restore outline, image_caption, featured_content_media_id
+
+## [1.6.0.0] - 2026-02-22
+
+### Added
+- **Hybrid search (RRF fusion)** — `ContentChunk.hybrid_search` fuses tsvector keyword search with pgvector cosine similarity via Reciprocal Rank Fusion, catching both exact keyword matches ("Scott Wiener") and semantic matches ("housing shortage" → "zoning reform")
+- **Personalized search results** — Hybrid search boosts results matching user channel preferences via cached interest embeddings (1hr TTL, invalidated on preference change)
+- **Semantic fallback for SearchService** — When tsvector returns <3 results on non-typeahead searches, falls back to vector search to fill gaps
+- **Semantic fallback for NewsExplorerTool** — Empty keyword results with a topic trigger vector search as fallback
+- **Chat message channel classification** — `ChatMessageClassifierService` batch-classifies user chat messages into Channels via Haiku LLM, with 5-min delayed job and cache-based dedup to prevent duplicate enqueues
+- **ChannelClassifier concern** — Extracted 5 shared methods from `XPostClassifierService` (load_channels, channel_list_for_prompt, resolve_channel, parse_results, LlmResponseParser) into reusable concern
+- **`chat:classify` rake task** — Backfill classifier for existing chat messages (documented in MAINTENANCE.md)
+- **`classified_topic_summary` dashboard method** — LLM-classified topic heatmap for admin chat dashboard with "Other" row for classified-but-no-channel messages
+- **Interest embedding cache invalidation** — `UserChannelPreference` after_commit callback clears cached embeddings on create/update/destroy
+
+### Changed
+- **SearchKnowledgeTool** uses `hybrid_search` instead of vector-only `search`, with `user:` param for personalization
+- **`ContentChunk`** — Extracted `filter_published_blog_posts` and `dedup_by_source` helpers from `search()` for reuse
+
+### Fixed
+- **Chat blockquote CSS** — Link cards wrapped in markdown blockquotes no longer show left border in chat
+- **tool_calling_loop result_count** — Fixed syntax error in safe navigation (`?.[]` → ternary)
+
+## [1.5.3.0] - 2026-02-22
+
+### Fixed
+- **DigestSendService never finalized run status** — `send_approved!` now calls `mark_sent!`/`mark_failed!` after batch send; production runs no longer stuck in "sending" forever
+- **ResendBatchSender rate-limit retry too weak** — `send_chunk!` now retries all transient errors (rate limit, 500, timeout) with exponential backoff (2s, 4s, 8s), 3 attempts max; prevents mass failures from temporary Resend outages
+- **ResendBatchSender nil response crash** — `process_permissive_response!` guards against nil/short data arrays from Resend API; logs warning on mismatch instead of TypeError
+- **Welcome email from-address hardcoded to Garry** — Dynamic from-address now uses `membership.approved_by` so emails say "from: Shaudi" or "from: Forrest" when they approve
+
+### Added
+- **Async batch email sending** — `send_queued` now enqueues `DigestSendJob` instead of blocking the web request; frontend polls for completion
+- **Stuck email detection** — `StuckEmailDetector` service + `StuckEmailRecoveryJob` cron (every 5 min) auto-recovers DigestRuns stuck >30min and UserEmails stuck >10min
+- **inbox_responses state guards** — Reject approve/send on already-sent/sending/bounced emails (422); allow re-approve on failed emails for one-off fixes
+- **DeliveryTimeline shared component** — Compact delivery event display (sent → delivered → opened → clicked) shared across InboxQueue, DigestReviewer, and MembershipReviewer
+- **Delivery events in inbox/digest JSON** — Batch-preloaded EmailEvents included in admin API responses (no N+1)
+- **`ResendBatchSender.retry_failed!` class method** — DRY extraction of reset-and-resend logic used by both digests and inbox controllers
+
+### Changed
+- **Membership model** — Added `approved_by` association + `approve!` accepts `approved_by:` kwarg
+- **DigestSendJob** — Accepts optional `run_id` param to separate cron vs controller paths
 
 ## [1.5.2.0] - 2026-02-22
 

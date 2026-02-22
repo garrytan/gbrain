@@ -438,7 +438,8 @@ CREATE TABLE public.applicant_screenings (
     last_error text,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    admin_summary text
+    admin_summary text,
+    web_search_results jsonb
 );
 
 
@@ -940,7 +941,9 @@ CREATE TABLE public.chat_messages (
     created_at timestamp(6) without time zone NOT NULL,
     metadata jsonb,
     role character varying,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    channel_id bigint,
+    classified_at timestamp(6) without time zone
 );
 
 
@@ -1915,7 +1918,8 @@ CREATE TABLE public.memberships (
     evaluation_data jsonb DEFAULT '{}'::jsonb,
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
-    skipped_at timestamp(6) without time zone
+    skipped_at timestamp(6) without time zone,
+    approved_by_id bigint
 );
 
 
@@ -1936,6 +1940,126 @@ CREATE SEQUENCE public.memberships_id_seq
 --
 
 ALTER SEQUENCE public.memberships_id_seq OWNED BY public.memberships.id;
+
+
+--
+-- Name: news_scan_articles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.news_scan_articles (
+    id bigint NOT NULL,
+    news_scan_id bigint NOT NULL,
+    channel_id bigint NOT NULL,
+    url character varying NOT NULL,
+    title character varying,
+    author character varying,
+    published_date timestamp(6) without time zone,
+    image_url character varying,
+    exa_summary text,
+    exa_text text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: news_scan_articles_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.news_scan_articles_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: news_scan_articles_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.news_scan_articles_id_seq OWNED BY public.news_scan_articles.id;
+
+
+--
+-- Name: news_scan_clusters; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.news_scan_clusters (
+    id bigint NOT NULL,
+    news_scan_id bigint NOT NULL,
+    channel_id bigint NOT NULL,
+    headline character varying NOT NULL,
+    angle character varying,
+    why_interesting text,
+    worthiness_score integer DEFAULT 0,
+    article_ids jsonb DEFAULT '[]'::jsonb,
+    evidence_preview jsonb DEFAULT '[]'::jsonb,
+    editorial_brief text,
+    post_id bigint,
+    dismissed boolean DEFAULT false NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: news_scan_clusters_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.news_scan_clusters_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: news_scan_clusters_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.news_scan_clusters_id_seq OWNED BY public.news_scan_clusters.id;
+
+
+--
+-- Name: news_scans; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.news_scans (
+    id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    started_at timestamp(6) without time zone,
+    completed_at timestamp(6) without time zone,
+    search_completed_at timestamp(6) without time zone,
+    cluster_completed_at timestamp(6) without time zone,
+    duration_ms integer,
+    error_message text,
+    channel_count integer DEFAULT 0,
+    article_count integer DEFAULT 0,
+    cluster_count integer DEFAULT 0,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: news_scans_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.news_scans_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: news_scans_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.news_scans_id_seq OWNED BY public.news_scans.id;
 
 
 --
@@ -2370,7 +2494,9 @@ CREATE TABLE public.processing_runs (
     research_response text,
     generation_prompt text,
     generation_response text,
-    user_id bigint
+    user_id bigint,
+    phase_3_started_at timestamp(6) without time zone,
+    phase_3_completed_at timestamp(6) without time zone
 );
 
 
@@ -3646,6 +3772,27 @@ ALTER TABLE ONLY public.memberships ALTER COLUMN id SET DEFAULT nextval('public.
 
 
 --
+-- Name: news_scan_articles id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_articles ALTER COLUMN id SET DEFAULT nextval('public.news_scan_articles_id_seq'::regclass);
+
+
+--
+-- Name: news_scan_clusters id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_clusters ALTER COLUMN id SET DEFAULT nextval('public.news_scan_clusters_id_seq'::regclass);
+
+
+--
+-- Name: news_scans id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scans ALTER COLUMN id SET DEFAULT nextval('public.news_scans_id_seq'::regclass);
+
+
+--
 -- Name: offices id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4241,6 +4388,30 @@ ALTER TABLE ONLY public.jurisdictions
 
 ALTER TABLE ONLY public.memberships
     ADD CONSTRAINT memberships_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: news_scan_articles news_scan_articles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_articles
+    ADD CONSTRAINT news_scan_articles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: news_scan_clusters news_scan_clusters_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_clusters
+    ADD CONSTRAINT news_scan_clusters_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: news_scans news_scans_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scans
+    ADD CONSTRAINT news_scans_pkey PRIMARY KEY (id);
 
 
 --
@@ -4965,10 +5136,24 @@ CREATE INDEX index_chat_conversations_on_user_id ON public.chat_conversations US
 
 
 --
+-- Name: index_chat_messages_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_chat_messages_on_channel_id ON public.chat_messages USING btree (channel_id);
+
+
+--
 -- Name: index_chat_messages_on_chat_conversation_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX index_chat_messages_on_chat_conversation_id ON public.chat_messages USING btree (chat_conversation_id);
+
+
+--
+-- Name: index_chat_messages_on_role_and_channel; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_chat_messages_on_role_and_channel ON public.chat_messages USING btree (role, channel_id) WHERE (((role)::text = 'user'::text) AND (channel_id IS NOT NULL));
 
 
 --
@@ -5637,6 +5822,13 @@ CREATE INDEX index_jurisdictions_on_parent_id ON public.jurisdictions USING btre
 
 
 --
+-- Name: index_memberships_on_approved_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_memberships_on_approved_by_id ON public.memberships USING btree (approved_by_id);
+
+
+--
 -- Name: index_memberships_on_status; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5655,6 +5847,90 @@ CREATE INDEX index_memberships_on_status_and_created_at ON public.memberships US
 --
 
 CREATE UNIQUE INDEX index_memberships_on_user_id ON public.memberships USING btree (user_id);
+
+
+--
+-- Name: index_news_scan_articles_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_articles_on_channel_id ON public.news_scan_articles USING btree (channel_id);
+
+
+--
+-- Name: index_news_scan_articles_on_news_scan_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_articles_on_news_scan_id ON public.news_scan_articles USING btree (news_scan_id);
+
+
+--
+-- Name: index_news_scan_articles_on_news_scan_id_and_url; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_news_scan_articles_on_news_scan_id_and_url ON public.news_scan_articles USING btree (news_scan_id, url);
+
+
+--
+-- Name: index_news_scan_articles_on_url_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_articles_on_url_and_created_at ON public.news_scan_articles USING btree (url, created_at);
+
+
+--
+-- Name: index_news_scan_clusters_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_clusters_on_channel_id ON public.news_scan_clusters USING btree (channel_id);
+
+
+--
+-- Name: index_news_scan_clusters_on_dismissed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_clusters_on_dismissed ON public.news_scan_clusters USING btree (dismissed);
+
+
+--
+-- Name: index_news_scan_clusters_on_news_scan_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_clusters_on_news_scan_id ON public.news_scan_clusters USING btree (news_scan_id);
+
+
+--
+-- Name: index_news_scan_clusters_on_news_scan_id_and_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_clusters_on_news_scan_id_and_channel_id ON public.news_scan_clusters USING btree (news_scan_id, channel_id);
+
+
+--
+-- Name: index_news_scan_clusters_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_clusters_on_post_id ON public.news_scan_clusters USING btree (post_id);
+
+
+--
+-- Name: index_news_scan_clusters_on_worthiness_score; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_clusters_on_worthiness_score ON public.news_scan_clusters USING btree (worthiness_score);
+
+
+--
+-- Name: index_news_scans_on_completed_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scans_on_completed_at ON public.news_scans USING btree (completed_at);
+
+
+--
+-- Name: index_news_scans_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scans_on_status ON public.news_scans USING btree (status);
 
 
 --
@@ -7075,6 +7351,14 @@ ALTER TABLE ONLY public.story_posts
 
 
 --
+-- Name: news_scan_clusters fk_rails_6c184abb86; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_clusters
+    ADD CONSTRAINT fk_rails_6c184abb86 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+
+--
 -- Name: user_organization_matches fk_rails_6fec66fb62; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7147,6 +7431,22 @@ ALTER TABLE ONLY public.stripe_payments
 
 
 --
+-- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memberships
+    ADD CONSTRAINT fk_rails_84e8ff2dbd FOREIGN KEY (approved_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: chat_messages fk_rails_887067f772; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_messages
+    ADD CONSTRAINT fk_rails_887067f772 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+
+--
 -- Name: tweet_links fk_rails_8971acb326; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7200,6 +7500,14 @@ ALTER TABLE ONLY public.ballot_measures
 
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_97a213da45 FOREIGN KEY (writer_id) REFERENCES public.writers(id);
+
+
+--
+-- Name: news_scan_articles fk_rails_97c16ed23c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_articles
+    ADD CONSTRAINT fk_rails_97c16ed23c FOREIGN KEY (news_scan_id) REFERENCES public.news_scans(id);
 
 
 --
@@ -7419,6 +7727,14 @@ ALTER TABLE ONLY public.applicant_screenings
 
 
 --
+-- Name: news_scan_clusters fk_rails_d347b44a95; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_clusters
+    ADD CONSTRAINT fk_rails_d347b44a95 FOREIGN KEY (news_scan_id) REFERENCES public.news_scans(id);
+
+
+--
 -- Name: post_classifications fk_rails_d66c1b662a; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7507,6 +7823,14 @@ ALTER TABLE ONLY public.article_analyses
 
 
 --
+-- Name: news_scan_clusters fk_rails_ec747fda64; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_clusters
+    ADD CONSTRAINT fk_rails_ec747fda64 FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: figures fk_rails_ecf1b88ffb; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7552,6 +7876,14 @@ ALTER TABLE ONLY public.tweet_links
 
 ALTER TABLE ONLY public.highlight_sets
     ADD CONSTRAINT fk_rails_f26bab80f4 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: news_scan_articles fk_rails_f749512830; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_articles
+    ADD CONSTRAINT fk_rails_f749512830 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
 
 
 --
@@ -7625,8 +7957,14 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260222175218'),
+('20260222092105'),
 ('20260222085713'),
 ('20260222085712'),
+('20260222074302'),
+('20260222061108'),
+('20260222034803'),
+('20260222014652'),
 ('20260221155207'),
 ('20260221033334'),
 ('20260221022940'),

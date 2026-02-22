@@ -150,6 +150,26 @@ module PostGenerationCore
       structured[:body] = strip_em_dashes(structured[:body])
     end
 
+    # PHASE 3: SOURCE AUDIT
+    if structured[:body].present?
+      begin
+        @post&.update_column(:generation_status, "phase_3_source_audit")
+        @processing_run&.start_phase_3!
+        existing_urls = extract_existing_urls(structured[:body], structured[:related_links])
+        audit_result = run_source_audit(structured[:body], existing_urls)
+        if audit_result&.dig(:audit, :claims_sourced).to_i > 0
+          structured[:body] = audit_result[:patched_body]
+        end
+        structured[:source_audit] = audit_result&.dig(:audit) || {}
+        @processing_run&.complete_phase_3!
+      rescue => e
+        log_info "[PostGenerationCore] Phase 3 source audit failed (non-fatal): #{e.class}: #{e.message}"
+        Sentry.capture_exception(e) if defined?(Sentry)
+        structured[:source_audit] = { error: e.message }
+        @processing_run&.complete_phase_3!
+      end
+    end
+
     # Log generation results
     log_info "Generated: \"#{structured[:title]}\" (#{structured[:body]&.length || 0} chars body)"
     if structured[:meta]&.dig(:confidence)
@@ -238,18 +258,39 @@ module PostGenerationCore
     log_info "Materialized #{created_count} rag_discovered items (#{rag_items.count} total)"
   end
 
-  # Normalize outline from research: parse JSON strings, pass through Hashes, nil otherwise
+  # Normalize outline from research: parse JSON strings, pass through Hashes, nil otherwise.
+  # The LLM sometimes stringifies the outline instead of returning a nested object.
+  # Worse, it occasionally includes an extra trailing } from the parent complete_research
+  # input — e.g. the outline string ends with "]}}}" instead of "]}}" because the LLM
+  # leaked the enclosing brace. We retry by trimming trailing } until it parses.
   def normalize_outline(outline)
     case outline
     when Hash
       outline
     when String
-      JSON.parse(outline)
+      parse_outline_string(outline)
     else
       outline
     end
+  end
+
+  def parse_outline_string(str)
+    JSON.parse(str)
   rescue JSON::ParserError
-    log_warn "Outline was a non-JSON string, discarding"
+    # LLM sometimes leaks extra trailing } from parent object — trim and retry
+    trimmed = str.rstrip
+    3.times do
+      break unless trimmed.end_with?("}")
+      trimmed = trimmed[0..-2].rstrip
+      begin
+        result = JSON.parse(trimmed)
+        log_warn "Outline string had extra trailing braces, fixed by trimming"
+        return result
+      rescue JSON::ParserError
+        next
+      end
+    end
+    log_warn "Outline was a non-JSON string, discarding (#{str.length} chars, starts: #{str[0..80]})"
     nil
   end
 
@@ -326,6 +367,8 @@ module PostGenerationCore
     }
     # Include outline's featured_media_id for backward compatibility
     content["featured_media_id"] = outline[:featured_media_id] if outline&.dig(:featured_media_id)
+    # Include Phase 3 source audit results if present
+    content["source_audit"] = structured[:source_audit] if structured[:source_audit].present?
     content
   end
 
@@ -564,6 +607,27 @@ module PostGenerationCore
 
     log_info "Replaced #{count} em dash(es) with periods"
     result
+  end
+
+  # Phase 3: Run source audit to find and patch unsourced claims
+  def run_source_audit(body, existing_urls)
+    SourceAuditService.new(body, existing_urls: existing_urls).audit
+  end
+
+  # Extract all URLs already present in the body and related_links
+  def extract_existing_urls(body, related_links)
+    urls = Set.new
+
+    # Extract markdown links from body: [text](url)
+    body.scan(/\[.*?\]\((https?:\/\/[^\)]+)\)/).each { |m| urls << m[0] }
+
+    # Extract from related_links array
+    Array(related_links).each do |link|
+      url = link.is_a?(Hash) ? (link[:url] || link["url"]) : link.to_s
+      urls << url if url.present?
+    end
+
+    urls.to_a
   end
 
   def attach_featured_image(post, media_id)

@@ -7,7 +7,7 @@ class SearchController < ApplicationController
     typeahead = params[:typeahead] == "true"
 
     @results = if @query.present?
-      SearchService.new(@query, typeahead: typeahead).call
+      SearchService.new(@query, typeahead: typeahead, semantic: !typeahead).call
     else
       []
     end
