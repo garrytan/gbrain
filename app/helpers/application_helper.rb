@@ -461,10 +461,11 @@ module ApplicationHelper
       html = html.gsub(placeholder, embed_html)
     end
 
-    # Replace card placeholders
+    # Replace card placeholders (also strip blockquote wrappers from > {{card:URL}} markdown)
     card_urls.each_with_index do |url, idx|
       card_html = LinkCardRenderer.render(url)
       placeholder = "CARD_EMBED_PLACEHOLDER_#{idx}"
+      html = html.gsub(/<blockquote>\s*<p>\s*#{placeholder}\s*<\/p>\s*<\/blockquote>/, card_html)
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, card_html)
       html = html.gsub(placeholder, card_html)
     end

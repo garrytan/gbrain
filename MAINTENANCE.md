@@ -1176,6 +1176,19 @@ Channel linking via Channel.find_for_issue (for issue/politician memories)
 bin/rails runner "User.find(ID).memories.where(\"source_context LIKE 'membership_application%'\").each { |m| puts \"[#{m.category}] #{m.content} (#{m.confidence}%)\" }"
 ```
 
+### Chat Message Classification
+
+Classify unclassified user chat messages into channels via Haiku LLM. Populates `channel_id` and `classified_at` on `chat_messages` for the `/admin/chats` topic heatmap.
+
+```bash
+bin/rails chat:classify    # Classify all unclassified user messages
+```
+
+- Uses `ChatMessageClassifierService` with Haiku (cheap, fast)
+- Log file: `log/chat_classify.log`
+- New messages are auto-classified via `ChatMessageClassificationJob` (5-min delayed, cache-deduped)
+- Run this once after deploy to backfill existing messages
+
 ### Recovery
 
 ```bash

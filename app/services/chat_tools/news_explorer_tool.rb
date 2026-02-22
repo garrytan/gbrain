@@ -60,6 +60,9 @@ module ChatTools
         scope = scope.where("COALESCE(content_sources.affinity_score, 0) >= ?", min_affinity)
       end
 
+      # Save scope before topic filter for semantic fallback
+      base_scope = scope
+
       if topic.present?
         scope = scope.where(
           "content_sources.search_vector @@ websearch_to_tsquery('english', ?)",
@@ -68,6 +71,12 @@ module ChatTools
       end
 
       articles = scope.order(published_at: :desc).limit(limit)
+
+      # Semantic fallback: when keyword returns nothing but topic was specified,
+      # try vector search across the same source scope
+      if articles.empty? && topic.present?
+        articles = semantic_article_search(topic, base_scope, limit)
+      end
 
       if articles.empty?
         return "No news articles found for the past #{days} days#{" about '#{topic}'" if topic.present?}."
@@ -80,6 +89,15 @@ module ChatTools
     end
 
     private
+
+    # Semantic fallback: search via RAG vector similarity, map chunks back to articles.
+    def semantic_article_search(topic, scope, limit)
+      chunks = ContentChunk.search(topic, limit: limit, source_scope: scope)
+      return [] if chunks.empty?
+
+      source_ids = chunks.map(&:content_source_id).uniq
+      scope.where(id: source_ids).order(published_at: :desc).limit(limit)
+    end
 
     def format_results(articles, days, topic)
       header = "Found #{articles.count} article(s) from the past #{days} days"

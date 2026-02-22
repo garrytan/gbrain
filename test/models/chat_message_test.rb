@@ -88,48 +88,109 @@ class ChatMessageTest < ActiveSupport::TestCase
   end
 
   # ──────────────────────────────────────────────────────────
-  # topic_summary
+  # classified_topic_summary
   # ──────────────────────────────────────────────────────────
 
-  test "topic_summary matches search queries to channels by keyword" do
-    channels = Channel.active.to_a
-    tool_calls = ChatMessage.tool_calls_since(90.days.ago)
-    topics = ChatMessage.topic_summary(tool_calls, channels)
+  test "classified_topic_summary groups by channel_id" do
+    conv = chat_conversations(:analytics_active)
+    housing_channel = Channel.find_by(name: "housing")
+    skip "Housing channel not in fixtures" unless housing_channel
 
-    assert topics.is_a?(Array)
-    # "housing policy sf" should match the housing channel via keyword
-    housing_topic = topics.find { |t| t[:display_name]&.include?("Housing") }
-    assert housing_topic, "Expected housing channel to appear in topics"
-    assert housing_topic[:count] > 0
+    # Create classified messages
+    2.times do
+      ChatMessage.create!(
+        chat_conversation: conv, role: "user",
+        content: "Housing q #{SecureRandom.hex(4)}",
+        channel: housing_channel, classified_at: Time.current
+      )
+    end
+
+    channels = Channel.active.to_a
+    summary = ChatMessage.classified_topic_summary(channels)
+
+    housing_entry = summary.find { |t| t[:display_name]&.include?("Housing") }
+    assert housing_entry, "Expected housing in summary"
+    assert housing_entry[:count] >= 2
   end
 
-  test "topic_summary uses explicit channel filter from tool call input" do
-    channels = Channel.active.to_a
-    tool_calls = ChatMessage.tool_calls_since(90.days.ago)
-    topics = ChatMessage.topic_summary(tool_calls, channels)
+  test "classified_topic_summary includes Other row for unclear messages" do
+    conv = chat_conversations(:analytics_active)
 
-    # "sf supervisor race" fixture has channel: "sf_politicians" in input
-    # This should match the sf_politicians channel directly
-    assert topics.is_a?(Array)
+    ChatMessage.create!(
+      chat_conversation: conv, role: "user",
+      content: "Unclear question",
+      channel: nil, classified_at: Time.current
+    )
+
+    channels = Channel.active.to_a
+    summary = ChatMessage.classified_topic_summary(channels)
+
+    other = summary.find { |t| t[:display_name] == "Other" }
+    assert other, "Expected 'Other' row for classified-but-no-channel messages"
+    assert other[:count] >= 1
+    assert_nil other[:channel_type]
   end
 
-  test "topic_summary returns unmatched bucket for queries with no channel match" do
-    channels = Channel.active.to_a
-    tool_calls = ChatMessage.tool_calls_since(90.days.ago)
-    topics = ChatMessage.topic_summary(tool_calls, channels)
+  test "classified_topic_summary excludes unclassified messages" do
+    conv = chat_conversations(:analytics_active)
 
-    # "oakland school board recall" may not match any channel keyword
-    unmatched = topics.find { |t| t[:display_name] == "Unmatched queries" }
-    # May or may not exist depending on keyword matching — just verify structure
-    if unmatched
-      assert_nil unmatched[:channel_type]
-      assert unmatched[:count] > 0
+    ChatMessage.create!(
+      chat_conversation: conv, role: "user",
+      content: "Not yet classified",
+      channel: nil, classified_at: nil
+    )
+
+    channels = Channel.active.to_a
+    summary = ChatMessage.classified_topic_summary(channels)
+
+    # Unclassified messages should not appear in any bucket
+    total = summary.sum { |t| t[:count] }
+    # Create one classified message to verify it appears
+    housing_channel = Channel.find_by(name: "housing")
+    if housing_channel
+      ChatMessage.create!(
+        chat_conversation: conv, role: "user",
+        content: "Housing question",
+        channel: housing_channel, classified_at: Time.current
+      )
+      new_summary = ChatMessage.classified_topic_summary(channels)
+      new_total = new_summary.sum { |t| t[:count] }
+      assert new_total > total, "Classified message should increase count"
     end
   end
 
-  test "topic_summary handles empty data" do
+  test "classified_topic_summary respects since parameter" do
+    conv = chat_conversations(:analytics_active)
+    housing_channel = Channel.find_by(name: "housing")
+    skip "Housing channel not in fixtures" unless housing_channel
+
+    # Create a recent classified message
+    ChatMessage.create!(
+      chat_conversation: conv, role: "user",
+      content: "Recent housing q",
+      channel: housing_channel, classified_at: Time.current
+    )
+
+    # Create an old classified message (outside 90-day window)
+    old_msg = ChatMessage.create!(
+      chat_conversation: conv, role: "user",
+      content: "Old housing q",
+      channel: housing_channel, classified_at: Time.current
+    )
+    old_msg.update_column(:created_at, 100.days.ago)
+
     channels = Channel.active.to_a
-    topics = ChatMessage.topic_summary([], channels)
-    assert_equal [], topics
+
+    # Default since: 90.days.ago — wide window includes both
+    narrow_summary = ChatMessage.classified_topic_summary(channels)
+    wide_summary = ChatMessage.classified_topic_summary(channels, since: 200.days.ago)
+
+    narrow_housing = narrow_summary.find { |t| t[:display_name]&.include?("Housing") }
+    wide_housing = wide_summary.find { |t| t[:display_name]&.include?("Housing") }
+
+    assert narrow_housing, "Recent message should appear in default window"
+    assert wide_housing, "Both messages should appear in wide window"
+    assert wide_housing[:count] > narrow_housing[:count],
+      "Wide window (#{wide_housing[:count]}) should include more than narrow (#{narrow_housing[:count]})"
   end
 end

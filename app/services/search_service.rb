@@ -9,21 +9,36 @@
 #   + view_count_7d / 1000.0        ← popularity boost (subtle)
 #   + recency boost                 ← +2 for posts from last 7 days
 #
+# Semantic fallback (semantic: true, non-typeahead only):
+#   When tsvector returns < 3 results, supplements with RAG vector search
+#   across blog_post ContentSources. Semantic results appear after keyword
+#   matches, deduplicated by post ID.
+#
 class SearchService
   MAX_RESULTS = 20
   TYPEAHEAD_LIMIT = 6
+  SEMANTIC_THRESHOLD = 3
 
-  def initialize(query, limit: MAX_RESULTS, typeahead: false)
+  def initialize(query, limit: MAX_RESULTS, typeahead: false, semantic: false)
     @raw_query = query.to_s.strip
     @limit = typeahead ? TYPEAHEAD_LIMIT : limit
     @typeahead = typeahead
+    @semantic = semantic && !typeahead
   end
 
   def call
     return [] if @raw_query.blank?
 
     results = execute_search
-    results.map { |row| normalize_result(row) }
+    normalized = results.map { |row| normalize_result(row) }
+
+    # Semantic fallback: when keyword returns too few results,
+    # supplement with RAG vector search across blog posts
+    if @semantic && normalized.length < SEMANTIC_THRESHOLD
+      normalized = semantic_supplement(normalized)
+    end
+
+    normalized
   end
 
   private
@@ -65,6 +80,39 @@ class SearchService
     else
       "websearch_to_tsquery('english', #{quoted})"
     end
+  end
+
+  # Supplement keyword results with semantic (vector) search across blog posts.
+  # Appends new posts after keyword results, deduped by post ID.
+  def semantic_supplement(keyword_results)
+    blog_scope = ContentSource.where(source_type: "blog_post")
+    chunks = ContentChunk.search(@raw_query, limit: @limit, source_scope: blog_scope)
+    return keyword_results if chunks.empty?
+
+    existing_post_ids = Set.new(keyword_results.map { |r| r[:id] })
+
+    chunks.each do |chunk|
+      post_id = chunk.content_source.metadata&.dig("post_id")
+      next unless post_id
+      next if existing_post_ids.include?(post_id)
+
+      post = Post.published.find_by(id: post_id)
+      next unless post
+
+      existing_post_ids << post.id
+      keyword_results << {
+        id: post.id,
+        title: post.title,
+        snippet: post.subtitle.to_s.truncate(200),
+        slug: post.slug || post.id.to_s,
+        relevance: 0.0,
+        display_date: post.display_date
+      }
+
+      break if keyword_results.length >= @limit
+    end
+
+    keyword_results
   end
 
   def normalize_result(row)

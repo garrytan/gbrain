@@ -116,4 +116,49 @@ class UserChannelPreferenceTest < ActiveSupport::TestCase
     assert_equal 1, @user.channel_preferences.oppose.count
     assert_equal 1, @user.channel_preferences.high_confidence.count
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Cache invalidation
+  # ─────────────────────────────────────────────────────────
+
+  test "invalidates interest embeddings cache on create" do
+    cache_key = "user_interest_embeddings:#{@user.id}"
+
+    with_caching do
+      Rails.cache.write(cache_key, [make_embedding(1.0)])
+      assert Rails.cache.exist?(cache_key), "Cache should exist before create"
+
+      UserChannelPreference.create!(user: @user, channel: @housing_channel, stance: "support", confidence: 80)
+
+      assert_not Rails.cache.exist?(cache_key), "Cache should be invalidated after create"
+    end
+  end
+
+  test "invalidates interest embeddings cache on update" do
+    pref = UserChannelPreference.create!(user: @user, channel: @housing_channel, stance: "interested", confidence: 50)
+    cache_key = "user_interest_embeddings:#{@user.id}"
+
+    with_caching do
+      Rails.cache.write(cache_key, [make_embedding(1.0)])
+      assert Rails.cache.exist?(cache_key), "Cache should exist before update"
+
+      pref.update!(stance: "support")
+
+      assert_not Rails.cache.exist?(cache_key), "Cache should be invalidated after update"
+    end
+  end
+
+  test "invalidates interest embeddings cache on destroy" do
+    pref = UserChannelPreference.create!(user: @user, channel: @housing_channel, stance: "support", confidence: 80)
+    cache_key = "user_interest_embeddings:#{@user.id}"
+
+    with_caching do
+      Rails.cache.write(cache_key, [make_embedding(1.0)])
+      assert Rails.cache.exist?(cache_key), "Cache should exist before destroy"
+
+      pref.destroy!
+
+      assert_not Rails.cache.exist?(cache_key), "Cache should be invalidated after destroy"
+    end
+  end
 end

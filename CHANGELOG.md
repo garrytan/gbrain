@@ -4,6 +4,27 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.0.0] - 2026-02-22
+
+### Added
+- **Hybrid search (RRF fusion)** — `ContentChunk.hybrid_search` fuses tsvector keyword search with pgvector cosine similarity via Reciprocal Rank Fusion, catching both exact keyword matches ("Scott Wiener") and semantic matches ("housing shortage" → "zoning reform")
+- **Personalized search results** — Hybrid search boosts results matching user channel preferences via cached interest embeddings (1hr TTL, invalidated on preference change)
+- **Semantic fallback for SearchService** — When tsvector returns <3 results on non-typeahead searches, falls back to vector search to fill gaps
+- **Semantic fallback for NewsExplorerTool** — Empty keyword results with a topic trigger vector search as fallback
+- **Chat message channel classification** — `ChatMessageClassifierService` batch-classifies user chat messages into Channels via Haiku LLM, with 5-min delayed job and cache-based dedup to prevent duplicate enqueues
+- **ChannelClassifier concern** — Extracted 5 shared methods from `XPostClassifierService` (load_channels, channel_list_for_prompt, resolve_channel, parse_results, LlmResponseParser) into reusable concern
+- **`chat:classify` rake task** — Backfill classifier for existing chat messages (documented in MAINTENANCE.md)
+- **`classified_topic_summary` dashboard method** — LLM-classified topic heatmap for admin chat dashboard with "Other" row for classified-but-no-channel messages
+- **Interest embedding cache invalidation** — `UserChannelPreference` after_commit callback clears cached embeddings on create/update/destroy
+
+### Changed
+- **SearchKnowledgeTool** uses `hybrid_search` instead of vector-only `search`, with `user:` param for personalization
+- **`ContentChunk`** — Extracted `filter_published_blog_posts` and `dedup_by_source` helpers from `search()` for reuse
+
+### Fixed
+- **Chat blockquote CSS** — Link cards wrapped in markdown blockquotes no longer show left border in chat
+- **tool_calling_loop result_count** — Fixed syntax error in safe navigation (`?.[]` → ternary)
+
 ## [1.5.3.0] - 2026-02-22
 
 ### Fixed

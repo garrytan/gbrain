@@ -17,6 +17,8 @@ class UserChannelPreference < ApplicationRecord
   scope :for_issues, -> { joins(:channel).where(channels: { channel_type: "issue" }) }
   scope :for_politicians, -> { joins(:channel).where(channels: { channel_type: "politician" }) }
 
+  after_commit :invalidate_interest_embeddings_cache
+
   # Create or update a preference for a user and channel
   def self.upsert_preference(user:, channel:, stance:, confidence: 50, source: nil, reasoning: nil)
     preference = find_or_initialize_by(user: user, channel: channel)
@@ -27,5 +29,11 @@ class UserChannelPreference < ApplicationRecord
       reasoning: reasoning || preference.reasoning
     )
     preference
+  end
+
+  private
+
+  def invalidate_interest_embeddings_cache
+    Rails.cache.delete("user_interest_embeddings:#{user_id}")
   end
 end
