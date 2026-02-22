@@ -5,7 +5,8 @@ class Admin::StoriesController < Admin::BaseController
     :pin, :unpin, :pinned_positions,
     :regenerate, :generation_status,
     :add_post, :remove_post,
-    :set_representative
+    :set_representative,
+    :scan_channels, :scan_status
   ]
 
   def index
@@ -200,6 +201,35 @@ class Admin::StoriesController < Admin::BaseController
     redirect_to admin_story_path(@story), notice: "Set \"#{post.title.truncate(30)}\" as primary post."
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Story Finder: Scan + Status
+  # ─────────────────────────────────────────────────────────
+
+  def scan_channels
+    channel_ids = @story.channels.pluck(:id)
+    if channel_ids.empty?
+      redirect_to admin_story_path(@story), alert: "No channels assigned to this story."
+      return
+    end
+
+    channel_ids.each do |channel_id|
+      scan = NewsScan.create!
+      NewsScanChannelJob.perform_later(scan.id, channel_id)
+    end
+
+    redirect_to admin_story_path(@story), notice: "Scanning #{channel_ids.length} channels..."
+  end
+
+  def scan_status
+    active = NewsScan.where(status: %w[pending searching clustering]).count
+
+    if active > 0
+      render json: { status: "scanning", active_count: active }
+    else
+      render json: { status: "complete" }
+    end
+  end
+
   private
 
   def set_story
@@ -276,17 +306,24 @@ class Admin::StoriesController < Admin::BaseController
     centroid.map! { |v| v / embeddings.size }
   end
 
-  # Load Story Finder clusters from the story's channels
+  # Load Story Finder clusters from the story's channels.
+  # Looks at the most recent scan per channel (different channels
+  # may have been scanned at different times).
   def load_story_finder
     channel_ids = @story.channels.pluck(:id)
-    @story_latest_scan = NewsScan.complete.recent.first
+    @story_active_scans = NewsScan.where(status: %w[pending searching clustering]).count
 
-    if @story_latest_scan && channel_ids.any?
-      @story_clusters = @story_latest_scan.news_scan_clusters
-        .where(channel_id: channel_ids)
-        .where(dismissed: false)
-        .by_score
-        .includes(:channel)
+    if channel_ids.any?
+      # Get clusters from any recent complete scan that covers these channels
+      recent_scan_ids = NewsScan.complete.recent.limit(20).pluck(:id)
+      if recent_scan_ids.any?
+        @story_clusters = NewsScanCluster
+          .where(news_scan_id: recent_scan_ids, channel_id: channel_ids)
+          .by_score
+          .includes(:channel)
+      else
+        @story_clusters = NewsScanCluster.none
+      end
     else
       @story_clusters = NewsScanCluster.none
     end

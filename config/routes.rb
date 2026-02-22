@@ -302,6 +302,8 @@ Rails.application.routes.draw do
         post :add_post
         delete :remove_post
         patch :set_representative
+        post :scan_channels
+        get :scan_status
       end
       collection do
         post :reingest_all
