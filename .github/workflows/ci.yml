@@ -13,6 +13,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libidn11-dev
+
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -31,6 +34,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libidn11-dev
+
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -46,6 +52,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libidn11-dev
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -82,7 +91,7 @@ jobs:
           docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
       - name: Install packages
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick libidn11-dev
 
       - name: Checkout code
         uses: actions/checkout@v6
