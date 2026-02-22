@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.5.0] - 2026-02-22
+
+### Added
+- **Story Finder pipeline** — Automated news intelligence system: Exa API searches per channel (3x/day cron), Sonnet clusters articles into scored editorial briefs with evidence previews. Full 2-phase pipeline: search → cluster.
+- **Wire Room UI on channel show page** — Dense scrollable feed of scored clusters with [+] buttons to pull items into a sticky composer sidebar. Expandable LLM briefs, evidence cards with key quotes, unclustered articles section.
+- **Wire Room UI on story show page** — Cross-channel Story Finder tab aggregating clusters from all channels associated with a story, sorted by worthiness score.
+- **Browsable scan history** — Clickable pill nav above the wire feed lets admins browse past scan results. Controller accepts `scan_id` param to load any historical scan's clusters.
+- **Channel show page** — New admin show page with Overview + Story Finder tabs, replacing previous redirect-to-edit behavior. Channel names on index now link to show page.
+- **Async per-channel scanning** — "Scan Now" button triggers single-channel scan via background job with polling status indicator.
+- **ExaService** — Exa news search API wrapper with retry logic, rate limit handling, and configurable delay between requests.
+- **NewsScanService + NewsScanClusteringService** — Pipeline orchestrator and Sonnet briefing service with channel context (summary, recent posts, worthiness criteria, voice DNA).
+- **Rake tasks** — `news:scan[channel_name]` for manual scans with gold-standard logging and graceful shutdown; `news:status` for diagnostics.
+- **Data model** — `news_scans`, `news_scan_articles`, `news_scan_clusters` tables with state machine (pending → searching → clustering → complete/failed).
+- **Stimulus controllers** — `story_composer_controller` (add/clear URLs in composer), `poll_scan_controller` (async scan status polling), `tabs_controller` (tab switching).
+
 ## [1.6.4.0] - 2026-02-22
 
 ### Fixed
