@@ -30,6 +30,7 @@ class Admin::StoriesController < Admin::BaseController
     @posts = @story.posts.includes(:channels, :featured_content_media).order(display_date: :desc)
     @story_posts_by_post_id = @story.story_posts.index_by(&:post_id)
     load_suggested_posts
+    load_story_finder
   end
 
   def new
@@ -273,5 +274,21 @@ class Admin::StoriesController < Admin::BaseController
       emb.each_with_index { |v, i| centroid[i] += v }
     end
     centroid.map! { |v| v / embeddings.size }
+  end
+
+  # Load Story Finder clusters from the story's channels
+  def load_story_finder
+    channel_ids = @story.channels.pluck(:id)
+    @story_latest_scan = NewsScan.complete.recent.first
+
+    if @story_latest_scan && channel_ids.any?
+      @story_clusters = @story_latest_scan.news_scan_clusters
+        .where(channel_id: channel_ids)
+        .where(dismissed: false)
+        .by_score
+        .includes(:channel)
+    else
+      @story_clusters = NewsScanCluster.none
+    end
   end
 end
