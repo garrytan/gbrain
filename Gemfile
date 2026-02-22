@@ -34,6 +34,9 @@ gem "anthropic"
 gem "ruby-openai"           # For embeddings (text-embedding-3-large)
 gem "tiktoken_ruby"         # Token counting for budget management
 
+# X/Twitter
+gem "twitter-text"          # Weighted character counting (URL=23, emoji=2, CJK=2)
+
 # RAG and GIS
 gem "neighbor"              # pgvector Rails integration
 gem "activerecord-postgis-adapter"  # PostGIS support for district boundaries

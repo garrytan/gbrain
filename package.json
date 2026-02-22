@@ -14,7 +14,8 @@
     "dompurify": "^3.3.1",
     "marked": "^17.0.2",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "twitter-text": "^3.1.0"
   },
   "devDependencies": {
     "@hotwired/stimulus": "^3.2.2",
@@ -23,6 +24,7 @@
     "@types/dompurify": "^3.0.5",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
+    "@types/twitter-text": "^3.1.10",
     "@vitejs/plugin-react": "^4.3.4",
     "esbuild": "^0.24.2",
     "jsdom": "^26.0.0",
