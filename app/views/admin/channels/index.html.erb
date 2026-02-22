@@ -21,7 +21,7 @@
         <% @channels.each do |channel| %>
           <tr>
             <td>
-              <div class="font-medium text-primary"><%= channel.display_name %></div>
+              <div class="font-medium text-primary"><%= link_to channel.display_name, admin_channel_path(channel), class: "link" %></div>
               <div class="text-xs text-light"><%= channel.name %></div>
             </td>
             <td>
@@ -57,7 +57,7 @@
       <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
         <div class="flex items-start justify-between gap-3">
           <div class="flex-1 min-w-0">
-            <div class="font-medium text-primary"><%= channel.display_name %></div>
+            <div class="font-medium text-primary"><%= link_to channel.display_name, admin_channel_path(channel), class: "link" %></div>
             <div class="text-xs text-light"><%= channel.name %></div>
           </div>
           <div class="flex gap-1 flex-shrink-0">

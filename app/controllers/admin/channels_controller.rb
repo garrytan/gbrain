@@ -1,6 +1,6 @@
 module Admin
   class ChannelsController < Admin::BaseController
-    before_action :set_channel, only: [:show, :edit, :update, :regenerate_summary]
+    before_action :set_channel, only: [:show, :edit, :update, :regenerate_summary, :scan_now, :scan_status]
 
     def index
       @channels = Channel.real
@@ -11,7 +11,37 @@ module Admin
     end
 
     def show
-      redirect_to edit_admin_channel_path(@channel)
+      # Scans that have results for this channel (articles or clusters)
+      @recent_scans = NewsScan.complete.recent
+        .joins(:news_scan_articles)
+        .where(news_scan_articles: { channel_id: @channel.id })
+        .distinct
+        .limit(10)
+
+      # Select a specific scan or default to latest
+      @selected_scan = if params[:scan_id].present?
+        NewsScan.find_by(id: params[:scan_id]) || @recent_scans.first
+      else
+        @recent_scans.first
+      end
+
+      # Check for in-progress scan for this channel
+      @active_scan = NewsScan.where(status: %w[pending searching clustering]).recent.first
+
+      # Load clusters and unclustered articles for this channel from the selected scan
+      if @selected_scan
+        @clusters = @selected_scan.news_scan_clusters
+          .for_channel(@channel)
+          .by_score
+          .includes(:news_scan)
+        @unclustered_articles = @selected_scan.news_scan_articles
+          .for_channel(@channel)
+          .where.not(id: @clusters.flat_map(&:article_ids))
+          .order(published_date: :desc)
+      else
+        @clusters = NewsScanCluster.none
+        @unclustered_articles = NewsScanArticle.none
+      end
     end
 
     def edit
@@ -28,6 +58,31 @@ module Admin
     def regenerate_summary
       ChannelSummaryJob.perform_later(@channel.id)
       redirect_back fallback_location: edit_admin_channel_path(@channel), notice: "Summary generation queued."
+    end
+
+    def scan_now
+      scan = NewsScan.create!
+      NewsScanChannelJob.perform_later(scan.id, @channel.id)
+      redirect_to admin_channel_path(@channel), notice: "Scanning #{@channel.display_name}..."
+    end
+
+    def scan_status
+      scan = NewsScan.where(status: %w[pending searching clustering]).recent.first
+
+      if scan
+        render json: {
+          status: scan.status,
+          started_at: scan.started_at&.iso8601
+        }
+      else
+        latest = NewsScan.recent.first
+        render json: {
+          status: latest&.status || "none",
+          article_count: latest&.article_count,
+          cluster_count: latest&.cluster_count,
+          error_message: latest&.error_message
+        }
+      end
     end
 
     private

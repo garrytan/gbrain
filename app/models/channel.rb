@@ -110,4 +110,30 @@ class Channel < ApplicationRecord
   def ignored?
     name == "ignored"
   end
+
+  # Build an Exa search query tailored to this channel's type and keywords.
+  # Used by NewsScanService to search for relevant news articles.
+  #
+  # Query templates by channel_type:
+  #   issue:       "{display_name}" {keywords} California
+  #   region:      "{display_name}" local politics news
+  #   politician:  "{display_name}" {keywords}
+  #   proposition: "{display_name}" {keywords} California
+  #   default:     "{display_name}" {keywords}
+  def exa_search_query
+    kw = keywords_for_search
+    case channel_type
+    when "issue"       then %("#{display_name}" #{kw} California)
+    when "region"      then %("#{display_name}" local politics news)
+    when "politician"  then %("#{display_name}" #{kw})
+    when "proposition" then %("#{display_name}" #{kw} California)
+    else                    %("#{display_name}" #{kw})
+    end.squish
+  end
+
+  # Join first 5 keywords into a space-separated string for search queries
+  def keywords_for_search
+    return "" if keywords.blank?
+    Array(keywords).first(5).join(" ")
+  end
 end

@@ -95,3 +95,20 @@ production:
     class: RagSyncJob
     queue: bulk
     schedule: at 4am every day
+
+  # Story Finder news scan - 3x/day (6am, noon, 6pm PT)
+  # Searches Exa per channel, clusters with Sonnet, scores story pitches
+  news_scan_morning:
+    class: NewsScanJob
+    queue: low
+    schedule: "0 14 * * *"  # 6am PT = 14:00 UTC
+
+  news_scan_midday:
+    class: NewsScanJob
+    queue: low
+    schedule: "0 20 * * *"  # 12pm PT = 20:00 UTC
+
+  news_scan_evening:
+    class: NewsScanJob
+    queue: low
+    schedule: "0 2 * * *"   # 6pm PT = 02:00 UTC next day

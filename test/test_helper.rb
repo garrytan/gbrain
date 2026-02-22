@@ -111,6 +111,9 @@ module ActiveSupport
         })
         WebSearchService.stubs(:available?).returns(false)
 
+        # Stub Exa (news scan search)
+        ExaService.any_instance.stubs(:search).returns([])
+
         # Stub LLM adapters (not LlmClient - it's just a wrapper)
         AnthropicAdapter.any_instance.stubs(:chat).returns({
           content: "Stubbed LLM response",
