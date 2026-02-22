@@ -40,6 +40,8 @@ interface Post {
   linked_bundles?: LinkedBundle[];
   edit_url: string;
   view_url: string;
+  latest_x_thread?: { id: number; url: string; status: string } | null;
+  can_design_thread: boolean;
 }
 
 interface StepInfo {
@@ -351,6 +353,35 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     }
   }, [post.id, csrfToken, revisionInstructions]);
 
+  const handleDesignThread = useCallback(async () => {
+    setLoading('design_thread');
+    setError(null);
+
+    try {
+      const response = await fetch('/admin/x_threads', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify({ post_id: post.id, direction: revisionInstructions }),
+      });
+
+      if (!response.ok) throw new Error('Failed to create thread');
+
+      const data = await response.json();
+      if (data.thread?.id) {
+        window.location.href = `/admin/x_threads/${data.thread.id}`;
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create thread');
+      setTimeout(() => setError(null), 5000);
+    } finally {
+      setLoading(null);
+    }
+  }, [post.id, csrfToken, revisionInstructions]);
+
   const btnNav = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors";
   const btnGreen = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors";
   const btnRed = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors";
@@ -594,7 +625,7 @@ Make the tone more measured`}
                   disabled={isGenerating}
                 />
 
-                <div className="flex gap-3 mt-3">
+                <div className="flex flex-wrap gap-3 mt-3">
                   <ActionButton
                     onClick={handleRegenerate}
                     loading={loading === 'regenerate'}
@@ -613,6 +644,27 @@ Make the tone more measured`}
                   >
                     Reingest
                   </ActionButton>
+                  {post.can_design_thread && (
+                    <>
+                      <ActionButton
+                        onClick={handleDesignThread}
+                        loading={loading === 'design_thread'}
+                        loadingText="Creating..."
+                        className="px-4 py-2 font-medium bg-blue-600 hover:bg-blue-700 rounded transition-colors"
+                        disabled={isGenerating}
+                      >
+                        Design X Thread
+                      </ActionButton>
+                      {post.latest_x_thread && (
+                        <a
+                          href={post.latest_x_thread.url}
+                          className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
+                        >
+                          Open Thread
+                        </a>
+                      )}
+                    </>
+                  )}
                 </div>
               </>
             ) : (

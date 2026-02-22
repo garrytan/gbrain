@@ -3,6 +3,9 @@
   <div class="flex justify-between items-center mb-4">
     <h1 class="text-xl font-semibold"><%= @post.title %></h1>
     <div class="flex items-center gap-2">
+      <% if @post.x_threads.any? %>
+        <%= link_to "Open Thread", admin_x_thread_path(@post.x_threads.last), class: "btn btn-secondary" %>
+      <% end %>
       <%= link_to "Edit", edit_admin_post_path(@post), class: "btn btn-primary" %>
       <%= link_to "View on Site", post_path(@post), class: "btn btn-secondary", target: "_blank" %>
     </div>
