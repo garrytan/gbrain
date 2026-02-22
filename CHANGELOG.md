@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.1.0] - 2026-02-21
+
+### Added
+- **result_count in tool_call_log** — SearchKnowledgeTool now logs how many results were returned, enabling search quality tracking
+- **Unified workspace setup/teardown** — `bin/setup-workspace` auto-detects worktrees (backup restore, launch.json, test lanes), `bin/teardown-workspace` drops all databases cleanly
+- **Workspace selftest** — `bin/rails workspace:selftest` automated verification of setup/teardown cycle
+
+### Fixed
+- **PostClassification inherited flag** — Admin-picked channels now correctly set `inherited: false` instead of inheriting from XPost
+- **Flaky ResendWebhooksControllerTest** — Replaced all 29 `.last` calls with deterministic `find_by!` lookups to prevent parallel test worker collisions
+
+### Changed
+- **Walk-up credential search** — `bin/setup-workspace` now walks up directory tree to find credential keys, works for both Conductor workspaces and worktrees
+- **CONFIRM_RESTORE bypass** — `CONFIRM_RESTORE=1` env var skips interactive confirmation in `db:backup:restore` for automated scripts
+
 ## [1.5.0.0] - 2026-02-21
 
 ### Added
