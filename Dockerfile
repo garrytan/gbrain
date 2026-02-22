@@ -37,7 +37,7 @@ WORKDIR /rails
 
 # Install base packages (including PostGIS client for spatial queries, ffmpeg for video transcription, imagemagick for Active Storage variants, procps for ps command, screen for terminal multiplexing)
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y curl libjemalloc2 libvips postgresql-client libproj-dev proj-bin ffmpeg imagemagick procps screen && \
+    apt-get install --no-install-recommends -y curl libjemalloc2 libvips postgresql-client libproj-dev proj-bin ffmpeg imagemagick procps screen libidn11 && \
     ln -s /usr/lib/$(uname -m)-linux-gnu/libjemalloc.so.2 /usr/local/lib/libjemalloc.so && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
@@ -52,7 +52,7 @@ ENV RAILS_ENV="production" \
 FROM base AS build-base
 
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y build-essential git libpq-dev libyaml-dev pkg-config nodejs npm && \
+    apt-get install --no-install-recommends -y build-essential git libpq-dev libyaml-dev pkg-config nodejs npm libidn-dev && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
 # ── Gems stage (runs in parallel with node) ─────────────────────────────────
