@@ -1,7 +1,7 @@
 class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
 
-  before_action :set_post, only: [ :show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status ]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status]
 
   def index
     posts = Post.newest_first.includes(:author, post_authors: :user)
@@ -772,7 +772,7 @@ class Admin::PostsController < Admin::BaseController
       :image_caption, :featured_image_source_url, :display_date, :published_at,
       channel_ids: [],
       ordered_author_ids: [],
-      structured_content: [ :tldr, :body, call_to_action: [ :type, :text, :url, :deadline ] ]
+      structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
     )
   end
 

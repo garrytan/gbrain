@@ -263,5 +263,4 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     assert_equal cold_reply.id, response_email.in_response_to_reply_id
     assert_equal cold_reply.conversation_id, response_email.conversation_id
   end
-
 end

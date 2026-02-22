@@ -20,7 +20,6 @@
 #
 # Guard: raises Error if content is blank or < 200 characters.
 class ArticleBiasAnalyzer < ArticleAnalyzerBase
-
   # ─────────────────────────────────────────────────────────
   # Pass 1: Haiku Extraction
   # ─────────────────────────────────────────────────────────
@@ -717,5 +716,4 @@ class ArticleBiasAnalyzer < ArticleAnalyzerBase
 
     parts.join("\n")
   end
-
 end

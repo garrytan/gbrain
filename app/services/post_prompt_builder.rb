@@ -23,9 +23,9 @@ class PostPromptBuilder
   def all_bundles
     return @all_bundles_cache if @all_bundles_cache
 
-    bundle_ids = [ @bundle, *@associated_bundles ].compact.map(&:id)
+    bundle_ids = [@bundle, *@associated_bundles].compact.map(&:id)
     @all_bundles_cache = ContentBundle.where(id: bundle_ids)
-                                      .includes(content_sources: [ :content_media, :linked_articles ])
+                                      .includes(content_sources: [:content_media, :linked_articles])
                                       .to_a
   end
 
@@ -498,7 +498,7 @@ class PostPromptBuilder
   def format_associated_bundles_context
     return "" unless @associated_bundles.any?
 
-    parts = [ "## Associated Context", "" ]
+    parts = ["## Associated Context", ""]
     @associated_bundles.each do |bundle|
       context = bundle.formatted_context_for_ai
       next if context.blank?
@@ -1211,7 +1211,7 @@ class PostPromptBuilder
   def format_research_context
     return "" if @research.blank? || (@research[:prior_takes].blank? && @research[:related_context].blank? && @research[:key_facts].blank?)
 
-    parts = [ "## Research Context (from Phase 1)", "" ]
+    parts = ["## Research Context (from Phase 1)", ""]
 
     if @research[:prior_takes].present?
       parts << "### Garry's Prior Takes on Related Topics"
@@ -1248,7 +1248,7 @@ class PostPromptBuilder
   def format_outline
     return "" if @outline.blank?
 
-    parts = [ "## Outline to Follow (from Research Phase)", "" ]
+    parts = ["## Outline to Follow (from Research Phase)", ""]
     parts << "**IMPORTANT: Follow this outline's CONTENT and ARGUMENT FLOW — but you own the prose.**"
     parts << "The outline tells you WHAT to say and in what ORDER. It does NOT tell you how to write it."
     parts << "You may merge sections, drop a header if the flow is better without it, or split a section"

@@ -98,6 +98,9 @@ test:
 # Read https://guides.rubyonrails.org/configuring.html#configuring-a-database
 # for a full overview on how database connection configuration can be specified.
 #
+# NOTE: DATABASE_URL must include a database name path (e.g. postgres://host:5432/dbname).
+# The .sub() calls below derive cache/queue/cable URLs by replacing the path component.
+# Without a path, the regex matches inside the authority, producing a malformed URL.
 staging:
   primary: &primary_staging
     <<: *default

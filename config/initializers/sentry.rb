@@ -9,7 +9,7 @@ Sentry.init do |config|
                        when "garryslist" then "production"
                        when "garryslist-staging" then "staging"
                        else "development"
-                       end
+  end
   config.enabled_environments = %w[production staging]
 
   # Structured logging to Sentry (5GB/month free)

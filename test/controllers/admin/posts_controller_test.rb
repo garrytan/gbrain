@@ -619,7 +619,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostRegenerationJob, args: [ post_with_bundle.id ]) do
+    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id]) do
       post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -661,7 +661,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "reingest enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostReingestJob, args: [ post_with_bundle.id ]) do
+    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id]) do
       post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -871,7 +871,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "sync_garry enqueues XIngestionJob for garry account" do
     garry = x_accounts(:garrytan)
 
-    assert_enqueued_with(job: XIngestionJob, args: [ garry.id ]) do
+    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
       post sync_garry_admin_posts_path
     end
 
@@ -902,7 +902,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "sync_garry returns turbo_stream response" do
     garry = x_accounts(:garrytan)
 
-    assert_enqueued_with(job: XIngestionJob, args: [ garry.id ]) do
+    assert_enqueued_with(job: XIngestionJob, args: [garry.id]) do
       post sync_garry_admin_posts_path, as: :turbo_stream
     end
 
@@ -1004,7 +1004,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     public_safety = channels(:public_safety)
 
     patch admin_post_path(@new_post), params: {
-      post: { title: @new_post.title, channel_ids: [ housing.id, public_safety.id ] }
+      post: { title: @new_post.title, channel_ids: [housing.id, public_safety.id] }
     }
 
     assert_redirected_to edit_admin_post_path(@new_post)
@@ -1018,7 +1018,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     @new_post.channels << housing
 
     patch admin_post_path(@new_post), params: {
-      post: { title: @new_post.title, channel_ids: [ "" ] }
+      post: { title: @new_post.title, channel_ids: [""] }
     }
 
     assert_redirected_to edit_admin_post_path(@new_post)
@@ -1286,7 +1286,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "non-admin cannot upload_media" do
     sign_out_and_sign_in_as(users(:verified_user))
 
-    assert_no_difference [ "ContentSource.count", "ContentMedia.count" ] do
+    assert_no_difference ["ContentSource.count", "ContentMedia.count"] do
       post upload_media_admin_post_path(@new_post),
         params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
         headers: { "Accept" => "application/json" }
