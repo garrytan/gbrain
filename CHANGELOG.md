@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.3.0] - 2026-02-22
+
+### Fixed
+- **Membership application rage-click UX** — PostHog showed 107+ rage clicks on `/membership`. Root cause: invisible evaluation state machine. Users hit 80 chars, saw green counter, and thought they were done while Haiku was still running or had rejected them.
+  - Replace subtle `opacity-50` with `btn-blocked` class (stronger dimming + `cursor-not-allowed`)
+  - Add persistent essay progress status below Continue button ("2 of 4 reviewed", "Reviewing your answers...")
+  - Per-field failure messages in tooltip ("Anger story — add more detail" instead of generic)
+  - Scroll to first problem essay with ring highlight on blocked Continue click
+  - Add hint-attention animation on essay hint text (persists until user types)
+- **Civic step empty textarea guidance** — Show contextual message when checkbox selected but textarea empty ("personalize your experience"), vs no checkbox ("select at least one issue").
+- **localStorage submit validation** — If localStorage restores form to a later step but name/address fields on step 0 are empty, submit now catches this, jumps back, highlights the missing field, and shows a tooltip.
+- **Consistent step-feedback text sizing** — Normalized all `.step-feedback` divs to `text-sm` to match counter text.
+
 ## [1.6.2.0] - 2026-02-22
 
 ### Added

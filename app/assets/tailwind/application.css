@@ -552,6 +552,33 @@
     color: var(--color-bridge-dark);
   }
 
+  /* Blocked Continue button on membership form */
+  .btn-blocked {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .btn-blocked:hover {
+    background-color: var(--color-bridge) !important;
+  }
+
+  /* Attention pulse on essay hint text when scrolled-to */
+  @keyframes attention-pulse {
+    0% { color: var(--color-bridge); transform: scale(1); }
+    15% { color: var(--color-bridge-dark); transform: scale(1.03); }
+    30% { color: var(--color-bridge); transform: scale(1); }
+    45% { color: var(--color-bridge-dark); transform: scale(1.03); }
+    60% { color: var(--color-bridge); transform: scale(1); }
+    100% { color: var(--color-bridge); transform: scale(1); }
+  }
+
+  .hint-attention {
+    animation: attention-pulse 1.5s ease-in-out;
+    color: var(--color-bridge) !important;
+    font-weight: 600;
+    transform-origin: left center;
+  }
+
   /* Continue button speech bubble flash */
   .continue-tooltip {
     position: relative;
