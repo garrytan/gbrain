@@ -185,9 +185,20 @@
         &middot; <%= @channel.posts.count %> posts
       </div>
     </div>
-    <div class="flex gap-2">
+    <div class="flex gap-2"
+         data-controller="poll-scan"
+         data-poll-scan-url-value="<%= scan_status_admin_channel_path(@channel) %>"
+         data-poll-scan-active-value="<%= @active_scan.present? %>">
       <%= link_to "Edit", edit_admin_channel_path(@channel), class: "btn btn-tab", style: "font-size: 12px; padding: 4px 12px;" %>
-      <%= button_to "Scan Now", scan_now_admin_channel_path(@channel), method: :post, class: "btn btn-primary", style: "font-size: 12px; padding: 4px 12px;", data: { turbo_confirm: "Run Exa scan for #{@channel.display_name}? This makes real API calls." } %>
+      <span data-poll-scan-target="button">
+        <%= button_to "Scan Now", scan_now_admin_channel_path(@channel), method: :post, class: "btn btn-primary", style: "font-size: 12px; padding: 4px 12px;", data: { turbo_confirm: "Run Exa scan for #{@channel.display_name}? This makes real API calls." } %>
+      </span>
+      <span data-poll-scan-target="spinner" class="<%= @active_scan.present? ? '' : 'hidden' %>">
+        <span class="btn btn-primary" style="font-size: 12px; padding: 4px 12px; opacity: 0.7; pointer-events: none;">
+          <svg style="width: 14px; height: 14px; animation: spin 1s linear infinite; display: inline-block; vertical-align: middle; margin-right: 4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+          Scanning...
+        </span>
+      </span>
     </div>
   </div>
 
@@ -248,7 +259,12 @@
 
   <%# ─── Story Finder Tab ─── %>
   <div data-tabs-target="panel" data-tabs-id="finder" data-controller="story-composer">
-    <% if @clusters.none? && @unclustered_articles.none? %>
+    <% if @active_scan.present? %>
+      <div class="text-center py-12">
+        <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite; display: inline-block; margin-bottom: 8px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+        <p class="text-muted text-sm">Scanning <%= @channel.display_name %>...</p>
+      </div>
+    <% elsif @clusters.none? && @unclustered_articles.none? %>
       <div class="text-center py-12">
         <p class="text-muted text-sm mb-4">No scan results yet for this channel.</p>
         <%= button_to "Run First Scan", scan_now_admin_channel_path(@channel), method: :post, class: "btn btn-primary" %>

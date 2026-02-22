@@ -1,6 +1,6 @@
 module Admin
   class ChannelsController < Admin::BaseController
-    before_action :set_channel, only: [:show, :edit, :update, :regenerate_summary, :scan_now]
+    before_action :set_channel, only: [:show, :edit, :update, :regenerate_summary, :scan_now, :scan_status]
 
     def index
       @channels = Channel.real
@@ -13,6 +13,9 @@ module Admin
     def show
       @recent_scans = NewsScan.complete.recent.limit(10)
       @latest_scan = @recent_scans.first
+
+      # Check for in-progress scan for this channel
+      @active_scan = NewsScan.where(status: %w[pending searching clustering]).recent.first
 
       # Load clusters and unclustered articles for this channel from the latest scan
       if @latest_scan
@@ -47,10 +50,28 @@ module Admin
     end
 
     def scan_now
-      NewsScanService.new(verbose: true).run_for_channel!(@channel)
-      redirect_to admin_channel_path(@channel), notice: "Scan complete for #{@channel.display_name}."
-    rescue => e
-      redirect_to admin_channel_path(@channel), alert: "Scan failed: #{e.message}"
+      scan = NewsScan.create!
+      NewsScanChannelJob.perform_later(scan.id, @channel.id)
+      redirect_to admin_channel_path(@channel), notice: "Scanning #{@channel.display_name}..."
+    end
+
+    def scan_status
+      scan = NewsScan.where(status: %w[pending searching clustering]).recent.first
+
+      if scan
+        render json: {
+          status: scan.status,
+          started_at: scan.started_at&.iso8601
+        }
+      else
+        latest = NewsScan.recent.first
+        render json: {
+          status: latest&.status || "none",
+          article_count: latest&.article_count,
+          cluster_count: latest&.cluster_count,
+          error_message: latest&.error_message
+        }
+      end
     end
 
     private

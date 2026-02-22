@@ -311,6 +311,7 @@ Rails.application.routes.draw do
       member do
         post :regenerate_summary
         post :scan_now
+        get :scan_status
       end
     end
     resources :content_bundles, only: [:index, :show] do

@@ -71,11 +71,41 @@ class Admin::ChannelsControllerTest < ActionDispatch::IntegrationTest
     assert_match "85", response.body
   end
 
-  test "scan_now triggers scan and redirects" do
-    ExaService.any_instance.stubs(:search).returns([])
-
-    post scan_now_admin_channel_path(@channel)
+  test "scan_now queues job and redirects" do
+    assert_enqueued_with(job: NewsScanChannelJob) do
+      post scan_now_admin_channel_path(@channel)
+    end
     assert_redirected_to admin_channel_path(@channel)
-    assert_match "Scan complete", flash[:notice]
+    assert_match "Scanning", flash[:notice]
+  end
+
+  # ═══════════════════════════════════════════════════════════════
+  # Scan Status (polling endpoint)
+  # ═══════════════════════════════════════════════════════════════
+
+  test "scan_status returns in-progress status" do
+    NewsScan.create!(status: "searching", started_at: Time.current)
+
+    get scan_status_admin_channel_path(@channel), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "searching", data["status"]
+  end
+
+  test "scan_status returns complete when no active scan" do
+    NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, article_count: 5, cluster_count: 2)
+
+    get scan_status_admin_channel_path(@channel), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "complete", data["status"]
+    assert_equal 5, data["article_count"]
+  end
+
+  test "scan_status returns none when no scans exist" do
+    get scan_status_admin_channel_path(@channel), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "none", data["status"]
   end
 end

@@ -83,8 +83,9 @@ class NewsScanService
   end
 
   # Run for a single channel (useful for manual triggers and testing).
-  def run_for_channel!(channel)
-    scan = NewsScan.create!
+  # Pass scan: to reuse a pre-created NewsScan (for async job pattern).
+  def run_for_channel!(channel, scan: nil)
+    scan ||= NewsScan.create!
 
     log "═" * 60
     log "▶ NEWS SCAN ##{scan.id} (single channel: #{channel.display_name})"

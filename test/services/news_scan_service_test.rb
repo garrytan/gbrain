@@ -165,6 +165,19 @@ class NewsScanServiceTest < ActiveSupport::TestCase
     assert_equal 1, scan.article_count
   end
 
+  test "run_for_channel! accepts pre-created scan" do
+    ExaService.any_instance.stubs(:search).returns([
+      { title: "Pre", url: "https://example.com/pre", text: "Text" }
+    ])
+    stub_llm_empty
+
+    pre_scan = NewsScan.create!
+    result = @service.run_for_channel!(@housing, scan: pre_scan)
+
+    assert_equal pre_scan.id, result.id
+    assert_equal "complete", result.status
+  end
+
   test "run_for_channel! clusters when 3+ articles found" do
     ExaService.any_instance.stubs(:search).returns([
       { title: "A1", url: "https://example.com/1", text: "T1" },
