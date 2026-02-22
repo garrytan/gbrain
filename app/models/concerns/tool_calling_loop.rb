@@ -158,7 +158,8 @@ module ToolCallingLoop
         name: tool_use[:name],
         input: tool_use[:input],
         duration_ms: duration_ms,
-        result_length: result.to_s.length
+        result_length: result.to_s.length,
+        result_count: result.to_s.match(/Found (\d+) source/)&.[](1)&.to_i
       }
 
       block&.call({ type: :tool_result, name: tool_use[:name], result: result, duration_ms: duration_ms })
