@@ -132,6 +132,9 @@ class ChatTools::NewsExplorerToolTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "empty results returns friendly message" do
+    # Stub semantic fallback to also return empty so we get the "no results" message
+    ContentChunk.stubs(:search).returns([])
+
     result = @tool.call({ "topic" => "quantum computing unicorns" })
 
     assert_includes result, "No news articles found"
@@ -229,5 +232,38 @@ class ChatTools::NewsExplorerToolTest < ActiveSupport::TestCase
     result = @tool.call({})
 
     assert_includes result, "{{card:#{@recent_housing.source_url}}"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Semantic Fallback
+  # ─────────────────────────────────────────────────────────
+
+  test "semantic fallback fires when keyword returns empty and topic present" do
+    mock_chunk = mock("chunk")
+    mock_chunk.stubs(:content_source_id).returns(@recent_housing.id)
+
+    ContentChunk.expects(:search).once.returns([mock_chunk])
+
+    # Use a topic that won't match any tsvector but has a topic
+    result = @tool.call({ "topic" => "zyxnonexistent obscure term" })
+
+    # Should use semantic results — recent_housing should appear
+    assert_includes result, "SF Housing Crisis Deepens"
+  end
+
+  test "semantic fallback does not fire when keyword returns results" do
+    ContentChunk.expects(:search).never
+
+    result = @tool.call({ "topic" => "Housing" })
+
+    assert_includes result, "SF Housing Crisis Deepens"
+  end
+
+  test "semantic fallback does not fire when no topic specified" do
+    ContentChunk.expects(:search).never
+
+    result = @tool.call({})
+
+    assert_includes result, "Found"
   end
 end
