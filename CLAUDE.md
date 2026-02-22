@@ -306,6 +306,9 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 - **No truncation** - Never truncate log output. Show full prompts, responses, and data.
 - **EVAL_VERBOSE=1** - When verbose is enabled, output complete inputs and outputs.
 
+### Git Branches
+**NEVER rename, delete, or create branches without explicit user approval.** Especially when catching up to main — rebase onto main, do NOT rename the branch. Branch names are chosen deliberately; changing them breaks Conductor workspace tracking and PR references.
+
 ### Git Commits
 **NEVER commit or push without explicit user approval.** Always ask first, even if the user previously said "commit and push" in an earlier message. Each commit/push requires fresh confirmation.
 
