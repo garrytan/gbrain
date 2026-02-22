@@ -57,3 +57,6 @@ log/parallel_io/
 /config/credentials/*.key
 !/config/credentials/*.yml.enc
 
+# Claude Code launch.json (generated per-worktree by bin/setup-workspace)
+.claude/launch.json
+

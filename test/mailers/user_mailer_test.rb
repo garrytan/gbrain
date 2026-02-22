@@ -24,6 +24,52 @@ class UserMailerTest < ActionMailer::TestCase
     )
   end
 
+  # ─── Welcome from-address ─────────────────────────────────────────
+
+  test "welcome from-address uses approving admin with garryslist email" do
+    admin = users(:admin_user)
+    membership = @user.membership || @user.create_membership!(status: "active", activation_source: "test")
+    membership.update_columns(approved_by_id: admin.id)
+
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "approved",
+      generated_subject: "Welcome!", generated_body: "Hi there"
+    )
+
+    mail = UserMailer.welcome(welcome)
+    assert_equal "#{admin.name} <#{admin.email_address}>", mail[:from].to_s
+  end
+
+  test "welcome from-address falls back to Garry when no approved_by" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "approved",
+      generated_subject: "Welcome!", generated_body: "Hi there"
+    )
+
+    mail = UserMailer.welcome(welcome)
+    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+  end
+
+  test "welcome from-address falls back to Garry when approved_by has non-garryslist email" do
+    non_garryslist_admin = User.create!(
+      email_address: "shaudi@gmail.com",
+      password: "password",
+      name: "Shaudi Hosseini",
+      admin: true,
+      accepted_tos_at: Time.current
+    )
+    membership = @user.membership || @user.create_membership!(status: "active", activation_source: "test")
+    membership.update_columns(approved_by_id: non_garryslist_admin.id)
+
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "approved",
+      generated_subject: "Welcome!", generated_body: "Hi there"
+    )
+
+    mail = UserMailer.welcome(welcome)
+    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+  end
+
   # ─── Default recipient ──────────────────────────────────────────
 
   test "default recipient derived from user email" do

@@ -458,6 +458,64 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, drafts.length
   end
 
+  # ─── delivery_events ────────────────────────────────────────────
+
+  test "index JSON includes delivery_events for sent outbound emails" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi",
+      generated_at: 1.day.ago, sent_at: 1.day.ago,
+      sent_message_id: "re_inbox_delivery_test"
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<delivery-events-test@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    # Create delivery events
+    EmailEvent.create!(resend_email_id: "re_inbox_delivery_test", event_type: "delivered", email_address: user.email_address, created_at: 23.hours.ago)
+    EmailEvent.create!(resend_email_id: "re_inbox_delivery_test", event_type: "opened", email_address: user.email_address, created_at: 22.hours.ago)
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+
+    outbound = conv["messages"].find { |m| m["direction"] == "outbound" }
+    assert_not_nil outbound["delivery_events"], "Outbound message should include delivery_events"
+    assert_equal 2, outbound["delivery_events"].length
+    assert_equal "delivered", outbound["delivery_events"][0]["event_type"]
+    assert_equal "opened", outbound["delivery_events"][1]["event_type"]
+  end
+
+  test "index JSON omits delivery_events for emails without sent_message_id" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi",
+      generated_at: 1.day.ago, sent_at: 1.day.ago
+      # No sent_message_id
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<no-delivery-events@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+
+    outbound = conv["messages"].find { |m| m["direction"] == "outbound" }
+    # Should not have delivery_events key when no sent_message_id
+    assert_nil outbound["delivery_events"]
+  end
+
   # ─── send_queued ─────────────────────────────────────────────────
 
   test "send_queued sends all approved responses via batch sender" do

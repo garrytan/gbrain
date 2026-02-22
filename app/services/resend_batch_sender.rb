@@ -3,6 +3,14 @@
 # Chunks emails into groups of 100 (Resend max), sends each chunk
 # as a single API call, and handles rate limits + partial failures.
 #
+# Retry flow (per chunk):
+#   attempt=1 → Resend::Batch.send()
+#     success  → process_permissive_response!
+#     transient error (rate limit, 500, timeout)
+#       → sleep(2s) → attempt=2 → retry
+#         → sleep(4s) → attempt=3 → retry
+#           → still failing → mark_chunk_failed!
+#
 # Usage:
 #   sender = ResendBatchSender.new
 #   results = sender.send_batch!(emails,
@@ -14,6 +22,28 @@
 class ResendBatchSender
   CHUNK_SIZE = 100
   CHUNK_DELAY = 0.6 # seconds between API calls (Resend limit: 2 req/s)
+  MAX_CHUNK_RETRIES = 3
+  RETRY_BASE_DELAY = 2 # seconds, exponential: 2s, 4s, 8s
+
+  TRANSIENT_ERRORS = [
+    Resend::Error::RateLimitExceededError,
+    Resend::Error::InternalServerError
+  ].freeze
+
+  # Reset failed emails to approved and re-send via batch.
+  # DRY helper used by digests#retry_failed and inbox#retry_failed.
+  #
+  # @param scope [ActiveRecord::Relation] failed emails to retry
+  # @param mailer_method [Proc] ->(email) { SomeMailer.action(email) }
+  # @param on_sent [Proc|nil] optional per-email callback
+  # @return [Hash] { sent:, failed:, skipped:, errors: [] }
+  def self.retry_failed!(scope, mailer_method:, on_sent: nil)
+    ids = scope.pluck(:id)
+    return { sent: 0, failed: 0, skipped: 0, errors: [] } if ids.empty?
+
+    UserEmail.where(id: ids).update_all(status: "approved", error_message: nil, retry_count: 0)
+    new.send_batch!(UserEmail.where(id: ids), mailer_method: mailer_method, on_sent: on_sent)
+  end
 
   # @param emails [ActiveRecord::Relation|Array<UserEmail>] emails to send
   # @param mailer_method [Proc] ->(email) { SomeMailer.action(email) } returns a Mail::Message
@@ -103,39 +133,50 @@ class ResendBatchSender
   end
 
   def send_chunk!(chunk, chunk_idx, results, on_sent)
+    attempt = 0
     params = chunk.map { |item| item[:params] }
-    response = Resend::Batch.send(params, options: { batch_validation: "permissive" })
-    process_permissive_response!(chunk, response, results, on_sent)
-  rescue Resend::Error::RateLimitExceededError => e
-    wait = (e.retry_after.is_a?(Integer) && e.retry_after > 0) ? e.retry_after : 2
-    Rails.logger.warn("[ResendBatchSender] Rate limited on chunk #{chunk_idx}, waiting #{wait}s...")
-    sleep(wait)
-    retry_chunk!(chunk, chunk_idx, results, on_sent)
-  rescue => e
-    Rails.logger.error("[ResendBatchSender] Chunk #{chunk_idx} failed: #{e.class}: #{e.message}")
-    mark_chunk_failed!(chunk, e, results)
-    results[:errors] << { chunk: chunk_idx, error: "#{e.class}: #{e.message}" }
-  end
 
-  def retry_chunk!(chunk, chunk_idx, results, on_sent)
-    params = chunk.map { |item| item[:params] }
-    response = Resend::Batch.send(params, options: { batch_validation: "permissive" })
-    process_permissive_response!(chunk, response, results, on_sent)
-  rescue => e
-    Rails.logger.error("[ResendBatchSender] Retry of chunk #{chunk_idx} also failed: #{e.class}")
-    mark_chunk_failed!(chunk, e, results)
-    results[:errors] << { chunk: chunk_idx, error: "#{e.class}: #{e.message}" }
+    loop do
+      attempt += 1
+      response = Resend::Batch.send(params, options: { batch_validation: "permissive" })
+      process_permissive_response!(chunk, response, results, on_sent)
+      return
+    rescue *TRANSIENT_ERRORS => e
+      if attempt < MAX_CHUNK_RETRIES
+        delay = RETRY_BASE_DELAY * (2**(attempt - 1)) # 2s, 4s, 8s
+        # Use Resend's retry-after header if available and longer
+        if e.respond_to?(:retry_after) && e.retry_after.is_a?(Integer) && e.retry_after > delay
+          delay = e.retry_after
+        end
+        Rails.logger.warn("[ResendBatchSender] Chunk #{chunk_idx} attempt #{attempt} failed (#{e.class}), retrying in #{delay}s...")
+        sleep(delay)
+      else
+        Rails.logger.error("[ResendBatchSender] Chunk #{chunk_idx} failed after #{MAX_CHUNK_RETRIES} attempts: #{e.class}: #{e.message}")
+        mark_chunk_failed!(chunk, e, results)
+        results[:errors] << { chunk: chunk_idx, error: "#{e.class}: #{e.message}" }
+        return
+      end
+    rescue => e
+      Rails.logger.error("[ResendBatchSender] Chunk #{chunk_idx} non-transient error: #{e.class}: #{e.message}")
+      mark_chunk_failed!(chunk, e, results)
+      results[:errors] << { chunk: chunk_idx, error: "#{e.class}: #{e.message}" }
+      return
+    end
   end
 
   def process_permissive_response!(chunk, response, results, on_sent)
     error_indices = Set.new((response[:errors] || []).map { |e| e[:index] })
     success_indices = (0...chunk.size).reject { |i| error_indices.include?(i) }
 
-    # Map success IDs to emails
+    # Map success IDs to emails — guard against data array being shorter than expected
     data = response[:data] || []
+    if data.length < success_indices.length
+      Rails.logger.warn("[ResendBatchSender] Response data array (#{data.length}) shorter than success count (#{success_indices.length}) — some emails will lack sent_message_id")
+    end
+
     success_indices.each_with_index do |input_idx, data_idx|
       email = chunk[input_idx][:email]
-      resend_id = data[data_idx]&.dig(:id)
+      resend_id = data_idx < data.length ? data[data_idx]&.dig(:id) : nil
       email.update!(sent_message_id: resend_id, status: "sent", sent_at: Time.current)
       on_sent&.call(email)
       results[:sent] += 1
@@ -143,7 +184,9 @@ class ResendBatchSender
 
     # Mark failures from validation errors
     (response[:errors] || []).each do |err|
-      email = chunk[err[:index]][:email]
+      idx = err[:index]
+      next unless idx && idx < chunk.size
+      email = chunk[idx][:email]
       email.update!(status: "failed", error_message: "Batch validation: #{err[:message]}".truncate(500))
       results[:failed] += 1
     end

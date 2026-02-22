@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.3.0] - 2026-02-22
+
+### Fixed
+- **DigestSendService never finalized run status** — `send_approved!` now calls `mark_sent!`/`mark_failed!` after batch send; production runs no longer stuck in "sending" forever
+- **ResendBatchSender rate-limit retry too weak** — `send_chunk!` now retries all transient errors (rate limit, 500, timeout) with exponential backoff (2s, 4s, 8s), 3 attempts max; prevents mass failures from temporary Resend outages
+- **ResendBatchSender nil response crash** — `process_permissive_response!` guards against nil/short data arrays from Resend API; logs warning on mismatch instead of TypeError
+- **Welcome email from-address hardcoded to Garry** — Dynamic from-address now uses `membership.approved_by` so emails say "from: Shaudi" or "from: Forrest" when they approve
+
+### Added
+- **Async batch email sending** — `send_queued` now enqueues `DigestSendJob` instead of blocking the web request; frontend polls for completion
+- **Stuck email detection** — `StuckEmailDetector` service + `StuckEmailRecoveryJob` cron (every 5 min) auto-recovers DigestRuns stuck >30min and UserEmails stuck >10min
+- **inbox_responses state guards** — Reject approve/send on already-sent/sending/bounced emails (422); allow re-approve on failed emails for one-off fixes
+- **DeliveryTimeline shared component** — Compact delivery event display (sent → delivered → opened → clicked) shared across InboxQueue, DigestReviewer, and MembershipReviewer
+- **Delivery events in inbox/digest JSON** — Batch-preloaded EmailEvents included in admin API responses (no N+1)
+- **`ResendBatchSender.retry_failed!` class method** — DRY extraction of reset-and-resend logic used by both digests and inbox controllers
+
+### Changed
+- **Membership model** — Added `approved_by` association + `approve!` accepts `approved_by:` kwarg
+- **DigestSendJob** — Accepts optional `run_id` param to separate cron vs controller paths
+
 ## [1.5.2.0] - 2026-02-22
 
 ### Added

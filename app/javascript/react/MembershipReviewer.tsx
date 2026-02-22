@@ -7,6 +7,7 @@ import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
+import DeliveryTimeline from './shared/DeliveryTimeline';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -327,16 +328,7 @@ function StatusPane({ welcomeEmail, membership }: { welcomeEmail: WelcomeEmail |
 
         {/* Delivery */}
         <span className="text-gray-400">Delivery</span>
-        <span>
-          {events.length === 0
-            ? <span className="text-gray-400">{'\u2014'}</span>
-            : <span className="text-emerald-600">
-                {delivered && <>{'\u2713'} Delivered {formatTime(delivered.at)}</>}
-                {opened && <> {'\u2192'} Opened {formatTime(opened.at)}</>}
-                {clicked.length > 0 && <> {'\u2192'} Clicked {clicked.length}x</>}
-                {bounced && <span className="text-red-600"> {'\u2717'} Bounced {formatTime(bounced.at)}</span>}
-              </span>}
-        </span>
+        <DeliveryTimeline events={events} />
       </div>
     </div>
   );

@@ -62,6 +62,36 @@ class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
     assert data["memories"].any? { |m| m["category"] == "issue" && m["content"] == "Supports housing reform" }
   end
 
+  test "show includes delivery_events for sent email with sent_message_id" do
+    email = user_emails(:sent_email)
+    run = email.digest_run
+    email.update!(sent_message_id: "re_test_delivery_123")
+
+    # Create delivery events
+    EmailEvent.create!(resend_email_id: "re_test_delivery_123", event_type: "delivered", email_address: email.user.email_address, created_at: 1.hour.ago)
+    EmailEvent.create!(resend_email_id: "re_test_delivery_123", event_type: "opened", email_address: email.user.email_address, created_at: 30.minutes.ago)
+
+    get admin_digest_email_path(run, email), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+
+    assert_kind_of Array, data["delivery_events"]
+    assert_equal 2, data["delivery_events"].length
+    assert_equal "delivered", data["delivery_events"][0]["event_type"]
+    assert_equal "opened", data["delivery_events"][1]["event_type"]
+    assert data["delivery_events"][0]["at"].present?
+  end
+
+  test "show returns empty delivery_events when no sent_message_id" do
+    email = user_emails(:generated_email)
+    get admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+
+    assert_kind_of Array, data["delivery_events"]
+    assert_equal 0, data["delivery_events"].length
+  end
+
   test "show returns nil scores and empty arrays when user has no context data" do
     email = user_emails(:generated_email)
     get admin_digest_email_path(@run, email), as: :json
