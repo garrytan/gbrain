@@ -4,7 +4,7 @@
 #   ┌──────────────────────────────────────────────────┐
 #   │ For each active channel (sequential, EXA_DELAY): │
 #   │  1. Build query via channel.exa_search_query     │
-#   │  2. Exa search: category=news, num=10            │
+#   │  2. Exa search: category=news, num=20, 3 days     │
 #   │  3. Dedupe vs last 7 days of articles            │
 #   │  4. Create NewsScanArticle records               │
 #   └──────────────────────────────────────────────────┘
@@ -159,9 +159,9 @@ class NewsScanService
 
     results = @exa.search(
       query: query,
-      num_results: 10,
+      num_results: 20,
       category: "news",
-      start_date: 1.day.ago
+      start_date: 3.days.ago
     )
 
     articles = []

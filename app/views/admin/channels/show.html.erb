@@ -203,7 +203,8 @@
   </div>
 
   <%# ─── Tabs ─── %>
-  <div class="channel-tabs" data-controller="tabs" data-tabs-default-value="finder">
+  <div data-controller="tabs" data-tabs-default-value="finder">
+  <div class="channel-tabs">
     <div class="channel-tab" data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="overview">Overview</div>
     <div class="channel-tab active" data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="finder">Story Finder</div>
   </div>
@@ -309,10 +310,10 @@
                 <p class="text-xs" style="color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
               <% end %>
 
-              <%# Evidence preview %>
+              <%# Evidence preview (deduplicated by URL) %>
               <% if cluster.evidence_preview.present? %>
                 <div style="margin-bottom: 4px;">
-                  <% Array(cluster.evidence_preview).each do |evidence| %>
+                  <% Array(cluster.evidence_preview).uniq { |e| e["url"] }.each do |evidence| %>
                     <div class="evidence-item">
                       <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
                               data-action="story-composer#addSingle"
@@ -377,7 +378,7 @@
 
                   <% if cluster.evidence_preview.present? %>
                     <div style="margin-bottom: 4px;">
-                      <% Array(cluster.evidence_preview).each do |evidence| %>
+                      <% Array(cluster.evidence_preview).uniq { |e| e["url"] }.each do |evidence| %>
                         <div class="evidence-item">
                           <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
                                   data-action="story-composer#addSingle"
@@ -476,4 +477,5 @@
       </div>
     <% end %>
   </div>
+  </div><%# Close tabs controller wrapper %>
 </div>
