@@ -201,6 +201,8 @@ class XThread < ApplicationRecord
       posted_at: posted_at&.iso8601,
       generation_status: generation_status,
       generation_response: generation_response,
+      generation_prompt: generation_prompt,
+      tool_call_log: tool_call_log,
       generated_at: generated_at&.iso8601,
       root_tweet_id: root_tweet_id,
       thread_url: thread_url,

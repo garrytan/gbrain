@@ -1,6 +1,6 @@
 class AnthropicAdapter
   MODEL_SONNET = "claude-sonnet-4-6"
-  MODEL_OPUS = "claude-opus-4-5-20251101"
+  MODEL_OPUS = "claude-opus-4-6"
   MODEL_HAIKU = "claude-haiku-4-5-20251001"
   MAX_TOKENS = 4096
   MAX_RETRIES = 3

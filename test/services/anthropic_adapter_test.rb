@@ -3,7 +3,7 @@ require "test_helper"
 class AnthropicAdapterTest < ActiveSupport::TestCase
   test "defines model constants" do
     assert_equal "claude-sonnet-4-6", AnthropicAdapter::MODEL_SONNET
-    assert_equal "claude-opus-4-5-20251101", AnthropicAdapter::MODEL_OPUS
+    assert_equal "claude-opus-4-6", AnthropicAdapter::MODEL_OPUS
     assert_equal "claude-haiku-4-5-20251001", AnthropicAdapter::MODEL_HAIKU
   end
 
