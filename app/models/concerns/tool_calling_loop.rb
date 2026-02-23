@@ -60,23 +60,19 @@ module ToolCallingLoop
 
       block&.call({ type: :iteration_start, iteration: iterations })
 
+      llm_kwargs = {
+        messages: current_messages,
+        system: loop_system_prompt,
+        tools: tool_defs,
+        max_tokens: loop_max_tokens,
+        thinking: loop_thinking_config,
+        output_config: loop_output_config
+      }
+
       response = if stream && block_given?
-        loop_llm_client.chat(
-          messages: current_messages,
-          system: loop_system_prompt,
-          tools: tool_defs,
-          max_tokens: loop_max_tokens,
-          stream: true,
-          &block
-        )
+        loop_llm_client.chat(**llm_kwargs, stream: true, &block)
       else
-        loop_llm_client.chat(
-          messages: current_messages,
-          system: loop_system_prompt,
-          tools: tool_defs,
-          max_tokens: loop_max_tokens,
-          stream: false
-        )
+        loop_llm_client.chat(**llm_kwargs, stream: false)
       end
 
       block&.call({ type: :iteration_end, iteration: iterations, has_tool_use: response[:tool_use].present? })
@@ -88,8 +84,12 @@ module ToolCallingLoop
       if response[:tool_use].present?
         tool_results = execute_tool_calls(response[:tool_use], tool_call_log, &block)
 
-        # Build assistant content with both text and tool_use blocks
+        # Build assistant content: thinking blocks first, then text, then tool_use
+        # Thinking blocks MUST be preserved and passed back for reasoning continuity
         assistant_content = []
+        (response[:thinking_blocks] || []).each do |tb|
+          assistant_content << tb
+        end
         assistant_content << { type: "text", text: response[:content] } if response[:content].present?
         response[:tool_use].each do |tool|
           assistant_content << {
@@ -178,6 +178,14 @@ module ToolCallingLoop
   end
 
   def loop_max_tokens
+    nil
+  end
+
+  def loop_thinking_config
+    nil
+  end
+
+  def loop_output_config
     nil
   end
 end
