@@ -849,6 +849,31 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/welcome_email_eval_test.rb 2>&1 |
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/welcome_email_eval_test.rb -n /ideal_yimby/ 2>&1 | tee /tmp/welcome_eval.txt &
 ```
 
+## Eval Cache
+
+Cache location: `~/.garryslist_eval_cache/` (shared across workspaces). Cache auto-invalidates when prompt-contributing source files change (checksummed via `PROMPT_SOURCE_FILES` in each runner).
+
+### Rake Tasks
+
+```bash
+# Verify all cache entries (JSON validity, version, data presence)
+bin/rails eval:cache:verify
+
+# Per-suite file count and disk usage
+bin/rails eval:cache:stats
+
+# Compare traced file dependencies against PROMPT_SOURCE_FILES per runner
+bin/rails eval:cache:traced_files
+```
+
+### Env Vars
+
+| Variable | Purpose |
+|----------|---------|
+| `EVAL_CACHE=0` | Disable caching for this run (on by default) |
+| `EVAL_CACHE_CLEAR=1` | Clear all cached results before running |
+| `EVAL_JUDGE_CACHE=0` | Skip cached judge scores (rerun judges fresh) |
+
 ## Rake Tasks
 
 ### Workspace Management
