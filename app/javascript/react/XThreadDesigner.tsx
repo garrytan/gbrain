@@ -4,7 +4,7 @@ import twitterText from 'twitter-text';
 const { parseTweet } = twitterText;
 import { useToast, Toast } from './shared/useToast';
 import { useDebounce } from './shared/useDebounce';
-import { XThreadAtomSelector, ContentAtom } from './XThreadAtomSelector';
+
 
 // ─── Types ─────────────────────────────────────────────────────
 
@@ -40,17 +40,32 @@ interface XThread {
   posted_at: string | null;
   generation_status: GenerationStatus;
   generation_response: string | null;
+  generation_prompt: string | null;
+  tool_call_log: ToolCallLog | null;
   generated_at: string | null;
   root_tweet_id: string | null;
   thread_url: string | null;
   last_error: string | null;
   error_count: number;
-  atoms: ContentAtom[];
+  atoms: Record<string, unknown>[];
   created_at: string;
   updated_at: string;
 }
 
-type DesignerPhase = 'atoms' | 'editor';
+interface ToolCallEntry {
+  name: string;
+  input: Record<string, unknown>;
+  duration_ms: number;
+  result_length: number;
+  result_count: number | null;
+}
+
+interface ToolCallLog {
+  tool_calls: ToolCallEntry[];
+  messages: Array<{ role: string; content?: string; tool_use?: unknown[]; tool_result?: unknown }>;
+  model: string;
+  duration_ms: number;
+}
 
 // ─── Reducer ───────────────────────────────────────────────────
 
@@ -163,23 +178,392 @@ function threadReducer(state: XThread, action: ThreadAction): XThread {
 const EMPTY_THREAD: XThread = {
   id: 0, post_id: 0, post_title: '', post_url: '', tweets: [],
   status: 'draft', direction: null, scheduled_at: null, posted_at: null,
-  generation_status: null, generation_response: null, generated_at: null,
+  generation_status: null, generation_response: null, generation_prompt: null,
+  tool_call_log: null, generated_at: null,
   root_tweet_id: null, thread_url: null, last_error: null, error_count: 0,
   atoms: [], created_at: '', updated_at: '',
 };
+
+// ─── Helpers ─────────────────────────────────────────────────────
+
+/** Extract the first tweet URL from text (x.com or twitter.com status links). */
+function extractTweetUrl(text: string): string | null {
+  const match = text.match(/https?:\/\/(?:x\.com|twitter\.com)\/\w+\/status\/\d+/);
+  return match ? match[0] : null;
+}
+
+// ─── X.com Dark Theme Constants ───────────────────────────────
+
+const X_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const X_BG = '#000000';
+const X_BORDER = '#2f3336';
+const X_TEXT = '#e7e9ea';
+const X_TEXT_SECONDARY = '#71767b';
+const X_BLUE = '#1d9bf0';
+
+// ─── Quote Tweet Preview ──────────────────────────────────────
+
+interface QuoteTweetPreviewData {
+  found: boolean;
+  author_username?: string;
+  author_name?: string;
+  author_avatar_url?: string | null;
+  text?: string;
+  media_url?: string | null;
+  tweet_url?: string;
+  error?: string;
+}
+
+function QuoteTweetPreview({
+  url, data, loading, onRemove, isLocked,
+}: {
+  url: string;
+  data: QuoteTweetPreviewData | null;
+  loading: boolean;
+  onRemove: () => void;
+  isLocked: boolean;
+}) {
+  // Loading skeleton
+  if (loading) {
+    return (
+      <div
+        data-testid="quote-tweet-loading"
+        style={{
+          marginTop: '8px', padding: '12px', borderRadius: '16px',
+          border: `1px solid ${X_BORDER}`, background: 'transparent',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: X_BORDER, animation: 'pulse 1.5s infinite' }} />
+          <div style={{ width: '120px', height: '12px', borderRadius: '4px', background: X_BORDER, animation: 'pulse 1.5s infinite' }} />
+        </div>
+        <div style={{ marginTop: '8px', width: '80%', height: '12px', borderRadius: '4px', background: X_BORDER, animation: 'pulse 1.5s infinite' }} />
+      </div>
+    );
+  }
+
+  // Fallback: URL link when not found
+  if (!data || !data.found) {
+    return (
+      <div
+        data-testid="quote-tweet-fallback"
+        style={{
+          marginTop: '8px', padding: '10px 12px', borderRadius: '16px',
+          border: `1px solid ${X_BORDER}`, background: 'transparent',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        }}
+      >
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ color: X_BLUE, fontSize: '13px', fontFamily: X_FONT, textDecoration: 'none' }}
+        >
+          {url}
+        </a>
+        {!isLocked && (
+          <button
+            onClick={onRemove}
+            style={{ color: X_TEXT_SECONDARY, background: 'none', border: 'none', cursor: 'pointer', fontSize: '16px', padding: '0 4px' }}
+            title="Remove quote tweet"
+            data-testid="quote-tweet-remove"
+          >
+            ×
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // Rich preview card
+  const initial = (data.author_name || data.author_username || '?')[0].toUpperCase();
+
+  return (
+    <div
+      data-testid="quote-tweet-preview"
+      style={{
+        marginTop: '8px', padding: '12px', borderRadius: '16px',
+        border: `1px solid ${X_BORDER}`, background: 'transparent',
+        position: 'relative',
+      }}
+    >
+      {/* Remove button */}
+      {!isLocked && (
+        <button
+          onClick={onRemove}
+          style={{
+            position: 'absolute', top: '8px', right: '8px',
+            color: X_TEXT_SECONDARY, background: 'none', border: 'none',
+            cursor: 'pointer', fontSize: '16px', padding: '0 4px',
+          }}
+          title="Remove quote tweet"
+          data-testid="quote-tweet-remove"
+        >
+          ×
+        </button>
+      )}
+
+      {/* Author row */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+        {data.author_avatar_url ? (
+          <img
+            src={data.author_avatar_url}
+            alt={data.author_username}
+            style={{ width: '20px', height: '20px', borderRadius: '50%' }}
+          />
+        ) : (
+          <div style={{
+            width: '20px', height: '20px', borderRadius: '50%',
+            background: X_BORDER, color: X_TEXT, fontSize: '11px', fontWeight: 700,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}>
+            {initial}
+          </div>
+        )}
+        <span style={{ fontSize: '13px', fontWeight: 700, color: X_TEXT, fontFamily: X_FONT }}>
+          {data.author_name}
+        </span>
+        <span style={{ fontSize: '13px', color: X_TEXT_SECONDARY, fontFamily: X_FONT }}>
+          @{data.author_username}
+        </span>
+      </div>
+
+      {/* Tweet text */}
+      {data.text && (
+        <div style={{
+          fontSize: '13px', color: X_TEXT, fontFamily: X_FONT, lineHeight: '1.4',
+          display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+        }}>
+          {data.text}
+        </div>
+      )}
+
+      {/* Media thumbnail */}
+      {data.media_url && (
+        <img
+          src={data.media_url}
+          alt="Tweet media"
+          style={{ marginTop: '8px', borderRadius: '12px', width: '100%', height: 'auto' }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── Link Card Preview ───────────────────────────────────────
+//
+// Renders card_url as a compact link card (for non-tweet URLs like article links).
+// Tweet URLs are handled by QuoteTweetPreview — this handles everything else.
+
+function LinkCardPreview({ url, isLocked }: { url: string; isLocked: boolean }) {
+  let hostname = '';
+  let pathname = '';
+  try {
+    const parsed = new URL(url);
+    hostname = parsed.hostname.replace(/^www\./, '');
+    pathname = parsed.pathname;
+  } catch {
+    hostname = url;
+  }
+
+  return (
+    <div
+      data-testid="link-card-preview"
+      style={{
+        marginTop: '8px',
+        padding: '12px',
+        borderRadius: '16px',
+        border: `1px solid ${X_BORDER}`,
+        background: 'transparent',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+      }}
+    >
+      {/* Link icon */}
+      <svg width="18" height="18" viewBox="0 0 24 24" fill={X_TEXT_SECONDARY} style={{ flexShrink: 0 }}>
+        <path d="M11.96 10.32a1 1 0 00-1.41 1.41l.7.7a3.56 3.56 0 005.02 0l2.83-2.83a3.56 3.56 0 000-5.02 3.56 3.56 0 00-5.02 0l-1.6 1.6a1 1 0 001.41 1.41l1.6-1.6a1.56 1.56 0 012.2 0 1.56 1.56 0 010 2.2l-2.83 2.83a1.56 1.56 0 01-2.2 0l-.7-.7zm.08 3.36a1 1 0 001.41-1.41l-.7-.7a3.56 3.56 0 00-5.02 0L4.9 14.4a3.56 3.56 0 000 5.02 3.56 3.56 0 005.02 0l1.6-1.6a1 1 0 00-1.41-1.41l-1.6 1.6a1.56 1.56 0 01-2.2 0 1.56 1.56 0 010-2.2l2.83-2.83a1.56 1.56 0 012.2 0l.7.7z" />
+      </svg>
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        style={{
+          color: X_TEXT,
+          fontSize: '13px',
+          fontFamily: X_FONT,
+          textDecoration: 'none',
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <span style={{ color: X_TEXT_SECONDARY }}>{hostname}</span>
+        <span>{pathname}</span>
+      </a>
+    </div>
+  );
+}
+
+// ─── Debug Panel ──────────────────────────────────────────────
+
+type DebugTab = 'reasoning' | 'prompt' | 'tools' | 'messages';
+
+function DebugPanel({ thread }: { thread: XThread }) {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<DebugTab>('reasoning');
+
+  const hasData = thread.generation_response || thread.generation_prompt || thread.tool_call_log;
+  if (!hasData) return null;
+
+  const toolCalls = thread.tool_call_log?.tool_calls || [];
+  const messages = thread.tool_call_log?.messages || [];
+  const totalDuration = thread.tool_call_log?.duration_ms;
+  const model = thread.tool_call_log?.model;
+
+  const tabStyle = (t: DebugTab) => ({
+    padding: '4px 12px',
+    fontSize: '11px',
+    fontFamily: 'monospace',
+    border: 'none',
+    borderBottom: tab === t ? `2px solid ${X_BLUE}` : '2px solid transparent',
+    background: 'transparent',
+    color: tab === t ? X_TEXT : X_TEXT_SECONDARY,
+    cursor: 'pointer' as const,
+  });
+
+  return (
+    <div style={{ marginTop: '8px' }}>
+      <button
+        onClick={() => setOpen(!open)}
+        style={{ fontSize: '12px', color: X_TEXT_SECONDARY, background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'monospace' }}
+        data-testid="debug-toggle"
+      >
+        {open ? '[-]' : '[+]'} Debug
+        {totalDuration ? ` (${(totalDuration / 1000).toFixed(1)}s` : ''}
+        {model ? `, ${model}` : ''}
+        {toolCalls.length > 0 ? `, ${toolCalls.length} tool calls)` : totalDuration ? ')' : ''}
+      </button>
+
+      {open && (
+        <div style={{
+          marginTop: '6px',
+          border: `1px solid ${X_BORDER}`,
+          borderRadius: '8px',
+          background: '#0a0a0a',
+          height: '75vh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }} data-testid="debug-panel">
+          {/* Tab bar */}
+          <div style={{ display: 'flex', borderBottom: `1px solid ${X_BORDER}`, padding: '0 8px', flexShrink: 0 }}>
+            <button style={tabStyle('reasoning')} onClick={() => setTab('reasoning')} data-testid="debug-tab-reasoning">Reasoning</button>
+            <button style={tabStyle('prompt')} onClick={() => setTab('prompt')} data-testid="debug-tab-prompt">Prompt</button>
+            <button style={tabStyle('tools')} onClick={() => setTab('tools')} data-testid="debug-tab-tools">
+              Tools{toolCalls.length > 0 ? ` (${toolCalls.length})` : ''}
+            </button>
+            <button style={tabStyle('messages')} onClick={() => setTab('messages')} data-testid="debug-tab-messages">
+              Messages{messages.length > 0 ? ` (${messages.length})` : ''}
+            </button>
+          </div>
+
+          {/* Tab content */}
+          <div style={{ flex: 1, overflow: 'auto', padding: '10px', fontSize: '11px', fontFamily: 'monospace', color: X_TEXT_SECONDARY, lineHeight: '1.5' }}>
+            {tab === 'reasoning' && (
+              <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {thread.generation_response || '(no reasoning data)'}
+              </pre>
+            )}
+
+            {tab === 'prompt' && (
+              <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {thread.generation_prompt || '(no prompt data)'}
+              </pre>
+            )}
+
+            {tab === 'tools' && (
+              <div>
+                {toolCalls.length === 0 ? (
+                  <span>(no tool calls recorded)</span>
+                ) : (
+                  toolCalls.map((tc, i) => (
+                    <ToolCallDetail key={i} tc={tc} index={i} />
+                  ))
+                )}
+              </div>
+            )}
+
+            {tab === 'messages' && (
+              <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {messages.length === 0 ? '(no messages recorded)' : JSON.stringify(messages, null, 2)}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolCallDetail({ tc, index }: { tc: ToolCallEntry; index: number }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div style={{ marginBottom: '8px', borderBottom: `1px solid ${X_BORDER}`, paddingBottom: '8px' }}>
+      <div
+        style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span style={{ color: X_TEXT }}>{expanded ? '[-]' : '[+]'}</span>
+        <span style={{ color: X_BLUE, fontWeight: 600 }}>{tc.name}</span>
+        <span style={{ color: X_TEXT_SECONDARY }}>
+          {tc.duration_ms}ms
+          {tc.result_count != null ? ` · ${tc.result_count} results` : ''}
+          {` · ${(tc.result_length / 1024).toFixed(1)}KB`}
+        </span>
+      </div>
+      {expanded && (
+        <pre style={{ margin: '6px 0 0 20px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: X_TEXT_SECONDARY }}>
+          {JSON.stringify(tc.input, null, 2)}
+        </pre>
+      )}
+    </div>
+  );
+}
 
 // ─── Character Counter ─────────────────────────────────────────
 
 function CharacterCounter({ text }: { text: string }) {
   const { weightedLength, valid } = parseTweet(text);
-  const color = weightedLength > 280 ? 'text-red-500 font-bold'
-    : weightedLength >= 260 ? 'text-yellow-600'
-    : 'text-gray-400';
+  const remaining = 280 - weightedLength;
+  const color = remaining < 0 ? '#f4212e'
+    : remaining <= 20 ? '#ffd400'
+    : X_TEXT_SECONDARY;
+
+  // X.com uses a circular progress indicator
+  const radius = 9;
+  const circumference = 2 * Math.PI * radius;
+  const progress = Math.min(weightedLength / 280, 1);
+  const strokeDashoffset = circumference * (1 - progress);
 
   return (
-    <span className={`text-xs tabular-nums ${color}`}>
-      {weightedLength}/280{!valid && weightedLength > 280 && ' (over limit)'}
-    </span>
+    <div className="flex items-center gap-1.5">
+      <svg width="24" height="24" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r={radius} fill="none" stroke={X_BORDER} strokeWidth="2" />
+        <circle
+          cx="12" cy="12" r={radius} fill="none" stroke={color} strokeWidth="2"
+          strokeDasharray={circumference} strokeDashoffset={strokeDashoffset}
+          strokeLinecap="round"
+          style={{ transform: 'rotate(-90deg)', transformOrigin: 'center', transition: 'stroke-dashoffset 0.2s' }}
+        />
+      </svg>
+      {remaining <= 20 && (
+        <span style={{ color, fontSize: '13px', fontFamily: X_FONT }} className="tabular-nums">
+          {remaining}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -243,45 +627,52 @@ function MediaGrid({
   if (!media || media.length === 0) return null;
 
   const count = media.length;
-  const gridClass = count === 1
-    ? 'grid-cols-1'
-    : count === 2
-      ? 'grid-cols-2'
-      : count === 3
-        ? 'grid-cols-2'
-        : 'grid-cols-2';
 
   return (
     <div
-      className={`grid gap-0.5 rounded-xl overflow-hidden mt-3`}
-      style={{ maxHeight: '200px' }}
+      className="mt-3"
+      style={{ borderRadius: '16px', border: `1px solid ${X_BORDER}`, overflow: 'hidden' }}
       data-testid="media-grid"
       data-media-count={count}
     >
-      {media.map((m, idx) => (
-        <div
-          key={m.id}
-          className={`relative group overflow-hidden ${
-            count === 3 && idx === 0 ? 'row-span-2 col-span-1' : ''
-          } ${count === 1 ? 'col-span-1' : ''}`}
-          style={{ height: count === 1 ? '200px' : count <= 2 ? '200px' : '100px' }}
-        >
-          <img
-            src={m.url}
-            alt=""
-            className="w-full h-full object-cover"
-          />
+      {count === 1 ? (
+        <div className="relative group">
+          <img src={media[0].url} alt="" style={{ width: '100%', display: 'block' }} />
           {!isLocked && (
             <button
-              onClick={() => onRemove(m.id)}
+              onClick={() => onRemove(media[0].id)}
               className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-              data-testid={`remove-media-${m.id}`}
+              data-testid={`remove-media-${media[0].id}`}
             >
               &times;
             </button>
           )}
         </div>
-      ))}
+      ) : (
+        <div className="grid gap-0.5" style={{ gridTemplateColumns: '1fr 1fr' }}>
+          {media.map((m, idx) => (
+            <div
+              key={m.id}
+              className="relative group overflow-hidden"
+              style={{
+                aspectRatio: count <= 2 ? '16/9' : '1/1',
+                ...(count === 3 && idx === 0 ? { gridRow: 'span 2', aspectRatio: '9/16' } : {}),
+              }}
+            >
+              <img src={m.url} alt="" className="w-full h-full object-cover" />
+              {!isLocked && (
+                <button
+                  onClick={() => onRemove(m.id)}
+                  className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  data-testid={`remove-media-${m.id}`}
+                >
+                  &times;
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -290,15 +681,16 @@ function MediaGrid({
 //
 // Visual structure:
 //   ┌─ Number circle ──── Thread connector line
-//   │   Borderless textarea
+//   │   Borderless textarea (paste tweet URLs here → auto-detected)
 //   │   MediaGrid (full-width images)
-//   │   Quote tweet URL (collapsible)
-//   │   Toolbar: [upload] [quote] --- [char count] [regen] [fit] [split] [delete]
+//   │   QuoteTweetPreview (auto-detected from text URL; remove strips URL from text)
+//   │   Toolbar: [upload] [remove-quote?] --- [char count] [regen] [fit] [split] [delete]
 //   └── "add tweet" dashed button
 
 function TweetCard({
   tweet, isGenerating, isLast, tweetActionLoading, onTextChange, onDelete, onAddAfter,
   onRegenerate, onRewriteToFit, onSplit, onPaste, onUpload, onRemoveMedia, onQuoteUrlChange,
+  quotePreviewData, quotePreviewLoading,
 }: {
   tweet: Tweet;
   isGenerating: boolean;
@@ -314,13 +706,17 @@ function TweetCard({
   onUpload: (file: File, position: number) => void;
   onRemoveMedia: (position: number, mediaId: number) => void;
   onQuoteUrlChange: (position: number, url: string | null) => void;
+  quotePreviewData: Map<string, QuoteTweetPreviewData>;
+  quotePreviewLoading: Set<string>;
 }) {
   const isPosted = !!tweet.x_tweet_id;
   const isLocked = isPosted || isGenerating;
   const isThisTweetLoading = tweetActionLoading === tweet.position;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [showQuoteUrl, setShowQuoteUrl] = useState(!!tweet.quote_tweet_url);
+
+  // Detect quote tweet URL from the tweet text (or fall back to quote_tweet_url field for LLM-generated tweets)
+  const detectedQuoteUrl = extractTweetUrl(tweet.text) || tweet.quote_tweet_url;
 
   // Auto-resize textarea
   useEffect(() => {
@@ -335,53 +731,74 @@ function TweetCard({
     const file = e.target.files?.[0];
     if (file) {
       onUpload(file, tweet.position);
-      e.target.value = ''; // Reset so same file can be re-selected
+      e.target.value = '';
     }
   };
 
   return (
-    <div className="relative" data-testid={`tweet-card-${tweet.position}`}>
-      {/* Thread layout: connector line + content */}
+    <div className="relative" data-testid={`tweet-card-${tweet.position}`} style={{ fontFamily: X_FONT }}>
+      {/* Thread layout: avatar + connector line + content */}
       <div className="flex gap-3">
-        {/* Left column: number circle + connector line */}
-        <div className="flex flex-col items-center" style={{ width: '32px', flexShrink: 0 }}>
+        {/* Left column: avatar circle + connector line */}
+        <div className="flex flex-col items-center" style={{ width: '40px', flexShrink: 0 }}>
           <div
-            className={`inline-flex items-center justify-center w-8 h-8 rounded-full text-xs font-bold ${
-              isPosted ? 'bg-green-600 text-white' : 'bg-gray-800 text-white'
-            }`}
+            style={{
+              width: '40px',
+              height: '40px',
+              borderRadius: '50%',
+              background: isPosted ? '#00ba7c' : '#333639',
+              color: X_TEXT,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '15px',
+              fontWeight: 700,
+              fontFamily: X_FONT,
+            }}
           >
-            {tweet.position + 1}
+            {isPosted ? '\u2713' : tweet.position + 1}
           </div>
-          {/* Connector line to next tweet */}
+          {/* Thread connector line */}
           {!isLast && (
             <div
-              className="w-0.5 flex-1 bg-gray-200 mt-1"
+              style={{ width: '2px', flex: 1, background: X_BORDER, marginTop: '4px' }}
               data-testid="thread-connector"
             />
           )}
         </div>
 
         {/* Right column: tweet content */}
-        <div className={`flex-1 min-w-0 pb-4 ${isThisTweetLoading ? 'opacity-60' : ''}`}>
+        <div className="flex-1 min-w-0" style={{ paddingBottom: '16px', opacity: isThisTweetLoading ? 0.5 : 1 }}>
           {/* Posted indicator */}
           {isPosted && (
-            <span className="text-green-600 text-xs font-medium mb-1 inline-flex items-center gap-1">
-              &#10003; Posted
+            <span style={{ color: '#00ba7c', fontSize: '13px', fontWeight: 500, fontFamily: X_FONT }} className="mb-1 inline-flex items-center gap-1">
+              Posted
             </span>
           )}
 
-          {/* Borderless textarea */}
+          {/* Borderless textarea — X.com style */}
           <textarea
             ref={textareaRef}
             value={tweet.text}
             onChange={(e) => onTextChange(tweet.position, e.target.value)}
             onPaste={(e) => onPaste(e, tweet.position)}
             disabled={isLocked}
-            placeholder="Write your tweet..."
-            className={`w-full resize-none border-0 bg-transparent p-0 text-[15px] leading-relaxed focus:outline-none focus:ring-0 ${
-              isLocked ? 'text-gray-500 cursor-not-allowed' : 'text-gray-900'
-            }`}
-            style={{ minHeight: '56px' }}
+            placeholder="What's happening?"
+            style={{
+              width: '100%',
+              resize: 'none',
+              border: 'none',
+              background: 'transparent',
+              padding: 0,
+              fontSize: '17px',
+              lineHeight: '1.5',
+              letterSpacing: 'normal',
+              color: isLocked ? X_TEXT_SECONDARY : X_TEXT,
+              fontFamily: X_FONT,
+              minHeight: '40px',
+              outline: 'none',
+              cursor: isLocked ? 'not-allowed' : 'text',
+            }}
             data-testid={`tweet-textarea-${tweet.position}`}
           />
 
@@ -392,38 +809,42 @@ function TweetCard({
             onRemove={(mediaId) => onRemoveMedia(tweet.position, mediaId)}
           />
 
-          {/* Quote tweet URL */}
-          {showQuoteUrl && (
-            <div className="mt-2 p-2.5 rounded-lg border border-gray-200 bg-gray-50">
-              <div className="flex items-center gap-1.5 mb-1">
-                <span className="text-xs text-gray-400 font-medium">Quote Tweet</span>
-              </div>
-              <input
-                type="text"
-                value={tweet.quote_tweet_url || ''}
-                onChange={(e) => onQuoteUrlChange(tweet.position, e.target.value || null)}
-                placeholder="https://x.com/user/status/..."
-                disabled={isLocked}
-                className="w-full text-sm p-0 border-0 bg-transparent focus:outline-none focus:ring-0 text-gray-700 placeholder-gray-300"
-              />
-            </div>
+          {/* Quote tweet preview — auto-detected from tweet text URL */}
+          {detectedQuoteUrl && (
+            <QuoteTweetPreview
+              url={detectedQuoteUrl}
+              data={quotePreviewData.get(detectedQuoteUrl) || null}
+              loading={quotePreviewLoading.has(detectedQuoteUrl)}
+              onRemove={() => {
+                // Remove the URL from the tweet text
+                const urlInText = extractTweetUrl(tweet.text);
+                if (urlInText) {
+                  onTextChange(tweet.position, tweet.text.replace(urlInText, '').trim());
+                }
+                onQuoteUrlChange(tweet.position, null);
+              }}
+              isLocked={isLocked}
+            />
           )}
 
-          {/* Toolbar */}
+          {/* Link card preview — for article URLs (non-tweet URLs like garryslist.org) */}
+          {tweet.card_url && !extractTweetUrl(tweet.card_url) && (
+            <LinkCardPreview url={tweet.card_url} isLocked={isLocked} />
+          )}
+
+          {/* Toolbar — X.com style icons */}
           {!isPosted && (
-            <div className="flex items-center gap-1 mt-2 pt-2 border-t border-gray-100">
-              {/* Left: upload + quote icons */}
+            <div className="flex items-center gap-0.5" style={{ marginTop: '8px', paddingTop: '8px', borderTop: `1px solid ${X_BORDER}` }}>
+              {/* Left: media icons in X blue */}
               <button
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isLocked || (tweet.media || []).length >= 4}
-                className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 disabled:opacity-30 disabled:cursor-not-allowed"
+                style={{ padding: '6px', borderRadius: '50%', color: X_BLUE, background: 'transparent', border: 'none', cursor: 'pointer', opacity: (isLocked || (tweet.media || []).length >= 4) ? 0.3 : 1 }}
                 title="Upload image"
                 data-testid={`upload-button-${tweet.position}`}
               >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                  <circle cx="8.5" cy="8.5" r="1.5" />
-                  <polyline points="21 15 16 10 5 21" />
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M3 5.5C3 4.119 4.119 3 5.5 3h13C19.881 3 21 4.119 21 5.5v13c0 1.381-1.119 2.5-2.5 2.5h-13C4.119 21 3 19.881 3 18.5v-13zM5.5 5c-.276 0-.5.224-.5.5v9.086l3.293-3.293a1 1 0 011.414 0L13 14.586l1.293-1.293a1 1 0 011.414 0L19 16.586V5.5c0-.276-.224-.5-.5-.5h-13zM19 18.414l-3.793-3.793-1.293 1.293a1 1 0 01-1.414 0L9.207 12.62 5 16.828V18.5c0 .276.224.5.5.5h13c.276 0 .5-.224.5-.5v-.086zM9.5 9a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0z" />
                 </svg>
               </button>
               <input
@@ -434,16 +855,25 @@ function TweetCard({
                 className="hidden"
                 data-testid={`file-input-${tweet.position}`}
               />
-              <button
-                onClick={() => setShowQuoteUrl(!showQuoteUrl)}
-                className={`p-1.5 rounded hover:bg-gray-100 ${showQuoteUrl ? 'text-blue-500' : 'text-gray-400 hover:text-gray-600'}`}
-                title="Toggle quote tweet URL"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z" />
-                  <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z" />
-                </svg>
-              </button>
+              {/* Show remove-quote button only when a quote URL is detected */}
+              {detectedQuoteUrl && (
+                <button
+                  onClick={() => {
+                    const urlInText = extractTweetUrl(tweet.text);
+                    if (urlInText) {
+                      onTextChange(tweet.position, tweet.text.replace(urlInText, '').trim());
+                    }
+                    onQuoteUrlChange(tweet.position, null);
+                  }}
+                  style={{ padding: '6px', borderRadius: '50%', color: X_BLUE, background: 'transparent', border: 'none', cursor: 'pointer' }}
+                  title="Remove quote tweet"
+                  data-testid={`quote-button-${tweet.position}`}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M14.23 2.854c.98-.977 2.56-.977 3.54 0l3.376 3.372c.98.977.98 2.559 0 3.536L9.296 21.614c-.2.2-.47.312-.75.312H5.172c-.584 0-1.058-.474-1.058-1.059v-3.37c0-.282.112-.551.312-.751L14.23 2.854zm2.12 1.415a.5.5 0 00-.706 0L5.84 14.076v2.6h2.606L18.35 6.868a.5.5 0 000-.707L15.976 2.79l.375 1.48z" />
+                  </svg>
+                </button>
+              )}
 
               {/* Spacer */}
               <div className="flex-1" />
@@ -451,59 +881,76 @@ function TweetCard({
               {/* Right: char counter + action buttons */}
               <CharacterCounter text={tweet.text} />
 
-              <div className="w-px h-4 bg-gray-200 mx-1" />
+              <div style={{ width: '1px', height: '20px', background: X_BORDER, margin: '0 4px' }} />
 
               <ActionButton
                 onClick={() => onRegenerate(tweet.position)}
                 loading={isThisTweetLoading}
                 loadingText="..."
                 disabled={isGenerating}
-                className="text-xs px-1.5 py-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600"
-                title="Regenerate this tweet (Opus)"
+                className="hover:opacity-80"
+                title="Regenerate this tweet with AI"
               >
-                &#8635;
+                <span style={{ fontSize: '12px', padding: '4px 8px', color: X_TEXT_SECONDARY, fontFamily: X_FONT, fontWeight: 500 }}>Regen</span>
               </ActionButton>
               <ActionButton
                 onClick={() => onRewriteToFit(tweet.position)}
                 loading={isThisTweetLoading}
                 disabled={isGenerating}
-                className="text-xs px-1.5 py-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600"
-                title="Rewrite to fit 280 chars (Sonnet)"
+                className="hover:opacity-80"
+                title="Rewrite to fit under 280 characters"
               >
-                &#9986;
+                <span style={{ fontSize: '12px', padding: '4px 8px', color: X_TEXT_SECONDARY, fontFamily: X_FONT, fontWeight: 500 }}>Shorten</span>
               </ActionButton>
               <ActionButton
                 onClick={() => onSplit(tweet.position)}
                 loading={isThisTweetLoading}
                 disabled={isGenerating}
-                className="text-xs px-1.5 py-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600"
-                title="Split into multiple tweets (Sonnet)"
+                className="hover:opacity-80"
+                title="Split this tweet into multiple tweets"
               >
-                &#8862;
+                <span style={{ fontSize: '12px', padding: '4px 8px', color: X_TEXT_SECONDARY, fontFamily: X_FONT, fontWeight: 500 }}>Split up</span>
               </ActionButton>
               <ActionButton
                 onClick={() => onDelete(tweet.position)}
                 disabled={isGenerating}
-                className="text-xs px-1.5 py-1 rounded hover:bg-red-50 text-gray-300 hover:text-red-500"
-                title="Delete tweet"
+                className="hover:opacity-80"
+                title="Delete this tweet"
               >
-                &#128465;
+                <span style={{ fontSize: '12px', padding: '4px 8px', color: X_TEXT_SECONDARY, fontFamily: X_FONT, fontWeight: 500 }}>Delete</span>
               </ActionButton>
             </div>
           )}
         </div>
       </div>
 
-      {/* Add tweet button between cards */}
-      {!isPosted && !isGenerating && !isLast && (
-        <div className="flex items-center my-1 ml-4 pl-3">
+      {/* Add tweet + button on connector line */}
+      {!isPosted && !isGenerating && (
+        <div style={{ display: 'flex', justifyContent: 'flex-start', paddingLeft: '6px', marginTop: '-4px', marginBottom: isLast ? '0' : '-4px', position: 'relative', zIndex: 1 }}>
           <button
             onClick={() => onAddAfter(tweet.position)}
-            className="flex-1 py-1.5 border border-dashed border-gray-200 rounded-lg text-xs text-gray-400 hover:text-blue-500 hover:border-blue-300 transition-colors"
+            style={{
+              width: '28px',
+              height: '28px',
+              borderRadius: '50%',
+              border: `1px solid ${X_BORDER}`,
+              background: X_BG,
+              color: X_BLUE,
+              fontSize: '18px',
+              lineHeight: '1',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              transition: 'all 0.15s',
+              fontFamily: X_FONT,
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = X_BLUE; e.currentTarget.style.color = '#fff'; e.currentTarget.style.borderColor = X_BLUE; }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = X_BG; e.currentTarget.style.color = X_BLUE; e.currentTarget.style.borderColor = X_BORDER; }}
             title="Add tweet after this one"
             data-testid={`add-tweet-after-${tweet.position}`}
           >
-            + add tweet
+            +
           </button>
         </div>
       )}
@@ -527,12 +974,16 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   const [regenLoading, setRegenLoading] = useState(false);
   const [scheduleLoading, setScheduleLoading] = useState(false);
   const [postNowLoading, setPostNowLoading] = useState(false);
-  const [showReasoning, setShowReasoning] = useState(false);
   const [direction, setDirection] = useState('');
   const [scheduledAt, setScheduledAt] = useState('');
-  const [phase, setPhase] = useState<DesignerPhase>('atoms');
+
   const [elapsedTime, setElapsedTime] = useState(0);
   const { toast, showToast } = useToast();
+
+  // Quote tweet preview state
+  const [quotePreviewData, setQuotePreviewData] = useState<Map<string, QuoteTweetPreviewData>>(new Map());
+  const [quotePreviewLoading, setQuotePreviewLoading] = useState<Set<string>>(new Set());
+  const quotePreviewCacheRef = useRef<Map<string, QuoteTweetPreviewData>>(new Map());
 
   const pollingRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
@@ -540,6 +991,52 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
   const isGenerating = thread.generation_status === 'generating';
   const isEditable = thread.status === 'draft' && !isGenerating;
+
+  // ─── Quote tweet preview fetching ──────────────────────────────
+
+  const previewUrl = useMemo(() => {
+    return `${threadUrl.replace(/\/\d+\.json$/, '')}/quote_tweet_preview`;
+  }, [threadUrl]);
+
+  const fetchQuotePreview = useCallback(async (url: string) => {
+    // Already cached?
+    if (quotePreviewCacheRef.current.has(url)) {
+      setQuotePreviewData(prev => new Map(prev).set(url, quotePreviewCacheRef.current.get(url)!));
+      return;
+    }
+
+    // Mark loading
+    setQuotePreviewLoading(prev => new Set(prev).add(url));
+
+    try {
+      const response = await fetch(`${previewUrl}?url=${encodeURIComponent(url)}`, {
+        headers: { 'Accept': 'application/json' },
+      });
+      const data: QuoteTweetPreviewData = await response.json();
+      quotePreviewCacheRef.current.set(url, data);
+      setQuotePreviewData(prev => new Map(prev).set(url, data));
+    } catch {
+      const fallback: QuoteTweetPreviewData = { found: false };
+      quotePreviewCacheRef.current.set(url, fallback);
+      setQuotePreviewData(prev => new Map(prev).set(url, fallback));
+    } finally {
+      setQuotePreviewLoading(prev => {
+        const next = new Set(prev);
+        next.delete(url);
+        return next;
+      });
+    }
+  }, [previewUrl]);
+
+  // Auto-fetch previews for tweets with quote tweet URLs (detected from text or set on field)
+  useEffect(() => {
+    for (const tweet of thread.tweets) {
+      const url = extractTweetUrl(tweet.text) || tweet.quote_tweet_url;
+      if (url && !quotePreviewCacheRef.current.has(url)) {
+        fetchQuotePreview(url);
+      }
+    }
+  }, [thread.tweets, fetchQuotePreview]);
 
   // ─── Debounced auto-save ─────────────────────────────────────
 
@@ -604,34 +1101,6 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
   useEffect(() => { fetchThread(); }, [fetchThread]);
 
-  // ─── Phase management ──────────────────────────────────────
-
-  // When thread loads with tweets, go straight to editor (even if generating)
-  useEffect(() => {
-    if (!loading && thread.id && thread.tweets.length > 0) {
-      setPhase('editor');
-    }
-  }, [loading, thread.id, thread.tweets.length]);
-
-  // Auto-transition from atoms → editor when generation completes
-  const prevGenStatus = useRef<GenerationStatus>(null);
-  useEffect(() => {
-    if (
-      prevGenStatus.current === 'generating' &&
-      thread.generation_status !== 'generating' &&
-      thread.generation_status !== 'failed' &&
-      thread.tweets.length > 0
-    ) {
-      setPhase('editor');
-    }
-    prevGenStatus.current = thread.generation_status;
-  }, [thread.generation_status, thread.tweets.length]);
-
-  // Callback for atom selector when assembly starts (generation kicks off)
-  const handleAssemblyStarted = useCallback(() => {
-    // Refetch thread to pick up generation_status = 'generating'
-    fetchThread();
-  }, [fetchThread]);
 
   // ─── Polling for generation ──────────────────────────────────
 
@@ -724,8 +1193,17 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
   const handleTextChange = useCallback((position: number, text: string) => {
     dispatch({ type: 'UPDATE_TWEET_TEXT', position, text });
+
+    // Auto-sync quote_tweet_url from detected tweet URL in text
+    const detectedUrl = extractTweetUrl(text);
+    const currentTweet = thread.tweets.find(t => t.position === position);
+    const currentQuoteUrl = currentTweet?.quote_tweet_url || null;
+    if (detectedUrl !== currentQuoteUrl) {
+      dispatch({ type: 'SET_QUOTE_URL', position, url: detectedUrl });
+    }
+
     setSaveStatus('unsaved');
-  }, []);
+  }, [thread.tweets]);
 
   const handleDelete = useCallback((position: number) => {
     dispatch({ type: 'DELETE_TWEET', position });
@@ -920,7 +1398,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
           </div>
 
           <div className="flex items-center gap-3 text-sm text-gray-500">
-            {phase === 'editor' && (
+            {thread.tweets.length > 0 && (
               <>
                 <span>{threadStats.tweetCount} tweets</span>
                 <span className="text-gray-300">&middot;</span>
@@ -938,33 +1416,6 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
               </>
             )}
           </div>
-        </div>
-
-        {/* Phase indicator */}
-        <div className="flex items-center gap-2 mt-2">
-          <button
-            onClick={() => setPhase('atoms')}
-            className={`text-xs px-3 py-1 rounded-full font-medium transition-colors ${
-              phase === 'atoms'
-                ? 'bg-gray-800 text-white'
-                : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
-            }`}
-          >
-            1. Pick Atoms
-          </button>
-          <span className="text-gray-300 text-xs">&rarr;</span>
-          <button
-            onClick={() => thread.tweets.length > 0 && setPhase('editor')}
-            className={`text-xs px-3 py-1 rounded-full font-medium transition-colors ${
-              phase === 'editor'
-                ? 'bg-gray-800 text-white'
-                : thread.tweets.length > 0
-                  ? 'bg-gray-100 text-gray-500 hover:bg-gray-200'
-                  : 'bg-gray-50 text-gray-300 cursor-not-allowed'
-            }`}
-          >
-            2. Edit Thread
-          </button>
         </div>
 
         {/* Post link */}
@@ -991,162 +1442,210 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         )}
       </div>
 
-      {/* ─── ATOMS PHASE ─────────────────────────────────────── */}
-      {phase === 'atoms' && (
-        <div className="flex-1 overflow-auto">
-          <XThreadAtomSelector
-            threadUrl={threadUrl}
-            csrfToken={csrfToken}
-            onGenerated={handleAssemblyStarted}
+      {/* Direction bar — dark theme */}
+      <div style={{ borderBottom: `1px solid ${X_BORDER}`, background: '#16181c', padding: '12px 24px', fontFamily: X_FONT }}>
+        <div className="flex gap-3 items-start">
+          <textarea
+            value={direction}
+            onChange={(e) => setDirection(e.target.value)}
+            placeholder="Give direction for regeneration..."
+            style={{
+              flex: 1,
+              fontSize: '14px',
+              padding: '8px 12px',
+              borderRadius: '12px',
+              border: `1px solid ${X_BORDER}`,
+              background: X_BG,
+              color: X_TEXT,
+              resize: 'none',
+              minHeight: '40px',
+              maxHeight: '100px',
+              fontFamily: X_FONT,
+              outline: 'none',
+            }}
+            onFocus={(e) => e.currentTarget.style.borderColor = X_BLUE}
+            onBlur={(e) => e.currentTarget.style.borderColor = X_BORDER}
+            disabled={isGenerating}
           />
+          <ActionButton
+            onClick={handleRegenerateThread}
+            loading={regenLoading || isGenerating}
+            loadingText={isGenerating ? `Generating (${elapsedTime}s)...` : 'Starting...'}
+            disabled={isGenerating}
+            className="whitespace-nowrap"
+          >
+            <span style={{
+              display: 'inline-block',
+              padding: '8px 20px',
+              fontSize: '14px',
+              fontWeight: 700,
+              fontFamily: X_FONT,
+              background: X_TEXT,
+              color: '#0f1419',
+              borderRadius: '9999px',
+              cursor: (isGenerating || regenLoading) ? 'not-allowed' : 'pointer',
+              opacity: (isGenerating || regenLoading) ? 0.5 : 1,
+            }}>
+              {(regenLoading || isGenerating) ? (isGenerating ? `Generating (${elapsedTime}s)...` : 'Starting...') : 'Regenerate'}
+            </span>
+          </ActionButton>
         </div>
-      )}
 
-      {/* ─── EDITOR PHASE ────────────────────────────────────── */}
-      {phase === 'editor' && (
-        <>
-          {/* Direction bar */}
-          <div className="border-b border-gray-200 bg-gray-50 px-6 py-3">
-            <div className="flex gap-3 items-start">
-              <textarea
-                value={direction}
-                onChange={(e) => setDirection(e.target.value)}
-                placeholder="Give direction for regeneration (e.g., 'Make it spicier', 'Focus on the housing angle')..."
-                className="flex-1 text-sm p-2 rounded border border-gray-200 bg-white resize-none"
-                style={{ minHeight: '40px', maxHeight: '100px' }}
+
+        <DebugPanel thread={thread} />
+      </div>
+
+      {/* Editor panel — X.com dark background */}
+      <div className="flex-1 overflow-auto" style={{ background: X_BG, padding: '16px 24px' }}>
+        <div style={{ maxWidth: '500px', margin: '0 auto' }}>
+          {thread.tweets.map((tweet, idx) => (
+            <TweetCard
+              key={`${tweet.position}-${thread.tweets.length}`}
+              tweet={tweet}
+              isGenerating={isGenerating}
+              isLast={idx === thread.tweets.length - 1}
+              tweetActionLoading={tweetActionLoading}
+              onTextChange={handleTextChange}
+              onDelete={handleDelete}
+              onAddAfter={handleAddAfter}
+              onRegenerate={handleRegenerate}
+              onRewriteToFit={handleRewriteToFit}
+              onSplit={handleSplit}
+              onPaste={handlePaste}
+              onUpload={handleUpload}
+              onRemoveMedia={handleRemoveMedia}
+              onQuoteUrlChange={handleQuoteUrlChange}
+              quotePreviewData={quotePreviewData}
+              quotePreviewLoading={quotePreviewLoading}
+            />
+          ))}
+
+          {/* Add first tweet when empty */}
+          {thread.tweets.length === 0 && !isGenerating && (
+            <div className="text-center py-8">
+              <p style={{ color: X_TEXT_SECONDARY, fontSize: '14px', marginBottom: '12px', fontFamily: X_FONT }}>No tweets yet.</p>
+              <button
+                onClick={() => dispatch({ type: 'ADD_TWEET', afterPosition: -1 })}
+                style={{ fontSize: '14px', color: X_BLUE, background: 'none', border: 'none', cursor: 'pointer', fontFamily: X_FONT }}
+              >
+                + Add first tweet
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom bar — X.com dark footer */}
+      <div style={{ borderTop: `1px solid ${X_BORDER}`, background: X_BG, padding: '12px 24px', fontFamily: X_FONT }}>
+        <div className="flex items-center gap-4 flex-wrap">
+          {/* Schedule controls */}
+          {(thread.status === 'draft' || thread.status === 'scheduled') && (
+            <>
+              <input
+                type="datetime-local"
+                value={scheduledAt}
+                onChange={(e) => setScheduledAt(e.target.value)}
+                style={{
+                  fontSize: '14px',
+                  border: `1px solid ${X_BORDER}`,
+                  borderRadius: '8px',
+                  padding: '6px 10px',
+                  background: 'transparent',
+                  color: X_TEXT,
+                  fontFamily: X_FONT,
+                  outline: 'none',
+                  colorScheme: 'dark',
+                }}
                 disabled={isGenerating}
               />
+
+              {thread.status === 'draft' && (
+                <ActionButton
+                  onClick={handleSchedule}
+                  loading={scheduleLoading}
+                  loadingText="Scheduling..."
+                  disabled={isGenerating || !scheduledAt}
+                  className=""
+                >
+                  <span style={{
+                    display: 'inline-block',
+                    padding: '6px 16px',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                    fontFamily: X_FONT,
+                    background: '#ffd400',
+                    color: '#0f1419',
+                    borderRadius: '9999px',
+                    opacity: (isGenerating || !scheduledAt) ? 0.5 : 1,
+                  }}>
+                    Schedule
+                  </span>
+                </ActionButton>
+              )}
+
+              {thread.status === 'scheduled' && (
+                <ActionButton
+                  onClick={handleUnschedule}
+                  loading={scheduleLoading}
+                  loadingText="Unscheduling..."
+                  className=""
+                >
+                  <span style={{
+                    display: 'inline-block',
+                    padding: '6px 16px',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                    fontFamily: X_FONT,
+                    background: X_BORDER,
+                    color: X_TEXT,
+                    borderRadius: '9999px',
+                  }}>
+                    Unschedule
+                  </span>
+                </ActionButton>
+              )}
+
               <ActionButton
-                onClick={handleRegenerateThread}
-                loading={regenLoading || isGenerating}
-                loadingText={isGenerating ? `Generating (${elapsedTime}s)...` : 'Starting...'}
-                disabled={isGenerating}
-                className="px-4 py-2 text-sm font-medium bg-gray-800 text-white rounded hover:bg-gray-700 whitespace-nowrap"
+                onClick={handlePostNow}
+                loading={postNowLoading}
+                loadingText="Posting..."
+                disabled={isGenerating || thread.tweets.length === 0}
+                className=""
               >
-                Regenerate Thread
+                <span style={{
+                  display: 'inline-block',
+                  padding: '6px 20px',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  fontFamily: X_FONT,
+                  background: X_BLUE,
+                  color: '#ffffff',
+                  borderRadius: '9999px',
+                  opacity: (isGenerating || thread.tweets.length === 0) ? 0.5 : 1,
+                }}>
+                  Post all
+                </span>
               </ActionButton>
-            </div>
+            </>
+          )}
 
-            {/* Show reasoning toggle */}
-            {thread.generation_response && (
-              <button
-                onClick={() => setShowReasoning(!showReasoning)}
-                className="mt-2 text-xs text-gray-500 hover:text-gray-700"
-              >
-                {showReasoning ? 'Hide' : 'Show'} LLM reasoning
-              </button>
-            )}
-            {showReasoning && thread.generation_response && (
-              <pre className="mt-2 p-3 bg-white border rounded text-xs text-gray-600 overflow-auto max-h-60 whitespace-pre-wrap">
-                {thread.generation_response}
-              </pre>
-            )}
-          </div>
-
-          {/* Editor panel */}
-          <div className="flex-1 overflow-auto px-6 py-4">
-            <div className="max-w-2xl mx-auto">
-              {thread.tweets.map((tweet, idx) => (
-                <TweetCard
-                  key={`${tweet.position}-${thread.tweets.length}`}
-                  tweet={tweet}
-                  isGenerating={isGenerating}
-                  isLast={idx === thread.tweets.length - 1}
-                  tweetActionLoading={tweetActionLoading}
-                  onTextChange={handleTextChange}
-                  onDelete={handleDelete}
-                  onAddAfter={handleAddAfter}
-                  onRegenerate={handleRegenerate}
-                  onRewriteToFit={handleRewriteToFit}
-                  onSplit={handleSplit}
-                  onPaste={handlePaste}
-                  onUpload={handleUpload}
-                  onRemoveMedia={handleRemoveMedia}
-                  onQuoteUrlChange={handleQuoteUrlChange}
-                />
-              ))}
-
-              {/* Add first tweet when empty */}
-              {thread.tweets.length === 0 && !isGenerating && (
-                <div className="text-center py-8">
-                  <p className="text-gray-400 text-sm mb-3">No tweets yet.</p>
-                  <button
-                    onClick={() => dispatch({ type: 'ADD_TWEET', afterPosition: -1 })}
-                    className="text-sm text-blue-600 hover:underline"
-                  >
-                    + Add first tweet
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Bottom bar */}
-          <div className="border-t border-gray-200 bg-white px-6 py-3">
-            <div className="flex items-center gap-4 flex-wrap">
-              {/* Schedule controls */}
-              {(thread.status === 'draft' || thread.status === 'scheduled') && (
-                <>
-                  <input
-                    type="datetime-local"
-                    value={scheduledAt}
-                    onChange={(e) => setScheduledAt(e.target.value)}
-                    className="text-sm border border-gray-200 rounded px-2 py-1.5"
-                    disabled={isGenerating}
-                  />
-
-                  {thread.status === 'draft' && (
-                    <ActionButton
-                      onClick={handleSchedule}
-                      loading={scheduleLoading}
-                      loadingText="Scheduling..."
-                      disabled={isGenerating || !scheduledAt}
-                      className="px-3 py-1.5 text-sm font-medium bg-amber-500 text-white rounded hover:bg-amber-600"
-                    >
-                      Schedule
-                    </ActionButton>
-                  )}
-
-                  {thread.status === 'scheduled' && (
-                    <ActionButton
-                      onClick={handleUnschedule}
-                      loading={scheduleLoading}
-                      loadingText="Unscheduling..."
-                      className="px-3 py-1.5 text-sm font-medium bg-gray-200 text-gray-700 rounded hover:bg-gray-300"
-                    >
-                      Unschedule
-                    </ActionButton>
-                  )}
-
-                  <ActionButton
-                    onClick={handlePostNow}
-                    loading={postNowLoading}
-                    loadingText="Posting..."
-                    disabled={isGenerating || thread.tweets.length === 0}
-                    className="px-3 py-1.5 text-sm font-medium bg-blue-600 text-white rounded hover:bg-blue-700"
-                  >
-                    Post Now
-                  </ActionButton>
-                </>
-              )}
-
-              {/* Save indicator */}
-              <div className="flex-1" />
-              <span className={`text-xs ${
-                saveStatus === 'saved' ? 'text-green-600'
-                  : saveStatus === 'saving' ? 'text-gray-400'
-                  : saveStatus === 'error' ? 'text-red-500'
-                  : 'text-yellow-600'
-              }`}>
-                {saveStatus === 'saved' && '\u2713 Saved'}
-                {saveStatus === 'saving' && 'Saving...'}
-                {saveStatus === 'error' && 'Save failed'}
-                {saveStatus === 'unsaved' && 'Unsaved changes'}
-              </span>
-            </div>
-          </div>
-        </>
-      )}
+          {/* Save indicator */}
+          <div className="flex-1" />
+          <span style={{
+            fontSize: '13px',
+            fontFamily: X_FONT,
+            color: saveStatus === 'saved' ? '#00ba7c'
+              : saveStatus === 'saving' ? X_TEXT_SECONDARY
+              : saveStatus === 'error' ? '#f4212e'
+              : '#ffd400',
+          }}>
+            {saveStatus === 'saved' && '\u2713 Saved'}
+            {saveStatus === 'saving' && 'Saving...'}
+            {saveStatus === 'error' && 'Save failed'}
+            {saveStatus === 'unsaved' && 'Unsaved changes'}
+          </span>
+        </div>
+      </div>
 
       <Toast message={toast} />
     </div>

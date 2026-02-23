@@ -328,6 +328,9 @@ Rails.application.routes.draw do
       end
     end
     resources :x_threads do
+      collection do
+        get :quote_tweet_preview
+      end
       member do
         post :regenerate
         post :edit_tweet

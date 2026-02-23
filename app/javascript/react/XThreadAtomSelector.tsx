@@ -251,12 +251,25 @@ function AtomCard({
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
         {/* Content */}
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: '13px', lineHeight: '1.4', color: '#2F2C27' }}>
+          <div style={{ fontSize: '13px', lineHeight: '1.4', color: '#2F2C27', whiteSpace: 'pre-wrap' }}>
             {atom.type === 'quote_tweet' && atom.quote_author && (
               <span style={{ color: '#059669', fontWeight: 500 }}>@{atom.quote_author} </span>
             )}
-            {atom.content.length > 140 ? atom.content.slice(0, 140) + '...' : atom.content}
+            {atom.content}
           </div>
+
+          {/* View on X link for quote tweets */}
+          {atom.type === 'quote_tweet' && atom.quote_tweet_url && (
+            <a
+              href={atom.quote_tweet_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              style={{ fontSize: '12px', color: '#1d9bf0', textDecoration: 'none', marginTop: '4px', display: 'inline-block' }}
+            >
+              View on X &rarr;
+            </a>
+          )}
 
           {/* 250px media chiclet */}
           {hasMedia && (

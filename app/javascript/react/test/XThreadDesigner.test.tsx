@@ -61,6 +61,8 @@ const createMockThread = (overrides = {}) => ({
   posted_at: null,
   generation_status: 'generated',
   generation_response: null,
+  generation_prompt: null,
+  tool_call_log: null,
   generated_at: '2026-02-22T00:00:00Z',
   root_tweet_id: null,
   thread_url: null,
@@ -190,12 +192,13 @@ describe('XThreadDesigner', () => {
 
   // ─── Character counter ──────────────────────────────────────
 
-  it('shows character counts for tweets', async () => {
+  it('shows character counter circles for tweets', async () => {
     await renderDesigner();
 
-    // Each tweet should have a character counter
-    const counters = screen.getAllByText(/\/280/);
-    expect(counters.length).toBe(3);
+    // Each tweet has an SVG circle character counter in the toolbar
+    const svgCircles = document.querySelectorAll('svg circle');
+    // Each CharacterCounter has 2 circles (bg + progress), 3 tweets = 6
+    expect(svgCircles.length).toBe(6);
   });
 
   // ─── Status badges ──────────────────────────────────────────
@@ -259,8 +262,8 @@ describe('XThreadDesigner', () => {
     const postedTextarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
     expect(postedTextarea.disabled).toBe(true);
 
-    // Posted tweet should show green checkmark badge
-    expect(screen.getByText(/✓ Posted/)).toBeInTheDocument();
+    // Posted tweet should show green "Posted" badge
+    expect(screen.getByText('Posted')).toBeInTheDocument();
 
     // Unposted tweet should be editable
     const unpostedTextarea = screen.getByTestId('tweet-textarea-1') as HTMLTextAreaElement;
@@ -321,7 +324,7 @@ describe('XThreadDesigner', () => {
       mockFetchResponse({ thread: updatedThread }) as Response
     );
 
-    const splitButtons = screen.getAllByTitle(/Split into/);
+    const splitButtons = screen.getAllByTitle(/Split this tweet/);
     await act(async () => {
       fireEvent.click(splitButtons[0]);
     });
@@ -355,7 +358,7 @@ describe('XThreadDesigner', () => {
     });
 
     // Click regenerate
-    const regenButton = screen.getByText('Regenerate Thread');
+    const regenButton = screen.getByText('Regenerate');
     await act(async () => {
       fireEvent.click(regenButton);
     });
@@ -416,7 +419,7 @@ describe('XThreadDesigner', () => {
     );
 
     // window.confirm is already mocked to return true in setup.ts
-    const postNowButton = screen.getByText('Post Now');
+    const postNowButton = screen.getByText('Post all');
     await act(async () => {
       fireEvent.click(postNowButton);
     });
@@ -448,7 +451,7 @@ describe('XThreadDesigner', () => {
   it('deletes a tweet when clicking delete button', async () => {
     await renderDesigner();
 
-    const deleteButtons = screen.getAllByTitle('Delete tweet');
+    const deleteButtons = screen.getAllByTitle('Delete this tweet');
     await act(async () => {
       fireEvent.click(deleteButtons[0]);
     });
@@ -476,12 +479,19 @@ describe('XThreadDesigner', () => {
 
   // ─── Empty state ────────────────────────────────────────────
 
-  it('shows atom selector phase when no tweets', async () => {
+  it('shows empty state when no tweets', async () => {
     await renderDesigner({ tweets: [] });
 
-    // With no tweets, the designer shows the atom selector phase
-    expect(screen.getByText('1. Pick Atoms')).toBeInTheDocument();
-    expect(screen.getByText('2. Edit Thread')).toBeInTheDocument();
+    // No phase buttons — always shows editor
+    expect(screen.queryByText('1. Pick Atoms')).not.toBeInTheDocument();
+    expect(screen.queryByText('2. Edit Thread')).not.toBeInTheDocument();
+
+    // Empty state message
+    expect(screen.getByText('No tweets yet.')).toBeInTheDocument();
+
+    // No atom selector
+    expect(screen.queryByTestId('atom-selector-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByText(/select atoms/i)).not.toBeInTheDocument();
   });
 
   // ═══════════════════════════════════════════════════════════
@@ -628,7 +638,7 @@ describe('XThreadDesigner', () => {
     const regeneratingThread = createMockThread({ generation_status: 'generating', last_error: null });
     mockApiSuccess({ thread: regeneratingThread });
 
-    const regenButton = screen.getByText('Regenerate Thread');
+    const regenButton = screen.getByText('Regenerate');
     await act(async () => {
       fireEvent.click(regenButton);
     });
@@ -767,7 +777,7 @@ describe('XThreadDesigner', () => {
 
     mockApiFailure(500, 'Internal server error');
 
-    const regenButton = screen.getByText('Regenerate Thread');
+    const regenButton = screen.getByText('Regenerate');
     await act(async () => {
       fireEvent.click(regenButton);
     });
@@ -822,7 +832,7 @@ describe('XThreadDesigner', () => {
 
     mockApiFailure(500, 'X API down');
 
-    const postNowButton = screen.getByText('Post Now');
+    const postNowButton = screen.getByText('Post all');
     await act(async () => {
       fireEvent.click(postNowButton);
     });
@@ -836,21 +846,19 @@ describe('XThreadDesigner', () => {
   it('Post Now button disabled when zero tweets', async () => {
     await renderDesigner({ tweets: [] });
 
-    // Post Now should still be rendered (bottom bar shows for draft) but disabled
-    // When tweets is empty, the "No tweets yet" state shows, but bottom bar is separate
-    // Check that no Post Now button exists or it's disabled
-    const postNowButton = screen.queryByText('Post Now');
-    if (postNowButton) {
-      expect(postNowButton).toBeDisabled();
-    }
-    // If button doesn't render at all with empty tweets, that's also acceptable
+    // Post all text is in a span inside the button — find the button via closest()
+    const postAllSpan = screen.getByText('Post all');
+    const postNowButton = postAllSpan.closest('button')!;
+    expect(postNowButton).toBeDisabled();
   });
 
   it('Schedule button disabled when no datetime selected', async () => {
     await renderDesigner();
 
     // Don't set any datetime — scheduledAt starts as ''
-    const scheduleButton = screen.getByText('Schedule');
+    // The text is inside a <span> inside the <button>, so find the parent button
+    const scheduleSpan = screen.getByText('Schedule');
+    const scheduleButton = scheduleSpan.closest('button')!;
     expect(scheduleButton).toBeDisabled();
   });
 
@@ -882,45 +890,202 @@ describe('XThreadDesigner', () => {
     });
   });
 
-  it('toggles quote URL field visibility', async () => {
-    await renderDesigner();
+  it('auto-detects tweet URL in text and shows preview', async () => {
+    const baseThread = createMockThread();
+    const previewResponse = {
+      found: true,
+      author_username: 'sfstandard',
+      author_name: 'SF Standard',
+      author_avatar_url: null,
+      text: 'Housing costs hit all-time high',
+      media_url: null,
+      tweet_url: 'https://x.com/sfstandard/status/123',
+    };
 
-    // Quote URL field should not be visible initially
-    expect(screen.queryByPlaceholderText(/x.com\/user\/status/)).not.toBeInTheDocument();
+    // Mock: 1) thread load, then use mockImplementation for subsequent calls
+    vi.mocked(fetch).mockResolvedValueOnce(mockFetchResponse({ thread: baseThread }) as Response);
 
-    // Click Quote button on first tweet
-    const quoteButtons = screen.getAllByTitle('Toggle quote tweet URL');
+    const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      fireEvent.click(quoteButtons[0]);
+      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
     });
 
-    // Field should appear
-    expect(screen.getByPlaceholderText(/x.com\/user\/status/)).toBeInTheDocument();
-
-    // Click again to hide
-    await act(async () => {
-      fireEvent.click(quoteButtons[0]);
+    // Mock fetch for the preview endpoint
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+      if (typeof url === 'string' && url.includes('quote_tweet_preview')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(previewResponse),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ thread: baseThread }),
+      });
     });
 
-    expect(screen.queryByPlaceholderText(/x.com\/user\/status/)).not.toBeInTheDocument();
+    // Type a tweet URL into the textarea — preview should auto-detect
+    const textarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Check this out https://x.com/sfstandard/status/123' } });
+    });
+
+    // Preview should auto-fetch and show
+    await waitFor(() => {
+      expect(screen.getByTestId('quote-tweet-preview')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('@sfstandard')).toBeInTheDocument();
+    expect(screen.getByText('Housing costs hit all-time high')).toBeInTheDocument();
   });
 
-  it('saves quote URL changes', async () => {
-    await renderDesigner();
-
-    // Show quote URL field
-    const quoteButtons = screen.getAllByTitle('Toggle quote tweet URL');
-    await act(async () => {
-      fireEvent.click(quoteButtons[0]);
+  it('removes preview when tweet URL is deleted from text', async () => {
+    const baseThread = createMockThread();
+    const threadWithUrlInText = createMockThread({
+      tweets: [
+        { ...baseThread.tweets[0], text: 'Look at this https://x.com/test/status/555', quote_tweet_url: 'https://x.com/test/status/555' },
+        baseThread.tweets[1],
+        baseThread.tweets[2],
+      ],
     });
 
-    const quoteInput = screen.getByPlaceholderText(/x.com\/user\/status/);
+    // Mock: 1) thread load, 2) preview fetch
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithUrlInText }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({ found: true, author_username: 'test', author_name: 'Test', text: 'Test tweet' }) as Response
+    );
+
+    const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      fireEvent.change(quoteInput, { target: { value: 'https://x.com/garrytan/status/123' } });
+      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
     });
 
-    // Verify the input has the value
-    expect((quoteInput as HTMLInputElement).value).toBe('https://x.com/garrytan/status/123');
+    // Preview should be visible
+    await waitFor(() => {
+      expect(screen.getByTestId('quote-tweet-preview')).toBeInTheDocument();
+    });
+
+    // Remove the URL from the text
+    const textarea = screen.getByTestId('tweet-textarea-0') as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Look at this' } });
+    });
+
+    // Preview should disappear
+    expect(screen.queryByTestId('quote-tweet-preview')).not.toBeInTheDocument();
+  });
+
+  it('shows rich quote preview when tweet has quote_tweet_url', async () => {
+    const baseThread = createMockThread();
+    const threadWithQuote = createMockThread({
+      tweets: [
+        { ...baseThread.tweets[0], quote_tweet_url: 'https://x.com/sfstandard/status/456' },
+        baseThread.tweets[1],
+        baseThread.tweets[2],
+      ],
+    });
+    const previewResponse = {
+      found: true,
+      author_username: 'sfstandard',
+      author_name: 'SF Standard',
+      author_avatar_url: null,
+      text: 'Breaking: housing costs surge',
+      media_url: null,
+      tweet_url: 'https://x.com/sfstandard/status/456',
+    };
+
+    // Set up mocks in order: 1) thread load, 2) preview fetch
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithQuote }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse(previewResponse) as Response
+    );
+
+    const { XThreadDesigner } = await import('../XThreadDesigner');
+    await act(async () => {
+      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+    });
+
+    // Preview should auto-fetch and show
+    await waitFor(() => {
+      expect(screen.getByTestId('quote-tweet-preview')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('SF Standard')).toBeInTheDocument();
+    expect(screen.getByText('Breaking: housing costs surge')).toBeInTheDocument();
+  });
+
+  it('shows fallback when quote tweet is not found', async () => {
+    const baseThread = createMockThread();
+    const threadWithQuote = createMockThread({
+      tweets: [
+        { ...baseThread.tweets[0], quote_tweet_url: 'https://x.com/nobody/status/999' },
+        baseThread.tweets[1],
+        baseThread.tweets[2],
+      ],
+    });
+
+    // Set up mocks: 1) thread load, 2) preview fetch (not found)
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithQuote }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({ found: false }) as Response
+    );
+
+    const { XThreadDesigner } = await import('../XThreadDesigner');
+    await act(async () => {
+      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('quote-tweet-fallback')).toBeInTheDocument();
+    });
+
+    // Should show the URL as a link
+    expect(screen.getByText('https://x.com/nobody/status/999')).toBeInTheDocument();
+  });
+
+  it('removes quote tweet when clicking remove button', async () => {
+    const baseThread = createMockThread();
+    const threadWithQuote = createMockThread({
+      tweets: [
+        { ...baseThread.tweets[0], quote_tweet_url: 'https://x.com/test/status/789' },
+        baseThread.tweets[1],
+        baseThread.tweets[2],
+      ],
+    });
+
+    // Set up mocks: 1) thread load, 2) preview fetch
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithQuote }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({
+        found: true,
+        author_username: 'test',
+        author_name: 'Test',
+        text: 'Test tweet',
+      }) as Response
+    );
+
+    const { XThreadDesigner } = await import('../XThreadDesigner');
+    await act(async () => {
+      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+    });
+
+    // Wait for preview to load
+    await waitFor(() => {
+      expect(screen.getByTestId('quote-tweet-preview')).toBeInTheDocument();
+    });
+
+    // Click remove button
+    const removeButton = screen.getByTestId('quote-tweet-remove');
+    await act(async () => {
+      fireEvent.click(removeButton);
+    });
+
+    // Preview should be gone
+    expect(screen.queryByTestId('quote-tweet-preview')).not.toBeInTheDocument();
   });
 
   it('removes media when clicking remove button', async () => {
@@ -971,11 +1136,11 @@ describe('XThreadDesigner', () => {
     });
 
     // All action buttons should be absent for posted tweets
-    expect(screen.queryByTitle('Regenerate this tweet (Opus)')).not.toBeInTheDocument();
-    expect(screen.queryByTitle('Rewrite to fit 280 chars (Sonnet)')).not.toBeInTheDocument();
-    expect(screen.queryByTitle('Split into multiple tweets (Sonnet)')).not.toBeInTheDocument();
-    expect(screen.queryByTitle('Delete tweet')).not.toBeInTheDocument();
-    expect(screen.queryByTitle('Toggle quote tweet URL')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Regenerate this tweet with AI')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Rewrite to fit under 280 characters')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Split this tweet into multiple tweets')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Delete this tweet')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('quote-button-0')).not.toBeInTheDocument();
   });
 
   it('cannot delete last remaining tweet', async () => {
@@ -993,7 +1158,7 @@ describe('XThreadDesigner', () => {
       ],
     });
 
-    const deleteButton = screen.getByTitle('Delete tweet');
+    const deleteButton = screen.getByTitle('Delete this tweet');
     await act(async () => {
       fireEvent.click(deleteButton);
     });
@@ -1035,7 +1200,7 @@ describe('XThreadDesigner', () => {
     // Override confirm to return false
     vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
 
-    const postNowButton = screen.getByText('Post Now');
+    const postNowButton = screen.getByText('Post all');
     await act(async () => {
       fireEvent.click(postNowButton);
     });
@@ -1133,12 +1298,12 @@ describe('XThreadDesigner', () => {
     expect(mediaGrid.getAttribute('data-media-count')).toBe('2');
   });
 
-  it('renders dashed add-tweet button between tweets', async () => {
+  it('renders add-tweet button after every tweet including last', async () => {
     await renderDesigner();
 
-    // Add tweet buttons between tweets (not after last)
+    // Add tweet buttons after every tweet (including last)
     const addButtons = document.querySelectorAll('[data-testid^="add-tweet-after-"]');
-    expect(addButtons.length).toBe(2); // Between tweet 0→1 and 1→2
+    expect(addButtons.length).toBe(3); // After tweet 0, 1, and 2
   });
 
   it('does not render thread connector after last tweet', async () => {
@@ -1184,5 +1349,156 @@ describe('XThreadDesigner', () => {
 
     const uploadButton = screen.getByTestId('upload-button-0');
     expect(uploadButton).toBeDisabled();
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P6: Debug Panel
+  // ═══════════════════════════════════════════════════════════
+
+  it('shows debug toggle when generation_response exists', async () => {
+    await renderDesigner({
+      generation_response: 'Thread summary here',
+    });
+
+    expect(screen.getByTestId('debug-toggle')).toBeInTheDocument();
+    expect(screen.getByText(/Debug/)).toBeInTheDocument();
+  });
+
+  it('does not show debug toggle when no telemetry data', async () => {
+    await renderDesigner({
+      generation_response: null,
+      generation_prompt: null,
+      tool_call_log: null,
+    });
+
+    expect(screen.queryByTestId('debug-toggle')).not.toBeInTheDocument();
+  });
+
+  it('opens debug panel with tabs on click', async () => {
+    await renderDesigner({
+      generation_response: 'Thread reasoning text',
+      generation_prompt: 'SYSTEM:\nYou are...\n\nUSER:\nDesign a thread...',
+      tool_call_log: {
+        tool_calls: [
+          { name: 'search_knowledge', input: { query: 'housing' }, duration_ms: 450, result_length: 2048, result_count: 5 },
+        ],
+        messages: [{ role: 'user', content: 'Design a thread' }],
+        model: 'claude-opus-4-20250514',
+        duration_ms: 12500,
+      },
+    });
+
+    // Click debug toggle
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debug-toggle'));
+    });
+
+    // Panel should appear with tabs
+    expect(screen.getByTestId('debug-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('debug-tab-reasoning')).toBeInTheDocument();
+    expect(screen.getByTestId('debug-tab-prompt')).toBeInTheDocument();
+    expect(screen.getByTestId('debug-tab-tools')).toBeInTheDocument();
+    expect(screen.getByTestId('debug-tab-messages')).toBeInTheDocument();
+
+    // Reasoning tab content visible by default
+    expect(screen.getByText('Thread reasoning text')).toBeInTheDocument();
+  });
+
+  it('switches between debug tabs', async () => {
+    await renderDesigner({
+      generation_response: 'Reasoning content',
+      generation_prompt: 'SYSTEM:\nPrompt content',
+      tool_call_log: {
+        tool_calls: [
+          { name: 'search_knowledge', input: { query: 'test' }, duration_ms: 100, result_length: 500, result_count: 3 },
+        ],
+        messages: [],
+        model: 'claude-opus-4-20250514',
+        duration_ms: 5000,
+      },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debug-toggle'));
+    });
+
+    // Switch to Prompt tab
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debug-tab-prompt'));
+    });
+    expect(screen.getByText(/Prompt content/)).toBeInTheDocument();
+
+    // Switch to Tools tab
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('debug-tab-tools'));
+    });
+    expect(screen.getByText('search_knowledge')).toBeInTheDocument();
+    expect(screen.getByText(/100ms/)).toBeInTheDocument();
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P7: Link Card Preview
+  // ═══════════════════════════════════════════════════════════
+
+  it('renders link card preview when card_url is a non-tweet URL', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Opener 🧵',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+        {
+          position: 1,
+          text: 'Full breakdown: https://garryslist.org/posts/test',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: 'https://garryslist.org/posts/test',
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    // Should render link card preview for the article URL
+    const preview = screen.getByTestId('link-card-preview');
+    expect(preview).toBeInTheDocument();
+    expect(preview).toHaveTextContent('garryslist.org');
+  });
+
+  it('does not render link card preview when card_url is a tweet URL', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Check this out https://x.com/sfstandard/status/123',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: 'https://x.com/sfstandard/status/123',
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    // Should NOT render link card preview (tweet URLs handled by QuoteTweetPreview)
+    expect(screen.queryByTestId('link-card-preview')).not.toBeInTheDocument();
+  });
+
+  // P8: Atom selector must NOT be shown
+  it('does not render atom selector toggle or picker', async () => {
+    await renderDesigner();
+
+    // No "Pick Atoms" or "Select atoms" toggle button
+    expect(screen.queryByTestId('atom-selector-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByText(/pick atoms/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/select atoms/i)).not.toBeInTheDocument();
+
+    // No atom selector component
+    expect(screen.queryByText(/content atoms/i)).not.toBeInTheDocument();
   });
 });

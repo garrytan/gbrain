@@ -1,62 +1,107 @@
-<div class="admin-panel min-h-screen p-6">
-  <div class="flex justify-between items-center mb-4">
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">X Threads</h1>
   </div>
 
   <% if @x_threads.any? %>
-    <table class="admin-table w-full">
-      <thead>
-        <tr>
-          <th class="text-left p-2">Post</th>
-          <th class="text-left p-2">Status</th>
-          <th class="text-left p-2">Tweets</th>
-          <th class="text-left p-2">Generation</th>
-          <th class="text-left p-2">Scheduled</th>
-          <th class="text-left p-2">Created</th>
-          <th class="text-left p-2"></th>
-        </tr>
-      </thead>
-      <tbody>
-        <% @x_threads.each do |thread| %>
-          <tr class="border-t border-gray-200">
-            <td class="p-2">
-              <%= link_to thread.post.title, admin_post_path(thread.post), class: "text-blue-600 hover:underline" %>
-            </td>
-            <td class="p-2">
-              <% case thread.status %>
-              <% when "draft" %>
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-700">Draft</span>
-              <% when "scheduled" %>
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">Scheduled</span>
-              <% when "posting" %>
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">Posting...</span>
-              <% when "posted" %>
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">Posted</span>
-              <% when "failed" %>
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800">Failed</span>
-              <% when "cancelled" %>
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-500">Cancelled</span>
-              <% end %>
-            </td>
-            <td class="p-2 text-sm text-gray-600"><%= thread.tweets.length %></td>
-            <td class="p-2 text-sm text-gray-600"><%= thread.generation_status || "—" %></td>
-            <td class="p-2 text-sm text-gray-600"><%= thread.scheduled_at ? thread.scheduled_at.strftime("%b %d %I:%M %p") : "—" %></td>
-            <td class="p-2 text-sm text-gray-500"><%= time_ago_in_words(thread.created_at) %> ago</td>
-            <td class="p-2">
-              <%= link_to "Open", admin_x_thread_path(thread), class: "text-sm text-blue-600 hover:underline" %>
-              <% if thread.posted? && thread.thread_url %>
-                · <%= link_to "View on X", thread.thread_url, target: "_blank", class: "text-sm text-blue-600 hover:underline" %>
-              <% end %>
-            </td>
+    <%# Status badge helper %>
+    <%
+      status_badge = ->(status) {
+        badge_class = case status
+          when 'draft' then 'admin-badge--neutral'
+          when 'scheduled' then 'admin-badge--warning'
+          when 'posting' then 'admin-badge--info'
+          when 'posted' then 'admin-badge--success'
+          when 'failed' then 'admin-badge--danger'
+          when 'cancelled' then 'admin-badge--neutral'
+          else 'admin-badge--neutral'
+        end
+        "<span class='admin-badge #{badge_class}'>#{status.titleize}</span>".html_safe
+      }
+
+      gen_badge = ->(gen_status) {
+        return "—" unless gen_status.present?
+        badge_class = case gen_status
+          when 'generating' then 'admin-badge--warning'
+          when 'generated' then 'admin-badge--success'
+          when 'failed' then 'admin-badge--danger'
+          else 'admin-badge--neutral'
+        end
+        "<span class='admin-badge #{badge_class}'>#{gen_status.titleize}</span>".html_safe
+      }
+    %>
+
+    <%# Desktop Table %>
+    <div class="hidden md:block admin-card">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>Post</th>
+            <th>Status</th>
+            <th>Tweets</th>
+            <th>Generation</th>
+            <th>Scheduled</th>
+            <th>Created</th>
+            <th></th>
           </tr>
-        <% end %>
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          <% @x_threads.each do |thread| %>
+            <tr>
+              <td><%= link_to thread.post.title, admin_post_path(thread.post), class: "admin-link" %></td>
+              <td><%= status_badge.call(thread.status) %></td>
+              <td><%= thread.tweets.length %></td>
+              <td><%= gen_badge.call(thread.generation_status) %></td>
+              <td class="admin-text-muted"><%= thread.scheduled_at ? thread.scheduled_at.strftime("%b %d %I:%M %p") : "—" %></td>
+              <td class="admin-text-muted"><%= time_ago_in_words(thread.created_at) %> ago</td>
+              <td style="white-space: nowrap; text-align: right;">
+                <%= link_to "Open", admin_x_thread_path(thread), class: "admin-link font-medium" %>
+                <% if thread.posted? && thread.thread_url %>
+                  <%= link_to "View on X ↗", thread.thread_url, target: "_blank", class: "admin-text-muted", style: "margin-left: 12px; text-decoration: none; font-size: 12px;" %>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile Cards %>
+    <div class="md:hidden admin-card">
+      <% @x_threads.each do |thread| %>
+        <div style="padding: 10px 12px; border-bottom: 1px solid var(--color-fog);">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2">
+              <%= status_badge.call(thread.status) %>
+              <span class="admin-text-muted" style="font-size: 12px;"><%= thread.tweets.length %> tweets</span>
+            </div>
+            <%= link_to "Open →", admin_x_thread_path(thread), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div style="font-size: 13px;"><%= link_to thread.post.title, admin_post_path(thread.post), class: "admin-link" %></div>
+              <div class="admin-text-muted" style="font-size: 12px;">
+                <%= time_ago_in_words(thread.created_at) %> ago
+                <% if thread.scheduled_at %>
+                  · Sched: <%= thread.scheduled_at.strftime("%b %d %I:%M %p") %>
+                <% end %>
+              </div>
+            </div>
+            <div style="text-align: right; font-size: 12px;">
+              <%= gen_badge.call(thread.generation_status) %>
+              <% if thread.posted? && thread.thread_url %>
+                <div><%= link_to "View on X ↗", thread.thread_url, target: "_blank", class: "admin-link", style: "font-size: 11px;" %></div>
+              <% end %>
+            </div>
+          </div>
+        </div>
+      <% end %>
+    </div>
 
     <% if @pagy.last > 1 %>
       <div class="mt-4"><%== @pagy.series_nav %></div>
     <% end %>
   <% else %>
-    <p class="text-gray-500 mt-4">No X threads yet. Create one from a post's admin page.</p>
+    <p class="admin-text-muted text-sm">No X threads yet. Create one from a post's admin page.</p>
   <% end %>
 </div>

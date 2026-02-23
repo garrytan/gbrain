@@ -674,7 +674,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ post_id: post.id, direction: revisionInstructions }),
+        body: JSON.stringify({ post_id: post.id }),
       });
 
       if (!response.ok) throw new Error('Failed to create thread');

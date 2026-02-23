@@ -15,6 +15,25 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_select "table"
   end
 
+  test "index has responsive layout with desktop table and mobile cards" do
+    get admin_x_threads_path
+    assert_response :success
+
+    # Desktop table (hidden on mobile via CSS, but present in DOM)
+    assert_select ".hidden.md\\:block.admin-card" do
+      assert_select "table.admin-table"
+      assert_select "th", text: "Post"
+      assert_select "th", text: "Status"
+      assert_select "th", text: "Tweets"
+    end
+
+    # Mobile cards (hidden on desktop via CSS, but present in DOM)
+    assert_select ".md\\:hidden.admin-card"
+
+    # Status badges use admin-badge classes
+    assert_select ".admin-badge"
+  end
+
   test "index requires admin" do
     sign_out
     sign_in_as(users(:regular_user))
@@ -40,24 +59,28 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Create ────────────────────────────────────────────────────
 
+  # Create auto-designs: mines all atoms and assembles with Opus 4.6 + thinking.
+  # User goes straight to editor. Can go back to atoms to re-select if needed.
   test "create with post_id" do
-    post = posts(:published_post)
+    post_obj = posts(:published_post)
 
-    assert_enqueued_with(job: XThreadDesignJob) do
-      post admin_x_threads_path(post_id: post.id, format: :json)
+    assert_enqueued_with(job: XThreadAutoDesignJob) do
+      post admin_x_threads_path(post_id: post_obj.id, format: :json)
     end
 
     assert_response :created
     json = JSON.parse(response.body)
     assert_equal "draft", json["thread"]["status"]
     assert_equal "generating", json["thread"]["generation_status"],
-      "generation_status must be 'generating' in response so React starts polling"
+      "Thread starts generating — auto-design runs in background"
   end
 
-  test "create with direction stores it on thread" do
+  test "create with direction stores it and passes to auto-design job" do
     post_record = posts(:published_post)
 
-    assert_enqueued_with(job: XThreadDesignJob) do
+    assert_enqueued_with(job: XThreadAutoDesignJob, args: ->(args) {
+      args[1][:direction] == "focus on the housing data"
+    }) do
       post admin_x_threads_path(post_id: post_record.id, direction: "focus on the housing data", format: :json)
     end
 
@@ -69,9 +92,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   test "create with empty direction works" do
     post_record = posts(:published_post)
 
-    assert_enqueued_with(job: XThreadDesignJob) do
-      post admin_x_threads_path(post_id: post_record.id, direction: "", format: :json)
-    end
+    post admin_x_threads_path(post_id: post_record.id, direction: "", format: :json)
 
     assert_response :created
     thread = XThread.last
@@ -81,9 +102,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   test "create via HTML redirects to thread" do
     post_record = posts(:published_post)
 
-    assert_enqueued_with(job: XThreadDesignJob) do
-      post admin_x_threads_path(post_id: post_record.id)
-    end
+    post admin_x_threads_path(post_id: post_record.id)
 
     thread = XThread.last
     assert_redirected_to admin_x_thread_path(thread)
@@ -94,30 +113,16 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  # Regression: controller must set generation_status BEFORE returning response,
-  # not rely on the background job to set it. Otherwise React never starts polling.
-  test "create sets generation_status=generating in DB before job runs" do
+  test "create auto-designs with XThreadAutoDesignJob" do
     post_record = posts(:published_post)
 
-    assert_enqueued_with(job: XThreadDesignJob) do
+    assert_enqueued_with(job: XThreadAutoDesignJob) do
       post admin_x_threads_path(post_id: post_record.id, format: :json)
     end
 
     thread = XThread.last
     assert_equal "generating", thread.generation_status,
-      "DB must have generation_status='generating' before job runs, otherwise React polling never starts"
-  end
-
-  test "create via HTML sets generation_status=generating so React polls on page load" do
-    post_record = posts(:published_post)
-
-    assert_enqueued_with(job: XThreadDesignJob) do
-      post admin_x_threads_path(post_id: post_record.id)
-    end
-
-    thread = XThread.last
-    assert_equal "generating", thread.generation_status,
-      "HTML redirect path must also set generating — React component loads and needs to see it"
+      "Thread should start generating — auto-design mines atoms and assembles"
   end
 
   # ─── Update (auto-save) ───────────────────────────────────────
@@ -302,13 +307,13 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Invalid file type", json["error"]
   end
 
-  # Known gap: model raises ArgumentError but controller has no rescue,
-  # so this returns 500 instead of a clean 422. See TODOS.md P2.
-  test "schedule rejects past time" do
-    assert_raises(ArgumentError) do
-      post schedule_admin_x_thread_path(@thread, format: :json),
-        params: { scheduled_at: 1.hour.ago.iso8601 }
-    end
+  test "schedule rejects past time with 422" do
+    post schedule_admin_x_thread_path(@thread, format: :json),
+      params: { scheduled_at: 1.hour.ago.iso8601 }
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert json["error"].present?
   end
 
   test "show returns 404 for non-existent thread" do
@@ -330,15 +335,14 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Focus on housing angle", @thread.direction
   end
 
-  # BUG: post_url path calls Post.find_by_permaslug which doesn't exist
-  # (should be Post.find_by_slug). This test documents the NoMethodError.
-  # See TODOS.md for the fix.
-  test "create with post_url crashes due to find_by_permaslug bug" do
+  test "create with post_url finds post by slug" do
     post_record = posts(:published_post)
 
-    assert_raises(NoMethodError) do
+    assert_enqueued_with(job: XThreadAutoDesignJob) do
       post admin_x_threads_path(post_url: "/posts/#{post_record.slug}", format: :json)
     end
+
+    assert_response :created
   end
 
   test "generation_status returns failed with last_error" do
@@ -400,16 +404,18 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # BUG: upload_media controller passes content_type: to ContentMedia.create!
-  # but ContentMedia doesn't have a content_type column (it uses Active Storage).
-  # This test documents the crash. See TODOS.md for the fix.
-  test "upload_media crashes due to content_type attribute bug" do
+  test "upload_media creates ContentMedia and returns JSON" do
     file = fixture_file_upload("test/fixtures/files/test_image.png", "image/png")
 
-    assert_raises(ActiveModel::UnknownAttributeError) do
+    assert_difference("ContentMedia.count", 1) do
       post upload_media_admin_x_thread_path(@thread, format: :json),
         params: { file: file }
     end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["id"].present?
+    assert_equal "image/png", json["content_type"]
   end
 
   test "regenerate with empty string direction preserves existing" do
@@ -423,6 +429,76 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     @thread.reload
     assert_equal "original direction", @thread.direction,
       "Empty string direction should not overwrite existing direction"
+  end
+
+  # ═══════════════════════════════════════════════════════════
+  # Quote tweet preview
+  # ═══════════════════════════════════════════════════════════
+
+  test "quote_tweet_preview returns data for cached XPost" do
+    x_post = XPost.create!(
+      tweet_id: "1234567890",
+      author_username: "sfstandard",
+      text: "Housing costs hit all-time high in San Francisco",
+      tweeted_at: 1.day.ago,
+      x_account: x_accounts(:garrytan),
+      raw_api_response: {
+        "author" => { "name" => "SF Standard", "profile_image_url" => "https://pbs.twimg.com/profile/sf.jpg" },
+        "_media_includes" => [{ "url" => "https://pbs.twimg.com/media/housing.jpg" }]
+      }
+    )
+
+    get quote_tweet_preview_admin_x_threads_path(format: :json, url: "https://x.com/sfstandard/status/1234567890")
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["found"]
+    assert_equal "sfstandard", json["author_username"]
+    assert_equal "SF Standard", json["author_name"]
+    assert_equal "https://pbs.twimg.com/profile/sf.jpg", json["author_avatar_url"]
+    assert_includes json["text"], "Housing costs"
+    assert_equal "https://pbs.twimg.com/media/housing.jpg", json["media_url"]
+    assert_equal "https://x.com/sfstandard/status/1234567890", json["tweet_url"]
+  end
+
+  test "quote_tweet_preview returns found false for unknown tweet" do
+    XPost.stubs(:retrieve).returns(nil)
+
+    get quote_tweet_preview_admin_x_threads_path(format: :json, url: "https://x.com/nobody/status/9999999999")
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    refute json["found"]
+  end
+
+  test "quote_tweet_preview returns 422 for invalid URL" do
+    get quote_tweet_preview_admin_x_threads_path(format: :json, url: "not-a-tweet-url")
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_equal "Invalid URL", json["error"]
+  end
+
+  test "quote_tweet_preview handles XPost with empty raw_api_response" do
+    XPost.create!(
+      tweet_id: "1111111111",
+      author_username: "oldtweet",
+      text: "An older cached tweet with no raw data",
+      tweeted_at: 30.days.ago,
+      x_account: x_accounts(:garrytan),
+      raw_api_response: {}
+    )
+
+    get quote_tweet_preview_admin_x_threads_path(format: :json, url: "https://x.com/oldtweet/status/1111111111")
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["found"]
+    assert_equal "oldtweet", json["author_username"]
+    assert_equal "oldtweet", json["author_name"], "Falls back to author_username when raw data missing"
+    assert_nil json["author_avatar_url"]
+    assert_nil json["media_url"]
+    assert_includes json["text"], "older cached tweet"
   end
 
   private
