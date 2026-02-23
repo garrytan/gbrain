@@ -20,7 +20,10 @@
 #      ┌─────▼──────┐    YES   ┌────────────┐      │
 #      │ tool_use?  ├─────────►│ execute    │──────┘
 #      └─────┬──────┘          │ tools      │
-#            │ NO              └────────────┘
+#            │ NO              │ (rescue    │
+#            │                 │  errors →  │
+#            │                 │  is_error) │
+#            │                 └────────────┘
 #            ▼
 #   ┌──────────────────┐
 #   │  return response │
@@ -103,12 +106,15 @@ module ToolCallingLoop
         current_messages << { role: "assistant", content: assistant_content }
 
         # Add tool results as user message with tool_result blocks
+        # is_error: true tells the LLM the tool failed, so it can retry or pivot
         tool_result_content = tool_results.map do |result|
-          {
+          entry = {
             type: "tool_result",
             tool_use_id: result[:id],
             content: result[:result].to_s
           }
+          entry[:is_error] = true if result[:is_error]
+          entry
         end
 
         current_messages << { role: "user", content: tool_result_content }
@@ -150,24 +156,39 @@ module ToolCallingLoop
       block&.call({ type: :tool_execute, name: tool_use[:name], input: tool_use[:input] })
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      is_error = false
+      error_class_name = nil
       result = if tool_class
-        tool_class.new(user: loop_user).call(tool_use[:input] || {})
+        begin
+          tool_class.new(user: loop_user).call(tool_use[:input] || {})
+        rescue => e
+          is_error = true
+          error_class_name = e.class.name
+          Rails.logger.warn("[ToolCallingLoop] Tool #{tool_use[:name]} raised #{e.class}: #{e.message}")
+          block&.call({ type: :tool_error, name: tool_use[:name], error_class: error_class_name, error_message: e.message })
+          "Tool error (#{e.class}): #{e.message}"
+        end
       else
         "Unknown tool: #{tool_use[:name]}"
       end
       duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
 
-      tool_call_log << {
+      log_entry = {
         name: tool_use[:name],
         input: tool_use[:input],
         duration_ms: duration_ms,
         result_length: result.to_s.length,
         result_count: (m = result.to_s.match(/Found (\d+) source/)) ? m[1].to_i : nil
       }
+      log_entry[:error] = true if is_error
+      log_entry[:error_class] = error_class_name if is_error
+      tool_call_log << log_entry
 
       block&.call({ type: :tool_result, name: tool_use[:name], result: result, duration_ms: duration_ms })
 
-      { id: tool_use[:id], name: tool_use[:name], result: result }
+      entry = { id: tool_use[:id], name: tool_use[:name], result: result }
+      entry[:is_error] = true if is_error
+      entry
     end
   end
 

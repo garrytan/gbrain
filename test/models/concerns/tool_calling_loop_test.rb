@@ -406,6 +406,33 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
   # result_count extraction from tool results
   # ============================================
 
+  # Tool that raises an exception (simulates external API failure)
+  class FailingTool
+    def self.name
+      "failing_tool"
+    end
+
+    def self.description
+      "A tool that always fails"
+    end
+
+    def self.input_schema
+      { type: "object", properties: { query: { type: "string" } } }
+    end
+
+    def self.to_tool_definition
+      { name: name, description: description, input_schema: input_schema }
+    end
+
+    def initialize(user:)
+      @user = user
+    end
+
+    def call(input)
+      raise RuntimeError, "Grok API timeout after 30s"
+    end
+  end
+
   # Tool that mimics search_knowledge output format
   class SearchTool
     def self.name
@@ -567,5 +594,115 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
     # The old { type: :iteration } event should NOT be emitted
     legacy_events = events.select { |e| e[:type] == :iteration }
     assert_equal 0, legacy_events.length
+  end
+
+  # ============================================
+  # Tool error resilience
+  # ============================================
+
+  test "handles tool exception gracefully and continues loop" do
+    client = StubLlmClient.new([
+      # First response: call the failing tool
+      { content: "", tool_use: [{ id: "tu_1", name: "failing_tool", input: { query: "test" } }] },
+      # Second response: LLM recovers after seeing the error
+      { content: "The search failed, but I can still help.", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [FailingTool, EchoTool], client: client, user: @user)
+
+    # Should NOT raise — the loop catches the tool exception
+    result = runner.run_tool_loop([{ role: "user", content: "Search for something" }])
+
+    assert_equal "The search failed, but I can still help.", result[:content]
+    assert_equal 2, client.call_count
+  end
+
+  test "tool_call_log records error for failed tool" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "failing_tool", input: { query: "test" } }] },
+      { content: "Recovered", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [FailingTool, EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Try it" }])
+
+    log_entry = result[:tool_call_log].first
+    assert_equal "failing_tool", log_entry[:name]
+    assert_equal true, log_entry[:error]
+    assert_equal "RuntimeError", log_entry[:error_class]
+  end
+
+  test "emits tool_error callback on tool exception" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "failing_tool", input: { query: "test" } }] },
+      { content: "OK", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [FailingTool, EchoTool], client: client, user: @user)
+
+    events = []
+    runner.run_tool_loop([{ role: "user", content: "Go" }]) do |event|
+      events << event
+    end
+
+    error_events = events.select { |e| e[:type] == :tool_error }
+    assert_equal 1, error_events.length
+    assert_equal "failing_tool", error_events.first[:name]
+    assert_equal "RuntimeError", error_events.first[:error_class]
+    assert_match(/Grok API timeout/, error_events.first[:error_message])
+  end
+
+  test "is_error flag sent in tool_result to LLM" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "failing_tool", input: { query: "test" } }] },
+      { content: "Noted the error", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [FailingTool, EchoTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Search" }])
+
+    # Inspect the tool_result message sent to the LLM on the second call
+    second_call = client.calls[1]
+    tool_result_msg = second_call[:messages].last
+    assert_equal "user", tool_result_msg[:role]
+
+    tool_result_block = tool_result_msg[:content].first
+    assert_equal "tool_result", tool_result_block[:type]
+    assert_equal "tu_1", tool_result_block[:tool_use_id]
+    assert_equal true, tool_result_block[:is_error]
+    assert_match(/Grok API timeout/, tool_result_block[:content])
+  end
+
+  test "one tool fails but parallel tool succeeds in same response" do
+    client = StubLlmClient.new([
+      {
+        content: "",
+        tool_use: [
+          { id: "tu_1", name: "failing_tool", input: { query: "broken" } },
+          { id: "tu_2", name: "echo", input: { text: "works" } }
+        ]
+      },
+      { content: "One failed, one worked", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [FailingTool, EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Do both" }])
+
+    assert_equal "One failed, one worked", result[:content]
+    assert_equal 2, result[:tool_call_log].length
+
+    # First tool failed
+    assert_equal true, result[:tool_call_log][0][:error]
+    # Second tool succeeded
+    assert_nil result[:tool_call_log][1][:error]
+
+    # Check tool_result messages sent to LLM
+    second_call = client.calls[1]
+    tool_result_msg = second_call[:messages].last
+    assert_equal 2, tool_result_msg[:content].length
+
+    # First result has is_error
+    assert_equal true, tool_result_msg[:content][0][:is_error]
+    # Second result does NOT have is_error
+    assert_nil tool_result_msg[:content][1][:is_error]
+    assert_equal "Echo: works", tool_result_msg[:content][1][:content]
   end
 end
