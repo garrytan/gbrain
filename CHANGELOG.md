@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.14.0] - 2026-02-23
+
+### Added
+- **Adaptive thinking for chat** — Chat uses Anthropic's `thinking: { type: "adaptive" }` so Claude decides when and how deeply to think based on query complexity. Admins get `effort: "high"`, regular users get `effort: "medium"`.
+- **Thinking block streaming to UI** — Real model thinking tokens stream to the frontend via SSE events (`thinking_start`, `thinking_chunk`, `thinking_block_end`). Displayed as `model_thinking` blocks with "Show thinking" toggle when collapsed.
+- **Thinking block preservation in tool loop** — `ToolCallingLoop` now preserves thinking blocks (with signatures) in assistant content across multi-turn tool iterations, maintaining reasoning continuity.
+- **`output_config` support in LLM stack** — `LlmClient` and `AnthropicAdapter` now accept `output_config:` parameter for effort-based thinking control.
+
+### Changed
+- **ImageConceptService switched to adaptive thinking** — Replaced deprecated `thinking: { type: "enabled", budget_tokens: 10_000 }` with `thinking: { type: "adaptive" }`.
+- **Chat max_tokens raised to 16,000** — Flat 16K for all users to provide headroom for thinking token output.
+- **Reasoning traces renamed** — Pre-tool-call text reasoning now uses type `"reasoning"` (was `"thinking"`) and SSE event `reasoning_end` to distinguish from real model thinking blocks.
+
 ## [1.6.13.0] - 2026-02-22
 
 ### Added
