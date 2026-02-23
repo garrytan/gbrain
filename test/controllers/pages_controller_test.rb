@@ -609,6 +609,19 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     assert_match(/already have an account/, flash[:notice])
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Security Headers
+  # ─────────────────────────────────────────────────────────
+
+  test "responses include security headers" do
+    get root_path
+    assert_response :success
+    assert_equal "nosniff", response.headers["X-Content-Type-Options"]
+    assert_equal "SAMEORIGIN", response.headers["X-Frame-Options"]
+    assert_equal "strict-origin-when-cross-origin", response.headers["Referrer-Policy"]
+    assert_equal "camera=(), microphone=(), geolocation=()", response.headers["Permissions-Policy"]
+  end
+
   private
 
   def sign_in_as(user)
