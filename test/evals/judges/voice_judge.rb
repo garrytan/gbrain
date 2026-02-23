@@ -171,7 +171,7 @@ class VoiceJudge
   end
 
   def parse_custom_criteria(response)
-    json_match = response.match(/\{[^}]+\}/m)
+    json_match = response.match(/\{.*\}/m)
     return { pass: false, reasoning: "Could not parse judge response" } unless json_match
 
     parsed = JSON.parse(json_match[0], symbolize_names: true)
@@ -215,18 +215,18 @@ class VoiceJudge
   end
 
   def parse_scores(response)
-    # Extract JSON from response
-    json_match = response.match(/\{[^}]+\}/)
+    # Extract JSON from response (greedy match handles nested objects)
+    json_match = response.match(/\{.*\}/m)
     return {} unless json_match
 
     parsed = JSON.parse(json_match[0], symbolize_names: true)
-    parsed.transform_values(&:to_f)
+    parsed.select { |_, v| v.is_a?(Numeric) }.transform_values(&:to_f)
   rescue JSON::ParserError
     {}
   end
 
   def parse_question_quality(response)
-    json_match = response.match(/\{[^}]+\}/m)
+    json_match = response.match(/\{.*\}/m)
     return { story_first: false, transactional: true, open_ended: false } unless json_match
 
     JSON.parse(json_match[0], symbolize_names: true)

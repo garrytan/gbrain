@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.15.0] - 2026-02-23
+
+### Fixed
+- **VoiceJudge nested JSON parsing** — Regex `{[^}]+}` broke on nested JSON from LLM responses, silently returning empty scores. Now uses greedy match `{.*}` and filters non-numeric values.
+- **ChatContextBuilder CSV performance** — Supervisor lookup re-parsed 184KB CSV on every chat message for SF users. Now cached at class level (loaded once).
+- **Client-side article view duration cap** — Added `Math.min(..., 1800)` to match server-side clamp, preventing meaninglessly large values over the wire.
+
+### Added
+- **Engagement stats accuracy test** — Verifies unique_readers and engaged_readers compute correctly with duplicate views and sub-threshold durations.
+- **VoiceJudge parse tests** — Tests for nested JSON, multiline JSON, and custom criteria parsing edge cases.
+
 ## [1.6.14.0] - 2026-02-22
 
 ### Added

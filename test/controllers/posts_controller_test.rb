@@ -355,6 +355,26 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match "4:12", response.body # 252 seconds = 4:12
   end
 
+  test "engagement stats compute correctly with multiple views" do
+    sign_in_as(@admin)
+    other_user = users(:verified_user)
+
+    # User A: two views (unique_readers should count as 1)
+    ArticleView.create!(user: @regular, post: @new_post, duration_seconds: 120, visited_at: 1.day.ago)
+    ArticleView.create!(user: @regular, post: @new_post, duration_seconds: 45, visited_at: 1.hour.ago)
+
+    # User B: one view, 30s (not fully_read — under 60s threshold)
+    ArticleView.create!(user: other_user, post: @new_post, duration_seconds: 30, visited_at: 2.hours.ago)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+
+    stats = @controller.instance_variable_get(:@engagement_stats)
+    assert_equal 2, stats[:unique_readers], "Should count 2 unique readers"
+    assert_equal 1, stats[:engaged_readers],
+      "Only regular_user has a view >= 60s; .distinct ensures they're counted once despite having two views"
+  end
+
   # ─────────────────────────────────────────────────────────
   # RSS Feed
   # ─────────────────────────────────────────────────────────
