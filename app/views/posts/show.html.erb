@@ -61,6 +61,11 @@
     <%= render "posts/show_body" %>
   <% end %>
 
+  <%# Admin engagement card — between article and comments, outside cache %>
+  <% if current_user&.admin? && @engagement_stats %>
+    <%= render "posts/engagement_card", views: @article_views, stats: @engagement_stats %>
+  <% end %>
+
   <%# Comment section — always fresh, outside cache %>
   <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
     <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= @post.comments.count %>)</h2>
@@ -140,7 +145,7 @@
     function sendView() {
       if (sent) return;
       sent = true;
-      var duration = Math.round((Date.now() - startTime) / 1000);
+      var duration = Math.min(Math.round((Date.now() - startTime) / 1000), 1800);
       if (duration < 1) return;
       var data = JSON.stringify({ post_id: postId, duration: duration });
       navigator.sendBeacon('/api/article_views', new Blob([data], { type: 'application/json' }));

@@ -9,5 +9,6 @@
      data-is-admin="<%= current_user.admin? %>"
      data-needs-greeting="<%= @needs_greeting %>"
      data-needs-retry="<%= @needs_retry %>"
-     data-retry-content="<%= @messages.last&.user? ? @messages.last.content : '' %>">
+     data-retry-content="<%= @messages.last&.user? ? @messages.last.content : '' %>"
+     data-reading-topics="<%= @reading_topics&.to_json %>">
 </div>

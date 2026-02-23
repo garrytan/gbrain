@@ -94,6 +94,18 @@ class VoiceJudge
     }
   end
 
+  def evaluate_custom_criteria(content, criteria_text)
+    prompt = build_custom_criteria_prompt(content, criteria_text)
+    response = call_judge(prompt)
+    result = parse_custom_criteria(response)
+
+    {
+      passed: result[:pass],
+      reasoning: result[:reasoning],
+      raw_response: response
+    }
+  end
+
   def evaluate_question_quality(content, criteria = {})
     prompt = build_question_quality_prompt(content)
     response = call_judge(prompt)
@@ -143,6 +155,31 @@ class VoiceJudge
     PROMPT
   end
 
+  def build_custom_criteria_prompt(content, criteria_text)
+    <<~PROMPT
+      You are evaluating an AI assistant's response against specific criteria.
+
+      CRITERIA:
+      #{criteria_text}
+
+      RESPONSE TO EVALUATE:
+      #{content}
+
+      Does the response meet the criteria described above? Respond with ONLY a JSON object:
+      {"pass": true/false, "reasoning": "brief explanation of why it passes or fails"}
+    PROMPT
+  end
+
+  def parse_custom_criteria(response)
+    json_match = response.match(/\{.*\}/m)
+    return { pass: false, reasoning: "Could not parse judge response" } unless json_match
+
+    parsed = JSON.parse(json_match[0], symbolize_names: true)
+    { pass: !!parsed[:pass], reasoning: parsed[:reasoning].to_s }
+  rescue JSON::ParserError
+    { pass: false, reasoning: "Could not parse judge response" }
+  end
+
   def build_question_quality_prompt(content)
     <<~PROMPT
       Analyze this AI response for question quality. The response should ask questions that:
@@ -178,18 +215,18 @@ class VoiceJudge
   end
 
   def parse_scores(response)
-    # Extract JSON from response
-    json_match = response.match(/\{[^}]+\}/)
+    # Extract JSON from response (greedy match handles nested objects)
+    json_match = response.match(/\{.*\}/m)
     return {} unless json_match
 
     parsed = JSON.parse(json_match[0], symbolize_names: true)
-    parsed.transform_values(&:to_f)
+    parsed.select { |_, v| v.is_a?(Numeric) }.transform_values(&:to_f)
   rescue JSON::ParserError
     {}
   end
 
   def parse_question_quality(response)
-    json_match = response.match(/\{[^}]+\}/m)
+    json_match = response.match(/\{.*\}/m)
     return { story_first: false, transactional: true, open_ended: false } unless json_match
 
     JSON.parse(json_match[0], symbolize_names: true)

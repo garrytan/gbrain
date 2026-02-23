@@ -200,6 +200,39 @@ module Chat
       assert_equal true, json["needs_retry"]
     end
 
+    # ─── Reading topics for topic chip reordering ───────────────────
+
+    test "show passes reading-topics data attribute when user has reading history" do
+      conv = @user.chat_conversations.create!(title: "New Chat")
+      # No messages = needs_greeting = true → reading_topics computed
+      post = posts(:published_post)
+      channel = channels(:housing)
+      PostClassification.create!(post: post, channel: channel)
+      @user.article_views.create!(post: post, duration_seconds: 180, visited_at: 1.day.ago)
+
+      get chat_conversation_path(conv)
+
+      assert_response :success
+      assert_select "div[data-reading-topics]" do |elements|
+        topics = JSON.parse(elements.first["data-reading-topics"])
+        assert_includes topics, "Housing & YIMBY"
+      end
+    end
+
+    test "show does not pass reading-topics when user has no reading history" do
+      conv = @user.chat_conversations.create!(title: "New Chat No History")
+      @user.article_views.destroy_all
+
+      get chat_conversation_path(conv)
+
+      assert_response :success
+      # reading_topics is nil → data attribute is empty
+      assert_select "div[data-react-component='ChatApp']" do |elements|
+        raw = elements.first["data-reading-topics"]
+        assert raw.blank? || raw == "", "Expected no reading topics data"
+      end
+    end
+
     private
 
     def sign_out

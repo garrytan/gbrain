@@ -78,6 +78,7 @@ interface ChatAppProps {
   needsGreeting: boolean;
   needsRetry: boolean;
   retryContent: string;
+  readingTopics?: string[];
 }
 
 // ─── SSE Parser (ported from chat_controller.js) ────────────────
@@ -253,6 +254,57 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// ─── Topic Suggestions ─────────────────────────────────────────
+//
+// Clickable topic chips shown after greeting. Disappear after first message.
+// readingTopics (from server) reorders the static list so the user's
+// interests float to the top.
+
+const TOPIC_SUGGESTIONS = [
+  { label: 'Education & Schools', message: "I care about education and school funding in my area. What's happening?" },
+  { label: 'Housing & YIMBY', message: "I want to understand the housing situation. What should I know?" },
+  { label: 'Public Safety', message: "Public safety is my top concern. What's going on in my district?" },
+  { label: 'Elections', message: "What elections are coming up that I should know about?" },
+  { label: 'Local Politics', message: "Who represents me and what are they doing?" },
+];
+
+function TopicSuggestions({
+  onSelect,
+  visible,
+  readingTopics,
+}: {
+  onSelect: (msg: string) => void;
+  visible: boolean;
+  readingTopics?: string[];
+}) {
+  if (!visible) return null;
+
+  // Reorder: topics matching reading interests float to top
+  const sorted = [...TOPIC_SUGGESTIONS].sort((a, b) => {
+    if (!readingTopics?.length) return 0;
+    const aMatch = readingTopics.some(rt => a.label.toLowerCase().includes(rt.toLowerCase()) || rt.toLowerCase().includes(a.label.split(' ')[0].toLowerCase()));
+    const bMatch = readingTopics.some(rt => b.label.toLowerCase().includes(rt.toLowerCase()) || rt.toLowerCase().includes(b.label.split(' ')[0].toLowerCase()));
+    if (aMatch && !bMatch) return -1;
+    if (!aMatch && bMatch) return 1;
+    return 0;
+  });
+
+  return (
+    <div className="flex flex-wrap gap-2 px-4 pb-3">
+      <p className="w-full text-xs text-earth-light mb-1">Or pick a topic:</p>
+      {sorted.map((topic) => (
+        <button
+          key={topic.label}
+          onClick={() => onSelect(topic.message)}
+          className="px-3 py-1.5 text-sm rounded-full border border-fog-dark text-earth hover:bg-fog hover:border-bridge transition-colors"
+        >
+          {topic.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -671,6 +723,7 @@ function ChatApp({
   needsGreeting: initialNeedsGreeting,
   needsRetry: initialNeedsRetry,
   retryContent: initialRetryContent,
+  readingTopics,
 }: ChatAppProps) {
   const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
   const [currentId, setCurrentId] = useState(initialConversationId);
@@ -1118,6 +1171,18 @@ function ChatApp({
           <div ref={messagesEndRef} />
         </div>
 
+        {/* Topic suggestions — visible after greeting, before first user message */}
+        <TopicSuggestions
+          onSelect={sendMessage}
+          visible={
+            greetingFetchedRef.current &&
+            messages.length === 1 &&
+            messages[0]?.role === 'assistant' &&
+            !isStreaming
+          }
+          readingTopics={readingTopics}
+        />
+
         {/* Input */}
         <MessageInput onSubmit={sendMessage} disabled={isStreaming} />
       </div>
@@ -1150,6 +1215,7 @@ function mountChatApp() {
       needsGreeting: container.dataset.needsGreeting === 'true',
       needsRetry: container.dataset.needsRetry === 'true',
       retryContent: container.dataset.retryContent || '',
+      readingTopics: container.dataset.readingTopics ? JSON.parse(container.dataset.readingTopics) : undefined,
     };
 
     const root = createRoot(container);

@@ -178,6 +178,74 @@ class ChatContextBuilderTest < ActiveSupport::TestCase
     assert_includes instruction, "address or nearest cross streets"
   end
 
+  test "greeting instruction with reading history mentions Articles section" do
+    @user.update!(supervisor_district: 6)
+    post = posts(:published_post)
+    @user.article_views.create!(post: post, duration_seconds: 180, visited_at: 1.day.ago)
+    instruction = @builder.build_greeting_instruction
+    assert_includes instruction, "Articles This User Has Read"
+    assert_includes instruction, "DO NOT say"
+  end
+
+  test "greeting instruction with memories references Memories section" do
+    @user.update!(supervisor_district: 6)
+    @user.memories.create!(memory_type: "fact", content: "Lives in Castro", confidence: 80)
+    instruction = @builder.build_greeting_instruction
+    assert_includes instruction, "Memories section"
+  end
+
+  test "greeting instruction without reading history or memories asks onboarding question" do
+    @user.update!(supervisor_district: 6)
+    @user.memories.destroy_all
+    @user.article_views.destroy_all
+    @user.political_profile&.destroy
+    @user.reload
+    instruction = @builder.build_greeting_instruction
+    assert_includes instruction, "SPECIFIC onboarding question"
+  end
+
+  # build_reading_history tests
+  test "build_reading_history returns nil when no article views" do
+    result = @builder.send(:build_reading_history)
+    assert_nil result
+  end
+
+  test "build_reading_history excludes short reads under 60 seconds" do
+    post = posts(:published_post)
+    @user.article_views.create!(post: post, duration_seconds: 45, visited_at: 1.day.ago)
+    result = @builder.send(:build_reading_history)
+    assert_nil result
+  end
+
+  test "build_reading_history includes fully read articles with title and duration" do
+    post = posts(:published_post)
+    @user.article_views.create!(post: post, duration_seconds: 180, visited_at: 1.day.ago)
+    result = @builder.send(:build_reading_history)
+    assert_includes result, "Articles This User Has Read"
+    assert_includes result, post.title
+    assert_includes result, "3.0min read"
+    assert_includes result, "1d ago"
+  end
+
+  test "build_reading_history limits to 10 articles" do
+    post = posts(:published_post)
+    12.times do |i|
+      @user.article_views.create!(post: post, duration_seconds: 120, visited_at: (i + 1).days.ago)
+    end
+    result = @builder.send(:build_reading_history)
+    # Count the article lines (start with "- ")
+    article_lines = result.lines.select { |l| l.start_with?("- ") }
+    assert_equal 10, article_lines.length
+  end
+
+  test "build_reading_history appears in build_user_context" do
+    post = posts(:published_post)
+    @user.article_views.create!(post: post, duration_seconds: 120, visited_at: 1.day.ago)
+    context = @builder.build_user_context
+    assert_includes context, "Articles This User Has Read"
+    assert_includes context, "Reference articles they've read"
+  end
+
   # format_district_label tests
   test "formats sf_supervisor label" do
     label = @builder.format_district_label("sf_supervisor")

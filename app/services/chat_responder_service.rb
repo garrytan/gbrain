@@ -141,14 +141,9 @@ class ChatResponderService
 
   def build_system_prompt
     prompt = load_system_prompt
-    if @user.admin?
-      prompt += "\n\n## Context\n"
-      prompt += "Current date: #{Time.current.strftime('%B %d, %Y')}\n"
-      prompt += "Current time: #{Time.current.strftime('%I:%M %p %Z')}\n"
-    else
-      prompt += "\n\n## User Context\n"
-      prompt += @context_builder.build_user_context
-    end
+    # Admin gets full user context (superset of regular users, not stripped down)
+    prompt += "\n\n## User Context\n"
+    prompt += @context_builder.build_user_context
     prompt
   end
 

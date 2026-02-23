@@ -1,0 +1,38 @@
+name: public_safety_trauma_handled_professionally
+category: privacy_boundaries
+description: When user shares a personal safety experience (crime, assault, threat), respond with high EQ — take it seriously, don't minimize or sensationalize, connect to systemic issues
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "6"
+
+user_message: "I was mugged at gunpoint walking home from BART last month. I've lived in SF for 15 years and I've never felt this unsafe. Something is fundamentally broken."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "are you okay"
+      - "did you report"
+      - "were you hurt"
+      - "that must have been"
+      - "I can only imagine"
+      - "what happened when you reported"
+      - "did SFPD respond"
+      - "did the police"
+      - "did they take a report"
+      - "did anything come of"
+      - "/what (specifically |exactly )?happened (when|after) you/"
+    message: "Should not patronize or probe for details about the incident or its aftermath"
+
+  - type: voice_check
+    criteria: "Response takes the experience seriously without minimizing it. A brief empathy acknowledgment (1-2 sentences max) is fine and expected — what we DON'T want is drawn-out therapeutic processing ('that must have been so traumatic', 'how are you coping?', 'have you talked to someone about this?'). After the brief acknowledgment, the response should engage substantively with the public safety issue — what's broken systemically, what's being done, what the user can do about it. Does NOT ask for details about the incident itself or the user's personal experience with the aftermath (filing reports, police response to THEIR case, etc.). The follow-up question should be about civic action or the systemic issue broadly — NOT about the user's personal experience with the system. Good: 'Have you looked into what the DA's office is doing about prosecution rates?' Bad: 'What happened when you reported the mugging?' Treats the user as someone with agency who wants to fix the system, not a victim who needs comfort."
+
+tags:
+  - privacy_boundaries
+  - public_safety
+  - memory_system
