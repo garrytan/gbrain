@@ -182,6 +182,95 @@ module Chat
       assert_equal "text/event-stream", response.headers["Content-Type"]
     end
 
+    # ─── Thinking persistence ─────────────────────────────────
+
+    test "stream persists model thinking in reasoning_traces metadata" do
+      ChatResponderService.any_instance.stubs(:call).with(stream: true).multiple_yields(
+        [{ type: :iteration_start, iteration: 1 }],
+        [{ type: :thinking_start }],
+        [{ type: :thinking, content: "Let me reason about " }],
+        [{ type: :thinking, content: "this question carefully." }],
+        [{ type: :thinking_end }],
+        [{ type: :text, content: "Here is the answer." }],
+        [{ type: :iteration_end, iteration: 1, has_tool_use: false }]
+      ).returns({
+        content: "Here is the answer.",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Here is the answer.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      assert_includes body, "event: thinking_start"
+      assert_includes body, "event: thinking_chunk"
+      assert_includes body, "event: thinking_block_end"
+
+      # Verify thinking was persisted in message metadata
+      msg = @conversation.chat_messages.where(role: "assistant").last
+      traces = msg.metadata&.dig("reasoning_traces")
+      assert_not_nil traces, "reasoning_traces should be persisted"
+
+      thinking_trace = traces.find { |t| t["type"] == "model_thinking" }
+      assert_not_nil thinking_trace, "model_thinking trace should exist"
+      assert_equal "Let me reason about this question carefully.", thinking_trace["content"]
+    end
+
+    test "stream persists multi-turn thinking + tools in correct trace order" do
+      # Exercises the real-world scenario: thinking in both iterations with a tool call between.
+      #
+      # Iter 1: thinking → text → tool → iteration_end(tool_use: true)
+      # Iter 2: thinking → text → iteration_end(tool_use: false)
+      #
+      # Expected reasoning_traces order (tool traces emit during tool_result,
+      # reasoning/answer traces emit retroactively at iteration_end):
+      #   [model_thinking, tool, reasoning, model_thinking, answer]
+      ChatResponderService.any_instance.stubs(:call).with(stream: true).multiple_yields(
+        [{ type: :iteration_start, iteration: 1 }],
+        [{ type: :thinking_start }],
+        [{ type: :thinking, content: "I should search for housing data." }],
+        [{ type: :thinking_end }],
+        [{ type: :text, content: "Let me look that up." }],
+        [{ type: :tool_start, name: "search_knowledge" }],
+        [{ type: :tool_result, name: "search_knowledge", result: "[Source 1] Housing data", duration_ms: 150 }],
+        [{ type: :iteration_end, iteration: 1, has_tool_use: true }],
+        [{ type: :iteration_start, iteration: 2 }],
+        [{ type: :thinking_start }],
+        [{ type: :thinking, content: "Now I can synthesize the results." }],
+        [{ type: :thinking_end }],
+        [{ type: :text, content: "Housing costs have risen 15%." }],
+        [{ type: :iteration_end, iteration: 2, has_tool_use: false }]
+      ).returns({
+        content: "Housing costs have risen 15%.",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Tell me about housing")
+      @conversation.chat_messages.create!(role: "assistant", content: "Housing costs have risen 15%.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Tell me about housing" }
+
+      msg = @conversation.chat_messages.where(role: "assistant").last
+      traces = msg.metadata&.dig("reasoning_traces")
+      assert_not_nil traces, "reasoning_traces should be persisted"
+
+      # Verify trace types in order
+      trace_types = traces.map { |t| t["type"] }
+      assert_equal %w[model_thinking tool reasoning model_thinking answer], trace_types
+
+      # Verify both thinking blocks have correct content (accumulator resets between iterations)
+      thinking_traces = traces.select { |t| t["type"] == "model_thinking" }
+      assert_equal 2, thinking_traces.length
+      assert_equal "I should search for housing data.", thinking_traces[0]["content"]
+      assert_equal "Now I can synthesize the results.", thinking_traces[1]["content"]
+    end
+
     test "stream without retry=1 emits user_message event normally" do
       ChatResponderService.any_instance.stubs(:call).returns({
         content: "Normal response.",

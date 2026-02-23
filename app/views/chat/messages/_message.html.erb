@@ -9,14 +9,19 @@
   <% else %>
     <%# Reasoning toggle — new messages with reasoning_traces get inline tools here %>
     <% if (traces = message.metadata&.dig("reasoning_traces")).present? %>
-      <% if traces.any? { |t| t["type"] == "thinking" || t["type"] == "tool" } %>
+      <% has_model_thinking = traces.any? { |t| t["type"] == "model_thinking" } %>
+      <% if traces.any? { |t| t["type"] == "thinking" || t["type"] == "tool" || t["type"] == "model_thinking" } %>
         <details class="mb-2 text-xs group">
           <summary class="cursor-pointer text-hills hover:text-earth-dark select-none">
-            Show reasoning
+            <%= has_model_thinking ? "Show thinking" : "Show reasoning" %>
           </summary>
           <div class="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
             <% traces.select { |t| t["type"] != "answer" }.each do |trace| %>
-              <% if trace["type"] == "thinking" %>
+              <% if trace["type"] == "model_thinking" %>
+                <div class="text-hills/70 text-[13px]">
+                  <%= simple_format(trace["content"].to_s, {}, wrapper_tag: "span") %>
+                </div>
+              <% elsif trace["type"] == "thinking" %>
                 <div class="text-hills italic text-[13px]">
                   <%= simple_format(trace["content"].to_s, {}, wrapper_tag: "span") %>
                 </div>

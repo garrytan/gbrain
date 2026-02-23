@@ -30,7 +30,7 @@ class ImageConceptService
     response = adapter.chat(
       system: system_prompt,
       messages: [{ role: :user, content: user_message(context) }],
-      thinking: { type: "enabled", budget_tokens: 10_000 },
+      thinking: { type: "adaptive" },
       max_tokens: 16_000
     )
 

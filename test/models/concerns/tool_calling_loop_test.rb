@@ -80,8 +80,8 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
       @calls = []
     end
 
-    def chat(messages:, system:, tools:, max_tokens: nil, stream: false, &block)
-      @calls << { messages: messages, system: system, tools: tools, max_tokens: max_tokens, stream: stream }
+    def chat(messages:, system:, tools:, max_tokens: nil, thinking: nil, output_config: nil, stream: false, &block)
+      @calls << { messages: messages, system: system, tools: tools, max_tokens: max_tokens, thinking: thinking, output_config: output_config, stream: stream }
       response = @responses[@call_count] || @responses.last
       @call_count += 1
       response
@@ -475,6 +475,81 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
     result = runner.run_tool_loop([{ role: "user", content: "Search quantum" }])
 
     assert_equal 0, result[:tool_call_log].first[:result_count]
+  end
+
+  # ============================================
+  # Thinking blocks preserved across iterations
+  # ============================================
+
+  test "preserves thinking blocks in assistant content when tool_use present" do
+    thinking_blocks = [
+      { type: "thinking", thinking: "Let me reason about this...", signature: "sig123" }
+    ]
+
+    client = StubLlmClient.new([
+      {
+        content: "I'll search for that.",
+        tool_use: [{ id: "tu_1", name: "echo", input: { text: "test" } }],
+        thinking_blocks: thinking_blocks
+      },
+      { content: "Here's the result.", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Search for info" }])
+
+    # Check the second LLM call includes thinking blocks in assistant content
+    second_call = client.calls[1]
+    assistant_msg = second_call[:messages][1]
+    assert_equal "assistant", assistant_msg[:role]
+
+    # First block should be the thinking block
+    assert_equal "thinking", assistant_msg[:content][0][:type]
+    assert_equal "Let me reason about this...", assistant_msg[:content][0][:thinking]
+    assert_equal "sig123", assistant_msg[:content][0][:signature]
+
+    # Then text
+    assert_equal "text", assistant_msg[:content][1][:type]
+    assert_equal "I'll search for that.", assistant_msg[:content][1][:text]
+
+    # Then tool_use
+    assert_equal "tool_use", assistant_msg[:content][2][:type]
+  end
+
+  test "handles nil thinking_blocks gracefully" do
+    client = StubLlmClient.new([
+      {
+        content: "Checking...",
+        tool_use: [{ id: "tu_1", name: "echo", input: { text: "test" } }]
+        # No thinking_blocks key at all
+      },
+      { content: "Done", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Test" }])
+
+    assert_equal "Done", result[:content]
+    # Assistant content should only have text + tool_use (no thinking)
+    second_call = client.calls[1]
+    assistant_msg = second_call[:messages][1]
+    assert_equal "text", assistant_msg[:content][0][:type]
+    assert_equal "tool_use", assistant_msg[:content][1][:type]
+  end
+
+  test "passes thinking and output_config to LLM client" do
+    client = StubLlmClient.new([{ content: "OK", metadata: {} }])
+
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+    # Override thinking/output config
+    runner.define_singleton_method(:loop_thinking_config) { { type: "adaptive" } }
+    runner.define_singleton_method(:loop_output_config) { { effort: "medium" } }
+
+    runner.run_tool_loop([{ role: "user", content: "Test" }])
+
+    call = client.calls.first
+    assert_equal({ type: "adaptive" }, call[:thinking])
+    assert_equal({ effort: "medium" }, call[:output_config])
   end
 
   test "no legacy :iteration event emitted" do

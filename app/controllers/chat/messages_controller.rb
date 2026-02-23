@@ -94,11 +94,14 @@ module Chat
 
     # SSE streaming endpoint
     #
-    # Event flow:
-    #   user_message → chunk* → (thinking_end | answer_start)* → (tool_start → tool_result)* → done
+    # Event flow (per iteration):
+    #   user_message → (thinking_start → thinking_chunk* → thinking_block_end)?
+    #                → chunk* → (tool_start → tool_result)* → (reasoning_end | answer_start)
+    #                → ... (repeat for next iteration) ... → done
     #
     # Reasoning trace classification:
-    #   Text from iterations ending in tool_use = "thinking" (reasoning)
+    #   :thinking events     → persisted as "model_thinking" traces (real Claude thinking)
+    #   Text from iterations ending in tool_use = "reasoning" (pre-tool-call text)
     #   Text from the final iteration (no tools) = "answer"
     #   Classification happens retroactively via iteration_end events from ToolCallingLoop
     #
@@ -126,23 +129,44 @@ module Chat
       end
 
       # Stream assistant response with reasoning trace tracking
+      #
+      # Accumulates two kinds of text:
+      #   current_iteration_text — LLM text output (:text events), classified as
+      #       "reasoning" (if iteration ends with tool_use) or "answer" (final)
+      #   current_thinking_text — model thinking (:thinking events), persisted as
+      #       "model_thinking" traces for page-reload rendering
       full_response = ""
       current_iteration_text = ""
+      current_thinking_text = String.new
       reasoning_traces = []
 
       service.call(stream: true) do |chunk|
         case chunk[:type]
         when :iteration_start
           current_iteration_text = ""
+        when :thinking_start
+          current_thinking_text = String.new
+          sse_write("thinking_start", {})
+        when :thinking
+          # Real model thinking (from extended/adaptive thinking)
+          current_thinking_text << chunk[:content]
+          sse_write("thinking_chunk", { content: chunk[:content] })
+        when :thinking_end
+          # Persist thinking block for page-reload rendering
+          if current_thinking_text.present?
+            reasoning_traces << { type: "model_thinking", content: current_thinking_text }
+          end
+          current_thinking_text = String.new
+          sse_write("thinking_block_end", {})
         when :text
           full_response += chunk[:content]
           current_iteration_text += chunk[:content]
           sse_write("chunk", { content: chunk[:content] })
         when :iteration_end
           if chunk[:has_tool_use]
-            # This iteration's text was reasoning
-            reasoning_traces << { type: "thinking", content: current_iteration_text } if current_iteration_text.present?
-            sse_write("thinking_end", {})
+            # This iteration's text was reasoning (pre-tool-call text)
+            reasoning_traces << { type: "reasoning", content: current_iteration_text } if current_iteration_text.present?
+            sse_write("reasoning_end", {})
           else
             # This iteration's text is the final answer
             sse_write("answer_start", {})
@@ -179,7 +203,7 @@ module Chat
             sse_write("tool_result", data)
           end
         else
-          # :tool_input and other adapter events — intentionally ignored
+          # :tool_input, :signature, and other adapter events — intentionally ignored
         end
       end
 
@@ -187,8 +211,8 @@ module Chat
       assistant_msg = @conversation.chat_messages.where(role: "assistant").last
       extra_metadata = {}
 
-      # Save reasoning traces (only if there was actual thinking or tool use)
-      if reasoning_traces.any? { |t| t[:type] == "thinking" || t[:type] == "tool" }
+      # Save reasoning traces (only if there was actual reasoning, tool use, or model thinking)
+      if reasoning_traces.any? { |t| t[:type] == "reasoning" || t[:type] == "tool" || t[:type] == "model_thinking" }
         extra_metadata["reasoning_traces"] = reasoning_traces
       end
 
@@ -205,6 +229,7 @@ module Chat
               metadata: (assistant_msg.metadata || {}).merge(extra_metadata)
             )
           rescue JSON::ParserError
+            Rails.logger.warn("Chat agent_meta parse error: #{meta_match[1].truncate(200)}")
             # Malformed agent_meta JSON — still save other metadata
             if extra_metadata.any?
               assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
