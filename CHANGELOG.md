@@ -4,6 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+<<<<<<< HEAD
 ## [1.6.17.0] - 2026-02-23
 
 ### Fixed
@@ -95,9 +96,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Admin audit log page** — New top-level `/admin/audit_events` page with filterable, paginated table of all admin actions. Filter by action type or user. Desktop table + mobile card layout.
 - **Audit log tab on user detail** — Admin user detail page now has an "Audit Log" tab showing actions on and by that user, with link to full filtered view.
 - **Audit log nav link** — Shield icon nav item in admin sidebar for quick access.
+- **Ballotpedia scraper & import pipeline** — New `BallotpediaScraperService` scrapes race, candidate, and ballot measure data from Ballotpedia URLs. Background `BallotpediaImportJob` with admin UI for triggering imports and viewing results.
+- **Manual admin CRUD for election data** — Admins can create/edit/delete races, candidacies, and ballot measures directly from the election admin panel.
+- **AI-generated candidate bios** — Neutral LLM-generated biographical summaries for candidates using web search context.
+- **AI-generated ballot measure summaries** — LLM-generated plain-language summaries for ballot measures.
+- **All races public view** — New `/elections/:id/all_races` page showing every race in an election.
+- **Ballotpedia URL fields** — Added `ballotpedia_url` to people and races for source tracking.
+
+### Changed
+- **Election model simplified** — Elections now unique by date only (removed jurisdiction and election_type). Race type consolidated into single `race_type` string column replacing separate boolean flags.
+- **Web search service** — Enhanced with candidate-specific search support for bio generation.
+- **Poll scan controller** — Expanded JS controller for import progress tracking and status polling.
 
 ### Fixed
 - **Inbox badge count** — Admin sidebar inbox badge now counts distinct conversations (matching inbox default filter) instead of individual reply records.
+- **Scraping error handling** — Graceful handling of failing Ballotpedia links during import.
+- **Election display fixes** — Label corrections and minor UI improvements in election views.
+
+### Removed
+- **Seed data files** — Removed hardcoded election seed files (`elections_2020.rb` through `elections_reference.rb`) in favor of Ballotpedia import pipeline.
 
 ## [1.6.11.0] - 2026-02-22
 
