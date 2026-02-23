@@ -1,0 +1,69 @@
+<%# Admin-only engagement card — shows reading stats and reader list %>
+<%# Locals: views (ArticleView collection), stats (hash with total_views, unique_readers, engaged_readers, median_read_time) %>
+
+<section class="max-w-3xl border-t border-fog-dark/50 pt-6 pb-8 mt-8">
+  <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-4">Engagement</h3>
+
+  <%# Summary stats row %>
+  <div class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-earth mb-6">
+    <span class="group relative">
+      <span class="font-medium text-earth-dark"><%= number_with_delimiter(stats[:total_views]) %></span> pageviews
+      <span class="invisible group-hover:visible absolute bottom-full left-0 mb-1 px-2 py-1 text-xs text-white bg-earth-dark rounded whitespace-nowrap z-10">
+        All visitors including anonymous (from PostHog)
+      </span>
+    </span>
+    <span>
+      <span class="font-medium text-earth-dark"><%= stats[:unique_readers] %></span> logged-in readers
+    </span>
+    <span>
+      <span class="font-medium text-earth-dark"><%= stats[:engaged_readers] %></span> read 1min+
+    </span>
+    <% if stats[:median_read_time].present? && stats[:median_read_time] > 0 %>
+      <span>
+        <span class="font-medium text-earth-dark"><%= "%d:%02d" % [stats[:median_read_time].to_i / 60, stats[:median_read_time].to_i % 60] %></span> median read time
+      </span>
+    <% end %>
+  </div>
+
+  <%# Reader table %>
+  <% if views.any? %>
+    <table class="w-full text-sm">
+      <thead>
+        <tr class="text-left text-hills text-xs uppercase tracking-wide">
+          <th class="pb-2 font-medium">Reader</th>
+          <th class="pb-2 font-medium">Status</th>
+          <th class="pb-2 font-medium text-right">Read Time</th>
+          <th class="pb-2 font-medium text-right">When</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-fog">
+        <% views.each do |view| %>
+          <tr>
+            <td class="py-2">
+              <%= link_to view.user.display_name || view.user.email_address, admin_user_path(view.user), class: "link" %>
+            </td>
+            <td class="py-2">
+              <% status = view.user.membership&.status %>
+              <% if status == "active" %>
+                <span class="text-xs font-medium text-green-700">Member</span>
+              <% elsif status.present? %>
+                <span class="text-xs font-medium text-hills capitalize"><%= status %></span>
+              <% else %>
+                <span class="text-xs text-fog-dark">—</span>
+              <% end %>
+            </td>
+            <td class="py-2 text-right font-mono text-earth">
+              <%= "%d:%02d" % [view.duration_seconds / 60, view.duration_seconds % 60] %>
+            </td>
+            <td class="py-2 text-right text-hills">
+              <% days = (Date.current - view.visited_at.to_date).to_i %>
+              <%= days == 0 ? "today" : "#{days}d ago" %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  <% else %>
+    <p class="text-sm text-hills">No logged-in readers yet.</p>
+  <% end %>
+</section>

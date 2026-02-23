@@ -19,6 +19,7 @@ module Chat
 
       # Flag for lazy-loading greeting via JavaScript (skip for admins)
       @needs_greeting = !current_user.admin? && @messages.empty?
+      @reading_topics = build_reading_topics if @needs_greeting
 
       # Detect orphaned user message (reload interrupted streaming before assistant reply saved)
       @needs_retry = !@needs_greeting && @messages.last&.user?
@@ -31,6 +32,7 @@ module Chat
 
       # Flag for lazy-loading greeting via JavaScript (skip for admins)
       @needs_greeting = !current_user.admin? && @messages.empty?
+      @reading_topics = build_reading_topics if @needs_greeting
 
       # Detect orphaned user message (reload interrupted streaming before assistant reply saved)
       @needs_retry = !@needs_greeting && @messages.last&.user?
@@ -75,6 +77,21 @@ module Chat
     def set_conversation
       # Users can only access their own non-deleted conversations
       @conversation = current_user.chat_conversations.visible.find(params[:id])
+    end
+
+    # Top interest channels from reading history for topic chip reordering.
+    # If this grows beyond ~10 lines, move to ChatContextBuilder.
+    def build_reading_topics
+      current_user.article_views
+        .fully_read
+        .where(visited_at: 30.days.ago..)
+        .joins(post: { post_classifications: :channel })
+        .where.not(channels: { channel_type: "system" })
+        .group("channels.display_name")
+        .order(Arel.sql("count(*) DESC"))
+        .limit(3)
+        .pluck("channels.display_name")
+        .presence
     end
 
     # Pre-render assistant messages server-side (cards, tweets, citations)

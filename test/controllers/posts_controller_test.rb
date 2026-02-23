@@ -315,6 +315,47 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Admin Engagement Card
+  # ─────────────────────────────────────────────────────────
+
+  test "admin sees engagement card on post show" do
+    sign_in_as(@admin)
+    ArticleView.create!(user: @regular, post: @new_post, duration_seconds: 180, visited_at: 1.day.ago)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_select "section h3", text: /Engagement/i
+    assert_select "table" # reader table
+  end
+
+  test "non-admin does not see engagement card" do
+    sign_in_as(@regular)
+    ArticleView.create!(user: @regular, post: @new_post, duration_seconds: 180, visited_at: 1.day.ago)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_select "section h3", text: /Engagement/i, count: 0
+  end
+
+  test "anonymous does not see engagement card" do
+    ArticleView.create!(user: @regular, post: @new_post, duration_seconds: 180, visited_at: 1.day.ago)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_select "section h3", text: /Engagement/i, count: 0
+  end
+
+  test "engagement card shows reader name and duration" do
+    sign_in_as(@admin)
+    ArticleView.create!(user: @regular, post: @new_post, duration_seconds: 252, visited_at: Time.current)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_match(@regular.display_name || @regular.email_address, response.body)
+    assert_match "4:12", response.body # 252 seconds = 4:12
+  end
+
+  # ─────────────────────────────────────────────────────────
   # RSS Feed
   # ─────────────────────────────────────────────────────────
 

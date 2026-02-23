@@ -60,6 +60,19 @@ class PostsController < ApplicationController
       @comments = @post.comments.top_level.includes(user: { avatar_attachment: :blob }, replies: { user: { avatar_attachment: :blob } }).recent
       @comment = Comment.new
       @subscribed = current_user.comment_notifications
+
+      # Engagement data for admin-only card below article
+      @article_views = @post.article_views
+        .where("duration_seconds >= ?", 10)
+        .includes(user: :membership)
+        .order(duration_seconds: :desc)
+        .limit(20)
+      @engagement_stats = {
+        total_views: @post.view_count,
+        unique_readers: @post.article_views.select(:user_id).distinct.count,
+        engaged_readers: @post.article_views.fully_read.select(:user_id).distinct.count,
+        median_read_time: @post.median_time_on_page
+      }
     else
       # Everyone else (anonymous + members): cached post content
       cache_hit = true
