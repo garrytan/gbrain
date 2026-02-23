@@ -6,11 +6,25 @@ require "digest"
 require "fileutils"
 require_relative "judges/image_concept_judge"
 require_relative "support/eval_logger"
+require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # ImageConceptEvalRunner tests image concept generation quality
 # Loads YAML cases with article text, generates concepts via ImageConceptService,
 # and evaluates them against quality criteria using ImageConceptJudge
 class ImageConceptEvalRunner
+  SUITE_NAME = "image_concept"
+
+  PROMPT_SOURCE_FILES = [
+    "app/services/image_concept_service.rb",
+    "app/services/concerns/llm_response_parser.rb",
+    "app/services/concerns/verbose_logging.rb"
+  ].freeze
+
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/image_concept_judge.rb"
+  ].freeze
+
   class TestDataNotFound < StandardError; end
 
   class EvalResult
@@ -81,7 +95,6 @@ class ImageConceptEvalRunner
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/image_concepts")
   end
 
   def run
@@ -147,7 +160,7 @@ class ImageConceptEvalRunner
   def generate_concepts(post, section_text)
     cache_key = concept_cache_key(post.body, section_text)
 
-    if @cache_enabled && cached = read_cache(cache_key)
+    if @cache_enabled && cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d.is_a?(Array) && d.any? }
       EvalLogger.step("Using cached concepts") if EvalLogger.enabled?
       return cached
     end
@@ -165,7 +178,12 @@ class ImageConceptEvalRunner
       EvalLogger.llm_complete("ImageConceptService", duration_s: (Time.current - start).round(1))
     end
 
-    write_cache(cache_key, concepts) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, concepts)
+      traced = FileTracer.trace(%w[ImageConceptService])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     concepts
   end
@@ -229,22 +247,7 @@ class ImageConceptEvalRunner
   # ─── Cache helpers ───
 
   def concept_cache_key(text, section_text)
-    input = "#{text}||#{section_text}"
-    Digest::SHA256.hexdigest(input)[0..15]
-  end
-
-  def read_cache(key)
-    path = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(path)
-
-    JSON.parse(File.read(path))
-  rescue JSON::ParserError
-    nil
-  end
-
-  def write_cache(key, concepts)
-    FileUtils.mkdir_p(@cache_dir)
-    path = @cache_dir.join("#{key}.json")
-    File.write(path, JSON.pretty_generate(concepts))
+    input = { text: text, section_text: section_text, prompt_sha: EvalCache.files_sha(PROMPT_SOURCE_FILES) }
+    Digest::SHA256.hexdigest(input.to_json)[0..15]
   end
 end

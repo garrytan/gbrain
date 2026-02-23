@@ -147,6 +147,7 @@ Rails.application.routes.draw do
   # Admin panel
   namespace :admin do
     root "dashboard#index"
+    resources :audit_events, only: [:index]
     resources :organizations
     resources :users, only: %i[index show edit update] do
       collection do
@@ -189,6 +190,9 @@ Rails.application.routes.draw do
         # Image upload
         post :upload_media
         get "media_status/:media_id", action: :media_status, as: :media_status
+        # Source finder
+        post :search_sources
+        get :search_sources_status
         # AI image generation
         post :generate_image_concepts
         get :concept_generation_status
@@ -434,6 +438,9 @@ Rails.application.routes.draw do
     resources :article_views, only: :create
     resources :articles, only: :create
   end
+
+  # CSP violation reports
+  post "csp-violations", to: "csp_violations#create"
 
   # Health checks
   get "up" => "rails/health#show", as: :rails_health_check

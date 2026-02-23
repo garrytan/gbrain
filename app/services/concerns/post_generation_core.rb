@@ -467,6 +467,11 @@ module PostGenerationCore
               confidence_reason: {
                 type: "string",
                 description: "Why you rated confidence this way"
+              },
+              suggested_searches: {
+                type: "array",
+                items: { type: "string" },
+                description: "2-3 specific search queries to find additional sources that would strengthen this post. Be concrete — e.g., 'SF building permits 2024 vs 2023', 'Scott Wiener SB 423 opposition arguments'. These feed directly into a news search API."
               }
             }
           }

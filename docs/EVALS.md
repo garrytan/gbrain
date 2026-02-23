@@ -1,16 +1,47 @@
 # Prompt Evaluation System
 
-> **Quick reference in [CLAUDE.md](../CLAUDE.md)** — mandatory checklist and run commands are there. This file has architecture, case tables, and deep reference.
+**Purpose:** Eval architecture, suites, fixtures, caching, and mandatory rules for prompt changes.
+**When to read:** Before ANY change to prompts, prompt builders, tools, tool definitions, eval fixtures, or eval judges.
+**Last updated:** 2026-02-22
+
+> This is the authoritative source for eval rules. CLAUDE.md links here.
+
+## When to Run Evals (MANDATORY — NO EXCEPTIONS)
+
+**CRITICAL:** All eval tests make real LLM API calls and cost money. They take a long time.
+
+**CRITICAL:** Eval tests NEVER touch the development database. Use JSON fixtures only (`test/evals/fixtures/`). Use fixture loaders (`BundleFixtureLoader`, `CommentaryFixtureLoader`) to populate test lane DB.
+
+- **ANY change to prompts, prompt workflow, tools, tool definitions, prompt builders, eval tests, eval fixtures, eval YAML cases, or eval judges** — you MUST run the affected evals before considering the task complete. Don't wait for approval — kick them off in the background as soon as code changes are done.
+- **Prompt changes are NOT verified by unit tests alone.** Only evals verify that the LLM actually follows the prompt instructions. Both must pass.
+- Before/after prompt changes — verify you didn't break existing behavior
+- **Non-deterministic failures are expected** — consistent failure across 2+ runs = real problem.
+
+## Run Commands
+
+```bash
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/chat_eval_test.rb 2>&1 | tee /tmp/eval_output.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_eval.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb 2>&1 | tee /tmp/affinity_eval.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /pro_tech/ 2>&1 | tee /tmp/affinity_eval.txt &
+```
+
+**KEY:** Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.
 
 ## Eval Suites
 
 | Suite | Test File | Runner | Judge | Cases Dir |
 |-------|-----------|--------|-------|-----------|
-| Chat agent | `eval_test.rb` | `chat_eval_runner.rb` | `voice_judge.rb` | `cases/{tool_usage,voice_fidelity,...}/` |
+| Chat agent | `chat_eval_test.rb` | `chat_eval_runner.rb` | `voice_judge.rb` | `cases/{tool_usage,voice_fidelity,...}/` |
 | Post generation | `post_generation_eval_test.rb` | `post_generation_eval_runner.rb` | `post_generation_judge.rb` | `cases/post_generation/` |
 | Applicant affinity | `applicant_affinity_eval_test.rb` | `applicant_affinity_eval_runner.rb` | `applicant_affinity_judge.rb` | `cases/applicant_affinity/` |
-| Summarization | `summarization_eval_test.rb` | (inline) | — | — |
 | X Thread | `x_thread_eval_test.rb` | `x_thread_eval_runner.rb` | `x_thread_judge.rb` | `cases/x_threads/` |
+| Scoring | `scoring_eval_test.rb` | `scoring_eval_runner.rb` | — | (inline YAML) |
+| Membership gate | `membership_gate_eval_test.rb` | `membership_gate_eval_runner.rb` | `membership_gate_judge.rb` | `cases/membership_gate/` |
+| Welcome email | `welcome_email_eval_test.rb` | `welcome_email_eval_runner.rb` | `welcome_email_judge.rb` | `cases/welcome_email/` |
+| Digest email | `digest_email_eval_test.rb` | `digest_email_eval_runner.rb` | `digest_email_judge.rb` | `cases/digest_email/` |
+| Response email | `response_email_eval_test.rb` | `response_email_eval_runner.rb` | `response_email_judge.rb` | `cases/response_email/` |
+| Image concept | `image_concept_eval_test.rb` | `image_concept_eval_runner.rb` | `image_concept_judge.rb` | `cases/image_concept/` |
 
 ## Shared Infrastructure
 
@@ -18,9 +49,10 @@ All eval suites share the same patterns and support code:
 
 | File | Purpose |
 |------|---------|
+| `test/evals/support/eval_cache.rb` | Shared cache read/write with atomic writes, versioned envelope, validation blocks |
+| `test/evals/support/file_tracer.rb` | Auto-discovers which source files influence each suite via `$LOADED_FEATURES` tracing |
 | `test/evals/support/eval_logger.rb` | Persistent file logging with `IN:\|`/`OUT:\|` prefixes |
 | `test/evals/judges/` | LLM-as-judge evaluators (Sonnet judges Sonnet/Opus output) |
-| `test/evals/cache/` | Response cache keyed by prompt SHA (gitignored) |
 | `test/evals/results/` | JSON results files (gitignored) |
 
 ## Eval Architecture Pattern (for new eval suites)
@@ -28,13 +60,17 @@ All eval suites share the same patterns and support code:
 Every eval suite follows this pattern:
 
 1. **Runner** (`*_eval_runner.rb`): Loads YAML cases, executes the service under test, evaluates expectations. Shared patterns:
+   - `SUITE_NAME` constant — identifies the cache directory and log prefix
+   - `PROMPT_SOURCE_FILES` constant — files whose content is SHA-hashed into the cache key
    - `load_all_cases` class method — skips `_legacy/` dirs and `_` prefixed files
-   - Cache with prompt SHA invalidation (on by default, `EVAL_CACHE=0` to disable)
+   - Cache via `EvalCache.read`/`EvalCache.write` (on by default, `EVAL_CACHE=0` to disable)
+   - On cache miss: runs `FileTracer.trace` → writes `_traced_deps.json` → logs warnings for missing files
    - `EvalLogger` integration — `start_persistent_log`, `llm_start`/`llm_complete`, `close_persistent_log`
    - `quality_check` expectation type — calls the judge, returns array of failures
 
 2. **Test** (`*_eval_test.rb`): Minitest harness that dynamically defines tests from YAML. Shared patterns:
    - Gated by `PROMPT_EVAL=1`
+   - `cache_enabled = EvalCache.enabled?` — opt-out caching (ON by default)
    - `parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)`
    - Unstubs `AnthropicAdapter` in setup for real LLM calls
    - `[SUITE_NAME EVAL]` log prefix, `[PASS]`/`[FAIL]` labels
@@ -63,10 +99,53 @@ Every eval suite follows this pattern:
 | `EVAL_VERBOSE=1` | Show full prompts/responses in output + persistent log files |
 | `EVAL_CACHE=0` | Disable eval cache (cache is ON by default) |
 | `EVAL_CACHE_CLEAR=1` | Clear all cached eval results before running |
+| `EVAL_JUDGE_CACHE=0` | Skip cached judge scores (rerun judges fresh) |
 
 ## Eval Caching
 
-Eval results are cached at `~/.garryslist_eval_cache/` (shared across Conductor workspaces). Cache auto-invalidates when any prompt-contributing source file changes (checksummed via `PROMPT_SOURCE_FILES` in each runner). If you suspect stale cache (e.g. after changing fixture data or model behavior not in the file list), use `EVAL_CACHE_CLEAR=1` to bust it. When adding new concerns to PostPromptBuilder/PostResearchService, update `PROMPT_SOURCE_FILES` in the corresponding eval runner.
+Eval results are cached at `~/.garryslist_eval_cache/` (shared across Conductor workspaces). Cache auto-invalidates when any prompt-contributing source file changes (checksummed via `PROMPT_SOURCE_FILES` in each runner).
+
+### Cache Architecture
+
+All runners use the shared `EvalCache` module for reads/writes:
+
+- **Atomic writes:** `tmp file + File.rename` (POSIX same-filesystem guarantee) — no more cache poisoning from parallel runs
+- **Versioned envelope:** `{ _cache_version, _cached_at, _suite, data: {...} }` — bump `CACHE_VERSION` to globally invalidate
+- **Validation blocks:** `EvalCache.read(suite, key) { |d| d[:title].present? }` — rejects garbage data on read
+- **Central location:** `~/.garryslist_eval_cache/<suite_name>/<key>.json` for all runners
+
+### Cache Invalidation via PROMPT_SOURCE_FILES
+
+Each runner defines `PROMPT_SOURCE_FILES` — a list of source files whose content is SHA-hashed into the cache key. When any listed file changes, the cache key changes, and old entries are never hit.
+
+**FileTracer** (`test/evals/support/file_tracer.rb`) auto-discovers which files influence a suite's output by spawning a fresh Rails subprocess (`Open3.capture3("bin/rails", "runner", ...)`), referencing each service class (triggering Zeitwerk autoload), and diffing `$LOADED_FEATURES`. The traced files are stored per-suite in `_traced_deps.json` manifests and compared against `PROMPT_SOURCE_FILES` to catch missing dependencies.
+
+**FileTracer runs automatically on every cache miss** — whenever a runner writes a new cache entry, it also traces dependencies, writes the manifest, and logs warnings if any traced files are missing from `PROMPT_SOURCE_FILES`. This means the manifests stay up-to-date as the codebase evolves.
+
+### Rake Tasks
+
+```bash
+bin/rails eval:cache:verify        # Check all entries for JSON validity, version, data presence
+bin/rails eval:cache:stats         # Per-suite file count and disk usage
+bin/rails eval:cache:traced_files  # Diff _traced_deps.json against PROMPT_SOURCE_FILES per runner
+```
+
+### PROMPT_SOURCE_FILES per Runner
+
+All file lists verified by FileTracer manifests (`_traced_deps.json`). Run `bin/rails eval:cache:traced_files` to check.
+
+| Runner | Suite | Files |
+|--------|-------|-------|
+| PostGeneration | `post_generation` | 14 files (service, research, prompt builder, 5 concerns, constants, web_search, source_audit, related_bundle) |
+| Chat | `chat` | 21 files (responder, garry_voice, tool_calling_loop, 16 chat tools, web_search) |
+| ApplicantAffinity | `applicant_affinity` | 3 files (scorer, score_applicant_tool, tool_calling_loop) |
+| XThread | `x_threads` | 12 files (designer, prompt builder, 8 tools, tool_calling_loop, verbose_logging) |
+| Scoring | `scoring` | 2 files (affinity_score_agent, llm_response_parser) |
+| MembershipGate | `membership_gate` | 1 file (membership_application_evaluator) |
+| WelcomeEmail | `welcome_email` | 2 files (welcome_prompt_builder, garry_voice_concern) |
+| DigestEmail | `digest_email` | 2 files (digest_prompt_builder, garry_voice_concern) |
+| ResponseEmail | `response_email` | 2 files (response_prompt_builder, garry_voice_concern) |
+| ImageConcept | `image_concept` | 3 files (image_concept_service, llm_response_parser, verbose_logging) |
 
 ## Categories
 

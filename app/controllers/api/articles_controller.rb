@@ -26,7 +26,7 @@ class Api::ArticlesController < Api::BaseController
       published_at: params[:published_at].present? ? Time.zone.parse(params[:published_at]) : nil,
       publication: publication,
       organization: publication&.organization,
-      metadata: params[:metadata]&.to_unsafe_h || {},
+      metadata: ContentSource.sanitize_metadata(params[:metadata]),
       last_fetched_at: Time.current
     )
 

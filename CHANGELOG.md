@@ -4,10 +4,86 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.13.0] - 2026-02-22
+
+### Added
+- **FileTracer auto-dependency discovery** — Subprocess-based `$LOADED_FEATURES` tracer (`Open3.capture3`) auto-discovers which source files influence each eval suite. Runs on every cache miss, writes `_traced_deps.json` manifests, and warns when files are missing from `PROMPT_SOURCE_FILES`.
+- **Eval cache rake tasks** — `eval:cache:verify` (JSON validity), `eval:cache:stats` (per-suite disk usage), `eval:cache:traced_files` (diff manifests vs PROMPT_SOURCE_FILES)
+- `SUITE_NAME` and `JUDGE_SOURCE_FILES` constants on all 10 eval runners
+- `EVAL_JUDGE_CACHE=0` env var — rerun judges fresh while keeping cached service output
+- 53 unit tests for EvalCache (atomic writes, versioned envelope, validation, clear, verify)
+
+### Changed
+- **Shared EvalCache module** — All 10 eval runners now use `EvalCache.read`/`EvalCache.write` with atomic writes (tmp + rename), versioned envelope, and validation blocks. Eliminates cache poisoning from parallel runs.
+- **PROMPT_SOURCE_FILES expanded via FileTracer** — scoring (+llm_response_parser), welcome_email (+garry_voice_concern), image_concept (+llm_response_parser, verbose_logging), applicant_affinity (+tool_calling_loop), x_threads (+tool_calling_loop, verbose_logging), chat (+19 tool/service files). Cache now properly invalidates when any dependency changes.
+- **Cache opt-out by default** — Fixed 6 eval test files that used opt-in (`ENV["EVAL_CACHE"] == "1"`) to use opt-out (`EvalCache.enabled?`). Cache is now ON by default for all 10 suites.
+- **EVALS.md updated** — All 10 suites listed, PROMPT_SOURCE_FILES table with verified file counts, FileTracer architecture, shared infrastructure docs.
+
+### Fixed
+- **FileTracer rewritten from fork to subprocess** — Fork-based tracing produced empty results because the parent's `$LOADED_FEATURES` already had service classes loaded. Now uses `Open3.capture3("bin/rails", "runner", ...)` for a fresh Rails boot.
+- **Cache clear preserves manifests** — `clear_all!` now skips `_` prefixed files (e.g. `_traced_deps.json`)
+- **X thread cache round-trip** — Fixed `symbolize_names: true` breaking string-keyed tweet hashes on cache read
+
+## [1.6.12.0] - 2026-02-22
+
+### Added
+- **Admin audit log page** — New top-level `/admin/audit_events` page with filterable, paginated table of all admin actions. Filter by action type or user. Desktop table + mobile card layout.
+- **Audit log tab on user detail** — Admin user detail page now has an "Audit Log" tab showing actions on and by that user, with link to full filtered view.
+- **Audit log nav link** — Shield icon nav item in admin sidebar for quick access.
+
+### Fixed
+- **Inbox badge count** — Admin sidebar inbox badge now counts distinct conversations (matching inbox default filter) instead of individual reply records.
+
+## [1.6.11.0] - 2026-02-22
+
+### Added
+- **Story Finder for post enrichment** — New `PostSourceFinderService` + `PostSourceSearchJob` + admin controller actions let admins search for supplementary sources via Exa API, cluster them with Haiku LLM, and append to revision instructions. Runs on `:high` queue for fast interactive use.
+- **ClusterBriefingTool concern** — Extracted shared LLM clustering logic (tool schema, response parsing) from `NewsScanClusteringService` into a reusable concern, now shared with `PostSourceFinderService`.
+- **SourceFinder UI in AdminBar** — Search textarea with suggested query chips, cluster cards with score badges, one-click [+] buttons to append sources to revision textarea.
+- **AdminBar chiclet redesign** — Reordered sections (AI notes → Find Sources → Revise), compact inline AI notes, section divider labels, magnifying glass search icon, deduplicated `formatTime` helper.
+- **Elapsed time from server** — Generation timer now uses `async_job_started_at` from the server, surviving page reloads instead of resetting.
+
+### Changed
+- **PostSourceFinder tuned for speed** — Haiku model (not Sonnet), 10 results (not 15), summary-only Exa content, 4096 max_tokens, no category filter, no date limit, no dedup.
+- **Revision textarea auto-resizes** — Matches the search textarea behavior.
+
+## [1.6.10.0] - 2026-02-22
+
+### Changed
+- **CLAUDE.md restructured as hub-and-spoke index** — slimmed from 511 to ~210 lines (~60% reduction, ~4,500 tokens saved per message). Architecture, content pipeline, deployment, testing, evals, batch processing details extracted to dedicated topic docs with mandatory trigger table.
+- **New topic docs created** — `docs/ARCHITECTURE.md`, `docs/CONTENT_PIPELINE.md`, `docs/DEPLOYMENT.md`, `docs/ENVIRONMENT_SETUP.md`, `docs/ELECTION_DATA.md` extract reference material from CLAUDE.md and MAINTENANCE.md.
+- **Existing docs expanded** — `docs/BATCH_PROCESSING.md`, `docs/TESTING.md`, `docs/EVALS.md` absorb content from CLAUDE.md and dissolved CLAUDE-EVOLUTION.md.
+- **MAINTENANCE.md slimmed** — extracted Docker build architecture, staging environment setup, and election data sections to dedicated docs (1706 → 1112 lines).
+- **Glob-pattern eval triggers** — CLAUDE.md safety rails list file path patterns (`*_prompt_builder.rb`, `*_generation_service.rb`, etc.) so Claude loads EVALS.md before modifying any LLM-related code.
+
+### Removed
+- **`docs/meta/CLAUDE-EVOLUTION.md` dissolved** — useful content distributed to topic docs, duplicates and discoverable content dropped.
+
+## [1.6.9.0] - 2026-02-22
+
+### Added
+- **Admin audit trail** — New `admin_audit_events` table and `AdminAuditEvent` model. All state-changing admin actions (impersonate, block/unblock, approve/reject/unapprove/unreject, grant_lifetime, skip/unskip) are logged with admin identity, target, IP address, and metadata via `Current.session`.
+- **CSP violation reporting endpoint** — `POST /csp-violations` logs Content-Security-Policy violations to Rails logger with structured `[CSP Violation]` tags. Rate limited to 10/min per IP via Rack::Attack.
+- **Security response headers** — `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` via `config.action_dispatch.default_headers`.
+
+### Fixed
+- **OAuth CSRF protection** — Google OAuth flow now uses a `state` parameter (random hex stored in session) to prevent cross-site request forgery on the callback.
+- **OAuth token in header** — Google userinfo API call sends access token via `Authorization: Bearer` header instead of query string parameter.
+- **Session cleanup on logout** — Logout now destroys all user sessions (`delete_all`) instead of just the current one, signing out everywhere.
+- **Invite code timing attack** — Invite code comparison uses `ActiveSupport::SecurityUtils.secure_compare` instead of `==`.
+- **Invite cookie security flags** — Added `httponly`, `secure` (production/staging), and `same_site: :lax` to the invite cookie.
+- **Sentry PII** — Disabled `send_default_pii` to stop sending cookies and IP addresses to Sentry.
+- **File upload magic byte validation** — `ContentMedia.create_from_upload!` validates image file headers against known magic bytes (JPEG, PNG, GIF, WebP, AVIF) before accepting uploads, regardless of declared content-type.
+- **SoQL injection prevention** — `SfElectionsService` validates year format and sanitizes candidate name input before building Socrata API queries.
+- **API metadata sanitization** — `ContentSource.sanitize_metadata` filters arbitrary JSON metadata to scalar values only, capped at 50 keys.
+- **html_safe cleanup** — Replaced 4 instances of `.html_safe` with safe alternatives: literal Unicode arrows, ERB conditionals, and `tag.span` helper.
+- **CSP report_uri** — Added `report_uri "/csp-violations"` to Content-Security-Policy header (report-only mode).
+
 ## [1.6.8.1] - 2026-02-22
 
 ### Removed
 - **Dead homepage chat widget** — Deleted 12 files of dead code from the old homepage chat widget experiment: `chat_controller.js`, `chat_modal_controller.js`, `home_chat_controller` (Ruby + JS), `sse_parser.test.js`, `chat_controller.test.js`, widget partial, `home_v1` view, `home_chat/` views, and associated routes (`/homepage2`, `/start-chat`, `/complete-signup`). The live `/chat` page (React-based `ChatApp.tsx`) is unaffected — zero shared code. Resolves the stale P0 TODO about the `marked` importmap pin, which was moot since the widget was unused.
+>>>>>>> origin/main
 
 ## [1.6.8.0] - 2026-02-22
 

@@ -1,7 +1,7 @@
 class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status]
 
   def index
     posts = Post.newest_first.includes(:author, post_authors: :user)
@@ -371,6 +371,33 @@ class Admin::PostsController < Admin::BaseController
         current_step_detail: processing_run.current_step_detail
       } : nil
     }
+  end
+
+  # POST /admin/posts/:id/search_sources
+  # Enqueues a PostSourceSearchJob and returns a search_id for polling.
+  def search_sources
+    search_id = SecureRandom.uuid
+    query = params[:query].presence || @post.title
+
+    PostSourceSearchJob.perform_later(@post.id, query, search_id)
+
+    render json: { search_id: search_id, status: "searching" }
+  end
+
+  # GET /admin/posts/:id/search_sources_status?search_id=UUID
+  # Returns the current status of a source search from Rails.cache.
+  def search_sources_status
+    search_id = params[:search_id]
+    cache_key = PostSourceSearchJob.cache_key(@post.id, search_id)
+    cached = Rails.cache.read(cache_key)
+
+    if cached
+      Rails.logger.info("[SourceSearch] Cache HIT for #{cache_key}: status=#{cached[:status]}")
+      render json: cached
+    else
+      Rails.logger.info("[SourceSearch] Cache MISS for #{cache_key}")
+      render json: { status: "not_found" }
+    end
   end
 
   def set_featured_media

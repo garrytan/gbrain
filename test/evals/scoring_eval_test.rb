@@ -59,7 +59,7 @@ class ScoringEvalTest < ActiveSupport::TestCase
     private
 
     def run_scoring_eval(test_case)
-      cache_enabled = ENV["EVAL_CACHE"] == "1"
+      cache_enabled = EvalCache.enabled?
 
       # Visual separator for test start
       puts "\n" + "=" * 70

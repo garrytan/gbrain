@@ -3,10 +3,18 @@
 require "yaml"
 require "json"
 require "digest"
+require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # ScoringEvalRunner tests the AffinityScoreAgent's scoring behavior
 # Creates ephemeral ContentSource objects and verifies scores fall within expected ranges
 class ScoringEvalRunner
+  SUITE_NAME = "scoring"
+
+  PROMPT_SOURCE_FILES = [
+    "app/services/affinity_score_agent.rb",
+    "app/services/concerns/llm_response_parser.rb"
+  ].freeze
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :score, :reasoning, :expected_range, :duration
 
@@ -61,7 +69,6 @@ class ScoringEvalRunner
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/scoring")
   end
 
   def run
@@ -117,7 +124,7 @@ class ScoringEvalRunner
   def get_score(content_source)
     cache_key = generate_cache_key
 
-    if @cache_enabled && cached = read_cache(cache_key)
+    if @cache_enabled && cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:score].is_a?(Numeric) }
       return cached
     end
 
@@ -128,7 +135,12 @@ class ScoringEvalRunner
     context = agent.send(:build_scoring_context)
     result = agent.send(:call_llm_for_score, context)
 
-    write_cache(cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[AffinityScoreAgent])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end
@@ -143,22 +155,7 @@ class ScoringEvalRunner
   end
 
   def prompt_sha
-    # Hash the system prompt to invalidate cache on changes
-    Digest::SHA256.hexdigest(AffinityScoreAgent::SYSTEM_PROMPT)[0..7]
-  end
-
-  def read_cache(key)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
+    EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   def expected_score_range

@@ -32,7 +32,7 @@
               <%# Text - pr-8 on mobile to avoid X button %>
               <div class="flex-shrink-0 pr-8 lg:pr-0">
                 <p class="text-earth-dark text-lg lg:text-base leading-snug"><span class="font-semibold">Welcome to Garry's List.</span> <br class="lg:hidden">We explain the world from a builder's lens.</p>
-                <p class="text-base lg:text-sm text-hills leading-snug mt-1"><%= popup_subtitle.sub("Just the good stuff.", '<br class="lg:hidden">Just the good stuff.').html_safe %></p>
+                <p class="text-base lg:text-sm text-hills leading-snug mt-1"><%= popup_subtitle.split("Just the good stuff.").first %><% if popup_subtitle.include?("Just the good stuff.") %><br class="lg:hidden">Just the good stuff.<% end %></p>
               </div>
 
               <%# Input and button - ml-auto pushes to right on desktop %>

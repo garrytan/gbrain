@@ -1,0 +1,161 @@
+# Content Pipeline
+
+**Purpose:** X/Twitter ingestion, content processing, channels, bundles, and RAG architecture.
+**When to read:** Before ANY work on X/Twitter ingestion, content processing, channels, bundles, or RAG.
+**Last updated:** 2026-02-22
+
+> This is the authoritative source for content pipeline architecture. CLAUDE.md links here.
+
+## X Sync Pipeline (v0.14)
+
+Two tasks: `x:ingest` (fetch + process) and `x:reingest` (re-process existing posts).
+
+> **Commands and flags:** See [MAINTENANCE.md](../MAINTENANCE.md#x-twitter-sync)
+
+```
+Stage 1: FETCH TWEETS
+   └── Fetch tweets from X API (full archive search)
+   └── Cache in x_posts table
+
+Stage 2: CLASSIFY (3-state: worthy/not_worthy/unclear)
+   └── Batch classify 15 tweets per LLM call
+   └── Returns: true (political), false (not), null (unclear)
+   └── Saves confidence level: high/medium/low
+
+Stage 3: INGEST (CONCURRENT by conversation_id)
+   └── XIngestionJob groups tweets by conversation_id
+   └── Enqueues ProcessJob per XPost → low queue
+   └── Workers process XPosts in parallel:
+       ├── ThreadIngestionService.process_post() handles each tweet
+       ├── Recursive: threads, quotes, URLs crawled inline
+       └── Creates ContentBundle after all content processed
+
+Stage 3.5: VIDEO TRANSCRIPTION (optional)
+   └── Transcribe videos using OpenAI Whisper API
+   └── Non-blocking - runs after ingestion complete
+   └── Skip with: skip_transcribe=true
+
+Stage 4: GENERATE POSTS
+   └── For each unevaluated bundle:
+       ├── PostWorthinessEvaluator checks civic relevance
+       └── If worthy → PostGenerationService creates draft post
+```
+
+Quick ref: `bin/rails x:ingest`, `bin/rails "x:ingest[2026-01-01]"`, `skip_fetch=true`, `sequential=true`, `REINGEST_PUBLISHED=1`
+
+### Two Sync Modes
+
+| | `x:ingest` (BACKFILL/DEBUG) | Hourly Cron (`XIngestionJob`) |
+|---|---|---|
+| **Use case** | Backfill from a date, debugging | Production - runs automatically |
+| **Fetches** | ALL tweets since specified date | Only NEW tweets since `last_tweet_id` |
+| **Politics filter** | Yes - batch classifies (15/call) | Yes - same filter for @garrytan |
+| **Speed** | Slow but verbose logging | Fast (only new tweets) |
+
+### Debug Flags
+
+| Flag | What it does |
+|------|-------------|
+| `skip_fetch=true` | Skip Stage 1-2 (uses cached XPosts, no X API calls) |
+| `skip_transcribe=true` | Skip Stage 3.5 (video transcription via Whisper API) |
+| `full_reingest=true` | Delete all processed data in date range and re-ingest from scratch |
+| `inline_generate=true` | Generate posts inline after each bundle (Stage 4 catches remaining) |
+| `sequential=true` | Run Stage 3 sequentially with full logging (default is concurrent) |
+
+## Recursive Ingestion (v0.11)
+
+- `process_post()` - Entry: bundle creation + thread detection
+- `ingest_tasks()` - Content: media, URLs, quotes (no bundle creation)
+
+**Key Behaviors:** Reposts -> reposted tweet is bundle root. Quotes -> full recursive call. Thread items -> `ingest_tasks()` only. URLs -> crawled inline (YouTube/PDF detected automatically).
+
+**State Tracking:**
+```ruby
+@processed_tweets = {}        # tweet_id → ContentSource
+@processed_urls = {}          # url → ContentSource
+@processed_conversations = Set.new  # conversation_ids
+```
+
+**Why ingest unclear?** Borderline tweets might be relevant — let PostWorthinessEvaluator make the final call with full bundle context.
+
+**Why filter before ingesting?** Saves resources by not downloading articles, images, and running OCR for non-political tweets (~60% of content).
+
+## ContentMedia Types
+
+| media_type | Description |
+|------------|-------------|
+| photo | Tweet/article images |
+| video | Tweet videos (Whisper transcribed) |
+| youtube | YouTube videos (transcript in extracted_text) |
+| pdf_page | Individual PDF page images |
+| pdf_chart | Extracted charts/graphs from PDFs |
+
+## ContentSource Types
+
+| source_type | Description |
+|-------------|-------------|
+| tweet | X/Twitter posts |
+| article | Web articles via Firecrawl |
+| blog_post | Our own published posts |
+| pdf_document | PDF documents via Mistral OCR |
+| uploaded_image | Manually uploaded images for posts |
+
+## Channel Classification (v0.10)
+
+Replaces binary worthiness with channel assignment:
+- `channel_id` = real channel -> `garrylist_worthy: true`
+- `channel_id` = "ignored" -> `garrylist_worthy: false`
+- `channel_id` = nil + classified_at set -> unclear, still ingest
+
+**Scopes:**
+```ruby
+XPost.worthy         # garrylist_worthy = true
+XPost.not_worthy     # garrylist_worthy = false
+XPost.unclear        # garrylist_worthy = nil AND classified_at != nil
+XPost.should_ingest  # worthy OR unclear (excludes only not_worthy)
+XPost.with_channel   # has a channel_id assigned
+XPost.ignored        # classified into "ignored" system channel
+```
+
+## Concurrent Processing (v0.10)
+
+**Queues:** `high` (user-facing, 3 threads), `low` (background, `LOW_CONCURRENCY` env), `bulk` (throttled backfill)
+
+**Fan-out:** XIngestionJob fans out to ProcessJob per XPost (uses conversation_id as concurrency key)
+
+**Bulk Queue (v0.15):** Backfill fan-out jobs (`x:ingest` with date range, `x:reingest`) route through `BulkJob` wrapper which limits concurrency to 2 (configurable via `BULK_CONCURRENCY` env). Workers poll `low` before `bulk`, so cron/interactive jobs get priority. `RagSyncJob` runs directly on `bulk` (no wrapper needed, just lower priority than `low`).
+
+**Race safety:** DB unique indexes + `rescue ActiveRecord::RecordNotUnique`
+
+## Error Recovery (v0.11)
+
+**Status Tracking:** `ContentMedia.processing_status`, `ContentSource.crawl_status`, `ContentBundle.completeness_status`
+
+**Fields:** `last_error`, `error_count` (max 3), `last_attempted_at`. Config in `config/constants.yml`
+
+## Key Files
+
+| Area | Files |
+|------|-------|
+| Recursive Ingestion | `app/services/thread_ingestion_service.rb`, `app/services/content_bundle_builder.rb`, `app/services/content_bundle_formatter.rb` |
+| Post Generation | `app/services/post_generation_service.rb`, `app/services/post_worthiness_evaluator.rb` |
+| Channel Classification | `app/services/x_post_classifier_service.rb`, `app/models/x_post.rb`, `app/models/channel.rb` |
+| Jobs | `app/jobs/x_ingestion_job.rb`, `app/jobs/tweet_ingestion_job.rb`, `app/jobs/generate_post_from_bundle_job.rb` |
+| Config | `config/recurring.yml`, `config/queue.yml` |
+
+## Idempotent Re-ingest Principle
+
+**Goal:** Get MORE content, never LOSE, no duplicates.
+- Check existence before creating (`url_exists?`, `content_media.exists?`)
+- DB unique indexes as safety net
+- `rescue ActiveRecord::RecordNotUnique` to find existing
+
+## RAG Architecture Principle
+
+**RAG is for FINDING objects, not storing them.**
+
+RAG is NOT the source of truth — it's just a pointer. Never duplicate mutable data (titles, images, metadata) into RAG just for convenience.
+
+**Correct pattern:** RAG stores text chunks + embeddings + minimal ID references. RAG returns pointers to real objects (e.g., `post_id` in metadata). Rendering loads the actual domain object and uses its current data — never stale copies.
+
+**RAG Sync Warning:** Never follow links within content when syncing to RAG (prevents infinite loops where Post A links to Post B links back to Post A). BlogPostRagService extracts plain text only.

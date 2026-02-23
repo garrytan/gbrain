@@ -7,10 +7,13 @@ require "fileutils"
 require_relative "judges/applicant_affinity_judge"
 require_relative "support/eval_logger"
 require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # ApplicantAffinityEvalRunner tests the ApplicantAffinityScorer's scoring behavior
 # Creates ephemeral User/Membership/ApplicantScreening objects and verifies scores
 class ApplicantAffinityEvalRunner
+  SUITE_NAME = "applicant_affinity"
+
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :score, :reasoning, :flags,
                 :expected_range, :judge_scores, :duration
@@ -82,13 +85,17 @@ class ApplicantAffinityEvalRunner
   # IMPORTANT: Update this list when changing scorer prompt sources.
   PROMPT_SOURCE_FILES = [
     "app/services/applicant_affinity_scorer.rb",
-    "app/services/chat_tools/score_applicant_tool.rb"
+    "app/services/chat_tools/score_applicant_tool.rb",
+    "app/models/concerns/tool_calling_loop.rb"
+  ].freeze
+
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/applicant_affinity_judge.rb"
   ].freeze
 
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = EvalCache.cache_dir.join("applicant_affinity")
   end
 
   def run
@@ -132,7 +139,7 @@ class ApplicantAffinityEvalRunner
   def get_score
     cache_key = generate_cache_key
 
-    if @cache_enabled && (cached = read_cache(cache_key))
+    if @cache_enabled && (cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:affinity_score].is_a?(Numeric) })
       EvalLogger.step("Cache hit: #{cache_key}")
       return cached
     end
@@ -182,7 +189,12 @@ class ApplicantAffinityEvalRunner
 
     EvalLogger.llm_complete("ApplicantAffinityScorer", duration_s: score_duration)
 
-    write_cache(cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[ApplicantAffinityScorer])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end
@@ -198,20 +210,6 @@ class ApplicantAffinityEvalRunner
 
   def prompt_sha
     EvalCache.files_sha(PROMPT_SOURCE_FILES)
-  end
-
-  def read_cache(key)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
   end
 
   def expected_score_range

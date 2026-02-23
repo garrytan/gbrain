@@ -4,6 +4,7 @@ require "yaml"
 require "json"
 require "digest"
 require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # Force immediate output (no buffering) so progress is visible in real-time
 $stdout.sync = true
@@ -16,6 +17,8 @@ $stdout.sync = true
 # - ScoringEvalRunner for AffinityScoreAgent tests
 # - PostGenerationEvalRunner for PostGenerationService tests
 class ChatEvalRunner
+  SUITE_NAME = "chat"
+
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :response, :tool_calls, :duration, :llm_call_count
 
@@ -78,13 +81,34 @@ class ChatEvalRunner
     "config/system_prompts/garry_agent.txt",
     "config/system_prompts/garry_agent_admin.txt",
     "app/services/chat_context_builder.rb",
-    "app/services/chat_tools/save_memory_tool.rb"
+    "app/models/concerns/tool_calling_loop.rb",
+    "app/services/chat_tools/base_tool.rb",
+    "app/services/chat_tools/candidate_lookup_tool.rb",
+    "app/services/chat_tools/election_results_tool.rb",
+    "app/services/chat_tools/endorsements_lookup_tool.rb",
+    "app/services/chat_tools/get_profile_context_tool.rb",
+    "app/services/chat_tools/measure_lookup_tool.rb",
+    "app/services/chat_tools/my_ballot_tool.rb",
+    "app/services/chat_tools/news_explorer_tool.rb",
+    "app/services/chat_tools/organization_recommendations_tool.rb",
+    "app/services/chat_tools/recall_memories_tool.rb",
+    "app/services/chat_tools/save_memory_tool.rb",
+    "app/services/chat_tools/search_knowledge_tool.rb",
+    "app/services/chat_tools/set_address_tool.rb",
+    "app/services/chat_tools/set_name_tool.rb",
+    "app/services/chat_tools/set_user_district_tool.rb",
+    "app/services/chat_tools/update_profile_tool.rb",
+    "app/services/chat_tools/web_search_tool.rb",
+    "app/services/web_search_service.rb"
+  ].freeze
+
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/voice_judge.rb"
   ].freeze
 
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = EvalCache.cache_dir.join("chat")
   end
 
   def run
@@ -211,7 +235,7 @@ class ChatEvalRunner
     cache_key = generate_cache_key
     verbose = ENV["EVAL_VERBOSE"] == "1"
 
-    if @cache_enabled && cached_response = read_cache(cache_key)
+    if @cache_enabled && cached_response = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:content].present? }
       puts "  [CACHED]" if verbose
       return cached_response
     end
@@ -266,7 +290,12 @@ class ChatEvalRunner
       metadata: result[:metadata]
     }
 
-    write_cache(cache_key, response_data) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, response_data)
+      traced = FileTracer.trace(%w[ChatResponderService])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     response_data
   end
@@ -295,19 +324,6 @@ class ChatEvalRunner
     end.join
 
     Digest::SHA256.hexdigest(system_prompt_content + service_content)[0..7]
-  end
-
-  def read_cache(key)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
   end
 
   def evaluate_expectations(response_data)

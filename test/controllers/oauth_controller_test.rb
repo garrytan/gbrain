@@ -1,32 +1,87 @@
 require "test_helper"
 
 class OauthControllerTest < ActionDispatch::IntegrationTest
-  # ─── Google OAuth callback ─────────────────────────────────
+  # ─── Helpers ──────────────────────────────────────────────
 
-  test "google callback redirects new user to membership path" do
-    # Stub the OAuth token exchange and user info fetch
+  private
+
+  # Stubs OAuth client + Google userinfo API for callback tests.
+  def stub_google_oauth_for_callback(user_info:)
     mock_token = mock("token")
     mock_token.stubs(:token).returns("fake-access-token")
 
     mock_auth_code = mock("auth_code")
     mock_auth_code.stubs(:get_token).returns(mock_token)
-    mock_auth_code.stubs(:authorize_url).returns("https://accounts.google.com/o/oauth2/auth")
 
     mock_client = mock("client")
     mock_client.stubs(:auth_code).returns(mock_auth_code)
 
     OAuth2::Client.stubs(:new).returns(mock_client)
 
-    # Stub the Google userinfo API response
-    google_user_info = { "id" => "google123", "email" => "newgoogle@example.com", "name" => "New Google User" }
-    stub_response = stub(body: google_user_info.to_json)
-    Net::HTTP.stubs(:get_response).returns(stub_response)
+    # Stub Net::HTTP.start for the Bearer-token userinfo request
+    stub_response = stub(body: user_info.to_json)
+    Net::HTTP.stubs(:start).returns(stub_response)
+  end
+
+  # Sets OAuth state in session by hitting the google action.
+  # Returns the state value that was stored, captured via authorize_url spy.
+  def set_oauth_state!
+    captured_state = nil
+
+    mock_auth_code = mock("auth_code")
+    mock_auth_code.stubs(:authorize_url).with { |opts|
+      captured_state = opts[:state]
+      true
+    }.returns("https://accounts.google.com/o/oauth2/auth?state=placeholder")
+
+    mock_client = mock("client")
+    mock_client.stubs(:auth_code).returns(mock_auth_code)
+
+    OAuth2::Client.stubs(:new).returns(mock_client)
+
+    get oauth_google_path
+    assert_response :redirect
+    assert captured_state.present?, "OAuth state should be generated"
+    captured_state
+  end
+
+  public
+
+  # ─── Google OAuth state parameter (CSRF protection) ──────
+
+  test "google action stores state and passes to authorize_url" do
+    state = set_oauth_state!
+    assert_equal 64, state.length, "State should be 32 hex bytes"
+  end
+
+  test "google callback rejects missing state parameter" do
+    # Hit callback without ever setting state in session
+    get oauth_google_callback_path, params: { code: "fake-auth-code" }
+
+    assert_redirected_to new_session_path
+    assert_match "invalid state", flash[:alert]
+  end
+
+  test "google callback rejects wrong state parameter" do
+    set_oauth_state!
+
+    stub_google_oauth_for_callback(user_info: { "id" => "g1", "email" => "x@x.com", "name" => "X" })
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: "wrong-state-value" }
+
+    assert_redirected_to new_session_path
+    assert_match "invalid state", flash[:alert]
+  end
+
+  # ─── Google OAuth callback (with valid state) ─────────────
+
+  test "google callback redirects new user to membership path" do
+    state = set_oauth_state!
+    stub_google_oauth_for_callback(user_info: { "id" => "google123", "email" => "newgoogle@example.com", "name" => "New Google User" })
 
     assert_difference "User.count", 1 do
-      get oauth_google_callback_path, params: { code: "fake-auth-code" }
+      get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
     end
 
-    # New user with no membership should go to /membership
     assert_redirected_to membership_path
   end
 
@@ -34,44 +89,19 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
     user = users(:regular_user)
     user.create_membership!(status: "draft") unless user.membership
 
-    mock_token = mock("token")
-    mock_token.stubs(:token).returns("fake-access-token")
+    state = set_oauth_state!
+    stub_google_oauth_for_callback(user_info: { "id" => "google456", "email" => user.email_address, "name" => user.name })
 
-    mock_auth_code = mock("auth_code")
-    mock_auth_code.stubs(:get_token).returns(mock_token)
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
 
-    mock_client = mock("client")
-    mock_client.stubs(:auth_code).returns(mock_auth_code)
-
-    OAuth2::Client.stubs(:new).returns(mock_client)
-
-    google_user_info = { "id" => "google456", "email" => user.email_address, "name" => user.name }
-    stub_response = stub(body: google_user_info.to_json)
-    Net::HTTP.stubs(:get_response).returns(stub_response)
-
-    get oauth_google_callback_path, params: { code: "fake-auth-code" }
-
-    # Existing user with membership should NOT go to /membership
     assert_redirected_to root_url
   end
 
   test "google callback sets email_verified_at for new user" do
-    mock_token = mock("token")
-    mock_token.stubs(:token).returns("fake-access-token")
+    state = set_oauth_state!
+    stub_google_oauth_for_callback(user_info: { "id" => "google789", "email" => "verified@google.com", "name" => "Verified User" })
 
-    mock_auth_code = mock("auth_code")
-    mock_auth_code.stubs(:get_token).returns(mock_token)
-
-    mock_client = mock("client")
-    mock_client.stubs(:auth_code).returns(mock_auth_code)
-
-    OAuth2::Client.stubs(:new).returns(mock_client)
-
-    google_user_info = { "id" => "google789", "email" => "verified@google.com", "name" => "Verified User" }
-    stub_response = stub(body: google_user_info.to_json)
-    Net::HTTP.stubs(:get_response).returns(stub_response)
-
-    get oauth_google_callback_path, params: { code: "fake-auth-code" }
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
 
     user = User.find_by(email_address: "verified@google.com")
     assert_not_nil user.email_verified_at
@@ -82,22 +112,10 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
     original_time = 3.days.ago
     user.update!(email_verified_at: original_time)
 
-    mock_token = mock("token")
-    mock_token.stubs(:token).returns("fake-access-token")
+    state = set_oauth_state!
+    stub_google_oauth_for_callback(user_info: { "id" => "google456", "email" => user.email_address, "name" => user.name })
 
-    mock_auth_code = mock("auth_code")
-    mock_auth_code.stubs(:get_token).returns(mock_token)
-
-    mock_client = mock("client")
-    mock_client.stubs(:auth_code).returns(mock_auth_code)
-
-    OAuth2::Client.stubs(:new).returns(mock_client)
-
-    google_user_info = { "id" => "google456", "email" => user.email_address, "name" => user.name }
-    stub_response = stub(body: google_user_info.to_json)
-    Net::HTTP.stubs(:get_response).returns(stub_response)
-
-    get oauth_google_callback_path, params: { code: "fake-auth-code" }
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
 
     assert_in_delta original_time, user.reload.email_verified_at, 1.second
   end
@@ -109,23 +127,11 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
     assert discovered.discovered?
     assert_equal "off", discovered.email_frequency
 
-    mock_token = mock("token")
-    mock_token.stubs(:token).returns("fake-access-token")
-
-    mock_auth_code = mock("auth_code")
-    mock_auth_code.stubs(:get_token).returns(mock_token)
-
-    mock_client = mock("client")
-    mock_client.stubs(:auth_code).returns(mock_auth_code)
-
-    OAuth2::Client.stubs(:new).returns(mock_client)
-
-    google_user_info = { "id" => "google_disc_1", "email" => "oauth-disc@example.com", "name" => "OAuth Discovered" }
-    stub_response = stub(body: google_user_info.to_json)
-    Net::HTTP.stubs(:get_response).returns(stub_response)
+    state = set_oauth_state!
+    stub_google_oauth_for_callback(user_info: { "id" => "google_disc_1", "email" => "oauth-disc@example.com", "name" => "OAuth Discovered" })
 
     assert_no_difference "User.count" do
-      get oauth_google_callback_path, params: { code: "fake-auth-code" }
+      get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
     end
 
     discovered.reload
