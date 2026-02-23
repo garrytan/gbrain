@@ -32,7 +32,7 @@ class ChatResponderService
     @llm = LlmClient.new(adapter: AnthropicAdapter.for_channel(:chat))
     @context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
     @tool_call_log = []
-    @max_tokens = 16_000  # Headroom for adaptive thinking + response
+    @max_tokens = 16_000  # Generous ceiling for long policy/candidate comparisons (thinking tokens have their own budget)
   end
 
   def call(stream: false, &block)

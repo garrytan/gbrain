@@ -126,8 +126,15 @@ module Chat
       end
 
       # Stream assistant response with reasoning trace tracking
+      #
+      # Accumulates two kinds of text:
+      #   current_iteration_text — LLM text output (:text events), classified as
+      #       "reasoning" (if iteration ends with tool_use) or "answer" (final)
+      #   current_thinking_text — model thinking (:thinking events), persisted as
+      #       "model_thinking" traces for page-reload rendering
       full_response = ""
       current_iteration_text = ""
+      current_thinking_text = String.new
       reasoning_traces = []
 
       service.call(stream: true) do |chunk|
@@ -135,12 +142,18 @@ module Chat
         when :iteration_start
           current_iteration_text = ""
         when :thinking_start
+          current_thinking_text = String.new
           sse_write("thinking_start", {})
         when :thinking
           # Real model thinking (from extended/adaptive thinking)
+          current_thinking_text << chunk[:content]
           sse_write("thinking_chunk", { content: chunk[:content] })
         when :thinking_end
-          # End of a model thinking block
+          # Persist thinking block for page-reload rendering
+          if current_thinking_text.present?
+            reasoning_traces << { type: "model_thinking", content: current_thinking_text }
+          end
+          current_thinking_text = String.new
           sse_write("thinking_block_end", {})
         when :text
           full_response += chunk[:content]
@@ -195,8 +208,8 @@ module Chat
       assistant_msg = @conversation.chat_messages.where(role: "assistant").last
       extra_metadata = {}
 
-      # Save reasoning traces (only if there was actual reasoning or tool use)
-      if reasoning_traces.any? { |t| t[:type] == "reasoning" || t[:type] == "tool" }
+      # Save reasoning traces (only if there was actual reasoning, tool use, or model thinking)
+      if reasoning_traces.any? { |t| t[:type] == "reasoning" || t[:type] == "tool" || t[:type] == "model_thinking" }
         extra_metadata["reasoning_traces"] = reasoning_traces
       end
 
@@ -213,6 +226,7 @@ module Chat
               metadata: (assistant_msg.metadata || {}).merge(extra_metadata)
             )
           rescue JSON::ParserError
+            Rails.logger.warn("Chat agent_meta parse error: #{meta_match[1].truncate(200)}")
             # Malformed agent_meta JSON — still save other metadata
             if extra_metadata.any?
               assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))

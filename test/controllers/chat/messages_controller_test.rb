@@ -182,6 +182,44 @@ module Chat
       assert_equal "text/event-stream", response.headers["Content-Type"]
     end
 
+    # ─── Thinking persistence ─────────────────────────────────
+
+    test "stream persists model thinking in reasoning_traces metadata" do
+      ChatResponderService.any_instance.stubs(:call).with(stream: true).multiple_yields(
+        [{ type: :iteration_start, iteration: 1 }],
+        [{ type: :thinking_start }],
+        [{ type: :thinking, content: "Let me reason about " }],
+        [{ type: :thinking, content: "this question carefully." }],
+        [{ type: :thinking_end }],
+        [{ type: :text, content: "Here is the answer." }],
+        [{ type: :iteration_end, iteration: 1, has_tool_use: false }]
+      ).returns({
+        content: "Here is the answer.",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Here is the answer.")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      assert_includes body, "event: thinking_start"
+      assert_includes body, "event: thinking_chunk"
+      assert_includes body, "event: thinking_block_end"
+
+      # Verify thinking was persisted in message metadata
+      msg = @conversation.chat_messages.where(role: "assistant").last
+      traces = msg.metadata&.dig("reasoning_traces")
+      assert_not_nil traces, "reasoning_traces should be persisted"
+
+      thinking_trace = traces.find { |t| t["type"] == "model_thinking" }
+      assert_not_nil thinking_trace, "model_thinking trace should exist"
+      assert_equal "Let me reason about this question carefully.", thinking_trace["content"]
+    end
+
     test "stream without retry=1 emits user_message event normally" do
       ChatResponderService.any_instance.stubs(:call).returns({
         content: "Normal response.",
