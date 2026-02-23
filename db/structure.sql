@@ -11,6 +11,13 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: pgbouncer; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA pgbouncer;
+
+
+--
 -- Name: postgis; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -38,6 +45,23 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods';
 
 
+--
+-- Name: get_auth(text); Type: FUNCTION; Schema: pgbouncer; Owner: -
+--
+
+CREATE FUNCTION pgbouncer.get_auth(username text) RETURNS TABLE(username text, password text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    AS $_$
+  SELECT rolname::TEXT, rolpassword::TEXT
+  FROM pg_catalog.pg_authid
+  WHERE pg_authid.rolname = $1
+    AND pg_authid.rolcanlogin
+    AND NOT pg_authid.rolsuper
+    AND NOT pg_authid.rolreplication
+    AND pg_authid.rolname <> '_crunchypgbouncer'
+    AND (pg_authid.rolvaliduntil IS NULL OR pg_authid.rolvaliduntil >= CURRENT_TIMESTAMP)$_$;
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -51,7 +75,6 @@ CREATE TABLE public.content_sources (
     affinity_reasoning text,
     affinity_score integer,
     author character varying,
-    author_expertise character varying,
     body_images_processed_at timestamp(6) without time zone,
     classified_at timestamp(6) without time zone,
     clean_content text,
@@ -61,9 +84,6 @@ CREATE TABLE public.content_sources (
     created_at timestamp(6) without time zone NOT NULL,
     error_count integer DEFAULT 0 NOT NULL,
     error_metadata jsonb DEFAULT '{}'::jsonb,
-    extraction_status character varying DEFAULT 'pending'::character varying,
-    garrylist_worthy boolean,
-    generated_summary text,
     in_reply_to_tweet_id character varying,
     last_attempted_at timestamp(6) without time zone,
     last_embedded_at timestamp(6) without time zone,
@@ -72,11 +92,7 @@ CREATE TABLE public.content_sources (
     metadata jsonb DEFAULT '{}'::jsonb,
     organization_id bigint,
     parent_content_source_id bigint,
-    pdf_extraction_method character varying,
-    pdf_hosted_file_id bigint,
-    pdf_page_count integer,
     publication_id bigint,
-    publication_type character varying,
     published_at timestamp(6) without time zone,
     raw_content text,
     relationship_type character varying,
@@ -86,7 +102,15 @@ CREATE TABLE public.content_sources (
     thread_position integer,
     title character varying,
     updated_at timestamp(6) without time zone NOT NULL,
+    pdf_page_count integer,
+    pdf_extraction_method character varying,
+    generated_summary text,
     word_count integer,
+    extraction_status character varying DEFAULT 'pending'::character varying,
+    pdf_hosted_file_id bigint,
+    garrylist_worthy boolean,
+    author_expertise character varying,
+    publication_type character varying,
     search_vector tsvector,
     writer_id bigint
 );
@@ -129,24 +153,17 @@ CREATE TABLE public.posts (
     id bigint NOT NULL,
     approved_at timestamp(6) without time zone,
     approved_by_id bigint,
-    async_job_started_at timestamp(6) without time zone,
-    async_job_type character varying,
     author_id bigint NOT NULL,
     category character varying,
     content_bundle_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
     display_date timestamp(6) without time zone,
-    featured_content_media_id bigint,
-    featured_image_source_url character varying,
     generated_at timestamp(6) without time zone,
     generation_prompt text,
     generation_response text,
     generation_status character varying DEFAULT 'manual'::character varying NOT NULL,
     image_caption text,
-    median_time_on_page double precision,
-    median_time_on_page_7d double precision,
     outline jsonb,
-    pending_content_urls jsonb DEFAULT '[]'::jsonb,
     published_at timestamp(6) without time zone,
     research_context jsonb,
     status character varying DEFAULT 'draft'::character varying NOT NULL,
@@ -154,11 +171,18 @@ CREATE TABLE public.posts (
     subtitle text,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
+    visibility character varying DEFAULT 'public'::character varying NOT NULL,
+    pending_content_urls jsonb DEFAULT '[]'::jsonb,
+    async_job_type character varying,
+    async_job_started_at timestamp(6) without time zone,
     user_prompt text,
+    featured_content_media_id bigint,
+    featured_image_source_url character varying,
     view_count integer DEFAULT 0 NOT NULL,
     view_count_7d integer DEFAULT 0 NOT NULL,
     view_count_synced_at timestamp(6) without time zone,
-    visibility character varying DEFAULT 'public'::character varying NOT NULL,
+    median_time_on_page_7d double precision,
+    median_time_on_page double precision,
     search_vector tsvector,
     publish_at timestamp(6) without time zone
 );
@@ -440,17 +464,17 @@ ALTER SEQUENCE public.admin_audit_events_id_seq OWNED BY public.admin_audit_even
 
 CREATE TABLE public.applicant_screenings (
     id bigint NOT NULL,
-    affinity_reasoning text,
-    affinity_score integer,
-    block_list_matches jsonb DEFAULT '[]'::jsonb,
-    created_at timestamp(6) without time zone NOT NULL,
-    flags jsonb DEFAULT '[]'::jsonb,
-    last_error text,
-    profile_snapshot jsonb DEFAULT '{}'::jsonb,
-    screened_at timestamp(6) without time zone,
-    screening_status character varying DEFAULT 'pending'::character varying,
-    updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL,
+    profile_snapshot jsonb DEFAULT '{}'::jsonb,
+    affinity_score integer,
+    affinity_reasoning text,
+    flags jsonb DEFAULT '[]'::jsonb,
+    screening_status character varying DEFAULT 'pending'::character varying,
+    block_list_matches jsonb DEFAULT '[]'::jsonb,
+    screened_at timestamp(6) without time zone,
+    last_error text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
     admin_summary text,
     web_search_results jsonb
 );
@@ -749,18 +773,18 @@ ALTER SEQUENCE public.ballot_measures_id_seq OWNED BY public.ballot_measures.id;
 
 CREATE TABLE public.blocked_accounts (
     id bigint NOT NULL,
-    bio text,
-    blocked_by_garrytan boolean DEFAULT true NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
+    x_user_id character varying NOT NULL,
+    username character varying,
     display_name character varying,
-    hydrated_at timestamp(6) without time zone,
-    hydration_status character varying DEFAULT 'pending'::character varying NOT NULL,
-    metadata jsonb DEFAULT '{}'::jsonb,
+    bio text,
     profile_image_url character varying,
     public_metrics jsonb DEFAULT '{}'::jsonb,
-    updated_at timestamp(6) without time zone NOT NULL,
-    username character varying,
-    x_user_id character varying NOT NULL
+    blocked_by_garrytan boolean DEFAULT true NOT NULL,
+    hydration_status character varying DEFAULT 'pending'::character varying NOT NULL,
+    hydrated_at timestamp(6) without time zone,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -884,8 +908,8 @@ CREATE TABLE public.channels (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying NOT NULL,
     "position" integer DEFAULT 0,
-    summary text,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    summary text
 );
 
 
@@ -1135,13 +1159,13 @@ CREATE TABLE public.content_chunks (
     id bigint NOT NULL,
     chunk_position integer,
     chunk_text text NOT NULL,
-    content_media_id bigint,
     content_source_id bigint NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     embedded_at timestamp(6) without time zone,
     embedding public.vector(1536),
     token_count integer,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    content_media_id bigint
 );
 
 
@@ -1178,7 +1202,6 @@ CREATE TABLE public.content_media (
     error_count integer DEFAULT 0 NOT NULL,
     error_metadata jsonb DEFAULT '{}'::jsonb,
     extracted_text text,
-    generated_summary text,
     last_attempted_at timestamp(6) without time zone,
     last_error text,
     media_type character varying NOT NULL,
@@ -1191,7 +1214,8 @@ CREATE TABLE public.content_media (
     source_id character varying,
     thumbnail_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
-    visual_description text
+    visual_description text,
+    generated_summary text
 );
 
 
@@ -1280,13 +1304,13 @@ ALTER SEQUENCE public.crawl_runs_id_seq OWNED BY public.crawl_runs.id;
 
 CREATE TABLE public.cron_logs (
     id bigint NOT NULL,
-    completed_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    duration_ms integer,
-    error_message text,
-    started_at timestamp(6) without time zone NOT NULL,
-    status character varying DEFAULT 'running'::character varying NOT NULL,
     task_key character varying NOT NULL,
+    started_at timestamp(6) without time zone NOT NULL,
+    completed_at timestamp(6) without time zone,
+    status character varying DEFAULT 'running'::character varying NOT NULL,
+    error_message text,
+    duration_ms integer,
+    created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -1830,18 +1854,18 @@ ALTER SEQUENCE public.incumbents_id_seq OWNED BY public.incumbents.id;
 
 CREATE TABLE public.ingest_logs (
     id bigint NOT NULL,
+    x_post_id bigint,
+    content_source_id bigint,
     content_bundle_id bigint,
     content_media_id bigint,
-    content_source_id bigint,
-    created_at timestamp(6) without time zone NOT NULL,
-    duration_ms double precision,
     job_id character varying,
+    thread_id character varying,
+    step character varying,
     level character varying DEFAULT 'info'::character varying,
     message text,
+    duration_ms double precision,
     metadata jsonb DEFAULT '{}'::jsonb,
-    step character varying,
-    thread_id character varying,
-    x_post_id bigint
+    created_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -1907,30 +1931,30 @@ ALTER SEQUENCE public.jurisdictions_id_seq OWNED BY public.jurisdictions.id;
 
 CREATE TABLE public.memberships (
     id bigint NOT NULL,
-    activated_at timestamp(6) without time zone,
+    user_id bigint NOT NULL,
+    location character varying,
+    civic_issues text,
+    civic_engagement text,
+    why_join text,
+    referral_source character varying,
+    status character varying DEFAULT 'applied'::character varying NOT NULL,
+    membership_type character varying DEFAULT 'standard'::character varying NOT NULL,
     activation_source character varying,
     applied_at timestamp(6) without time zone,
     approved_at timestamp(6) without time zone,
-    civic_anger_story text,
-    civic_engagement text,
-    civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
-    civic_issues text,
-    civic_issues_selected jsonb DEFAULT '[]'::jsonb,
-    created_at timestamp(6) without time zone NOT NULL,
-    current_step integer DEFAULT 0,
-    evaluation_data jsonb DEFAULT '{}'::jsonb,
+    activated_at timestamp(6) without time zone,
     expires_at timestamp(6) without time zone,
-    grew_up text,
-    influential_leader text,
-    location character varying,
-    membership_type character varying DEFAULT 'standard'::character varying NOT NULL,
-    most_broken text,
-    referral_source character varying,
     rejected_at timestamp(6) without time zone,
-    status character varying DEFAULT 'applied'::character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    user_id bigint NOT NULL,
-    why_join text,
+    current_step integer DEFAULT 0,
+    grew_up text,
+    civic_anger_story text,
+    most_broken text,
+    influential_leader text,
+    evaluation_data jsonb DEFAULT '{}'::jsonb,
+    civic_issues_selected jsonb DEFAULT '[]'::jsonb,
+    civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
     skipped_at timestamp(6) without time zone,
     approved_by_id bigint
 );
@@ -2203,11 +2227,11 @@ ALTER SEQUENCE public.page_positions_id_seq OWNED BY public.page_positions.id;
 CREATE TABLE public.pdf_hosted_files (
     id bigint NOT NULL,
     content_hash character varying NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
+    source_url character varying NOT NULL,
+    s3_key character varying NOT NULL,
     file_size integer,
     page_count integer,
-    s3_key character varying NOT NULL,
-    source_url character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -2343,9 +2367,9 @@ ALTER SEQUENCE public.post_authors_id_seq OWNED BY public.post_authors.id;
 
 CREATE TABLE public.post_bundle_associations (
     id bigint NOT NULL,
+    post_id bigint NOT NULL,
     content_bundle_id bigint NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    post_id bigint NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -2428,28 +2452,28 @@ ALTER SEQUENCE public.posts_id_seq OWNED BY public.posts.id;
 
 CREATE TABLE public.processing_outcomes (
     id bigint NOT NULL,
-    attempt_number integer DEFAULT 1,
-    batch_number integer,
-    completed_at timestamp(6) without time zone,
-    content_media_id bigint,
-    content_source_id bigint,
-    created_at timestamp(6) without time zone NOT NULL,
-    duration_ms double precision,
-    error_backtrace text,
-    error_class character varying,
-    error_context jsonb DEFAULT '{}'::jsonb,
-    error_message text,
-    operation_type character varying NOT NULL,
-    outcome character varying NOT NULL,
-    pass_number integer,
     processing_run_id bigint NOT NULL,
+    operation_type character varying NOT NULL,
     service_name character varying,
-    started_at timestamp(6) without time zone,
-    status character varying DEFAULT 'running'::character varying,
-    target_url character varying,
+    content_source_id bigint,
+    content_media_id bigint,
     thread_id character varying,
+    batch_number integer,
+    pass_number integer,
+    outcome character varying NOT NULL,
+    duration_ms double precision,
+    error_class character varying,
+    error_message text,
+    error_backtrace text,
+    error_context jsonb DEFAULT '{}'::jsonb,
+    attempt_number integer DEFAULT 1,
+    will_retry boolean DEFAULT false,
+    started_at timestamp(6) without time zone,
+    completed_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    will_retry boolean DEFAULT false
+    status character varying DEFAULT 'running'::character varying,
+    target_url character varying
 );
 
 
@@ -2478,37 +2502,37 @@ ALTER SEQUENCE public.processing_outcomes_id_seq OWNED BY public.processing_outc
 
 CREATE TABLE public.processing_runs (
     id bigint NOT NULL,
-    completed_at timestamp(6) without time zone,
-    content_bundle_id bigint,
-    created_at timestamp(6) without time zone NOT NULL,
-    current_step_detail jsonb DEFAULT '{}'::jsonb,
-    degraded_details jsonb DEFAULT '{}'::jsonb,
-    degraded_reason character varying,
-    duration_ms double precision,
-    error_backtrace text,
-    error_class character varying,
-    error_message text,
-    estimated_duration_ms double precision,
-    final_step character varying,
-    generation_prompt text,
-    generation_response text,
     job_id character varying NOT NULL,
     job_type character varying DEFAULT 'ProcessJob'::character varying,
-    phase_1_completed_at timestamp(6) without time zone,
-    phase_1_started_at timestamp(6) without time zone,
-    phase_2_completed_at timestamp(6) without time zone,
-    phase_2_started_at timestamp(6) without time zone,
+    x_post_id bigint,
+    content_bundle_id bigint,
+    status character varying DEFAULT 'running'::character varying,
+    final_step character varying,
+    started_at timestamp(6) without time zone,
+    completed_at timestamp(6) without time zone,
+    duration_ms double precision,
+    estimated_duration_ms double precision,
+    work_items_total integer DEFAULT 0,
+    work_items_success integer DEFAULT 0,
+    work_items_failed integer DEFAULT 0,
+    error_class character varying,
+    error_message text,
+    error_backtrace text,
+    degraded_reason character varying,
+    degraded_details jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
     post_id bigint,
+    current_step_detail jsonb DEFAULT '{}'::jsonb,
+    phase_1_started_at timestamp(6) without time zone,
+    phase_1_completed_at timestamp(6) without time zone,
+    phase_2_started_at timestamp(6) without time zone,
+    phase_2_completed_at timestamp(6) without time zone,
     research_prompt text,
     research_response text,
-    started_at timestamp(6) without time zone,
-    status character varying DEFAULT 'running'::character varying,
-    updated_at timestamp(6) without time zone NOT NULL,
+    generation_prompt text,
+    generation_response text,
     user_id bigint,
-    work_items_failed integer DEFAULT 0,
-    work_items_success integer DEFAULT 0,
-    work_items_total integer DEFAULT 0,
-    x_post_id bigint,
     phase_3_started_at timestamp(6) without time zone,
     phase_3_completed_at timestamp(6) without time zone
 );
@@ -2721,18 +2745,18 @@ ALTER SEQUENCE public.sessions_id_seq OWNED BY public.sessions.id;
 
 CREATE TABLE public.social_connections (
     id bigint NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    disconnected_at timestamp(6) without time zone,
-    display_name character varying,
-    profile_image_url character varying,
-    profile_url character varying,
-    provider character varying NOT NULL,
-    raw_data jsonb DEFAULT '{}'::jsonb,
-    uid character varying NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL,
+    provider character varying NOT NULL,
+    uid character varying NOT NULL,
     username character varying,
+    display_name character varying,
+    profile_url character varying,
+    profile_image_url character varying,
+    raw_data jsonb DEFAULT '{}'::jsonb,
     verified_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    disconnected_at timestamp(6) without time zone,
     access_token text,
     refresh_token text,
     token_expires_at timestamp(6) without time zone
@@ -2871,13 +2895,13 @@ ALTER SEQUENCE public.story_posts_id_seq OWNED BY public.story_posts.id;
 
 CREATE TABLE public.stripe_payments (
     id bigint NOT NULL,
-    amount_cents integer NOT NULL,
-    created_at timestamp(6) without time zone NOT NULL,
-    status character varying DEFAULT 'pending'::character varying NOT NULL,
-    stripe_payment_intent_id character varying,
+    user_id bigint NOT NULL,
     stripe_session_id character varying NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    user_id bigint NOT NULL
+    stripe_payment_intent_id character varying,
+    amount_cents integer NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -3240,7 +3264,6 @@ ALTER SEQUENCE public.user_replies_id_seq OWNED BY public.user_replies.id;
 
 CREATE TABLE public.users (
     id bigint NOT NULL,
-    accepted_tos_at timestamp(6) without time zone,
     address_1 character varying,
     address_2 character varying,
     admin boolean DEFAULT false NOT NULL,
@@ -3268,6 +3291,7 @@ CREATE TABLE public.users (
     updated_at timestamp(6) without time zone NOT NULL,
     x_handle character varying,
     zip_code character varying,
+    accepted_tos_at timestamp(6) without time zone,
     email_verified_at timestamp(6) without time zone,
     signup_metadata jsonb DEFAULT '{}'::jsonb,
     last_digest_sent_at timestamp(6) without time zone,
@@ -3383,8 +3407,6 @@ CREATE TABLE public.x_posts (
     author_id character varying,
     author_username character varying NOT NULL,
     bundle_created_at timestamp(6) without time zone,
-    can_retry boolean DEFAULT false,
-    channel_id bigint,
     classification_category character varying,
     classification_confidence character varying,
     classification_reasoning text,
@@ -3393,15 +3415,10 @@ CREATE TABLE public.x_posts (
     content_source_id bigint,
     conversation_id character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    degraded_details jsonb DEFAULT '{}'::jsonb,
-    degraded_reason character varying,
     garrylist_worthy boolean,
     in_reply_to_id bigint,
     post_generated_at timestamp(6) without time zone,
     post_id bigint,
-    processing_attempted_at timestamp(6) without time zone,
-    processing_error text,
-    processing_step character varying DEFAULT 'pending'::character varying,
     quoted_id bigint,
     raw_api_response jsonb DEFAULT '{}'::jsonb NOT NULL,
     reposted_id bigint,
@@ -3409,7 +3426,15 @@ CREATE TABLE public.x_posts (
     tweet_id character varying NOT NULL,
     tweeted_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    x_account_id bigint
+    x_account_id bigint,
+    channel_id bigint,
+    processing_step character varying DEFAULT 'pending'::character varying,
+    processing_error text,
+    processing_attempted_at timestamp(6) without time zone,
+    degraded_reason character varying,
+    degraded_details jsonb DEFAULT '{}'::jsonb,
+    can_retry boolean DEFAULT false,
+    metrics jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -3454,7 +3479,9 @@ CREATE TABLE public.x_threads (
     last_attempted_at timestamp(6) without time zone,
     root_tweet_id character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    atoms jsonb DEFAULT '[]'::jsonb,
+    tool_call_log jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -8045,8 +8072,11 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260223033340'),
 ('20260223012917'),
 ('20260223010342'),
+('20260222220000'),
+('20260222215856'),
 ('20260222210645'),
 ('20260222175218'),
 ('20260222092105'),

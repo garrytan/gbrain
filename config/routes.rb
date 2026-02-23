@@ -328,6 +328,9 @@ Rails.application.routes.draw do
       end
     end
     resources :x_threads do
+      collection do
+        get :quote_tweet_preview
+      end
       member do
         post :regenerate
         post :edit_tweet
@@ -336,6 +339,8 @@ Rails.application.routes.draw do
         post :schedule
         post :unschedule
         post :post_now
+        post :mine_atoms
+        post :assemble
       end
     end
     resources :processing_runs, only: [:index, :show] do

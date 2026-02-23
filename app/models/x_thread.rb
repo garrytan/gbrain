@@ -164,6 +164,28 @@ class XThread < ApplicationRecord
     generation_status == "failed"
   end
 
+  # ─── Media Resolution ───────────────────────────────────────
+
+  # Resolves media_content_media_ids integers to {id, url, content_type} objects.
+  # Single query for all media across all tweets (no N+1).
+  # Returns tweets unchanged when no media IDs are present.
+  def tweets_with_resolved_media
+    all_ids = tweets.flat_map { |t| t["media_content_media_ids"] || [] }.uniq
+    return tweets if all_ids.empty?
+
+    media_map = ContentMedia.where(id: all_ids).index_by(&:id)
+    tweets.map do |tweet|
+      ids = tweet["media_content_media_ids"] || []
+      tweet.merge(
+        "media" => ids.filter_map { |id|
+          cm = media_map[id]
+          next unless cm
+          { "id" => cm.id, "url" => cm.public_url, "content_type" => cm.media_type }
+        }
+      )
+    end
+  end
+
   # ─── Serialization ──────────────────────────────────────────
 
   def as_json_for_editor
@@ -172,18 +194,21 @@ class XThread < ApplicationRecord
       post_id: post_id,
       post_title: post.title,
       post_url: "/admin/posts/#{post.to_param}",
-      tweets: tweets,
+      tweets: tweets_with_resolved_media,
       status: status,
       direction: direction,
       scheduled_at: scheduled_at&.iso8601,
       posted_at: posted_at&.iso8601,
       generation_status: generation_status,
       generation_response: generation_response,
+      generation_prompt: generation_prompt,
+      tool_call_log: tool_call_log,
       generated_at: generated_at&.iso8601,
       root_tweet_id: root_tweet_id,
       thread_url: thread_url,
       last_error: last_error,
       error_count: error_count,
+      atoms: atoms,
       created_at: created_at.iso8601,
       updated_at: updated_at.iso8601
     }

@@ -5,8 +5,8 @@
 #   ┌──────────────────────────────────────────────────────────────┐
 #   │  CONTEXT (material first)                                    │
 #   │  ├── Post content (title, subtitle, TLDR, body)             │
-#   │  ├── Original sources (tweet text, article summaries)        │
-#   │  ├── Phase 1 outline (hook, screenshottable_lines)          │
+#   │  ├── Phase 1 data (hook, sections, screenshottable_lines,   │
+#   │  │   closing, sounds_like_garry, prior_takes, key_facts)    │
 #   │  ├── Available media (photos with descriptions, tweet URLs)  │
 #   │  └── Post URL                                                │
 #   ├──────────────────────────────────────────────────────────────┤
@@ -15,6 +15,12 @@
 #   │  2. Voice guide (Garry on X — punchy, direct)               │
 #   │  3. Tool usage guidance                                      │
 #   └──────────────────────────────────────────────────────────────┘
+#
+# Public methods used by both design (build_user_prompt) and assembly
+# (XThreadDesignerService#build_assemble_prompt) flows:
+#   - article_context_sections — Phase 1 outline + research context
+#   - thread_design_rules — opener archetypes, structure, char counting
+#   - voice_rules — @garrytan voice guide from 983 threads
 #
 class XThreadPromptBuilder
   def initialize(post, direction: nil)
@@ -47,18 +53,112 @@ class XThreadPromptBuilder
     sections << "## Article to Promote\n"
     sections << "Title: #{@post.title}"
     sections << "Subtitle: #{@post.subtitle}" if @post.subtitle.present?
-    sections << "URL: https://garryslist.org/posts/#{@post.to_param}"
+    sections << "URL: #{@post.article_url}"
     sections << ""
 
     if @post.tldr.present?
       sections << "## TLDR\n#{@post.tldr}\n"
     end
 
-    if @post.body.present?
-      sections << "## Article Body\n#{@post.body.truncate(3000)}\n"
+    # Phase 1 context (shared with assembly prompt)
+    sections += article_context_sections
+
+    # Available media
+    if @bundle.present?
+      media = collect_available_media
+      if media.any?
+        sections << "## Available Media (can attach to tweets via media_content_media_ids)"
+        sections << "Pick the most impactful images to attach. Match media to tweets where the image reinforces the point."
+        sections << ""
+        media.each do |m|
+          sections << "### Media ID #{m[:id]} (#{m[:type]})"
+          sections << "  #{m[:description]}"
+          sections << ""
+        end
+      end
+
+      # Available tweets for quoting (with full text so LLM can choose wisely)
+      quotable_tweets = collect_quotable_tweets
+      if quotable_tweets.any?
+        sections << "## Available Tweets to Quote"
+        sections << "Pick tweets that directly support your argument. Do NOT quote tweets that are off-topic."
+        sections << ""
+        quotable_tweets.each do |t|
+          sections << "- @#{t[:author]}: #{t[:text]}"
+          sections << "  #{t[:url]}"
+          sections << ""
+        end
+      end
     end
 
-    # Research context from Phase 1
+    # User direction (if provided)
+    if @direction.present?
+      sections << "## Direction from Editor\n#{@direction}\n"
+    end
+
+    sections << "## Your Task"
+    sections << "1. Call get_thread_examples first for voice reference"
+    sections << "2. Use 1-3 more research tools for supporting evidence and quote targets."
+    sections << "   grok_x_search finds tweets; exa_web_search finds articles and data."
+    sections << "3. Call create_thread with your final design — this is MANDATORY"
+    sections << "\nIMPORTANT: You have a limited number of turns. Do NOT spend more than 4 turns"
+    sections << "on research. You MUST call create_thread before your turns run out."
+    sections << "\nThe last tweet MUST include the article URL: #{@post.article_url}"
+
+    sections.join("\n")
+  end
+
+  # Shared Phase 1 context sections used by both design and assembly prompts.
+  # Returns an array of prompt section strings covering:
+  #   - Article Body (truncated 3000 chars)
+  #   - Article Hook
+  #   - Article Structure (sections with key_points)
+  #   - Screenshottable Lines
+  #   - Article Closing / Crescendo
+  #   - Sounds-Like-Garry Elements
+  #   - Article Type
+  #   - Garry's Prior Takes
+  #   - Key Facts
+  #
+  # Phase 1 data schema: post_research_service.rb complete_research tool (lines 1082-1310).
+  def article_context_sections
+    sections = []
+
+    if @post.body.present?
+      sections << "## Article Body\n#{@post.body.truncate(6000)}\n"
+    end
+
+    if @post.outline.present?
+      outline = @post.outline
+      if outline["hook"].present?
+        sections << "## Article Hook\n#{outline["hook"]}\n"
+      end
+      if outline["sections"].present?
+        sections << "## Article Structure"
+        outline["sections"].each do |s|
+          sections << "### #{s["header"]}"
+          (s["key_points"] || []).each { |p| sections << "- #{p}" }
+        end
+        sections << ""
+      end
+      if outline["screenshottable_lines"].present?
+        sections << "## Screenshottable Lines (high-impact quotes from the article)"
+        outline["screenshottable_lines"].each { |l| sections << "- \"#{l}\"" }
+        sections << ""
+      end
+      if outline["closing"].present?
+        sections << "## Article Closing / Crescendo\n#{outline["closing"]}\n"
+      end
+      if outline["sounds_like_garry"].present?
+        sections << "## Sounds-Like-Garry Elements"
+        outline["sounds_like_garry"].each { |s| sections << "- #{s}" }
+        sections << ""
+      end
+      if outline["article_type"].present?
+        sections << "Article type: #{outline["article_type"]}\n"
+      end
+    end
+
     if @post.research_context.present?
       rc = @post.research_context
       if rc["prior_takes"].present?
@@ -73,64 +173,8 @@ class XThreadPromptBuilder
       end
     end
 
-    # Outline from Phase 1
-    if @post.outline.present?
-      outline = @post.outline
-      if outline["hook"].present?
-        sections << "## Article Hook\n#{outline["hook"]}\n"
-      end
-      if outline["screenshottable_lines"].present?
-        sections << "## Screenshottable Lines (high-impact quotes from the article)"
-        outline["screenshottable_lines"].each { |l| sections << "- \"#{l}\"" }
-        sections << ""
-      end
-      if outline["sounds_like_garry"].present?
-        sections << "## Sounds-Like-Garry Elements"
-        outline["sounds_like_garry"].each { |s| sections << "- #{s}" }
-        sections << ""
-      end
-      if outline["article_type"].present?
-        sections << "Article type: #{outline["article_type"]}\n"
-      end
-    end
-
-    # Available media
-    if @bundle.present?
-      media = collect_available_media
-      if media.any?
-        sections << "## Available Media (can attach to tweets)"
-        media.each do |m|
-          sections << "- [Media ID #{m[:id]}] #{m[:description]} (#{m[:type]})"
-        end
-        sections << ""
-      end
-
-      # Available tweets for quoting
-      tweet_urls = collect_quotable_tweets
-      if tweet_urls.any?
-        sections << "## Available Tweets to Quote"
-        tweet_urls.each { |t| sections << "- #{t}" }
-        sections << ""
-      end
-    end
-
-    # User direction (if provided)
-    if @direction.present?
-      sections << "## Direction from Editor\n#{@direction}\n"
-    end
-
-    sections << "## Your Task"
-    sections << "1. Call get_thread_examples first for voice reference"
-    sections << "2. Use 1-3 more research tools for supporting evidence and quote targets"
-    sections << "3. Call create_thread with your final design — this is MANDATORY"
-    sections << "\nIMPORTANT: You have a limited number of turns. Do NOT spend more than 4 turns"
-    sections << "on research. You MUST call create_thread before your turns run out."
-    sections << "\nThe last tweet MUST include the article URL: https://garryslist.org/posts/#{@post.to_param}"
-
-    sections.join("\n")
+    sections
   end
-
-  private
 
   def thread_design_rules
     <<~RULES
@@ -179,11 +223,17 @@ class XThreadPromptBuilder
         next unless cm.photo? || cm.video?
 
         desc = cm.visual_description.presence || cm.media_metadata["alt_text"].presence || cm.media_type
+
+        # Build rich context: full description + source info + OCR text
+        context_parts = [desc.to_s]
+        context_parts << "From: #{source.author}" if source.respond_to?(:author) && source.author.present?
+        context_parts << "Source article: #{source.title}" if source.respond_to?(:title) && source.title.present? && source.title != desc.to_s.truncate(50)
+        context_parts << "Text in image: #{cm.extracted_text.truncate(300)}" if cm.extracted_text.present?
+
         media << {
           id: cm.id,
           type: cm.media_type,
-          description: desc.to_s.truncate(100),
-          url: cm.public_url
+          description: context_parts.join("\n  ")
         }
       end
     end
@@ -193,14 +243,31 @@ class XThreadPromptBuilder
   def collect_quotable_tweets
     return [] unless @bundle
 
-    urls = []
+    tweets = []
+    seen_urls = Set.new
+
     @bundle.content_sources.where(source_type: "tweet").each do |source|
+      # Skip pure retweets — resolve to the original tweet instead
+      # (RTs add no commentary; quoting "RT @user: ..." looks bad)
+      if source.raw_content.to_s.start_with?("RT @") && source.parent_content_source.present?
+        source = source.parent_content_source
+      end
+
       tweet_id = source.metadata&.dig("tweet_id")
       author = source.metadata&.dig("author_username") || source.metadata&.dig("author")
-      if tweet_id && author
-        urls << "https://x.com/#{author}/status/#{tweet_id}"
-      end
+      next unless tweet_id && author
+
+      url = "https://x.com/#{author}/status/#{tweet_id}"
+      next if seen_urls.include?(url) # Deduplicate after RT resolution
+
+      seen_urls << url
+
+      # Include tweet text so LLM can judge relevance (not just a bare URL)
+      text = source.raw_content.to_s.truncate(300)
+      text = source.title.to_s.truncate(300) if text.blank?
+
+      tweets << { url: url, author: author, text: text.presence || "(text unavailable)" }
     end
-    urls.first(10)
+    tweets.first(10)
   end
 end

@@ -485,7 +485,7 @@ describe('AdminBar', () => {
       });
     });
 
-    it('POSTs to /admin/x_threads with direction when clicking Design X Thread', async () => {
+    it('POSTs to /admin/x_threads without revision instructions as direction', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ can_design_thread: true });
 
@@ -510,7 +510,7 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Design X Thread'));
 
-      // Type direction into the textarea
+      // Type revision instructions — these should NOT be sent as thread direction
       const textarea = screen.getByPlaceholderText(/Add instructions or URLs/);
       fireEvent.change(textarea, { target: { value: 'focus on housing data' } });
 
@@ -520,7 +520,7 @@ describe('AdminBar', () => {
       await waitFor(() => {
         expect(fetch).toHaveBeenCalledWith('/admin/x_threads', expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ post_id: 1, direction: 'focus on housing data' }),
+          body: JSON.stringify({ post_id: 1 }),
         }));
         expect(redirectedTo).toBe('/admin/x_threads/99');
       });

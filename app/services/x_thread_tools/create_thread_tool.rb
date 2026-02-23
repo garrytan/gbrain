@@ -92,10 +92,26 @@ module XThreadTools
         end
       end
 
-      # Check last tweet has a link
-      last_text = (tweets.last&.dig("text") || tweets.last&.dig(:text) || "")
-      unless last_text.match?(%r{https?://})
-        errors << "Last tweet must include an article link"
+      # Check for duplicate quote tweet URLs
+      quote_urls = tweets.map { |t| t["quote_tweet_url"] || t[:quote_tweet_url] }.compact
+      if quote_urls.length != quote_urls.uniq.length
+        dupes = quote_urls.tally.select { |_, c| c > 1 }.keys
+        errors << "Duplicate quote_tweet_url (each quote must appear once): #{dupes.join(', ')}"
+      end
+
+      # Check for duplicate media IDs
+      all_media_ids = tweets.flat_map { |t| t["media_content_media_ids"] || t[:media_content_media_ids] || [] }
+      if all_media_ids.length != all_media_ids.uniq.length
+        dupes = all_media_ids.tally.select { |_, c| c > 1 }.keys
+        errors << "Duplicate media_content_media_ids (each image must appear once): #{dupes.join(', ')}"
+      end
+
+      # Check last tweet has the garryslist.org article link (text or card_url)
+      last_tweet = tweets.last
+      last_text = (last_tweet&.dig("text") || last_tweet&.dig(:text) || "")
+      last_card = (last_tweet&.dig("card_url") || last_tweet&.dig(:card_url) || "")
+      unless (last_text + " " + last_card).include?("garryslist.org")
+        errors << "Last tweet must include the garryslist.org article link (not just any URL)"
       end
 
       errors

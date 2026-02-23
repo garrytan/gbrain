@@ -34,7 +34,7 @@ module XThreadTools
 
         post_summaries = other_posts.map do |p|
           tldr = p.tldr.to_s.truncate(200)
-          url = "https://garryslist.org/posts/#{p.to_param}"
+          url = p.article_url
           "  - #{p.title}\n    TLDR: #{tldr}\n    #{url}"
         end
 
