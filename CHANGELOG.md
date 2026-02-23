@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.8.1] - 2026-02-22
+
+### Removed
+- **Dead homepage chat widget** — Deleted 12 files of dead code from the old homepage chat widget experiment: `chat_controller.js`, `chat_modal_controller.js`, `home_chat_controller` (Ruby + JS), `sse_parser.test.js`, `chat_controller.test.js`, widget partial, `home_v1` view, `home_chat/` views, and associated routes (`/homepage2`, `/start-chat`, `/complete-signup`). The live `/chat` page (React-based `ChatApp.tsx`) is unaffected — zero shared code. Resolves the stale P0 TODO about the `marked` importmap pin, which was moot since the widget was unused.
+
 ## [1.6.8.0] - 2026-02-22
 
 ### Fixed
