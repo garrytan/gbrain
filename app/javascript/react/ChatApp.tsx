@@ -201,13 +201,13 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
   const renderThinkingBlock = (block: StreamingBlock, i: number) => {
     if (block.type === 'model_thinking' && 'content' in block && block.content) {
       return (
-        <div key={i} className="text-hills/70 text-[13px] whitespace-pre-wrap"
+        <div key={i} className="text-hills/70 text-[13px] [&_p]:m-0 [&_p]:mb-1"
              dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
       );
     }
     if (block.type === 'thinking' && 'content' in block) {
       return (
-        <div key={i} className="text-hills italic text-[13px]"
+        <div key={i} className="text-hills italic text-[13px] [&_p]:m-0 [&_p]:mb-1"
              dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
       );
     }
@@ -238,7 +238,9 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
               <Spinner className="w-3 h-3" />
               <span>Thinking...</span>
             </div>
-            {thinkingBlocks.map(renderThinkingBlock)}
+            <div className="space-y-1.5">
+              {thinkingBlocks.map(renderThinkingBlock)}
+            </div>
           </div>
         )
       )}
