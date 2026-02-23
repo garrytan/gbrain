@@ -47,11 +47,6 @@ class PagesController < ApplicationController
     @needs_greeting = !current_user&.admin? && @messages.empty?
   end
 
-  # Old chat-focused homepage preserved at /homepage2
-  def home_v1
-    @posts = Post.published.public_posts.newest_first.limit(10)
-  end
-
   def blocked
     render layout: false
   end

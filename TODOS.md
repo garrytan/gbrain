@@ -2,10 +2,6 @@
 
 Tracked tasks and future work for Garry's List.
 
-## P0: Blocking
-
-- [ ] **Fix `marked` importmap pin (chat broken)** — `chat_controller.js` imports `marked` via bare ES6 import but it's not pinned in `config/importmap.rb`. Controller fails to register entirely: `Failed to resolve module specifier 'marked'`. Chat UI is silently broken. Fix: `pin "marked"` in `config/importmap.rb`. Files: `config/importmap.rb`, `app/javascript/controllers/chat_controller.js`. Verify: browser console should be clean on any page with chat.
-
 ## P1: Should Do
 
 - [x] **Extract eval docs from CLAUDE.md into `docs/EVALS.md`** — DONE: CLAUDE.md slimmed from 1216 → ~500 lines. Eval docs → `docs/EVALS.md`, batch processing → `docs/BATCH_PROCESSING.md`, stubbing → `docs/TESTING.md`, ops → expanded `MAINTENANCE.md`. Zero information loss.
@@ -222,6 +218,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Admin review flags** - Show warnings in admin UI for posts citing un-crawled sources
 
 ## Completed
+
+### Dead Code Cleanup
+- [x] **Remove dead homepage chat widget** - Deleted chat_controller.js, chat_modal_controller.js, home_chat_controller (Ruby + JS), widget partial, home_v1 view, and associated routes/tests. The homepage chat widget was unused — live chat is React-based (`ChatApp.tsx`). The P0 `marked` importmap bug was moot since the widget was dead code.
 
 ### Smart Content Summarization (v0.14.3)
 - [x] **ContentSummarizer verbatim tags** - Summaries now use `{{verbatim: "..."}}` tags to preserve quotable content (anecdotes, stats, quotes)
