@@ -480,6 +480,184 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_match(/503/, failed_cand["enrichment_error"])
   end
 
+  # ── enrich_person (single candidate enrichment) ──
+
+  test "enrich_person finds Ballotpedia page, scrapes, and populates bio" do
+    person = Person.find_or_create_by!(name: "Test Candidate")
+    candidacy = nil
+
+    # Stub Exa search to return a Ballotpedia URL
+    WebSearchService.unstub(:search)
+    WebSearchService.stubs(:search).with(
+      "Test Candidate ballotpedia",
+      num_results: 3,
+      include_content: false
+    ).returns({
+      results: [{ title: "Test Candidate - Ballotpedia", url: "https://ballotpedia.org/Test_Candidate", content: nil }],
+      query: "Test Candidate ballotpedia",
+      total: 1
+    })
+
+    # Stub scrape
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/Test_Candidate").returns({
+      content: "Test Candidate bio page content",
+      title: "Test Candidate - Ballotpedia",
+      url: "https://ballotpedia.org/Test_Candidate"
+    })
+
+    # Stub Haiku extraction
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response)
+
+    result = @service.enrich_person(person, candidacy: candidacy)
+
+    assert_equal :enriched, result[:status]
+    assert_includes result[:fields], "bio"
+    assert_includes result[:fields], "ballotpedia_url"
+    assert_equal "https://ballotpedia.org/Test_Candidate", result[:ballotpedia_url]
+
+    person.reload
+    assert_equal "Stephen Sherrill is a San Francisco politician and community advocate.", person.bio
+    assert_equal "https://ballotpedia.org/Test_Candidate", person.ballotpedia_url
+  end
+
+  test "enrich_person skips when bio already present" do
+    person = Person.find_or_create_by!(name: "Has Bio")
+    person.update!(bio: "Already has a bio")
+
+    result = @service.enrich_person(person)
+
+    assert_equal :skipped, result[:status]
+  end
+
+  test "enrich_person returns no_ballotpedia when no search results" do
+    person = Person.find_or_create_by!(name: "Nobody Famous")
+
+    WebSearchService.unstub(:search)
+    WebSearchService.stubs(:search).returns({ results: [], query: "Nobody Famous ballotpedia", total: 0 })
+
+    result = @service.enrich_person(person)
+
+    assert_equal :no_ballotpedia, result[:status]
+  end
+
+  test "enrich_person rejects generic election page URLs and non-ballotpedia results" do
+    person = Person.find_or_create_by!(name: "Generic Page Person")
+
+    WebSearchService.unstub(:search)
+    WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "LinkedIn", url: "https://linkedin.com/in/generic-person", content: nil },
+        { title: "SF Elections", url: "https://ballotpedia.org/Municipal_elections_in_San_Francisco", content: nil }
+      ],
+      query: "Generic Page Person ballotpedia",
+      total: 2
+    })
+
+    result = @service.enrich_person(person)
+
+    assert_equal :no_ballotpedia, result[:status]
+  end
+
+  test "enrich_person enriches candidacy fields when candidacy provided" do
+    person = Person.find_or_create_by!(name: "Candidacy Enrichment Test")
+    race = Race.first
+    candidacy = Candidacy.create!(person: person, race: race)
+
+    WebSearchService.unstub(:search)
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Test", url: "https://ballotpedia.org/Candidacy_Test", content: nil }],
+      query: "Candidacy Enrichment Test ballotpedia",
+      total: 1
+    })
+
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/Candidacy_Test").returns({
+      content: "Bio page", title: "Test", url: "https://ballotpedia.org/Candidacy_Test"
+    })
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response)
+
+    result = @service.enrich_person(person, candidacy: candidacy)
+
+    assert_equal :enriched, result[:status]
+    assert_includes result[:fields], "endorsements"
+
+    candidacy.reload
+    assert_equal [{ "org" => "Sierra Club", "date" => "2026-03-15" }], candidacy.endorsements
+  end
+
+  test "enrich_person returns error on scrape failure" do
+    person = Person.find_or_create_by!(name: "Scrape Fail Person")
+
+    WebSearchService.unstub(:search)
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Test", url: "https://ballotpedia.org/Scrape_Fail", content: nil }],
+      query: "Scrape Fail Person ballotpedia",
+      total: 1
+    })
+
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).raises(FirecrawlService::Error, "Page not found")
+
+    result = @service.enrich_person(person)
+
+    assert_equal :error, result[:status]
+    assert_match(/Page not found/, result[:message])
+  end
+
+  # ── apply_enrichment unit test ──
+
+  test "apply_enrichment updates person and candidacy fields" do
+    person = Person.find_or_create_by!(name: "Apply Enrichment Test")
+    race = Race.first
+    candidacy = Candidacy.create!(person: person, race: race)
+
+    candidate_data = {
+      "bio" => "A test bio.",
+      "photo_url" => "https://example.com/photo.jpg",
+      "social_links" => { "twitter" => "https://twitter.com/test" },
+      "campaign_website" => "https://test.com",
+      "previous_offices" => ["City Council"],
+      "endorsements" => [{ "org" => "Test Org", "date" => "2026-01-01" }],
+      "funding_raised_cents" => 500000,
+      "funding_spent_cents" => 250000,
+      "policy_positions" => { "housing" => "pro-building" }
+    }
+
+    fields = @service.send(:apply_enrichment, person, candidacy, candidate_data)
+
+    assert_includes fields, "bio"
+    assert_includes fields, "photo_url"
+    assert_includes fields, "social_links"
+    assert_includes fields, "website"
+    assert_includes fields, "previous_offices"
+    assert_includes fields, "endorsements"
+    assert_includes fields, "funding_raised_cents"
+    assert_includes fields, "funding_spent_cents"
+    assert_includes fields, "policy_positions"
+
+    person.reload
+    assert_equal "A test bio.", person.bio
+    assert_equal "https://example.com/photo.jpg", person.photo_url
+
+    candidacy.reload
+    assert_equal 500000, candidacy.funding_raised_cents
+    assert_equal({ "housing" => "pro-building" }, candidacy.policy_positions)
+  end
+
+  test "apply_enrichment works without candidacy" do
+    person = Person.find_or_create_by!(name: "No Candidacy Test")
+
+    candidate_data = { "bio" => "Solo bio.", "photo_url" => nil }
+
+    fields = @service.send(:apply_enrichment, person, nil, candidate_data)
+
+    assert_includes fields, "bio"
+    person.reload
+    assert_equal "Solo bio.", person.bio
+  end
+
   private
 
   def sample_markdown

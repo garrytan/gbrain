@@ -51,6 +51,9 @@
                   <span class="text-[11px] font-medium text-hills bg-fog px-1.5 py-0.5 rounded ml-1">Incumbent</span>
                 <% end %>
               </p>
+              <% if endorsed.person.bio.present? %>
+                <p class="text-sm text-hills mt-1"><%= endorsed.person.bio %></p>
+              <% end %>
               <% if endorsed.gl_reasoning.present? %>
                 <div data-controller="text-clamp" data-text-clamp-lines-value="8">
                   <p class="text-sm text-hills mt-1 line-clamp-[8]" data-text-clamp-target="text"><%= endorsed.gl_reasoning %></p>
@@ -77,6 +80,9 @@
                       <span class="text-[11px] font-medium text-water bg-fog px-1.5 py-0.5 rounded ml-1 line-through">Withdrew</span>
                     <% end %>
                   </p>
+                  <% if candidacy.person.bio.present? %>
+                    <p class="text-xs text-hills mt-0.5"><%= candidacy.person.bio %></p>
+                  <% end %>
                 </div>
               <% end %>
             </div>

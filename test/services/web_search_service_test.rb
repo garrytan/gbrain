@@ -299,6 +299,34 @@ class WebSearchServiceTest < ActiveSupport::TestCase
     refute body.key?(:contents)
   end
 
+  test "includes includeDomains in request body when provided" do
+    body = WebSearchService.send(:build_request_body, "test",
+      num_results: 3, include_content: true, category: nil, start_date: nil,
+      include_domains: ["ballotpedia.org"])
+
+    assert_equal ["ballotpedia.org"], body[:includeDomains]
+  end
+
+  test "omits includeDomains when not provided" do
+    body = WebSearchService.send(:build_request_body, "test",
+      num_results: 3, include_content: true, category: nil, start_date: nil)
+
+    refute body.key?(:includeDomains)
+  end
+
+  test "include_domains affects cache key" do
+    call_count = 0
+    WebSearchService.stubs(:execute_search).with { call_count += 1; true }.returns(
+      { results: [], query: "test", total: 0 }
+    )
+
+    WebSearchService.search("test", include_domains: ["ballotpedia.org"])
+    WebSearchService.search("test", include_domains: ["wikipedia.org"])
+    WebSearchService.search("test") # no domains
+
+    assert_equal 3, call_count
+  end
+
   private
 
   def stub_exa_response(status, body, headers: {})

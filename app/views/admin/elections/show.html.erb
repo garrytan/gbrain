@@ -43,6 +43,15 @@
   <%# ── Races & Candidacy Endorsements ── %>
   <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
     <h2 class="text-lg font-semibold">Races</h2>
+    <% missing_bio_count = @races.flat_map(&:candidacies).count { |c| c.person.bio.blank? } %>
+    <% if missing_bio_count > 0 %>
+      <%= button_to "Generate All Bios (#{missing_bio_count})",
+            generate_all_bios_admin_election_path(@election),
+            method: :post,
+            class: "btn btn-primary",
+            style: "font-size: 12px; padding: 4px 12px;",
+            data: { turbo_submits_with: "Generating bios...", turbo_confirm: "Generate bios for #{missing_bio_count} candidates? This may take a few minutes." } %>
+    <% end %>
   </div>
 
   <details class="mb-4" style="font-size: 13px;">
@@ -111,14 +120,12 @@
               <th style="width: 40px;"></th>
             </tr>
           </thead>
-          <tbody>
-            <% race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] }.each do |candidacy| %>
-              <%= render "admin/elections/candidacy_row", candidacy: candidacy %>
-            <% end %>
-            <% if race.candidacies.empty? %>
-              <tr><td colspan="4" class="text-light" style="text-align: center; padding: 16px;">Candidates TBD</td></tr>
-            <% end %>
-          </tbody>
+          <% race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] }.each do |candidacy| %>
+            <%= render "admin/elections/candidacy_row", candidacy: candidacy %>
+          <% end %>
+          <% if race.candidacies.empty? %>
+            <tbody><tr><td colspan="4" class="text-light" style="text-align: center; padding: 16px;">Candidates TBD</td></tr></tbody>
+          <% end %>
         </table>
 
         <div style="padding: 8px 12px; border-top: 1px solid var(--fog-dark);">

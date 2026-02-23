@@ -370,8 +370,15 @@ Rails.application.routes.draw do
       end
     end
     resources :elections, only: [:index, :show, :create] do
+      member do
+        post :generate_all_bios
+      end
       resources :races, only: [:create, :destroy]
-      resources :candidacies, only: [:create, :update, :destroy]
+      resources :candidacies, only: [:create, :update, :destroy] do
+        member do
+          post :generate_bio
+        end
+      end
       resources :ballot_measures, only: [:create, :update, :destroy]
     end
     resources :ballotpedia_imports, only: [:index, :show, :create] do

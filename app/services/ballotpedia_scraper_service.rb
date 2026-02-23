@@ -7,8 +7,59 @@ class BallotpediaScraperService
     "us" => { scope_key: "national_exec", scope_value: "UNITED STATES" }
   }.freeze
 
+  # URL path segments that indicate generic election/ballot list pages (not individual candidate pages)
+  GENERIC_PAGE_PATTERNS = %w[election ballot_measures municipal_elections].freeze
+
   def initialize(verbose: false)
     self.verbose_logging = verbose
+  end
+
+  # Enrich a single person by searching Ballotpedia for their page.
+  # Called from admin UI "Generate Bio" button.
+  #
+  # @param person [Person] the person to enrich
+  # @param candidacy [Candidacy, nil] optional candidacy to enrich with endorsements/funding
+  # @return [Hash] { status: :enriched/:skipped/:no_ballotpedia/:error, ... }
+  def enrich_person(person, candidacy: nil)
+    return { status: :skipped, message: "Bio already present" } if person.bio.present?
+
+    # Search Exa for this person's Ballotpedia page.
+    # Note: "ballotpedia" is in the query rather than using includeDomains because
+    # Exa silently ignores includeDomains for people-type queries (only LinkedIn allowed).
+    search_result = WebSearchService.search(
+      "#{person.name} ballotpedia",
+      num_results: 3,
+      include_content: false
+    )
+
+    # Find the first result that's actually on ballotpedia.org and not a generic page
+    url = search_result[:results]
+      &.map { |r| r[:url] }
+      &.find do |u|
+        next false unless u&.include?("ballotpedia.org")
+        path = URI.parse(u).path.to_s.downcase
+        GENERIC_PAGE_PATTERNS.none? { |pattern| path.include?(pattern) }
+      end
+
+    return { status: :no_ballotpedia, message: "No Ballotpedia page found for #{person.name}" } unless url
+
+    # Scrape and extract
+    scraped = scrape_with_retry(url)
+    candidate_data = extract_candidate_via_haiku(scraped[:content], url)
+
+    enriched_fields = apply_enrichment(person, candidacy, candidate_data)
+
+    # Save ballotpedia_url
+    unless person.ballotpedia_url.present?
+      person.update!(ballotpedia_url: url)
+      enriched_fields << "ballotpedia_url"
+    end
+
+    { status: :enriched, fields: enriched_fields, ballotpedia_url: url }
+  rescue WebSearchService::Error => e
+    { status: :error, message: "Search failed: #{e.message}" }
+  rescue => e
+    { status: :error, message: "#{e.class}: #{e.message}" }
   end
 
   def process_import!(import)
@@ -416,51 +467,7 @@ class BallotpediaScraperService
           scraped = scrape_with_retry(person.ballotpedia_url)
           candidate_data = extract_candidate_via_haiku(scraped[:content], person.ballotpedia_url)
 
-          enriched_fields = []
-
-          # Update Person fields
-          person_updates = {}
-          if candidate_data["bio"].present?
-            person_updates[:bio] = candidate_data["bio"]
-            enriched_fields << "bio"
-          end
-          if candidate_data["photo_url"].present?
-            person_updates[:photo_url] = candidate_data["photo_url"]
-            enriched_fields << "photo_url"
-          end
-          if candidate_data["social_links"].present? && candidate_data["social_links"].values.any?(&:present?)
-            person_updates[:social_links] = candidate_data["social_links"]
-            enriched_fields << "social_links"
-          end
-          if candidate_data["campaign_website"].present?
-            person_updates[:website] = candidate_data["campaign_website"]
-            enriched_fields << "website"
-          end
-          if candidate_data["previous_offices"].present? && candidate_data["previous_offices"].any?
-            person_updates[:previous_offices] = candidate_data["previous_offices"]
-            enriched_fields << "previous_offices"
-          end
-          person.update!(person_updates) if person_updates.any?
-
-          # Update Candidacy fields
-          candidacy_updates = {}
-          if candidate_data["endorsements"].present? && candidate_data["endorsements"].any?
-            candidacy_updates[:endorsements] = candidate_data["endorsements"]
-            enriched_fields << "endorsements"
-          end
-          if candidate_data["funding_raised_cents"].present?
-            candidacy_updates[:funding_raised_cents] = candidate_data["funding_raised_cents"]
-            enriched_fields << "funding_raised_cents"
-          end
-          if candidate_data["funding_spent_cents"].present?
-            candidacy_updates[:funding_spent_cents] = candidate_data["funding_spent_cents"]
-            enriched_fields << "funding_spent_cents"
-          end
-          if candidate_data["policy_positions"].present? && candidate_data["policy_positions"].any?
-            candidacy_updates[:policy_positions] = candidate_data["policy_positions"]
-            enriched_fields << "policy_positions"
-          end
-          candidacy.update!(candidacy_updates) if candidacy_updates.any?
+          enriched_fields = apply_enrichment(person, candidacy, candidate_data)
 
           # Update results JSON for this candidate
           cand_result = race_result[:candidates]&.find { |c| c[:name] == person.name }
@@ -480,6 +487,60 @@ class BallotpediaScraperService
         end
       end
     end
+  end
+
+  # Apply extracted candidate data to person and candidacy records.
+  # Returns array of enriched field names.
+  def apply_enrichment(person, candidacy, candidate_data)
+    enriched_fields = []
+
+    # Update Person fields
+    person_updates = {}
+    if candidate_data["bio"].present?
+      person_updates[:bio] = candidate_data["bio"]
+      enriched_fields << "bio"
+    end
+    if candidate_data["photo_url"].present?
+      person_updates[:photo_url] = candidate_data["photo_url"]
+      enriched_fields << "photo_url"
+    end
+    if candidate_data["social_links"].present? && candidate_data["social_links"].values.any?(&:present?)
+      person_updates[:social_links] = candidate_data["social_links"]
+      enriched_fields << "social_links"
+    end
+    if candidate_data["campaign_website"].present?
+      person_updates[:website] = candidate_data["campaign_website"]
+      enriched_fields << "website"
+    end
+    if candidate_data["previous_offices"].present? && candidate_data["previous_offices"].any?
+      person_updates[:previous_offices] = candidate_data["previous_offices"]
+      enriched_fields << "previous_offices"
+    end
+    person.update!(person_updates) if person_updates.any?
+
+    # Update Candidacy fields (if provided)
+    if candidacy
+      candidacy_updates = {}
+      if candidate_data["endorsements"].present? && candidate_data["endorsements"].any?
+        candidacy_updates[:endorsements] = candidate_data["endorsements"]
+        enriched_fields << "endorsements"
+      end
+      if candidate_data["funding_raised_cents"].present?
+        candidacy_updates[:funding_raised_cents] = candidate_data["funding_raised_cents"]
+        enriched_fields << "funding_raised_cents"
+      end
+      if candidate_data["funding_spent_cents"].present?
+        candidacy_updates[:funding_spent_cents] = candidate_data["funding_spent_cents"]
+        enriched_fields << "funding_spent_cents"
+      end
+      if candidate_data["policy_positions"].present? && candidate_data["policy_positions"].any?
+        candidacy_updates[:policy_positions] = candidate_data["policy_positions"]
+        enriched_fields << "policy_positions"
+      end
+      candidacy.update!(candidacy_updates) if candidacy_updates.any?
+    end
+
+    enriched_fields
   end
 
   def extract_candidate_via_haiku(markdown, url)
