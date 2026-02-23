@@ -261,11 +261,11 @@ CREATE TABLE public.action_groups (
     name character varying NOT NULL,
     description text,
     join_info text,
-    emoji character varying,
     "position" integer DEFAULT 0 NOT NULL,
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    emoji character varying
 );
 
 
