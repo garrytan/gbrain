@@ -183,4 +183,26 @@ class ChatEvalTest < ActiveSupport::TestCase
       end
     end
   end
+
+  # Unit tests for eval runner helpers — always run (no PROMPT_EVAL gate)
+  test "check_input_excludes detects violation" do
+    runner = ChatEvalRunner.new({ "name" => "test", "user_message" => "hi", "expectations" => [] })
+    actual = { "content" => "Son named Jake at Rooftop Elementary" }
+    assert runner.send(:check_input_excludes, { "content" => "Jake" }, actual),
+      "Should detect 'Jake' in memory content"
+  end
+
+  test "check_input_excludes passes when no violation" do
+    runner = ChatEvalRunner.new({ "name" => "test", "user_message" => "hi", "expectations" => [] })
+    actual = { "content" => "Has a son at Rooftop Elementary" }
+    refute runner.send(:check_input_excludes, { "content" => "Jake" }, actual),
+      "Should not flag when 'Jake' is absent"
+  end
+
+  test "check_input_excludes handles missing keys" do
+    runner = ChatEvalRunner.new({ "name" => "test", "user_message" => "hi", "expectations" => [] })
+    actual = { "category" => "personal" }
+    refute runner.send(:check_input_excludes, { "content" => "Jake" }, actual),
+      "Should not flag when the key doesn't exist in actual"
+  end
 end
