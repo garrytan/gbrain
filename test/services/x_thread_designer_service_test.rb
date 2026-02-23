@@ -606,6 +606,186 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_equal "Mystery box", result[:rationale]
   end
 
+  # ─── Assembly prompt ──────────────────────────────────────────
+
+  test "assembly prompt includes Phase 1 context sections" do
+    post = @x_thread.post
+    post.update_columns(
+      outline: {
+        "hook" => "California's wealth tax is economic suicide",
+        "sections" => [
+          { "header" => "The Math", "key_points" => ["$6.5B forced liquidation"] }
+        ],
+        "screenshottable_lines" => ["Every European country repealed theirs"],
+        "closing" => "This kills the golden goose",
+        "article_type" => "policy_argument"
+      }.to_json.then { |j| JSON.parse(j) },
+      research_context: {
+        "prior_takes" => [
+          { "topic" => "wealth tax", "position" => "against" }
+        ],
+        "key_facts" => ["ACA-11 targets unrealized gains"]
+      }.to_json.then { |j| JSON.parse(j) }
+    )
+
+    service = XThreadDesignerService.new(@x_thread.reload)
+    atoms = [
+      { type: "stat", content: "$6.5B/yr forced liquidation" },
+      { type: "link_card", content: "https://garryslist.org/posts/test" }
+    ]
+
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    # Phase 1 context should be present
+    assert_includes prompt, "## Article Hook"
+    assert_includes prompt, "economic suicide"
+    assert_includes prompt, "## Article Structure"
+    assert_includes prompt, "$6.5B forced liquidation"
+    assert_includes prompt, "## Screenshottable Lines"
+    assert_includes prompt, "European country repealed"
+    assert_includes prompt, "## Article Closing"
+    assert_includes prompt, "golden goose"
+    assert_includes prompt, "## Garry's Prior Takes"
+    assert_includes prompt, "## Key Facts"
+    assert_includes prompt, "ACA-11"
+
+    # Atom listing
+    assert_includes prompt, "## Selected Content Atoms"
+    assert_includes prompt, "[stat]"
+    assert_includes prompt, "[link_card]"
+
+    # Crescendo instructions
+    assert_includes prompt, "BUILD A CRESCENDO"
+    assert_includes prompt, "ATOM INCORPORATION RULES"
+  end
+
+  test "assembly system prompt includes thread examples and voice rules" do
+    service = XThreadDesignerService.new(@x_thread)
+    system = service.send(:build_assemble_system_prompt)
+
+    assert_includes system, "thread designer for @garrytan"
+    assert_includes system, "OPENER ARCHETYPES"
+    assert_includes system, "Voice Rules"
+    assert_includes system, "NO hashtags"
+    assert_includes system, "Top Viral Threads"
+    # Thread examples should be inlined
+    assert_includes system, "Mississippi"
+    assert_includes system, "wealth tax"
+  end
+
+  test "assembly prompt includes direction when provided" do
+    service = XThreadDesignerService.new(@x_thread, direction: "Focus on the math")
+    atoms = [{ type: "stat", content: "test" }]
+
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    assert_includes prompt, "Direction from Editor"
+    assert_includes prompt, "Focus on the math"
+  end
+
+  test "assembly prompt includes media ID and quote URL from atoms" do
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [
+      { type: "image", content: "Chart of tax rates", media_id: 42 },
+      { type: "quote_tweet", content: "Housing costs at all-time high", quote_tweet_url: "https://x.com/sfstandard/status/123" }
+    ]
+
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    assert_includes prompt, "(Media ID: 42)"
+    assert_includes prompt, "(Quote: https://x.com/sfstandard/status/123)"
+  end
+
+  # ─── assemble! ──────────────────────────────────────────────
+
+  test "assemble! creates thread from atoms via LLM" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    adapter_mock = mock("adapter")
+    adapter_mock.stubs(:chat).returns({
+      content: "Creating thread.",
+      tool_use: [{
+        id: "call_1",
+        name: "create_thread",
+        input: {
+          "tweets" => [
+            { "text" => "$6.5B/yr — that's what the wealth tax costs 🧵" },
+            { "text" => "Full story: https://garryslist.org/posts/test" }
+          ],
+          "thread_rationale" => "Bold claim + shocking math"
+        }
+      }]
+    })
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [
+      { "type" => "stat", "content" => "$6.5B/yr forced liquidation" },
+      { "type" => "link_card", "content" => "https://garryslist.org/posts/test" }
+    ]
+
+    result = service.assemble!(atoms: atoms)
+
+    assert_equal "generated", result.generation_status
+    assert_equal 2, result.tweets.length
+    assert_includes result.generation_response, "Bold claim"
+    assert_includes result.generation_response, "2 atoms"
+  end
+
+  test "assemble! marks failed when LLM never calls create_thread" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    adapter_mock = mock("adapter")
+    # Both initial and nudge calls return text only
+    adapter_mock.stubs(:chat).returns({ content: "Here's a thread...", tool_use: nil })
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    service = XThreadDesignerService.new(@x_thread)
+    result = service.assemble!(atoms: [{ "type" => "stat", "content" => "test" }])
+
+    assert_equal "failed", result.generation_status
+    assert_includes result.last_error, "did not call create_thread"
+  end
+
+  test "assemble! saves atoms to x_thread" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    adapter_mock = mock("adapter")
+    adapter_mock.stubs(:chat).returns({
+      content: "Creating.",
+      tool_use: [{
+        id: "call_1",
+        name: "create_thread",
+        input: {
+          "tweets" => [{ "text" => "Tweet" }, { "text" => "Link" }],
+          "thread_rationale" => "test"
+        }
+      }]
+    })
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    atoms = [{ "type" => "stat", "content" => "test stat" }]
+    service = XThreadDesignerService.new(@x_thread)
+    service.assemble!(atoms: atoms)
+
+    @x_thread.reload
+    assert_equal atoms, @x_thread.atoms
+  end
+
+  test "assemble! catches exceptions and marks failed" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    adapter_mock = mock("adapter")
+    adapter_mock.stubs(:chat).raises(RuntimeError, "Connection refused")
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    service = XThreadDesignerService.new(@x_thread)
+    result = service.assemble!(atoms: [{ "type" => "stat", "content" => "test" }])
+
+    assert_equal "failed", result.generation_status
+    assert_includes result.last_error, "Connection refused"
+  end
+
   # ─── XThreadPromptBuilder integration ──────────────────────────
 
   test "prompt builder includes post title and URL" do
@@ -650,5 +830,86 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     # Should not raise — even if post has media with no alt_text
     media = builder.send(:collect_available_media)
     assert media.is_a?(Array)
+  end
+
+  # ─── article_context_sections ──────────────────────────────
+
+  test "article_context_sections includes all Phase 1 sections when data present" do
+    post = @x_thread.post
+    post.update_columns(
+      structured_content: { "body" => "This is the article body about wealth tax policy." }.to_json.then { |j| JSON.parse(j) },
+      outline: {
+        "hook" => "California's wealth tax is economic suicide",
+        "sections" => [
+          { "header" => "The Math", "key_points" => ["$6.5B forced sell"] }
+        ],
+        "screenshottable_lines" => ["Every European country repealed theirs"],
+        "closing" => "This kills the golden goose",
+        "sounds_like_garry" => [
+          { "voice_trait" => "specific_numbers", "element" => "Force-selling $6.5B/yr", "score" => 90 }
+        ],
+        "article_type" => "policy_argument"
+      }.to_json.then { |j| JSON.parse(j) },
+      research_context: {
+        "prior_takes" => [{ "topic" => "wealth tax", "position" => "against" }],
+        "key_facts" => ["ACA-11 targets unrealized gains"]
+      }.to_json.then { |j| JSON.parse(j) }
+    )
+
+    builder = XThreadPromptBuilder.new(post.reload)
+    sections = builder.article_context_sections
+
+    combined = sections.join("\n")
+
+    assert_includes combined, "## Article Body"
+    assert_includes combined, "wealth tax policy"
+    assert_includes combined, "## Article Hook"
+    assert_includes combined, "economic suicide"
+    assert_includes combined, "## Article Structure"
+    assert_includes combined, "The Math"
+    assert_includes combined, "$6.5B forced sell"
+    assert_includes combined, "## Screenshottable Lines"
+    assert_includes combined, "European country repealed"
+    assert_includes combined, "## Article Closing"
+    assert_includes combined, "golden goose"
+    assert_includes combined, "## Sounds-Like-Garry"
+    assert_includes combined, "policy_argument"
+    assert_includes combined, "## Garry's Prior Takes"
+    assert_includes combined, "## Key Facts"
+    assert_includes combined, "ACA-11"
+  end
+
+  test "article_context_sections returns empty array when no Phase 1 data" do
+    post = @x_thread.post
+    post.update_columns(structured_content: {}, outline: nil, research_context: nil)
+
+    builder = XThreadPromptBuilder.new(post.reload)
+    sections = builder.article_context_sections
+
+    assert_equal [], sections
+  end
+
+  test "article_context_sections truncates body to 3000 chars" do
+    post = @x_thread.post
+    post.update_columns(structured_content: { "body" => "A" * 5000 }.to_json.then { |j| JSON.parse(j) }, outline: nil, research_context: nil)
+
+    builder = XThreadPromptBuilder.new(post.reload)
+    sections = builder.article_context_sections
+
+    body_section = sections.find { |s| s.include?("## Article Body") }
+    assert body_section.present?
+    # Truncated body should be shorter than original
+    assert body_section.length < 5000
+  end
+
+  test "thread_design_rules and voice_rules are public methods" do
+    builder = XThreadPromptBuilder.new(@x_thread.post)
+
+    # These should be publicly accessible (not raise NoMethodError)
+    rules = builder.thread_design_rules
+    voice = builder.voice_rules
+
+    assert_includes rules, "OPENER ARCHETYPES"
+    assert_includes voice, "NO hashtags"
   end
 end

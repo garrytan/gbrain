@@ -1,9 +1,9 @@
 # Designs X/Twitter threads for promoting Garry's List posts.
 #
-# Uses an agentic tool-calling loop (Opus 4.6) to research the topic,
-# find quote-tweet targets, and design a thread of 3-8 tweets.
+# Two modes: design! (agentic research + composition) and
+# assemble! (single-shot composition from pre-selected atoms).
 #
-# ─── Agentic Loop Flow ──────────────────────────────────────────
+# ─── Agentic Design Flow (design!) ─────────────────────────────
 #
 #   ┌────────────────────┐
 #   │ Build prompt from  │
@@ -28,6 +28,23 @@
 #                        ├── YES ──► Parse + save
 #                        └── NO ───► Mark failed
 #
+# ─── Assembly Flow (assemble!) ─────────────────────────────────
+#
+#   ┌────────────────────┐
+#   │ Build prompt from  │
+#   │ Atoms + Phase 1    │
+#   │ context + examples │
+#   └────────┬───────────┘
+#            ▼
+#   ┌────────────────────┐
+#   │  Single Opus call  │
+#   │  (create_thread    │
+#   │   tool only)       │
+#   └────────┬───────────┘
+#            │  create_thread called?
+#            ├── YES ──► Enrich with atom media/quotes, save
+#            └── NO ───► Nudge once, then fail
+#
 class XThreadDesignerService
   include ToolCallingLoop
   include VerboseLogging
@@ -38,6 +55,84 @@ class XThreadDesignerService
     @direction = direction || x_thread.direction
     @grok_service = GrokSearchService.new
     @llm = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS)
+  end
+
+  # Assemble a thread from pre-selected content atoms.
+  # Simpler than design! — no research tools needed, just writes tweets around atoms.
+  #
+  # @param atoms [Array<Hash>] Selected atoms with type, content, media_id, quote_tweet_url
+  # @return [XThread] the updated thread
+  def assemble!(atoms:)
+    log "[XThreadDesignerService:#{@x_thread.id}].assemble! - #{atoms.length} atoms"
+
+    @x_thread.update!(generation_status: "generating", atoms: atoms)
+
+    system_prompt = build_assemble_system_prompt
+    user_prompt = build_assemble_prompt(atoms)
+
+    response = @llm.chat(
+      system: system_prompt,
+      messages: [{ role: "user", content: user_prompt }],
+      tools: [XThreadTools::CreateThreadTool.to_tool_definition]
+    )
+
+    thread_data = nil
+
+    if response[:tool_use].present?
+      create_call = response[:tool_use].find { |t| t[:name] == "create_thread" }
+      if create_call
+        result = { tool_call_log: [{ name: "create_thread", input: create_call[:input] }] }
+        thread_data = extract_thread_from_result(result)
+      end
+    end
+
+    # Nudge if needed
+    if thread_data.nil?
+      nudge = @llm.chat(
+        system: system_prompt,
+        messages: [
+          { role: "user", content: user_prompt },
+          { role: "assistant", content: response[:content].to_s },
+          { role: "user", content: "You MUST call the create_thread tool now with your thread design." }
+        ],
+        tools: [XThreadTools::CreateThreadTool.to_tool_definition]
+      )
+
+      if nudge[:tool_use].present?
+        create_call = nudge[:tool_use].find { |t| t[:name] == "create_thread" }
+        if create_call
+          result = { tool_call_log: [{ name: "create_thread", input: create_call[:input] }] }
+          thread_data = extract_thread_from_result(result)
+        end
+      end
+    end
+
+    if thread_data
+      enrich_tweets_with_atoms!(thread_data[:tweets], atoms)
+
+      @x_thread.update!(
+        tweets: thread_data[:tweets],
+        generation_status: "generated",
+        generation_response: "Assembled from #{atoms.length} atoms. Rationale: #{thread_data[:rationale]}",
+        generated_at: Time.current
+      )
+      log "[XThreadDesignerService:#{@x_thread.id}].assemble! - success, #{thread_data[:tweets].length} tweets"
+    else
+      @x_thread.update!(
+        generation_status: "failed",
+        last_error: "LLM did not call create_thread tool during assembly"
+      )
+      log "[XThreadDesignerService:#{@x_thread.id}].assemble! - failed: no create_thread call"
+    end
+
+    @x_thread
+  rescue => e
+    log "[XThreadDesignerService:#{@x_thread.id}].assemble! - error: #{e.class}: #{e.message}"
+    @x_thread.update!(
+      generation_status: "failed",
+      last_error: "#{e.class}: #{e.message}".truncate(2000)
+    )
+    @x_thread
   end
 
   # Design a thread. Updates the XThread in place.
@@ -189,6 +284,122 @@ class XThreadDesignerService
       block&.call({ type: :tool_result, name: tool_use[:name], result: result, duration_ms: duration_ms })
 
       { id: tool_use[:id], name: tool_use[:name], result: result }
+    end
+  end
+
+  # ─── Assemble prompt building ──────────────────────────────
+
+  def build_assemble_system_prompt
+    prompt_builder = XThreadPromptBuilder.new(@post)
+    examples = XThreadTools::GetThreadExamplesTool.new(user: @x_thread.created_by).call({})
+
+    <<~PROMPT
+      You are a thread designer for @garrytan on X/Twitter. Your job is to create
+      a thread of 3-8 tweets from pre-selected content atoms.
+
+      The atoms are the RAW MATERIAL. The article context gives you NARRATIVE ARC.
+      Your job: turn atoms into a thread that builds to a crescendo —
+      each tweet more compelling than the last.
+
+      CRITICAL: You MUST call the create_thread tool with your final thread.
+      Do NOT respond with text — only call the tool.
+
+      #{prompt_builder.thread_design_rules}
+
+      #{prompt_builder.voice_rules}
+
+      ## Reference: @garrytan's Top Viral Threads
+      #{examples}
+    PROMPT
+  end
+
+  def build_assemble_prompt(atoms)
+    prompt_builder = XThreadPromptBuilder.new(@post)
+
+    sections = []
+    sections << "## Article\n"
+    sections << "Title: #{@post.title}"
+    sections << "URL: https://garryslist.org/posts/#{@post.to_param}"
+    sections << "TLDR: #{@post.tldr}" if @post.tldr.present?
+    sections << ""
+
+    # Phase 1 context (shared with design prompt via XThreadPromptBuilder)
+    sections += prompt_builder.article_context_sections
+
+    # Selected atoms (the actual thread building blocks)
+    sections << "## Selected Content Atoms (build your thread from these)\n"
+    atoms.each_with_index do |atom, i|
+      atom = atom.with_indifferent_access
+      line = "#{i + 1}. [#{atom[:type]}] #{atom[:content]}"
+      line += " (Media ID: #{atom[:media_id]})" if atom[:media_id].present?
+      line += " (Quote: #{atom[:quote_tweet_url]})" if atom[:quote_tweet_url].present?
+      sections << line
+    end
+    sections << ""
+
+    # Crescendo-aware instructions
+    sections << "## Instructions"
+    sections << ""
+    sections << "BUILD A CRESCENDO: The thread must escalate in intensity."
+    sections << "- Tweet 1: Hook that stops the scroll. Use the article's hook angle above."
+    sections << "- Middle tweets: Each MUST incorporate its atom's content directly into"
+    sections << "  punchy text. Don't just mention it — weave the stat/quote/fact in."
+    sections << "- Final tweets: Peak intensity ('so what' moment), then CTA with article link."
+    sections << ""
+    sections << "ATOM INCORPORATION RULES:"
+    sections << "- STAT atoms: Lead with the number. '$6.5B/yr' not 'significant impact'"
+    sections << "- BANGER TAKE atoms: Use the take AS the tweet, edit for punch only"
+    sections << "- QUOTE TWEET atoms: Write a reaction/setup, set quote_tweet_url in the tool call"
+    sections << "- IMAGE atoms: Write text that complements the image, set media_content_media_ids"
+    sections << "- NEWS FACT atoms: Frame with 'why it matters' angle"
+    sections << "- LINK CARD: Last tweet. Punchy CTA + URL"
+    sections << ""
+    sections << "CRITICAL CHARACTER LIMIT:"
+    sections << "- EVERY tweet MUST be under 280 weighted chars. URLs count as 23, emoji as 2."
+    sections << "- Hook tweet (tweet 1) must be SHORT and punchy — don't cram the entire stat."
+    sections << "  Pull ONE number or ONE claim for the hook, save detail for tweet 2."
+    sections << "- If a tweet is close to 280 chars, CUT words. Shorter is better."
+    sections << ""
+    sections << "- Call create_thread with the result"
+
+    if @direction.present?
+      sections << "\n## Direction from Editor\n#{@direction}"
+    end
+
+    sections.join("\n")
+  end
+
+  # Auto-populate media IDs and quote URLs from atoms onto generated tweets
+  def enrich_tweets_with_atoms!(tweets, atoms)
+    atoms_by_type = atoms.group_by { |a| (a["type"] || a[:type]).to_s }
+
+    # For image atoms, attach media_id to tweets that reference them
+    image_atoms = (atoms_by_type["image"] || []).select { |a| (a["media_id"] || a[:media_id]).present? }
+    quote_atoms = (atoms_by_type["quote_tweet"] || []).select { |a| (a["quote_tweet_url"] || a[:quote_tweet_url]).present? }
+
+    tweets.each do |tweet|
+      text = tweet["text"].to_s.downcase
+
+      # Try to match image atoms to tweets by content overlap
+      image_atoms.each do |atom|
+        content = (atom["content"] || atom[:content]).to_s.downcase
+        # Simple overlap: if tweet text contains key words from atom content
+        key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
+        if key_words.any? && key_words.any? { |w| text.include?(w) }
+          media_id = atom["media_id"] || atom[:media_id]
+          tweet["media_content_media_ids"] ||= []
+          tweet["media_content_media_ids"] << media_id unless tweet["media_content_media_ids"].include?(media_id)
+        end
+      end
+
+      # Try to match quote tweet atoms
+      quote_atoms.each do |atom|
+        content = (atom["content"] || atom[:content]).to_s.downcase
+        key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
+        if key_words.any? && key_words.any? { |w| text.include?(w) }
+          tweet["quote_tweet_url"] ||= atom["quote_tweet_url"] || atom[:quote_tweet_url]
+        end
+      end
     end
   end
 

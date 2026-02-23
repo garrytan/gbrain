@@ -5,8 +5,8 @@
 #   ┌──────────────────────────────────────────────────────────────┐
 #   │  CONTEXT (material first)                                    │
 #   │  ├── Post content (title, subtitle, TLDR, body)             │
-#   │  ├── Original sources (tweet text, article summaries)        │
-#   │  ├── Phase 1 outline (hook, screenshottable_lines)          │
+#   │  ├── Phase 1 data (hook, sections, screenshottable_lines,   │
+#   │  │   closing, sounds_like_garry, prior_takes, key_facts)    │
 #   │  ├── Available media (photos with descriptions, tweet URLs)  │
 #   │  └── Post URL                                                │
 #   ├──────────────────────────────────────────────────────────────┤
@@ -15,6 +15,12 @@
 #   │  2. Voice guide (Garry on X — punchy, direct)               │
 #   │  3. Tool usage guidance                                      │
 #   └──────────────────────────────────────────────────────────────┘
+#
+# Public methods used by both design (build_user_prompt) and assembly
+# (XThreadDesignerService#build_assemble_prompt) flows:
+#   - article_context_sections — Phase 1 outline + research context
+#   - thread_design_rules — opener archetypes, structure, char counting
+#   - voice_rules — @garrytan voice guide from 983 threads
 #
 class XThreadPromptBuilder
   def initialize(post, direction: nil)
@@ -54,45 +60,8 @@ class XThreadPromptBuilder
       sections << "## TLDR\n#{@post.tldr}\n"
     end
 
-    if @post.body.present?
-      sections << "## Article Body\n#{@post.body.truncate(3000)}\n"
-    end
-
-    # Research context from Phase 1
-    if @post.research_context.present?
-      rc = @post.research_context
-      if rc["prior_takes"].present?
-        sections << "## Garry's Prior Takes on This Topic"
-        rc["prior_takes"].each { |t| sections << "- #{t}" }
-        sections << ""
-      end
-      if rc["key_facts"].present?
-        sections << "## Key Facts"
-        rc["key_facts"].each { |f| sections << "- #{f}" }
-        sections << ""
-      end
-    end
-
-    # Outline from Phase 1
-    if @post.outline.present?
-      outline = @post.outline
-      if outline["hook"].present?
-        sections << "## Article Hook\n#{outline["hook"]}\n"
-      end
-      if outline["screenshottable_lines"].present?
-        sections << "## Screenshottable Lines (high-impact quotes from the article)"
-        outline["screenshottable_lines"].each { |l| sections << "- \"#{l}\"" }
-        sections << ""
-      end
-      if outline["sounds_like_garry"].present?
-        sections << "## Sounds-Like-Garry Elements"
-        outline["sounds_like_garry"].each { |s| sections << "- #{s}" }
-        sections << ""
-      end
-      if outline["article_type"].present?
-        sections << "Article type: #{outline["article_type"]}\n"
-      end
-    end
+    # Phase 1 context (shared with assembly prompt)
+    sections += article_context_sections
 
     # Available media
     if @bundle.present?
@@ -130,7 +99,73 @@ class XThreadPromptBuilder
     sections.join("\n")
   end
 
-  private
+  # Shared Phase 1 context sections used by both design and assembly prompts.
+  # Returns an array of prompt section strings covering:
+  #   - Article Body (truncated 3000 chars)
+  #   - Article Hook
+  #   - Article Structure (sections with key_points)
+  #   - Screenshottable Lines
+  #   - Article Closing / Crescendo
+  #   - Sounds-Like-Garry Elements
+  #   - Article Type
+  #   - Garry's Prior Takes
+  #   - Key Facts
+  #
+  # Phase 1 data schema: post_research_service.rb complete_research tool (lines 1082-1310).
+  def article_context_sections
+    sections = []
+
+    if @post.body.present?
+      sections << "## Article Body\n#{@post.body.truncate(3000)}\n"
+    end
+
+    if @post.outline.present?
+      outline = @post.outline
+      if outline["hook"].present?
+        sections << "## Article Hook\n#{outline["hook"]}\n"
+      end
+      if outline["sections"].present?
+        sections << "## Article Structure"
+        outline["sections"].each do |s|
+          sections << "### #{s["header"]}"
+          (s["key_points"] || []).each { |p| sections << "- #{p}" }
+        end
+        sections << ""
+      end
+      if outline["screenshottable_lines"].present?
+        sections << "## Screenshottable Lines (high-impact quotes from the article)"
+        outline["screenshottable_lines"].each { |l| sections << "- \"#{l}\"" }
+        sections << ""
+      end
+      if outline["closing"].present?
+        sections << "## Article Closing / Crescendo\n#{outline["closing"]}\n"
+      end
+      if outline["sounds_like_garry"].present?
+        sections << "## Sounds-Like-Garry Elements"
+        outline["sounds_like_garry"].each { |s| sections << "- #{s}" }
+        sections << ""
+      end
+      if outline["article_type"].present?
+        sections << "Article type: #{outline["article_type"]}\n"
+      end
+    end
+
+    if @post.research_context.present?
+      rc = @post.research_context
+      if rc["prior_takes"].present?
+        sections << "## Garry's Prior Takes on This Topic"
+        rc["prior_takes"].each { |t| sections << "- #{t}" }
+        sections << ""
+      end
+      if rc["key_facts"].present?
+        sections << "## Key Facts"
+        rc["key_facts"].each { |f| sections << "- #{f}" }
+        sections << ""
+      end
+    end
+
+    sections
+  end
 
   def thread_design_rules
     <<~RULES

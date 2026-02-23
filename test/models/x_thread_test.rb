@@ -277,6 +277,81 @@ class XThreadTest < ActiveSupport::TestCase
     assert_equal "https://x.com/garrytan/status/1234567890", json[:thread_url]
   end
 
+  # ─── Media Resolution ───────────────────────────────────────
+
+  test "tweets_with_resolved_media resolves media IDs to URLs" do
+    # Create a content source + media for our thread's tweets to reference
+    source = ContentSource.create!(
+      source_type: "article",
+      source_url: "https://example.com/media-test-#{SecureRandom.hex(4)}"
+    )
+    cm = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      visual_description: "Test chart",
+      s3_key: "test/chart.jpg"
+    )
+
+    # Set up a draft thread that references the media ID
+    @draft.update!(tweets: [
+      { "position" => 0, "text" => "Tweet with image", "media_content_media_ids" => [cm.id], "x_tweet_id" => nil },
+      { "position" => 1, "text" => "Tweet without image", "media_content_media_ids" => [], "x_tweet_id" => nil }
+    ])
+
+    resolved = @draft.tweets_with_resolved_media
+
+    # First tweet should have resolved media array
+    assert_equal 1, resolved[0]["media"].length
+    media_entry = resolved[0]["media"][0]
+    assert_equal cm.id, media_entry["id"]
+    assert media_entry.key?("url"), "media entry should have url key"
+    assert_equal "photo", media_entry["content_type"]
+
+    # Second tweet should have empty media array
+    assert_equal 0, resolved[1]["media"].length
+  end
+
+  test "tweets_with_resolved_media returns tweets unchanged when no media IDs" do
+    resolved = @draft.tweets_with_resolved_media
+
+    # Original draft fixture has no media IDs, so tweets come back as-is
+    assert_equal @draft.tweets, resolved
+  end
+
+  test "tweets_with_resolved_media skips missing media records" do
+    # Reference a non-existent media ID
+    @draft.update!(tweets: [
+      { "position" => 0, "text" => "Tweet with bad ID", "media_content_media_ids" => [999999], "x_tweet_id" => nil }
+    ])
+
+    resolved = @draft.tweets_with_resolved_media
+
+    # Should have empty media array (ID not found)
+    assert_equal 0, resolved[0]["media"].length
+  end
+
+  test "as_json_for_editor uses tweets_with_resolved_media" do
+    source = ContentSource.create!(
+      source_type: "article",
+      source_url: "https://example.com/json-test-#{SecureRandom.hex(4)}"
+    )
+    cm = ContentMedia.create!(
+      content_source: source,
+      media_type: "photo",
+      visual_description: "Test image",
+      s3_key: "test/image.jpg"
+    )
+    @draft.update!(tweets: [
+      { "position" => 0, "text" => "Tweet", "media_content_media_ids" => [cm.id], "x_tweet_id" => nil }
+    ])
+
+    json = @draft.as_json_for_editor
+
+    # The tweets in the JSON should have resolved media
+    assert_equal 1, json[:tweets][0]["media"].length
+    assert_equal cm.id, json[:tweets][0]["media"][0]["id"]
+  end
+
   # ─── Association ────────────────────────────────────────────
 
   test "post has_many x_threads" do
