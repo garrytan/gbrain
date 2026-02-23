@@ -100,7 +100,9 @@ class BallotpediaScraperService
       - party should be one of: Democrat, Republican, Independent, Green, Libertarian, Nonpartisan, No Party Preference
       - If you cannot determine a field, use null
       - Each race must include its own election_date and election_type
-      - district_number should be an integer or null for citywide/at-large races
+      - district_number: Extract from the page title or race description.
+        "2nd Congressional District" → 2, "District 4" → 4, "State Senate District 11" → 11.
+        Only use null for truly at-large/citywide races with no district number.
 
       Rules for ballot measures:
       - jurisdiction_code: "ca" for statewide California measures, "ca_sf" for San Francisco local measures, "us" for federal
@@ -280,7 +282,14 @@ class BallotpediaScraperService
           race_id: race.id,
           name: race.name,
           candidates_imported: candidates_imported.size,
-          candidates: candidates_imported
+          candidates: candidates_imported,
+          extracted: {
+            office_title: race_hash["office_title"],
+            jurisdiction_code: race_hash["jurisdiction_code"],
+            district_number: race_hash["district_number"],
+            election_date: race_hash["election_date"],
+            election_type: race_hash["election_type"]
+          }
         }
       rescue ActiveRecord::RecordNotFound => e
         errors << "Office not found: #{race_hash['office_title']}"
@@ -318,7 +327,12 @@ class BallotpediaScraperService
           measure_id: measure.id,
           identifier: measure.identifier,
           title: measure.title,
-          status: measure.status
+          status: measure.status,
+          extracted: {
+            jurisdiction_code: measure_hash["jurisdiction_code"],
+            scope_key: scope[:scope_key],
+            scope_value: scope[:scope_value]
+          }
         }
       rescue => e
         errors << "Measure import failed for #{measure_hash['identifier'] || measure_hash['title']}: #{e.message}"

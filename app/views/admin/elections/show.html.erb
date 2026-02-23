@@ -15,15 +15,20 @@
     <h2 class="text-lg font-semibold mb-3">Races</h2>
 
     <% @races.each do |race| %>
-      <div class="card mb-4">
-        <div style="padding: 10px 12px; background: var(--fog); border-bottom: 1px solid var(--fog-dark);">
-          <span class="font-medium text-primary"><%= race.to_s %></span>
-          <% if race.status.present? %>
-            <span class="badge badge-neutral ml-2"><%= race.status %></span>
-          <% end %>
-          <% endorsed = race.endorsed_candidate %>
-          <% if endorsed %>
-            <span class="badge badge-success ml-2">GL: <%= endorsed.person.name %></span>
+      <div class="card mb-4" id="race_<%= race.id %>">
+        <div style="padding: 10px 12px; background: var(--fog); border-bottom: 1px solid var(--fog-dark); display: flex; align-items: center; justify-content: space-between;">
+          <div>
+            <span class="font-medium text-primary"><%= race.to_s %></span>
+            <% if race.status.present? %>
+              <span class="badge badge-neutral ml-2"><%= race.status %></span>
+            <% end %>
+            <% endorsed = race.endorsed_candidate %>
+            <% if endorsed %>
+              <span class="badge badge-success ml-2">GL: <%= endorsed.person.name %></span>
+            <% end %>
+          </div>
+          <%= button_to admin_election_race_path(@election, race), method: :delete, style: "background: none; border: none; cursor: pointer; color: #999; font-size: 12px; padding: 4px 8px;", data: { turbo_confirm: "Delete race \"#{race.to_s}\" and all its candidates?" }, title: "Delete race" do %>
+            &times; Delete
           <% end %>
         </div>
 

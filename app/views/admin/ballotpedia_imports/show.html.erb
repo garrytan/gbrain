@@ -89,6 +89,14 @@
                 <%= race["name"] %>
                 <span class="text-light" style="font-weight: 400;">(<%= race["candidates_imported"] %> candidates)</span>
               </div>
+              <% if race["extracted"].present? %>
+                <div style="font-size: 12px; color: var(--earth-mid); margin-bottom: 4px;">
+                  <% ext = race["extracted"] %>
+                  <span><%= ext["jurisdiction_code"] %></span>
+                  · district: <% if ext["district_number"].nil? %><span style="color: #b45309; font-weight: 600;">null</span><% else %><%= ext["district_number"] %><% end %>
+                  · <%= ext["election_type"] %>
+                </div>
+              <% end %>
               <% if race["candidates"]&.any? %>
                 <div style="margin-left: 12px; font-size: 13px;">
                   <% race["candidates"].each do |c| %>
@@ -116,6 +124,15 @@
                   <span class="badge badge-neutral" style="font-size: 10px;"><%= measure["status"].humanize %></span>
                 <% end %>
               </div>
+              <% if measure["extracted"].present? %>
+                <div style="font-size: 12px; color: var(--earth-mid); margin-bottom: 4px;">
+                  <% ext = measure["extracted"] %>
+                  <span><%= ext["jurisdiction_code"] %></span>
+                  <% if ext["scope_key"].present? %>
+                    · <%= ext["scope_key"] %> → <%= ext["scope_value"] %>
+                  <% end %>
+                </div>
+              <% end %>
             </div>
           <% end %>
 

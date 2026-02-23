@@ -178,12 +178,29 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to ballots_path
   end
 
+  # ── All Races ──
+
+  test "all_races shows all races for upcoming election" do
+    get elections_all_races_path
+    assert_response :success
+    assert_match "All races and ballot measures", response.body
+    assert_match "Mayor", response.body
+  end
+
+  test "all_races shows no_upcoming when no future elections" do
+    Election.where("date >= ?", Date.current).update_all(date: 1.year.ago)
+    get elections_all_races_path
+    assert_response :success
+    assert_match "No Upcoming Elections", response.body
+  end
+
   # ── All remaining pages accessible without auth ──
 
   test "election pages are publicly accessible" do
     race = races(:sf_mayor_2026)
     [
       elections_path,
+      elections_all_races_path,
       election_race_path(race),
     ].each do |path|
       get path

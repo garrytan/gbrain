@@ -40,6 +40,12 @@ class ElectionsController < ApplicationController
       locals: { races: @races, measures: @all_measures, location: @location, election: @election })
   end
 
+  def all_races
+    return render "elections/no_upcoming" unless @election
+    @all_races = @election.races.includes(:office, :district, candidacies: :person).order(:name)
+    @all_measures = @election.ballot_measures.by_identifier
+  end
+
   def show_race
     @race = Race.includes(:election, :office, :district, candidacies: :person).find(params[:id])
     @election = @race.election
