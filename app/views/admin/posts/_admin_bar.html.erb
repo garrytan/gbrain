@@ -28,7 +28,8 @@
       confidence: meta["confidence"],
       confidence_reason: meta["confidence_reason"],
       missing_info: meta["missing_info"],
-      confusion: meta["confusion"]
+      confusion: meta["confusion"],
+      suggested_searches: meta["suggested_searches"]
     } : nil,
     linked_bundles: post.associated_bundles.map do |bundle|
       linked_post = bundle.post
@@ -38,8 +39,11 @@
         post_edit_url: linked_post ? edit_admin_post_path(linked_post) : nil
       }
     end,
+    generation_started_at: post.async_job_started_at&.iso8601,
     edit_url: edit_admin_post_path(post),
-    view_url: post_path(post)
+    view_url: post_path(post),
+    search_sources_url: search_sources_admin_post_path(post),
+    search_sources_status_url: search_sources_status_admin_post_path(post)
   }
 %>
 

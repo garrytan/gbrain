@@ -500,6 +500,574 @@ describe('AdminBar', () => {
     });
   });
 
+  describe('SourceFinder', () => {
+    const createSourceFinderPost = (overrides = {}) => createMockPost({
+      search_sources_url: '/admin/posts/1/search_sources',
+      search_sources_status_url: '/admin/posts/1/search_sources_status',
+      ...overrides,
+    });
+
+    const mockCompleteResponse = {
+      clusters: [
+        {
+          headline: 'Housing Reform Impact',
+          angle: 'policy analysis',
+          why_interesting: 'New data on permit reform outcomes',
+          worthiness_score: 85,
+          evidence_preview: [
+            { title: 'SF Zoning Reform', url: 'https://sfchronicle.com/zoning', date: '2026-02-20' },
+            { title: 'Permit Data', url: 'https://sfgov.org/permits', date: '2026-02-19' },
+          ],
+          editorial_brief: 'Add permit data to support the thesis.',
+        },
+        {
+          headline: 'Community Response',
+          worthiness_score: 55,
+          evidence_preview: [
+            { title: 'Neighbors React', url: 'https://missionlocal.org/react', date: '2026-02-21' },
+          ],
+        },
+      ],
+      query: 'housing reform',
+      article_count: 12,
+    };
+
+    it('renders search button in Revise section when search_sources_url present', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        const btn = screen.getByTestId('source-finder-search-btn');
+        expect(btn).toBeInTheDocument();
+        expect(btn).toHaveTextContent('Search');
+      });
+    });
+
+    it('renders search query as a textarea (not input)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        const el = screen.getByTestId('source-finder-query');
+        expect(el.tagName).toBe('TEXTAREA');
+        expect(el.className).toContain('overflow-hidden');
+        expect(el.className).toContain('resize-none');
+      });
+    });
+
+    it('pre-fills query with post title when no suggested_searches', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost({ title: 'My Custom Title' });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        const textarea = screen.getByTestId('source-finder-query') as HTMLTextAreaElement;
+        expect(textarea.value).toBe('My Custom Title');
+      });
+    });
+
+    it('pre-fills query with first suggested_search when available', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost({
+        title: 'Original Title',
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: [],
+          confusion: [],
+          suggested_searches: ['SF building permits 2024', 'SB 423 opposition'],
+        },
+      });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        const textarea = screen.getByTestId('source-finder-query') as HTMLTextAreaElement;
+        expect(textarea.value).toBe('SF building permits 2024');
+      });
+    });
+
+    it('renders suggestion chips when suggested_searches present', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: [],
+          confusion: [],
+          suggested_searches: ['SF permits 2024', 'YIMBY SB 423'],
+        },
+      });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('source-finder-chips')).toBeInTheDocument();
+        const chips = screen.getAllByTestId('source-finder-chip');
+        expect(chips).toHaveLength(2);
+        expect(chips[0].textContent).toBe('SF permits 2024');
+        expect(chips[1].textContent).toBe('YIMBY SB 423');
+      });
+    });
+
+    it('does not render chips when no suggested_searches', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => screen.getByTestId('source-finder'));
+      expect(screen.queryByTestId('source-finder-chips')).not.toBeInTheDocument();
+    });
+
+    it('chip click appends text to textarea', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: [],
+          confusion: [],
+          suggested_searches: ['SF permits 2024', 'YIMBY SB 423'],
+        },
+      });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => screen.getByTestId('source-finder-chips'));
+
+      // Textarea should start with the first suggestion
+      const textarea = screen.getByTestId('source-finder-query') as HTMLTextAreaElement;
+      expect(textarea.value).toBe('SF permits 2024');
+
+      // Click the second chip — should append
+      const chips = screen.getAllByTestId('source-finder-chip');
+      fireEvent.click(chips[1]);
+
+      expect(textarea.value).toBe('SF permits 2024\nYIMBY SB 423');
+    });
+
+    it('multiple chip clicks accumulate in textarea', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: [],
+          confusion: [],
+          suggested_searches: ['query 1', 'query 2', 'query 3'],
+        },
+      });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => screen.getByTestId('source-finder-chips'));
+
+      const chips = screen.getAllByTestId('source-finder-chip');
+      fireEvent.click(chips[1]);
+      fireEvent.click(chips[2]);
+
+      const textarea = screen.getByTestId('source-finder-query') as HTMLTextAreaElement;
+      expect(textarea.value).toBe('query 1\nquery 2\nquery 3');
+    });
+
+    it('allows editing search query', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => screen.getByTestId('source-finder-query'));
+
+      const input = screen.getByTestId('source-finder-query') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'new query' } });
+      expect(input.value).toBe('new query');
+    });
+
+    it('Search button fires POST to search_sources_url', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ search_id: 'uuid-123', status: 'searching' }),
+      } as Response);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      fireEvent.click(screen.getByTestId('source-finder-search-btn'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          '/admin/posts/1/search_sources',
+          expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({ query: 'Test Post' }),
+          })
+        );
+      });
+    });
+
+    it('shows spinner during searching state', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ search_id: 'uuid-123', status: 'searching' }),
+      } as Response);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      fireEvent.click(screen.getByTestId('source-finder-search-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Searching...')).toBeInTheDocument();
+      });
+    });
+
+    // Helper: trigger search and wait for complete results via real-timer polling
+    const searchAndWaitForResults = async (post: ReturnType<typeof createSourceFinderPost>, result: typeof mockCompleteResponse) => {
+      // Mock: 1st call = POST search_sources, 2nd call = GET status (complete)
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ search_id: 'uuid-test', status: 'searching' }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ status: 'complete', result }),
+        } as Response);
+
+      fireEvent.click(screen.getByTestId('source-finder-search-btn'));
+
+      // Wait for polling to complete (2s interval, real timers)
+      await waitFor(() => {
+        expect(screen.getByTestId('source-finder-results')).toBeInTheDocument();
+      }, { timeout: 5000 });
+    };
+
+    it('polls search_sources_status_url with search_id', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ search_id: 'uuid-456', status: 'searching' }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ status: 'complete', result: mockCompleteResponse }),
+        } as Response);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      fireEvent.click(screen.getByTestId('source-finder-search-btn'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/admin/posts/1/search_sources_status?search_id=uuid-456'),
+          expect.any(Object)
+        );
+      }, { timeout: 5000 });
+    });
+
+    it('renders cluster cards on complete status', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ search_id: 'uuid-789', status: 'searching' }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ status: 'complete', result: mockCompleteResponse }),
+        } as Response);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      fireEvent.click(screen.getByTestId('source-finder-search-btn'));
+
+      await waitFor(() => {
+        const cards = screen.getAllByTestId('cluster-card');
+        expect(cards).toHaveLength(2);
+        expect(screen.getByText('Housing Reform Impact')).toBeInTheDocument();
+        expect(screen.getByText('Community Response')).toBeInTheDocument();
+      }, { timeout: 5000 });
+    });
+
+    it('shows error message on failed status', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ search_id: 'uuid-fail', status: 'searching' }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ status: 'failed', error: 'ExaService::Error: rate limited' }),
+        } as Response);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      fireEvent.click(screen.getByTestId('source-finder-search-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('source-finder-error')).toBeInTheDocument();
+        expect(screen.getByText(/rate limited/)).toBeInTheDocument();
+      }, { timeout: 5000 });
+    });
+
+    it('cluster [+] button appends headline + URLs to revision textarea', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      await searchAndWaitForResults(post, mockCompleteResponse);
+
+      // Click the first cluster [+] button
+      const clusterBtns = screen.getAllByTestId('add-cluster-btn');
+      fireEvent.click(clusterBtns[0]);
+
+      // Verify revision textarea (not the search input) has the cluster URLs
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/) as HTMLTextAreaElement;
+      expect(textarea.value).toContain('# Housing Reform Impact');
+      expect(textarea.value).toContain('https://sfchronicle.com/zoning');
+      expect(textarea.value).toContain('https://sfgov.org/permits');
+    });
+
+    it('evidence [+] button appends single URL to revision textarea', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      await searchAndWaitForResults(post, mockCompleteResponse);
+
+      // Click the first evidence [+] button
+      const urlBtns = screen.getAllByTestId('add-url-btn');
+      fireEvent.click(urlBtns[0]);
+
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/) as HTMLTextAreaElement;
+      expect(textarea.value).toContain('https://sfchronicle.com/zoning');
+    });
+
+    it('does not render SourceFinder for manual posts', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost({ can_regenerate: false, generation_status: 'manual' });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Manual post - regeneration not available')).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('source-finder')).not.toBeInTheDocument();
+    });
+
+    it('score badge shows correct color for high score', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      await searchAndWaitForResults(post, mockCompleteResponse);
+
+      const badges = screen.getAllByTestId('score-badge');
+      // First cluster: 85 -> green
+      expect(badges[0].className).toContain('bg-green-600');
+      // Second cluster: 55 -> yellow
+      expect(badges[1].className).toContain('bg-yellow-600');
+    });
+
+    it('new search resets previous results', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+
+      // First search with results
+      await searchAndWaitForResults(post, mockCompleteResponse);
+      expect(screen.getByText('Housing Reform Impact')).toBeInTheDocument();
+
+      // Second search — mock the POST (polling mocks already consumed)
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ search_id: 'uuid-second', status: 'searching' }),
+      } as Response);
+
+      fireEvent.click(screen.getByTestId('source-finder-search-btn'));
+
+      await waitFor(() => {
+        expect(screen.queryByText('Housing Reform Impact')).not.toBeInTheDocument();
+        expect(screen.getByText('Searching...')).toBeInTheDocument();
+      });
+    });
+
+    it('cluster card renders evidence items with domain', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createSourceFinderPost();
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('source-finder-search-btn'));
+      await searchAndWaitForResults(post, mockCompleteResponse);
+
+      expect(screen.getByText('sfchronicle.com')).toBeInTheDocument();
+      expect(screen.getByText('sfgov.org')).toBeInTheDocument();
+    });
+  });
+
+  describe('AI notes and summary line', () => {
+    it('shows compact inline AI notes with dot separators', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Strong sources available',
+          missing_info: ['author background', 'timeline details'],
+          confusion: ['conflicting dates'],
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Strong sources available')).toBeInTheDocument();
+
+        const missing = screen.getByTestId('ai-notes-missing');
+        expect(missing.textContent).toContain('Missing:');
+        expect(missing.textContent).toContain('author background');
+        expect(missing.textContent).toContain('timeline details');
+
+        const unclear = screen.getByTestId('ai-notes-unclear');
+        expect(unclear.textContent).toContain('Unclear:');
+        expect(unclear.textContent).toContain('conflicting dates');
+      });
+    });
+
+    it('enriches summary line with confidence, missing, and unclear counts', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'medium' as const,
+          confidence_reason: 'Some gaps',
+          missing_info: ['item1', 'item2'],
+          confusion: ['unclear1'],
+        },
+        user_prompt: 'revision notes here',
+        linked_bundles: [{ id: 1, post_title: 'Linked Post' }],
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const summary = screen.getByText('Revise Post').closest('summary')!;
+      expect(summary.textContent).toContain('MEDIUM');
+      expect(summary.textContent).toContain('2 missing');
+      expect(summary.textContent).toContain('1 unclear');
+      expect(summary.textContent).toContain('has instructions');
+      expect(summary.textContent).toContain('1 linked');
+    });
+  });
+
+  describe('Elapsed time', () => {
+    it('computes elapsed time from server-provided generation_started_at', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      // 30 seconds ago
+      const startedAt = new Date(Date.now() - 30000).toISOString();
+      const post = createMockPost({
+        generation_status: 'generating',
+        generation_started_at: startedAt,
+      });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: 'generating' }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Wait for the timer to tick — should show ~30s
+      await waitFor(() => {
+        const text = document.body.textContent || '';
+        expect(text).toMatch(/3[0-3]s/);
+      }, { timeout: 3000 });
+    });
+
+    it('falls back to now when generation_started_at is absent', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_status: 'generating',
+        // No generation_started_at
+      });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: 'generating' }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Wait for the timer to tick — should show a small number (0-3s)
+      await waitFor(() => {
+        const text = document.body.textContent || '';
+        expect(text).toMatch(/[0-3]s/);
+      }, { timeout: 3000 });
+    });
+  });
+
   describe('Page redirect/reload on generation completion', () => {
     it('reloads page when generation completes on show page', async () => {
       const { AdminBar } = await import('../AdminBar');

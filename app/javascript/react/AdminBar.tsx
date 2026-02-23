@@ -22,6 +22,7 @@ interface GenerationMeta {
   confidence_reason?: string;
   missing_info?: string[];
   confusion?: string[];
+  suggested_searches?: string[];
 }
 
 interface Post {
@@ -40,7 +41,34 @@ interface Post {
   linked_bundles?: LinkedBundle[];
   edit_url: string;
   view_url: string;
+  search_sources_url?: string;
+  search_sources_status_url?: string;
+  generation_started_at?: string;
 }
+
+interface EvidenceItem {
+  title: string;
+  url: string;
+  date?: string;
+  key_quote?: string;
+}
+
+interface Cluster {
+  headline: string;
+  angle?: string;
+  why_interesting?: string;
+  worthiness_score: number;
+  evidence_preview: EvidenceItem[];
+  editorial_brief?: string;
+}
+
+interface SearchResult {
+  clusters: Cluster[];
+  query: string;
+  article_count: number;
+}
+
+type SearchStatus = 'idle' | 'searching' | 'clustering' | 'complete' | 'failed';
 
 interface StepInfo {
   number: number;
@@ -135,12 +163,6 @@ function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
 }
 
 function ReingestProgress({ step, elapsedTime }: { step: StepInfo | null; elapsedTime: number }) {
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
-  };
-
   const totalSteps = step?.total || 4;
   const currentStep = step?.number || 0;
   const label = step?.label || 'Starting...';
@@ -178,6 +200,286 @@ function ReingestProgress({ step, elapsedTime }: { step: StepInfo | null; elapse
   );
 }
 
+function domainFromUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+function scoreBadgeColor(score: number): string {
+  if (score >= 80) return 'bg-green-600';
+  if (score >= 50) return 'bg-yellow-600';
+  return 'bg-gray-600 opacity-60';
+}
+
+function formatTime(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+}
+
+function ClusterCard({ cluster, onAddCluster, onAddUrl }: {
+  cluster: Cluster;
+  onAddCluster: (text: string) => void;
+  onAddUrl: (url: string) => void;
+}) {
+  const [flashCluster, setFlashCluster] = useState(false);
+  const [flashedUrls, setFlashedUrls] = useState<Set<string>>(new Set());
+
+  const handleAddCluster = () => {
+    const urls = cluster.evidence_preview.map(ev => ev.url).join('\n');
+    onAddCluster(`# ${cluster.headline}\n${urls}\n`);
+    setFlashCluster(true);
+    setTimeout(() => setFlashCluster(false), 600);
+  };
+
+  const handleAddUrl = (url: string) => {
+    onAddUrl(`${url}\n`);
+    setFlashedUrls(prev => new Set(prev).add(url));
+    setTimeout(() => {
+      setFlashedUrls(prev => {
+        const next = new Set(prev);
+        next.delete(url);
+        return next;
+      });
+    }, 600);
+  };
+
+  return (
+    <div className="p-3 bg-black/20 rounded mb-2" data-testid="cluster-card">
+      <div className="flex items-start justify-between gap-2 mb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`shrink-0 px-1.5 py-0.5 text-xs font-bold rounded ${scoreBadgeColor(cluster.worthiness_score)}`} data-testid="score-badge">
+            {cluster.worthiness_score}
+          </span>
+          <strong className="text-sm truncate">{cluster.headline}</strong>
+        </div>
+        <button
+          onClick={handleAddCluster}
+          className={`shrink-0 px-2 py-0.5 text-xs font-medium rounded transition-colors ${flashCluster ? 'bg-green-500' : 'bg-white/20 hover:bg-white/30'}`}
+          data-testid="add-cluster-btn"
+          title="Add all URLs from this cluster"
+        >
+          +
+        </button>
+      </div>
+
+      {cluster.why_interesting && (
+        <p className="text-xs opacity-80 mb-2">{cluster.why_interesting}</p>
+      )}
+
+      <div className="space-y-1">
+        {cluster.evidence_preview.map((ev, i) => (
+          <div key={i} className="flex items-center gap-2 text-xs" data-testid="evidence-item">
+            <button
+              onClick={() => handleAddUrl(ev.url)}
+              className={`shrink-0 px-1.5 py-0.5 rounded transition-colors ${flashedUrls.has(ev.url) ? 'bg-green-500' : 'bg-white/10 hover:bg-white/20'}`}
+              data-testid="add-url-btn"
+              title="Add this URL"
+            >
+              +
+            </button>
+            <a href={ev.url} target="_blank" rel="noopener noreferrer" className="text-blue-300 hover:text-blue-200 truncate">
+              {ev.title || domainFromUrl(ev.url)}
+            </a>
+            <span className="shrink-0 opacity-50">{domainFromUrl(ev.url)}</span>
+            {ev.date && <span className="shrink-0 opacity-40">{ev.date}</span>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SourceFinder({ post, csrfToken, onAddToRevision }: {
+  post: Post;
+  csrfToken: string;
+  onAddToRevision: (text: string) => void;
+}) {
+  const suggestions = post.generation_meta?.suggested_searches || [];
+  const initialQuery = suggestions[0] || post.title;
+  const [query, setQuery] = useState(initialQuery);
+  const [status, setStatus] = useState<SearchStatus>('idle');
+  const [result, setResult] = useState<SearchResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const pollingRef = useRef<number | null>(null);
+  const queryRef = useRef<HTMLTextAreaElement>(null);
+
+  // Auto-resize textarea when query changes (mount, typing, chip clicks)
+  useEffect(() => {
+    const el = queryRef.current;
+    if (el) {
+      el.style.height = 'auto';
+      el.style.height = el.scrollHeight + 'px';
+    }
+  }, [query]);
+
+  const stopPolling = useCallback(() => {
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+      pollingRef.current = null;
+    }
+  }, []);
+
+  // Cleanup on unmount
+  useEffect(() => stopPolling, [stopPolling]);
+
+  const handleChipClick = useCallback((suggestion: string) => {
+    setQuery(prev => prev ? `${prev}\n${suggestion}` : suggestion);
+  }, []);
+
+  const handleSearch = useCallback(async () => {
+    if (!post.search_sources_url || !post.search_sources_status_url) return;
+
+    setStatus('searching');
+    setResult(null);
+    setErrorMsg(null);
+    stopPolling();
+
+    try {
+      const response = await fetch(post.search_sources_url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify({ query }),
+      });
+
+      if (!response.ok) throw new Error('Search request failed');
+
+      const data = await response.json();
+      const searchId = data.search_id;
+
+      // Timeout after 3 minutes of polling (LLM calls can take ~90s)
+      const maxPolls = 90; // 90 polls * 2s = 3 min
+      let pollCount = 0;
+
+      // Start polling for results
+      pollingRef.current = window.setInterval(async () => {
+        try {
+          pollCount++;
+          if (pollCount > maxPolls) {
+            stopPolling();
+            setStatus('failed');
+            setErrorMsg('Search timed out after 3 minutes. The job may still be running — try searching again.');
+            return;
+          }
+
+          const statusUrl = `${post.search_sources_status_url}?search_id=${encodeURIComponent(searchId)}`;
+          const statusResponse = await fetch(statusUrl, {
+            headers: { 'Accept': 'application/json' },
+          });
+          const statusData = await statusResponse.json();
+
+          if (statusData.status === 'complete') {
+            stopPolling();
+            setStatus('complete');
+            setResult(statusData.result);
+          } else if (statusData.status === 'failed') {
+            stopPolling();
+            setStatus('failed');
+            setErrorMsg(statusData.error || 'Search failed');
+          } else if (statusData.status === 'clustering') {
+            setStatus('clustering');
+          }
+          // 'searching' and 'not_found' continue polling
+        } catch {
+          // Silently retry on network errors during polling
+        }
+      }, 2000);
+    } catch (err) {
+      setStatus('failed');
+      setErrorMsg(err instanceof Error ? err.message : 'Search failed');
+    }
+  }, [post.search_sources_url, post.search_sources_status_url, query, csrfToken, stopPolling]);
+
+  const isSearching = status === 'searching' || status === 'clustering';
+
+  return (
+    <div data-testid="source-finder">
+      <div className="flex items-start gap-2 mb-2">
+        <div className="relative flex-1">
+          <svg className="absolute left-2.5 top-2.5 h-3.5 w-3.5 opacity-40 pointer-events-none" viewBox="0 0 20 20" fill="currentColor">
+            <path fillRule="evenodd" d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z" clipRule="evenodd" />
+          </svg>
+          <textarea
+            ref={queryRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            rows={1}
+            className="w-full text-sm pl-8 pr-3 py-1.5 rounded bg-white/10 border border-white/20 text-white placeholder-white/40 resize-none overflow-hidden"
+            placeholder="Search query..."
+            disabled={isSearching}
+            data-testid="source-finder-query"
+          />
+        </div>
+        <button
+          onClick={handleSearch}
+          disabled={isSearching || !query.trim()}
+          className={`shrink-0 px-3 py-1.5 text-sm font-medium rounded transition-colors ${isSearching ? 'bg-white/10 cursor-wait' : 'bg-bridge hover:bg-bridge-dark'}`}
+          data-testid="source-finder-search-btn"
+        >
+          {isSearching ? (
+            <span className="flex items-center gap-1.5">
+              <Spinner className="h-3 w-3" />
+              {status === 'clustering' ? 'Clustering...' : 'Searching...'}
+            </span>
+          ) : 'Search'}
+        </button>
+      </div>
+
+      {suggestions.length > 0 && !isSearching && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-2" data-testid="source-finder-chips">
+          <span className="text-xs opacity-50">Try:</span>
+          {suggestions.map((s, i) => (
+            <button
+              key={i}
+              onClick={() => handleChipClick(s)}
+              className="px-2 py-0.5 text-xs rounded bg-white/10 hover:bg-white/20 transition-colors truncate max-w-[200px]"
+              data-testid="source-finder-chip"
+              title={s}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {status === 'failed' && errorMsg && (
+        <div className="text-xs text-red-400 mb-2" data-testid="source-finder-error">
+          Search failed: {errorMsg}
+        </div>
+      )}
+
+      {status === 'complete' && result && (
+        <div data-testid="source-finder-results">
+          {result.clusters.length === 0 ? (
+            <p className="text-xs opacity-60">No supplementary sources found ({result.article_count} articles searched).</p>
+          ) : (
+            <>
+              <p className="text-xs opacity-60 mb-2">
+                {result.clusters.length} cluster{result.clusters.length !== 1 ? 's' : ''} from {result.article_count} articles
+              </p>
+              {result.clusters.map((cluster, i) => (
+                <ClusterCard
+                  key={i}
+                  cluster={cluster}
+                  onAddCluster={onAddToRevision}
+                  onAddUrl={onAddToRevision}
+                />
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
@@ -187,7 +489,6 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
   const pollingRef = useRef<number | null>(null);
-  const startTimeRef = useRef<number | null>(null);
 
   const isGenerating = post.generation_status !== null && PROCESSING_STATUSES.includes(post.generation_status);
   const isReingesting = isGenerating && (
@@ -203,12 +504,14 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         clearInterval(pollingRef.current);
         pollingRef.current = null;
       }
-      startTimeRef.current = null;
       setElapsedTime(0);
       return;
     }
 
-    startTimeRef.current = Date.now();
+    // Use server-provided start time (survives reload), fallback to now
+    const startMs = post.generation_started_at
+      ? Date.parse(post.generation_started_at)
+      : Date.now();
 
     const poll = async () => {
       try {
@@ -242,16 +545,14 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
 
     // Update elapsed time every second
     const timeInterval = setInterval(() => {
-      if (startTimeRef.current) {
-        setElapsedTime(Math.floor((Date.now() - startTimeRef.current) / 1000));
-      }
+      setElapsedTime(Math.floor((Date.now() - startMs) / 1000));
     }, 1000);
 
     return () => {
       if (pollingRef.current) clearInterval(pollingRef.current);
       clearInterval(timeInterval);
     };
-  }, [isGenerating, post.id, csrfToken]);
+  }, [isGenerating, post.id, post.generation_started_at, csrfToken]);
 
   const performAction = useCallback(async (action: string, method: string = 'PATCH', body?: Record<string, unknown>) => {
     setLoading(action);
@@ -309,7 +610,6 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       const data = await response.json();
       if (data.post) {
         setPost(data.post);
-        startTimeRef.current = Date.now();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Regenerate failed');
@@ -341,7 +641,6 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       const data = await response.json();
       if (data.post) {
         setPost(data.post);
-        startTimeRef.current = Date.now();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Reingest failed');
@@ -355,12 +654,6 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const btnGreen = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors";
   const btnRed = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors";
   const btnOrange = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-orange-600 hover:bg-orange-700 rounded transition-colors";
-
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
-  };
 
   return (
     <div className="bg-earth-dark text-white rounded-lg p-4 mb-6">
@@ -516,43 +809,46 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           onToggle={(e) => setReviseOpen((e.target as HTMLDetailsElement).open)}
           className="group"
         >
-          <summary className="cursor-pointer text-sm font-medium opacity-90 hover:opacity-100 flex items-center list-none select-none">
+          <summary className="cursor-pointer text-sm font-medium opacity-90 hover:opacity-100 flex items-center flex-wrap list-none select-none">
             <span className={`inline-block transition-transform duration-200 mr-1 text-[10px] ${reviseOpen ? 'rotate-90' : ''}`}>
               ▶
             </span>
             Revise Post
-            {(post.user_prompt || (post.linked_bundles && post.linked_bundles.length > 0)) && (
-              <span className="ml-2 text-xs opacity-70">
-                ({post.user_prompt ? 'has instructions' : ''}
-                {post.user_prompt && post.linked_bundles && post.linked_bundles.length > 0 ? ', ' : ''}
-                {post.linked_bundles && post.linked_bundles.length > 0 ? `${post.linked_bundles.length} linked` : ''})
+            {post.generation_meta?.confidence && (
+              <span className={`ml-1 text-xs font-semibold ${
+                post.generation_meta.confidence === 'high' ? 'text-green-400' :
+                post.generation_meta.confidence === 'medium' ? 'text-yellow-400' : 'text-red-400'
+              }`}>
+                {' '}&middot; {post.generation_meta.confidence.toUpperCase()}
               </span>
+            )}
+            {(post.generation_meta?.missing_info?.length ?? 0) > 0 && (
+              <span className="text-xs text-yellow-400 opacity-70"> &middot; {post.generation_meta!.missing_info!.length} missing</span>
+            )}
+            {(post.generation_meta?.confusion?.length ?? 0) > 0 && (
+              <span className="text-xs text-orange-400 opacity-70"> &middot; {post.generation_meta!.confusion!.length} unclear</span>
+            )}
+            {post.user_prompt && <span className="text-xs opacity-50"> &middot; has instructions</span>}
+            {post.linked_bundles && post.linked_bundles.length > 0 && (
+              <span className="text-xs opacity-50"> &middot; {post.linked_bundles.length} linked</span>
             )}
           </summary>
 
           <div className="mt-3 p-3 bg-black/20 rounded text-sm">
-            {/* Debug info from last generation */}
+            {/* AI notes — compact inline format */}
             {post.generation_meta && (post.generation_meta.confidence_reason || post.generation_meta.missing_info?.length || post.generation_meta.confusion?.length) && (
-              <div className="mb-4 p-2 bg-black/20 rounded text-xs">
+              <div className="mb-3 text-xs leading-relaxed" data-testid="ai-notes">
                 {post.generation_meta.confidence_reason && (
-                  <div className="mb-1 opacity-80">
-                    <strong>Last gen:</strong> {post.generation_meta.confidence_reason}
-                  </div>
+                  <div className="opacity-80">{post.generation_meta.confidence_reason}</div>
                 )}
                 {post.generation_meta.missing_info && post.generation_meta.missing_info.length > 0 && (
-                  <div className="mb-1 text-yellow-400">
-                    <strong>Missing info:</strong>
-                    <ul className="ml-4 list-disc">
-                      {post.generation_meta.missing_info.map((item, i) => <li key={i}>{item}</li>)}
-                    </ul>
+                  <div className="text-yellow-400 mt-1" data-testid="ai-notes-missing">
+                    ⚠ Missing: {post.generation_meta.missing_info.join(' · ')}
                   </div>
                 )}
                 {post.generation_meta.confusion && post.generation_meta.confusion.length > 0 && (
-                  <div className="text-orange-400">
-                    <strong>Unclear:</strong>
-                    <ul className="ml-4 list-disc">
-                      {post.generation_meta.confusion.map((item, i) => <li key={i}>{item}</li>)}
-                    </ul>
+                  <div className="text-orange-400 mt-1" data-testid="ai-notes-unclear">
+                    ? Unclear: {post.generation_meta.confusion.join(' · ')}
                   </div>
                 )}
               </div>
@@ -577,9 +873,29 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               </div>
             )}
 
-            {/* Revision instructions */}
             {post.can_regenerate ? (
               <>
+                {/* FIND SOURCES section */}
+                {post.search_sources_url && (
+                  <>
+                    <div className="flex items-center gap-2 mt-1 mb-2">
+                      <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Find Sources</span>
+                      <div className="flex-1 border-t border-white/10" />
+                    </div>
+                    <SourceFinder
+                      post={post}
+                      csrfToken={csrfToken}
+                      onAddToRevision={(text) => setRevisionInstructions(prev => prev ? `${prev}\n${text}` : text)}
+                    />
+                  </>
+                )}
+
+                {/* REVISE section */}
+                <div className="flex items-center gap-2 mt-4 mb-2">
+                  <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Revise</span>
+                  <div className="flex-1 border-t border-white/10" />
+                </div>
+
                 <textarea
                   value={revisionInstructions}
                   onChange={(e) => setRevisionInstructions(e.target.value)}
