@@ -2,16 +2,26 @@ class OauthController < ApplicationController
   allow_unauthenticated_access
 
   def google
+    state = SecureRandom.hex(32)
+    session[:oauth_state] = state
+
     redirect_to google_oauth_client.auth_code.authorize_url(
       redirect_uri: google_callback_url,
       scope: "email profile",
-      access_type: "offline"
+      access_type: "offline",
+      state: state
     ), allow_other_host: true
   end
 
   def google_callback
     if params[:error].present?
       redirect_to new_session_path, alert: "Google authentication failed: #{params[:error]}"
+      return
+    end
+
+    expected_state = session.delete(:oauth_state)
+    unless expected_state.present? && ActiveSupport::SecurityUtils.secure_compare(params[:state].to_s, expected_state)
+      redirect_to new_session_path, alert: "Authentication failed: invalid state. Please try again."
       return
     end
 
@@ -69,8 +79,9 @@ class OauthController < ApplicationController
 
   def fetch_google_user_info(access_token)
     uri = URI("https://www.googleapis.com/oauth2/v2/userinfo")
-    uri.query = URI.encode_www_form(access_token: access_token)
-    response = Net::HTTP.get_response(uri)
+    req = Net::HTTP::Get.new(uri)
+    req["Authorization"] = "Bearer #{access_token}"
+    response = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true) { |http| http.request(req) }
     JSON.parse(response.body)
   end
 end
