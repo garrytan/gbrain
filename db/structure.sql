@@ -3409,7 +3409,15 @@ CREATE TABLE public.x_posts (
     tweet_id character varying NOT NULL,
     tweeted_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    x_account_id bigint
+    x_account_id bigint,
+    channel_id bigint,
+    processing_step character varying DEFAULT 'pending'::character varying,
+    processing_error text,
+    processing_attempted_at timestamp(6) without time zone,
+    degraded_reason character varying,
+    degraded_details jsonb DEFAULT '{}'::jsonb,
+    can_retry boolean DEFAULT false,
+    metrics jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -3454,7 +3462,8 @@ CREATE TABLE public.x_threads (
     last_attempted_at timestamp(6) without time zone,
     root_tweet_id character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    atoms jsonb DEFAULT '[]'::jsonb
 );
 
 
@@ -8047,6 +8056,8 @@ SET search_path TO "$user", public;
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260223012917'),
 ('20260223010342'),
+('20260222220000'),
+('20260222215856'),
 ('20260222210645'),
 ('20260222175218'),
 ('20260222092105'),

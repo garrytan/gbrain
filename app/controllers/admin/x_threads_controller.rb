@@ -2,7 +2,8 @@ class Admin::XThreadsController < Admin::BaseController
   before_action :set_x_thread, only: [
     :show, :update, :destroy,
     :regenerate, :edit_tweet, :generation_status,
-    :upload_media, :schedule, :unschedule, :post_now
+    :upload_media, :schedule, :unschedule, :post_now,
+    :mine_atoms, :assemble
   ]
 
   def index
@@ -148,6 +149,29 @@ class Admin::XThreadsController < Admin::BaseController
   def post_now
     @x_thread.post_now!
     XThreadPostJob.perform_later(@x_thread.id)
+    render json: { thread: @x_thread.reload.as_json_for_editor }
+  end
+
+  # Extract content atoms from the post's research data
+  def mine_atoms
+    service = ContentAtomMinerService.new(@x_thread.post)
+    atoms = service.mine!
+
+    render json: { atoms: atoms }
+  rescue => e
+    render json: { error: "Failed to mine atoms: #{e.message}" }, status: :unprocessable_entity
+  end
+
+  # Generate a thread from selected content atoms
+  def assemble
+    atoms = params[:atoms]
+    return render json: { error: "No atoms provided" }, status: :unprocessable_entity if atoms.blank?
+
+    @x_thread.update!(generation_status: "generating")
+
+    # Run assembly in background job
+    XThreadAssembleJob.perform_later(@x_thread.id, atoms: atoms.map(&:to_unsafe_h))
+
     render json: { thread: @x_thread.reload.as_json_for_editor }
   end
 
