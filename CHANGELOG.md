@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.12.0] - 2026-02-22
+
+### Added
+- **Admin audit log page** — New top-level `/admin/audit_events` page with filterable, paginated table of all admin actions. Filter by action type or user. Desktop table + mobile card layout.
+- **Audit log tab on user detail** — Admin user detail page now has an "Audit Log" tab showing actions on and by that user, with link to full filtered view.
+- **Audit log nav link** — Shield icon nav item in admin sidebar for quick access.
+
+### Fixed
+- **Inbox badge count** — Admin sidebar inbox badge now counts distinct conversations (matching inbox default filter) instead of individual reply records.
+
 ## [1.6.11.0] - 2026-02-22
 
 ### Added
