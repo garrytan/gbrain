@@ -31,6 +31,7 @@ interface ToolCard {
 }
 
 type StreamingBlock =
+  | { type: 'model_thinking'; content: string }
   | { type: 'thinking'; content: string }
   | { type: 'tool'; tool: ToolCard }
   | { type: 'answer'; content: string };
@@ -54,7 +55,10 @@ interface StreamingState {
 type StreamingAction =
   | { type: 'STREAM_START' }
   | { type: 'CHUNK'; content: string }
-  | { type: 'THINKING_END' }
+  | { type: 'THINKING_START' }
+  | { type: 'THINKING_CHUNK'; content: string }
+  | { type: 'THINKING_BLOCK_END' }
+  | { type: 'REASONING_END' }
   | { type: 'ANSWER_START' }
   | { type: 'TOOL_START'; name: string; displayName: string }
   | { type: 'TOOL_RESULT'; name: string; summary?: string; durationMs?: number }
@@ -191,6 +195,26 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
   const hasAnswer = blocks.some(b => b.type === 'answer');
   const thinkingBlocks = blocks.filter(b => b.type !== 'answer');
   const answerBlocks = blocks.filter(b => b.type === 'answer');
+  const hasModelThinking = blocks.some(b => b.type === 'model_thinking' && 'content' in b && b.content.length > 0);
+
+  const renderThinkingBlock = (block: StreamingBlock, i: number) => {
+    if (block.type === 'model_thinking' && 'content' in block && block.content) {
+      return (
+        <div key={i} className="text-hills/70 text-[13px] whitespace-pre-wrap"
+             dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+      );
+    }
+    if (block.type === 'thinking' && 'content' in block) {
+      return (
+        <div key={i} className="text-hills italic text-[13px]"
+             dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+      );
+    }
+    if (block.type === 'tool') {
+      return <ToolCardView key={i} tool={block.tool} />;
+    }
+    return null;
+  };
 
   return (
     <div className="streaming-message">
@@ -200,21 +224,10 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
           // Collapsed toggle — matches _message.html.erb reasoning toggle classes
           <details className="mb-2 text-xs group">
             <summary className="cursor-pointer text-hills hover:text-earth-dark select-none">
-              Show reasoning
+              {hasModelThinking ? 'Show thinking' : 'Show reasoning'}
             </summary>
             <div className="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
-              {thinkingBlocks.map((block, i) => {
-                if (block.type === 'thinking' && 'content' in block) {
-                  return (
-                    <div key={i} className="text-hills italic text-[13px]"
-                         dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-                  );
-                }
-                if (block.type === 'tool') {
-                  return <ToolCardView key={i} tool={block.tool} />;
-                }
-                return null;
-              })}
+              {thinkingBlocks.map(renderThinkingBlock)}
             </div>
           </details>
         ) : (
@@ -224,18 +237,7 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
               <Spinner className="w-3 h-3" />
               <span>Thinking...</span>
             </div>
-            {thinkingBlocks.map((block, i) => {
-              if (block.type === 'thinking' && 'content' in block) {
-                return (
-                  <div key={i} className="text-hills italic text-[13px]"
-                       dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-                );
-              }
-              if (block.type === 'tool') {
-                return <ToolCardView key={i} tool={block.tool} />;
-              }
-              return null;
-            })}
+            {thinkingBlocks.map(renderThinkingBlock)}
           </div>
         )
       )}
@@ -492,10 +494,15 @@ function renderMarkdown(text: string): string {
  */
 function restyleBlocksOnAnswerStart(blocks: StreamingBlock[]): StreamingBlock[] {
   for (let i = blocks.length - 1; i >= 0; i--) {
-    if (blocks[i].type === 'thinking') {
-      return blocks.map((b, idx) => idx === i ? { ...b, type: 'answer' as const } : b);
+    const block = blocks[i];
+    if (block.type === 'thinking' && 'content' in block) {
+      return blocks.map((b, idx) =>
+        idx === i && b.type === 'thinking' && 'content' in b
+          ? { type: 'answer' as const, content: b.content }
+          : b
+      );
     }
-    if (blocks[i].type === 'tool') break;
+    if (block.type === 'tool') break;
   }
   return blocks;
 }
@@ -564,7 +571,27 @@ function streamingReducer(state: StreamingState, action: StreamingAction): Strea
       return { ...state, blocks };
     }
 
-    case 'THINKING_END':
+    case 'THINKING_START': {
+      // Start a new model thinking block
+      const blocks = [...state.blocks, { type: 'model_thinking' as const, content: '' }];
+      return { ...state, blocks };
+    }
+
+    case 'THINKING_CHUNK': {
+      const blocks = [...state.blocks];
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === 'model_thinking' && 'content' in last) {
+        blocks[blocks.length - 1] = { ...last, content: last.content + action.content };
+      } else {
+        blocks.push({ type: 'model_thinking' as const, content: action.content });
+      }
+      return { ...state, blocks };
+    }
+
+    case 'THINKING_BLOCK_END':
+      return state;
+
+    case 'REASONING_END':
       return state;
 
     case 'ANSWER_START':
@@ -762,8 +789,20 @@ function ChatApp({
               dispatch({ type: 'CHUNK', content: (data as { content: string }).content });
               break;
 
-            case 'thinking_end':
-              dispatch({ type: 'THINKING_END' });
+            case 'thinking_start':
+              dispatch({ type: 'THINKING_START' });
+              break;
+
+            case 'thinking_chunk':
+              dispatch({ type: 'THINKING_CHUNK', content: (data as { content: string }).content });
+              break;
+
+            case 'thinking_block_end':
+              dispatch({ type: 'THINKING_BLOCK_END' });
+              break;
+
+            case 'reasoning_end':
+              dispatch({ type: 'REASONING_END' });
               break;
 
             case 'answer_start':
