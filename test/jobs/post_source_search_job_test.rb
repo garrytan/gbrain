@@ -129,8 +129,8 @@ class PostSourceSearchJobTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
   # T34: runs on low queue
   # ─────────────────────────────────────────────────────────
-  test "runs on low queue" do
-    assert_equal "low", PostSourceSearchJob.new.queue_name
+  test "runs on high queue" do
+    assert_equal "high", PostSourceSearchJob.new.queue_name
   end
 
   # ─────────────────────────────────────────────────────────

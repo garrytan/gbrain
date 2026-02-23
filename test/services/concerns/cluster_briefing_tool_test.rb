@@ -153,6 +153,15 @@ class ClusterBriefingToolTest < ActiveSupport::TestCase
     assert_equal "Cover the upzoning vote.", cluster["editorial_brief"]
   end
 
+  test "call_clustering_llm accepts custom max_tokens" do
+    @mock_llm.expects(:chat).with(
+      has_entries(max_tokens: 4096)
+    ).returns(build_tool_response([{ "headline" => "Test", "worthiness_score" => 80, "article_ids" => [1] }]))
+
+    result = @clusterer.call_clustering_llm(prompt: "test prompt", max_tokens: 4096)
+    assert_equal 1, result.length
+  end
+
   test "call_clustering_llm returns nil when LLM returns no tool response" do
     @mock_llm.stubs(:chat).returns({
       content: "I can't cluster these.",

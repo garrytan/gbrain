@@ -1,11 +1,10 @@
 # Searches for supplementary sources for an existing post using Exa,
-# then clusters results via Sonnet LLM into scored story pitches.
+# then clusters results via Haiku LLM into scored story pitches.
 # Returns ephemeral data (no DB persistence) for display in the admin UI.
 #
 # Data flow:
 #   PostSourceSearchJob → [this service]
-#     → ExaService.search(query from admin textarea)
-#     → dedup against existing bundle sources (domain+path match)
+#     → ExaService.search(query from admin textarea, all content types, no date limit)
 #     → call_clustering_llm (from ClusterBriefingTool concern)
 #       LLM prompt context: title, tldr, body excerpt (2000 chars, embeds stripped),
 #                           channel names, existing source URLs, candidate articles
@@ -23,7 +22,7 @@ class PostSourceFinderService
   def initialize(post, verbose: false)
     @post = post
     @exa = ExaService.new(verbose: verbose)
-    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
     @verbose = verbose
     self.verbose_logging = verbose
   end
@@ -39,16 +38,11 @@ class PostSourceFinderService
 
     articles = @exa.search(
       query: query,
-      num_results: 15,
-      category: "news",
-      start_date: 7.days.ago
+      num_results: 10,
+      contents: { summary: { query: query } }
     )
 
     log "[PostSourceFinderService].search! - Exa returned #{articles.length} articles"
-
-    # Remove articles that already exist in the post's bundle
-    articles = dedup_existing_sources(articles)
-    log "[PostSourceFinderService].search! - #{articles.length} articles after dedup"
 
     if articles.length < MIN_ARTICLES_FOR_CLUSTERING
       log "[PostSourceFinderService].search! - too few articles for clustering (#{articles.length} < #{MIN_ARTICLES_FOR_CLUSTERING})"
@@ -56,7 +50,7 @@ class PostSourceFinderService
     end
 
     prompt = build_prompt(articles)
-    clusters_data = call_clustering_llm(prompt: prompt)
+    clusters_data = call_clustering_llm(prompt: prompt, max_tokens: 4096)
 
     clusters = if clusters_data
       normalize_clusters(clusters_data, articles)
@@ -81,23 +75,6 @@ class PostSourceFinderService
   end
 
   private
-
-  def dedup_existing_sources(articles)
-    existing = existing_source_urls
-    return articles if existing.empty?
-
-    articles.reject do |article|
-      normalized = self.class.normalize_url(article[:url])
-      normalized && existing.include?(normalized)
-    end
-  end
-
-  def existing_source_urls
-    return @existing_source_urls if defined?(@existing_source_urls)
-
-    urls = @post.content_bundle&.content_sources&.pluck(:source_url) || []
-    @existing_source_urls = urls.filter_map { |url| self.class.normalize_url(url) }.to_set
-  end
 
   def normalize_clusters(clusters_data, articles)
     clusters_data.filter_map do |data|

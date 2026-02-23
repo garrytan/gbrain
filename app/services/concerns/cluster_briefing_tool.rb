@@ -90,12 +90,12 @@ module ClusterBriefingTool
   #
   # The prompt must be a complete string containing all context (channel/post info,
   # formatted articles, instructions). This method handles only the LLM mechanics.
-  def call_clustering_llm(prompt:)
+  def call_clustering_llm(prompt:, max_tokens: 8192)
     response = @llm.chat(
       messages: [{ role: :user, content: prompt }],
       tools: [BRIEFING_TOOL_SCHEMA],
       tool_choice: { type: "tool", name: "produce_briefing" },
-      max_tokens: 8192
+      max_tokens: max_tokens
     )
 
     parse_briefing_response(response)

@@ -7,7 +7,7 @@
 #   searching → clustering → complete | failed
 #
 class PostSourceSearchJob < ApplicationJob
-  queue_as :low
+  queue_as :high
 
   CACHE_TTL = 10.minutes
 

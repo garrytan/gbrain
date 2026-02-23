@@ -24,8 +24,8 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
     ExaService.any_instance.expects(:search).with(
       has_entries(
         query: "test housing query",
-        num_results: 15,
-        category: "news"
+        num_results: 10,
+        contents: { summary: { query: "test housing query" } }
       )
     ).returns(few_exa_results(2))
 
@@ -95,39 +95,6 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
     assert_equal "https://example.com/1", ev[:url]
     assert_equal "2026-02-20", ev[:date]
     assert_equal "Important quote", ev[:key_quote]
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T15: search! deduplicates existing source URLs
-  # ─────────────────────────────────────────────────────────
-  test "search! deduplicates existing source URLs" do
-    # Create a bundle with an existing source
-    root_source = ContentSource.create!(source_url: "https://example.com/root", source_type: "tweet", title: "Root")
-    bundle = ContentBundle.create!(bundle_type: "thread", root_content_source: root_source)
-    @post.update!(content_bundle: bundle)
-    existing_source = ContentSource.create!(
-      source_url: "https://www.sfchronicle.com/housing-reform",
-      source_type: "article",
-      title: "Existing Source"
-    )
-    ContentBundleItem.create!(content_bundle: bundle, content_source: existing_source, position: 1, role: :linked_article)
-
-    # Exa returns 4 articles, one of which matches the existing source
-    articles = [
-      { title: "Existing Article", url: "https://sfchronicle.com/housing-reform", summary: "dupe", text: "dupe text" },
-      { title: "New Article 1", url: "https://example.com/new-1", summary: "new", text: "new text" },
-      { title: "New Article 2", url: "https://example.com/new-2", summary: "new", text: "new text" },
-      { title: "New Article 3", url: "https://example.com/new-3", summary: "new", text: "new text" }
-    ]
-    ExaService.any_instance.stubs(:search).returns(articles)
-    stub_clustering_llm([
-      { "headline" => "Test", "worthiness_score" => 80, "article_ids" => [1, 2, 3] }
-    ])
-
-    result = @service.search!(query: "test query")
-
-    # Should have 3 articles after dedup (the sfchronicle.com one removed)
-    assert_equal 3, result[:article_count]
   end
 
   # ─────────────────────────────────────────────────────────
@@ -230,7 +197,7 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
   test "AnthropicAdapter constructor receives model: kwarg" do
     # Verify model goes in AnthropicAdapter constructor, not in chat()
-    AnthropicAdapter.expects(:new).with(has_entries(model: AnthropicAdapter::MODEL_SONNET)).returns(stub_everything)
+    AnthropicAdapter.expects(:new).with(has_entries(model: AnthropicAdapter::MODEL_HAIKU)).returns(stub_everything)
     LlmClient.stubs(:new).returns(stub_everything)
     ExaService.stubs(:new).returns(stub_everything(search: []))
 
