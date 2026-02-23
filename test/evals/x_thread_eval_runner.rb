@@ -29,6 +29,7 @@ class XThreadEvalRunner
     app/services/x_thread_tools/search_garry_takes_tool.rb
     app/services/x_thread_tools/search_knowledge_tool.rb
     app/services/x_thread_tools/search_x_posts_tool.rb
+    app/services/x_thread_tools/exa_web_search_tool.rb
     app/services/content_atom_miner_service.rb
     app/models/concerns/tool_calling_loop.rb
     app/services/concerns/verbose_logging.rb
@@ -187,6 +188,8 @@ class XThreadEvalRunner
       evaluate_char_limits(tweets)
     when "link_in_last_tweet"
       evaluate_link_in_last_tweet(tweets, post)
+    when "no_duplicate_content"
+      evaluate_no_duplicate_content(tweets)
     when "quality_check"
       evaluate_quality_check(expectation, tweets, post)
     else
@@ -237,6 +240,26 @@ class XThreadEvalRunner
     unless combined.include?("garryslist.org") || combined.include?(slug)
       { type: :link_in_last_tweet, error: "Last tweet missing article link. Text: #{text.truncate(100)}" }
     end
+  end
+
+  def evaluate_no_duplicate_content(tweets)
+    failures = []
+
+    # Check duplicate quote tweet URLs
+    quote_urls = tweets.map { |t| t["quote_tweet_url"] }.compact
+    if quote_urls.length != quote_urls.uniq.length
+      dupes = quote_urls.tally.select { |_, c| c > 1 }.keys
+      failures << { type: :no_duplicate_content, error: "Duplicate quote URLs: #{dupes.join(', ')}" }
+    end
+
+    # Check duplicate media IDs
+    media_ids = tweets.flat_map { |t| t["media_content_media_ids"] || [] }
+    if media_ids.length != media_ids.uniq.length
+      dupes = media_ids.tally.select { |_, c| c > 1 }.keys
+      failures << { type: :no_duplicate_content, error: "Duplicate media IDs: #{dupes.join(', ')}" }
+    end
+
+    failures.first # Return first failure or nil
   end
 
   def evaluate_quality_check(expectation, tweets, post)

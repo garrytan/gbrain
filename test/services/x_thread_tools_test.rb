@@ -90,7 +90,7 @@ class XThreadToolsTest < ActiveSupport::TestCase
     assert_includes result, "chars (max 280)"
   end
 
-  test "create_thread validates last tweet has link" do
+  test "create_thread validates last tweet has garryslist.org link" do
     tool = XThreadTools::CreateThreadTool.new(user: @user)
     result = tool.call({
       "tweets" => [
@@ -101,7 +101,38 @@ class XThreadToolsTest < ActiveSupport::TestCase
       "thread_rationale" => "test"
     })
 
-    assert_includes result, "Last tweet must include an article link"
+    assert_includes result, "Last tweet must include the garryslist.org article link"
+  end
+
+  test "create_thread rejects last tweet with non-garryslist URL" do
+    tool = XThreadTools::CreateThreadTool.new(user: @user)
+    result = tool.call({
+      "tweets" => [
+        { "text" => "First tweet" },
+        { "text" => "Second tweet" },
+        { "text" => "Read more: https://example.com/article" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    assert_includes result, "Last tweet must include the garryslist.org article link"
+  end
+
+  test "create_thread accepts garryslist.org link in card_url" do
+    tool = XThreadTools::CreateThreadTool.new(user: @user)
+    result = tool.call({
+      "tweets" => [
+        { "text" => "First tweet" },
+        { "text" => "Second tweet" },
+        { "text" => "Read the full story", "card_url" => "https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    # Should be valid JSON, not an error
+    refute_includes result, "garryslist.org article link"
+    parsed = JSON.parse(result)
+    assert_equal 3, parsed["tweets"].length
   end
 
   test "create_thread returns JSON for valid thread" do
