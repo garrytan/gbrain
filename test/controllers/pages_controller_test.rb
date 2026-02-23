@@ -120,14 +120,6 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     assert_select "h2", text: /No stories yet/
   end
 
-  test "homepage2 shows old layout" do
-    get homepage2_path
-
-    assert_response :success
-    # The old homepage should NOT have the hero-card class
-    assert_select ".hero-card", count: 0
-  end
-
   test "homepage shows posts ordered by view counts when data exists" do
     Post.destroy_all
     low_views = Post.create!(
