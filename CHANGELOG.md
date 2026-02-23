@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.11.0] - 2026-02-22
+
+### Added
+- **Story Finder for post enrichment** — New `PostSourceFinderService` + `PostSourceSearchJob` + admin controller actions let admins search for supplementary sources via Exa API, cluster them with Haiku LLM, and append to revision instructions. Runs on `:high` queue for fast interactive use.
+- **ClusterBriefingTool concern** — Extracted shared LLM clustering logic (tool schema, response parsing) from `NewsScanClusteringService` into a reusable concern, now shared with `PostSourceFinderService`.
+- **SourceFinder UI in AdminBar** — Search textarea with suggested query chips, cluster cards with score badges, one-click [+] buttons to append sources to revision textarea.
+- **AdminBar chiclet redesign** — Reordered sections (AI notes → Find Sources → Revise), compact inline AI notes, section divider labels, magnifying glass search icon, deduplicated `formatTime` helper.
+- **Elapsed time from server** — Generation timer now uses `async_job_started_at` from the server, surviving page reloads instead of resetting.
+
+### Changed
+- **PostSourceFinder tuned for speed** — Haiku model (not Sonnet), 10 results (not 15), summary-only Exa content, 4096 max_tokens, no category filter, no date limit, no dedup.
+- **Revision textarea auto-resizes** — Matches the search textarea behavior.
+
 ## [1.6.10.0] - 2026-02-22
 
 ### Changed
