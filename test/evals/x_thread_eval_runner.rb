@@ -3,6 +3,7 @@
 require_relative "fixtures/x_thread_fixture_loader"
 require_relative "judges/x_thread_judge"
 require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # Runs a single X thread eval case:
 #   1. Loads fixture → Post with all fields
@@ -13,11 +14,23 @@ require_relative "support/eval_cache"
 # Cache: Keyed by fixture name + prompt SHA. Stores the generated thread
 # so re-runs with unchanged prompts skip the expensive LLM call.
 class XThreadEvalRunner
+  SUITE_NAME = "x_threads"
+
   PROMPT_SOURCE_FILES = %w[
     app/services/x_thread_designer_service.rb
     app/services/x_thread_prompt_builder.rb
+    app/services/x_thread_tools/base_tool.rb
     app/services/x_thread_tools/create_thread_tool.rb
+    app/services/x_thread_tools/get_story_context_tool.rb
     app/services/x_thread_tools/get_thread_examples_tool.rb
+    app/services/x_thread_tools/grok_x_search_tool.rb
+    app/services/x_thread_tools/search_garry_takes_tool.rb
+    app/services/x_thread_tools/search_knowledge_tool.rb
+    app/services/x_thread_tools/search_x_posts_tool.rb
+  ].freeze
+
+  JUDGE_SOURCE_FILES = %w[
+    test/evals/judges/x_thread_judge.rb
   ].freeze
 
   EvalResult = Struct.new(:name, :category, :passed, :failures, :duration, :judge_scores, keyword_init: true) do
@@ -55,7 +68,6 @@ class XThreadEvalRunner
   def initialize(test_case, cache_enabled: true)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Pathname.new(ENV.fetch("HOME", "/tmp")).join(".garryslist_eval_cache", "x_threads")
   end
 
   def run
@@ -71,7 +83,7 @@ class XThreadEvalRunner
 
     # Check cache for generated thread
     cache_key = generate_cache_key
-    cached = read_cache(cache_key) if @cache_enabled
+    cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:tweets].is_a?(Array) } if @cache_enabled
 
     if cached
       log "Cache HIT (key: #{cache_key})"
@@ -95,7 +107,7 @@ class XThreadEvalRunner
       tweets = x_thread.tweets
 
       # Cache the result
-      write_cache(cache_key, { tweets: tweets }) if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, { tweets: tweets }) if @cache_enabled
       log "Cached result (key: #{cache_key})"
     end
 
@@ -241,29 +253,7 @@ class XThreadEvalRunner
   end
 
   def prompt_sha
-    return @prompt_sha if defined?(@prompt_sha)
-
-    content = PROMPT_SOURCE_FILES.map { |f|
-      path = Rails.root.join(f)
-      File.exist?(path) ? File.read(path) : ""
-    }.join
-
-    @prompt_sha = Digest::SHA256.hexdigest(content)[0..7]
-  end
-
-  def read_cache(key)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  rescue JSON::ParserError
-    nil
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
+    @prompt_sha ||= EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   # ─── Logging ────────────────────────────────────────────────

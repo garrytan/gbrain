@@ -6,10 +6,22 @@ require "digest"
 require "fileutils"
 require_relative "judges/digest_email_judge"
 require_relative "support/eval_logger"
+require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # DigestEmailEvalRunner tests DigestPromptBuilder + Haiku's digest email output quality
 # Operates on plain data hashes (no DB records needed) — user_context and posts from YAML
 class DigestEmailEvalRunner
+  SUITE_NAME = "digest_email"
+
+  PROMPT_SOURCE_FILES = [
+    "app/services/digest_prompt_builder.rb",
+    "app/services/concerns/garry_voice_concern.rb"
+  ].freeze
+
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/digest_email_judge.rb"
+  ].freeze
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :subject, :body,
                 :judge_scores, :duration
@@ -75,7 +87,6 @@ class DigestEmailEvalRunner
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/digest_email")
   end
 
   def run
@@ -116,7 +127,7 @@ class DigestEmailEvalRunner
   def generate_email
     cache_key = generate_cache_key
 
-    if @cache_enabled && (cached = read_cache(cache_key))
+    if @cache_enabled && (cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:subject].present? && d[:body].present? })
       EvalLogger.step("Cache hit: #{cache_key}")
       return cached
     end
@@ -138,7 +149,7 @@ class DigestEmailEvalRunner
 
     result = call_llm(prompt)
 
-    write_cache(cache_key, result) if @cache_enabled
+    EvalCache.write(SUITE_NAME, cache_key, result) if @cache_enabled
 
     result
   end
@@ -242,22 +253,7 @@ class DigestEmailEvalRunner
   end
 
   def prompt_sha
-    prompt_source = File.read(Rails.root.join("app/services/digest_prompt_builder.rb"))
-    Digest::SHA256.hexdigest(prompt_source)[0..7]
-  end
-
-  def read_cache(key)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
+    EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   # Evaluate all expectations from the YAML test case

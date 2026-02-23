@@ -7,10 +7,12 @@ require "fileutils"
 require_relative "judges/post_generation_judge"
 require_relative "support/eval_logger"
 require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # PostGenerationEvalRunner tests the PostGenerationService's output quality
 # Uses real bundles or creates ephemeral ones, generates posts, and evaluates against expectations
 class PostGenerationEvalRunner
+  SUITE_NAME = "post_generation"
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :post, :judge_scores, :duration
 
@@ -108,10 +110,13 @@ class PostGenerationEvalRunner
     "app/services/related_bundle_discovery.rb"
   ].freeze
 
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/post_generation_judge.rb"
+  ].freeze
+
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = EvalCache.cache_dir.join("post_generation")
   end
 
   def run
@@ -316,7 +321,7 @@ class PostGenerationEvalRunner
   def generate_post(bundle)
     cache_key = generate_cache_key
 
-    if @cache_enabled && cached = read_cache(cache_key)
+    if @cache_enabled && cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:title].present? && d[:structured_content].present? }
       puts "    [RUNNER] Using cached result"
       return [build_post_from_cache(cached), bundle]
     end
@@ -389,7 +394,7 @@ class PostGenerationEvalRunner
     end
 
     cache_data = extract_post_data(post)
-    write_cache(cache_key, cache_data) if @cache_enabled
+    EvalCache.write(SUITE_NAME, cache_key, cache_data) if @cache_enabled
 
     # Don't clean up yet - we need the bundle for source_context
     [post, bundle]
@@ -490,20 +495,6 @@ class PostGenerationEvalRunner
 
   def prompt_sha
     EvalCache.files_sha(PROMPT_SOURCE_FILES)
-  end
-
-  def read_cache(key)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
   end
 
   def extract_post_data(post)

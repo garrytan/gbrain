@@ -4,6 +4,7 @@ require "yaml"
 require "json"
 require "digest"
 require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # Force immediate output (no buffering) so progress is visible in real-time
 $stdout.sync = true
@@ -16,6 +17,8 @@ $stdout.sync = true
 # - ScoringEvalRunner for AffinityScoreAgent tests
 # - PostGenerationEvalRunner for PostGenerationService tests
 class ChatEvalRunner
+  SUITE_NAME = "chat"
+
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :response, :tool_calls, :duration, :llm_call_count
 
@@ -77,10 +80,13 @@ class ChatEvalRunner
     "app/services/concerns/garry_voice_concern.rb"
   ].freeze
 
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/voice_judge.rb"
+  ].freeze
+
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = EvalCache.cache_dir.join("chat")
   end
 
   def run
@@ -207,7 +213,7 @@ class ChatEvalRunner
     cache_key = generate_cache_key
     verbose = ENV["EVAL_VERBOSE"] == "1"
 
-    if @cache_enabled && cached_response = read_cache(cache_key)
+    if @cache_enabled && cached_response = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:content].present? }
       puts "  [CACHED]" if verbose
       return cached_response
     end
@@ -262,7 +268,7 @@ class ChatEvalRunner
       metadata: result[:metadata]
     }
 
-    write_cache(cache_key, response_data) if @cache_enabled
+    EvalCache.write(SUITE_NAME, cache_key, response_data) if @cache_enabled
 
     response_data
   end
@@ -291,19 +297,6 @@ class ChatEvalRunner
     end.join
 
     Digest::SHA256.hexdigest(system_prompt_content + service_content)[0..7]
-  end
-
-  def read_cache(key)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
   end
 
   def evaluate_expectations(response_data)

@@ -6,10 +6,21 @@ require "digest"
 require "fileutils"
 require_relative "judges/welcome_email_judge"
 require_relative "support/eval_logger"
+require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # WelcomeEmailEvalRunner tests the WelcomeEmailGenerator's output quality.
 # Creates ephemeral User/Membership/ApplicantScreening objects and verifies email quality.
 class WelcomeEmailEvalRunner
+  SUITE_NAME = "welcome_email"
+
+  PROMPT_SOURCE_FILES = [
+    "app/services/welcome_prompt_builder.rb"
+  ].freeze
+
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/welcome_email_judge.rb"
+  ].freeze
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :subject, :body, :word_count,
                 :judge_scores, :duration
@@ -77,7 +88,6 @@ class WelcomeEmailEvalRunner
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/welcome_email")
   end
 
   def run
@@ -119,7 +129,7 @@ class WelcomeEmailEvalRunner
   def generate_email
     cache_key = generate_cache_key
 
-    if @cache_enabled && (cached = read_cache(cache_key))
+    if @cache_enabled && (cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:subject].present? && d[:body].present? })
       EvalLogger.step("Cache hit: #{cache_key}")
       return cached
     end
@@ -217,7 +227,7 @@ class WelcomeEmailEvalRunner
       word_count: body.split.size
     }
 
-    write_cache(cache_key, result) if @cache_enabled
+    EvalCache.write(SUITE_NAME, cache_key, result) if @cache_enabled
 
     result
   end
@@ -234,28 +244,7 @@ class WelcomeEmailEvalRunner
   end
 
   def prompt_sha
-    # Use the system prompt as cache key since changing the prompt should invalidate cache
-    builder = WelcomePromptBuilder.new(
-      user: User.new(name: "cache_check"),
-      screening: nil,
-      articles: []
-    )
-    prompt = builder.build
-    Digest::SHA256.hexdigest(prompt[:system])[0..7]
-  end
-
-  def read_cache(key)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
+    EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   def evaluate_expectations(result)
