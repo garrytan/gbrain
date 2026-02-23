@@ -371,7 +371,8 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
     stats = @controller.instance_variable_get(:@engagement_stats)
     assert_equal 2, stats[:unique_readers], "Should count 2 unique readers"
-    assert_equal 1, stats[:engaged_readers], "Only regular_user has a view >= 60s"
+    assert_equal 1, stats[:engaged_readers],
+      "Only regular_user has a view >= 60s; .distinct ensures they're counted once despite having two views"
   end
 
   # ─────────────────────────────────────────────────────────

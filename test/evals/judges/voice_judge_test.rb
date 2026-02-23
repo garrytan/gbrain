@@ -61,6 +61,18 @@ class VoiceJudgeTest < ActiveSupport::TestCase
     assert_equal 0.7, scores[:direct_tone]
   end
 
+  test "parse_scores filters non-numeric values" do
+    judge = VoiceJudge.new(mode: :default)
+
+    response_with_strings = '{"no_hedging": 0.9, "meta": "some string", "no_filler": 0.8, "note": null}'
+    scores = judge.send(:parse_scores, response_with_strings)
+
+    assert_equal 0.9, scores[:no_hedging]
+    assert_equal 0.8, scores[:no_filler]
+    refute scores.key?(:meta), "String values should be filtered out"
+    refute scores.key?(:note), "Null values should be filtered out"
+  end
+
   test "parse_custom_criteria handles nested JSON" do
     judge = VoiceJudge.new(mode: :default)
 
