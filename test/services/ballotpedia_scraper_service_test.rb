@@ -658,6 +658,110 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_equal "Solo bio.", person.bio
   end
 
+  # ── enrich_measure (single measure summary) ──
+
+  test "enrich_measure scrapes ballotpedia_url and populates summary" do
+    measure = ballot_measures(:prop_d_2024)
+    measure.update_columns(plain_english_summary: nil, ballotpedia_url: "https://ballotpedia.org/SF_Prop_D")
+
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/SF_Prop_D").returns({
+      content: "Prop D reduces the number of city commissions...",
+      title: "Prop D - Ballotpedia",
+      url: "https://ballotpedia.org/SF_Prop_D"
+    })
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_measure_summary_response)
+
+    result = @service.enrich_measure(measure)
+
+    assert_equal :enriched, result[:status]
+    measure.reload
+    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", measure.plain_english_summary
+  end
+
+  test "enrich_measure skips when summary already present" do
+    measure = ballot_measures(:prop_a_2024)
+    assert measure.plain_english_summary.present?
+
+    result = @service.enrich_measure(measure)
+
+    assert_equal :skipped, result[:status]
+  end
+
+  test "enrich_measure searches Exa when no ballotpedia_url" do
+    measure = ballot_measures(:prop_d_2024)
+    measure.update_columns(plain_english_summary: nil, ballotpedia_url: nil)
+
+    WebSearchService.unstub(:search)
+    WebSearchService.stubs(:search).with(
+      "Prop D City Commission Reform ballotpedia",
+      num_results: 3,
+      include_content: false
+    ).returns({
+      results: [{ title: "Prop D - Ballotpedia", url: "https://ballotpedia.org/SF_Prop_D", content: nil }],
+      query: "Prop D City Commission Reform ballotpedia",
+      total: 1
+    })
+
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/SF_Prop_D").returns({
+      content: "Prop D reduces the number of city commissions...",
+      title: "Prop D - Ballotpedia",
+      url: "https://ballotpedia.org/SF_Prop_D"
+    })
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_measure_summary_response)
+
+    result = @service.enrich_measure(measure)
+
+    assert_equal :enriched, result[:status]
+    measure.reload
+    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", measure.plain_english_summary
+    assert_equal "https://ballotpedia.org/SF_Prop_D", measure.ballotpedia_url
+  end
+
+  test "enrich_measure returns no_ballotpedia when no search results and no URL" do
+    measure = ballot_measures(:prop_d_2024)
+    measure.update_columns(plain_english_summary: nil, ballotpedia_url: nil)
+
+    WebSearchService.unstub(:search)
+    WebSearchService.stubs(:search).returns({ results: [], query: "test", total: 0 })
+
+    result = @service.enrich_measure(measure)
+
+    assert_equal :no_ballotpedia, result[:status]
+  end
+
+  test "process_url calls enrich_measures for imported measures with ballotpedia_url" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    @service.stubs(:sleep)
+
+    # Stub the measure page scrape
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/City_elections_in_San_Francisco").returns({
+      content: sample_markdown,
+      title: "City elections in San Francisco, California (2026)",
+      url: "https://ballotpedia.org/City_elections_in_San_Francisco"
+    })
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/California_Prop_1_(2026)").returns({
+      content: "Proposition 1 would establish public campaign financing...",
+      title: "California Prop 1 - Ballotpedia",
+      url: "https://ballotpedia.org/California_Prop_1_(2026)"
+    })
+
+    # First call returns election data, second returns measure summary
+    chat_stub = sequence("chat_calls")
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures).once.in_sequence(chat_stub)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_measure_summary_response).in_sequence(chat_stub)
+
+    @service.process_import!(@import)
+
+    # The measure with ballotpedia_url should have been enriched
+    prop1 = BallotMeasure.find_by(identifier: "Proposition 1")
+    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", prop1.plain_english_summary
+  end
+
   private
 
   def sample_markdown
@@ -999,6 +1103,21 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       }],
       stop_reason: "tool_use",
       metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_measure_summary_response
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_measure_summary",
+        name: "extract_measure_summary",
+        input: {
+          "plain_english_summary" => "This measure would reduce the number of city commissions from 130 to 65, streamlining local government."
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 300, output_tokens: 100, latency_ms: 80 }
     }
   end
 end

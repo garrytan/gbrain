@@ -40,6 +40,32 @@ class Admin::ElectionsController < Admin::BaseController
     redirect_to admin_election_path(@election)
   end
 
+  def generate_all_summaries
+    @election = Election.find(params[:id])
+    measures = @election.ballot_measures.select { |m| m.plain_english_summary.blank? }
+
+    service = BallotpediaScraperService.new(verbose: false)
+    results = { enriched: 0, failed: 0, skipped: 0 }
+
+    measures.each do |measure|
+      begin
+        result = Timeout.timeout(30) do
+          service.enrich_measure(measure)
+        end
+        case result[:status]
+        when :enriched then results[:enriched] += 1
+        when :no_ballotpedia, :error then results[:failed] += 1
+        else results[:skipped] += 1
+        end
+      rescue Timeout::Error
+        results[:failed] += 1
+      end
+    end
+
+    flash[:notice] = "Summary generation complete: #{results[:enriched]} enriched, #{results[:failed]} failed, #{results[:skipped]} skipped"
+    redirect_to admin_election_path(@election)
+  end
+
   def create
     @election = Election.new(election_params)
     if @election.save

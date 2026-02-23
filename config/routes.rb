@@ -372,6 +372,7 @@ Rails.application.routes.draw do
     resources :elections, only: [:index, :show, :create] do
       member do
         post :generate_all_bios
+        post :generate_all_summaries
       end
       resources :races, only: [:create, :destroy]
       resources :candidacies, only: [:create, :update, :destroy] do
@@ -379,7 +380,11 @@ Rails.application.routes.draw do
           post :generate_bio
         end
       end
-      resources :ballot_measures, only: [:create, :update, :destroy]
+      resources :ballot_measures, only: [:create, :update, :destroy] do
+        member do
+          post :generate_summary
+        end
+      end
     end
     resources :ballotpedia_imports, only: [:index, :show, :create] do
       member { get :import_status }

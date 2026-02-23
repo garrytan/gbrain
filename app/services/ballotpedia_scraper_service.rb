@@ -23,24 +23,7 @@ class BallotpediaScraperService
   def enrich_person(person, candidacy: nil)
     return { status: :skipped, message: "Bio already present" } if person.bio.present?
 
-    # Search Exa for this person's Ballotpedia page.
-    # Note: "ballotpedia" is in the query rather than using includeDomains because
-    # Exa silently ignores includeDomains for people-type queries (only LinkedIn allowed).
-    search_result = WebSearchService.search(
-      "#{person.name} ballotpedia",
-      num_results: 3,
-      include_content: false
-    )
-
-    # Find the first result that's actually on ballotpedia.org and not a generic page
-    url = search_result[:results]
-      &.map { |r| r[:url] }
-      &.find do |u|
-        next false unless u&.include?("ballotpedia.org")
-        path = URI.parse(u).path.to_s.downcase
-        GENERIC_PAGE_PATTERNS.none? { |pattern| path.include?(pattern) }
-      end
-
+    url = find_ballotpedia_url("#{person.name} ballotpedia")
     return { status: :no_ballotpedia, message: "No Ballotpedia page found for #{person.name}" } unless url
 
     # Scrape and extract
@@ -56,6 +39,33 @@ class BallotpediaScraperService
     end
 
     { status: :enriched, fields: enriched_fields, ballotpedia_url: url }
+  rescue WebSearchService::Error => e
+    { status: :error, message: "Search failed: #{e.message}" }
+  rescue => e
+    { status: :error, message: "#{e.class}: #{e.message}" }
+  end
+
+  # Enrich a single ballot measure with a plain-English summary from Ballotpedia.
+  # Called from admin UI "Generate Summary" button.
+  #
+  # @param ballot_measure [BallotMeasure] the measure to enrich
+  # @return [Hash] { status: :enriched/:skipped/:no_ballotpedia/:error }
+  def enrich_measure(ballot_measure)
+    return { status: :skipped, message: "Summary already present" } if ballot_measure.plain_english_summary.present?
+
+    url = ballot_measure.ballotpedia_url.presence || find_ballotpedia_url("#{ballot_measure.identifier} #{ballot_measure.title} ballotpedia")
+    return { status: :no_ballotpedia, message: "No Ballotpedia page found for #{ballot_measure.identifier}" } unless url
+
+    scraped = scrape_with_retry(url)
+    summary = extract_measure_summary_via_haiku(scraped[:content], url)
+
+    ballot_measure.update!(plain_english_summary: summary)
+
+    unless ballot_measure.ballotpedia_url.present?
+      ballot_measure.update!(ballotpedia_url: url)
+    end
+
+    { status: :enriched, summary: summary }
   rescue WebSearchService::Error => e
     { status: :error, message: "Search failed: #{e.message}" }
   rescue => e
@@ -97,6 +107,27 @@ class BallotpediaScraperService
 
   private
 
+  # Search Exa for a Ballotpedia URL matching the query.
+  # Filters out generic election/ballot list pages.
+  #
+  # @param query [String] search query (e.g. "John Smith ballotpedia")
+  # @return [String, nil] Ballotpedia URL or nil
+  def find_ballotpedia_url(query)
+    search_result = WebSearchService.search(
+      query,
+      num_results: 3,
+      include_content: false
+    )
+
+    search_result[:results]
+      &.map { |r| r[:url] }
+      &.find do |u|
+        next false unless u&.include?("ballotpedia.org")
+        path = URI.parse(u).path.to_s.downcase
+        GENERIC_PAGE_PATTERNS.none? { |pattern| path.include?(pattern) }
+      end
+  end
+
   def process_url(url)
     scraped = scrape_with_retry(url)
     markdown = scraped[:content]
@@ -109,6 +140,9 @@ class BallotpediaScraperService
 
     # Enrich candidates with bios from individual Ballotpedia pages
     enrich_candidates(import_result[:races])
+
+    # Enrich ballot measures with plain-English summaries
+    enrich_measures(import_result[:ballot_measures])
 
     {
       url: url,
@@ -487,6 +521,72 @@ class BallotpediaScraperService
         end
       end
     end
+  end
+
+  def enrich_measures(measure_results)
+    measure_results.each do |measure_result|
+      measure_id = measure_result[:measure_id]
+      next unless measure_id
+
+      measure = BallotMeasure.find_by(id: measure_id)
+      next unless measure
+      next if measure.plain_english_summary.present?
+      next if measure.ballotpedia_url.blank?
+
+      begin
+        sleep 1 # Throttle to avoid Ballotpedia CDN 503s
+        scraped = scrape_with_retry(measure.ballotpedia_url)
+        summary = extract_measure_summary_via_haiku(scraped[:content], measure.ballotpedia_url)
+
+        measure.update!(plain_english_summary: summary)
+
+        measure_result[:enriched] = true
+        log "[BallotpediaScraperService].enrich_measures - enriched #{measure.identifier}: summary generated"
+      rescue => e
+        log "[BallotpediaScraperService].enrich_measures - FAILED for #{measure.identifier}: #{e.class}: #{e.message}"
+        measure_result[:enriched] = false
+        measure_result[:enrichment_error] = e.message
+      end
+    end
+  end
+
+  def extract_measure_summary_via_haiku(markdown, url)
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
+
+    system_prompt = <<~SYSTEM
+      You are a structured data extraction assistant. Extract a plain-English summary of what this ballot measure does from its Ballotpedia page content.
+    SYSTEM
+
+    tool = {
+      name: "extract_measure_summary",
+      description: "Extract a plain-English summary of a ballot measure.",
+      input_schema: {
+        type: "object",
+        required: ["plain_english_summary"],
+        properties: {
+          plain_english_summary: {
+            type: "string",
+            description: "A neutral 2-3 sentence plain-English summary of what this ballot measure does. No jargon. Focus on what changes if it passes."
+          }
+        }
+      }
+    }
+
+    response = adapter.chat(
+      system: system_prompt,
+      messages: [{ role: :user, content: "Write a neutral 2-3 sentence plain-English summary of what this ballot measure does. No jargon. Focus on what changes if it passes.\n\nBallotpedia page (#{url}):\n\n#{markdown}" }],
+      tools: [tool],
+      tool_choice: { type: "tool", name: "extract_measure_summary" },
+      max_tokens: 1024
+    )
+
+    tool_use = response[:tool_use]&.first
+    raise "Haiku did not return tool_use for measure summary" unless tool_use
+
+    extracted = tool_use[:input].deep_stringify_keys
+    summary = extracted["plain_english_summary"]
+    log "[BallotpediaScraperService].extract_measure_summary_via_haiku - extracted summary from #{url}"
+    summary
   end
 
   # Apply extracted candidate data to person and candidacy records.
