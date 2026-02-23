@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **TODOS.md audit and reprioritization** — Removed 13 stale items confirmed already done, reorganized ~57 remaining items by feature area with P0/P1/P2/P3 priority tiers focused on X Threads + Email quality.
 
+## [1.6.16.1] - 2026-02-23
+
+### Fixed
+- **Audit events DB query in view** — Moved `User.find_by` from view template to controller (`@filter_user`), fixing MVC violation.
+- **Chat auto-scroll on metadata updates** — Gated scroll-to-bottom on `messages.length` instead of array identity, preventing users from being yanked to bottom when message metadata updates (e.g., reasoning traces persisted).
+- **CSP controller misleading comment** — Corrected comment that incorrectly stated Rack::Attack caps body size; the `read(10_240)` limit is the actual protection.
+- **LLM clustering timeout** — Added 120s `Timeout.timeout` to `ClusterBriefingTool#call_clustering_llm` so Sidekiq workers don't block indefinitely if Haiku hangs.
+- **FileTracer safety guard** — Added validation regex + comment to prevent arbitrary code execution if non-constant class names are ever passed to `FileTracer.trace`.
+
 ## [1.6.16.0] - 2026-02-23
 
 ### Added

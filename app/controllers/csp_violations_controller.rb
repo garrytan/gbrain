@@ -5,7 +5,8 @@ class CspViolationsController < ApplicationController
 
   # POST /csp-violations
   # Receives CSP violation reports from the browser and logs them.
-  # Body is capped at 10KB by Rack::Attack to prevent abuse.
+  # Read at most 10KB to limit memory usage. Rack::Attack rate-limits (10/min/IP)
+  # but does not cap body size — this read limit is the actual protection.
   def create
     report = begin
       JSON.parse(request.body.read(10_240).to_s)

@@ -763,7 +763,7 @@ function ChatApp({
   // Scroll when messages change (initial load, conversation switch, greeting fetched)
   useEffect(() => {
     scrollToBottom();
-  }, [messages, scrollToBottom]);
+  }, [messages.length, scrollToBottom]);
 
   // Fetch greeting for new conversations
   useEffect(() => {

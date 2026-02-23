@@ -91,14 +91,19 @@ module ClusterBriefingTool
   # The prompt must be a complete string containing all context (channel/post info,
   # formatted articles, instructions). This method handles only the LLM mechanics.
   def call_clustering_llm(prompt:, max_tokens: 8192)
-    response = @llm.chat(
-      messages: [{ role: :user, content: prompt }],
-      tools: [BRIEFING_TOOL_SCHEMA],
-      tool_choice: { type: "tool", name: "produce_briefing" },
-      max_tokens: max_tokens
-    )
+    response = Timeout.timeout(120, Timeout::Error, "LLM clustering call timed out after 120s") do
+      @llm.chat(
+        messages: [{ role: :user, content: prompt }],
+        tools: [BRIEFING_TOOL_SCHEMA],
+        tool_choice: { type: "tool", name: "produce_briefing" },
+        max_tokens: max_tokens
+      )
+    end
 
     parse_briefing_response(response)
+  rescue Timeout::Error => e
+    Rails.logger.warn("[ClusterBriefingTool] #{e.message}")
+    nil
   end
 
   # Extracts the clusters array from an LLM tool_use response.
