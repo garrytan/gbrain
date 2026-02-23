@@ -10,7 +10,7 @@ class ElectionImportService
         e.name = name
       end
 
-      puts "  Created/found election: #{election.name}"
+      Rails.logger.info("[ElectionImportService] Created/found election: #{election.name}")
       election
     end
 
@@ -48,7 +48,7 @@ class ElectionImportService
         race.update!(ballotpedia_url: ballotpedia_url)
       end
 
-      puts "    Created/found race: #{race.name}"
+      Rails.logger.info("[ElectionImportService] Created/found race: #{race.name}")
       race
     end
 
@@ -75,7 +75,7 @@ class ElectionImportService
         policy_positions: positions
       ) if votes.present?
 
-      puts "      Added candidate: #{person.name}"
+      Rails.logger.info("[ElectionImportService] Added candidate: #{person.name}")
       candidacy
     end
 
@@ -89,7 +89,7 @@ class ElectionImportService
         results: { "winner_id" => candidacy.id }
       )
 
-      puts "    Winner set: #{winner_name}"
+      Rails.logger.info("[ElectionImportService] Winner set: #{winner_name}")
       candidacy
     end
 
@@ -118,7 +118,7 @@ class ElectionImportService
         scope_value: scope_value
       )
 
-      puts "    Added ballot measure: #{identifier} - #{title}"
+      Rails.logger.info("[ElectionImportService] Added ballot measure: #{identifier} - #{title}")
       measure
     end
 
@@ -145,7 +145,7 @@ class ElectionImportService
         i.appointed = appointed
       end
 
-      puts "  Created incumbent: #{person_name} - #{office_title}"
+      Rails.logger.info("[ElectionImportService] Created incumbent: #{person_name} - #{office_title}")
       incumbent
     end
 
@@ -165,10 +165,10 @@ class ElectionImportService
           cand.policy_positions = c.positions || {}
         end
 
-        puts "  Migrated: #{c.name}"
+        Rails.logger.info("[ElectionImportService] Migrated: #{c.name}")
       end
 
-      puts "Legacy candidate migration complete"
+      Rails.logger.info("[ElectionImportService] Legacy candidate migration complete")
     end
 
     private
