@@ -13,9 +13,25 @@ class Admin::BallotMeasuresController < Admin::BaseController
     end
   end
 
+  def destroy
+    @election = Election.find(params[:election_id])
+    @ballot_measure = @election.ballot_measures.find(params[:id])
+
+    respond_to do |format|
+      format.turbo_stream do
+        @ballot_measure.destroy!
+        render turbo_stream: turbo_stream.remove("ballot_measure_#{@ballot_measure.id}")
+      end
+      format.html do
+        @ballot_measure.destroy!
+        redirect_to admin_election_path(@election), notice: "Deleted #{@ballot_measure.identifier}."
+      end
+    end
+  end
+
   private
 
   def ballot_measure_params
-    params.require(:ballot_measure).permit(:gl_position, :gl_reasoning)
+    params.require(:ballot_measure).permit(:gl_position, :gl_reasoning, :status)
   end
 end

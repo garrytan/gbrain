@@ -10,11 +10,10 @@ class ElectionsController < ApplicationController
     @endorsed = @election.candidacies.endorsed
       .includes(:person, race: [:office, :district])
       .order("races.name")
-    @measures = @election.ballot_measures
+    @measures = BallotMeasure.for_user_ballot(@election, current_user)
       .where.not(gl_position: :no_position)
-      .by_identifier
-    @all_measures = @election.ballot_measures.by_identifier
-    @all_measures_count = @election.ballot_measures.count
+    @all_measures = BallotMeasure.for_user_ballot(@election, current_user)
+    @all_measures_count = @all_measures.count
   end
 
   def lookup_address
@@ -33,7 +32,7 @@ class ElectionsController < ApplicationController
 
     # Filter races by geocoded districts
     @races = Race.for_user_ballot(@election, result[:districts])
-    @all_measures = @election.ballot_measures.by_identifier
+    @all_measures = BallotMeasure.for_user_ballot(@election, result[:districts])
     @location = result
 
     render turbo_stream: turbo_stream.replace("ballot-content",

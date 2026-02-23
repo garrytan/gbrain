@@ -43,4 +43,9 @@
       <% end %>
     </div>
   </td>
+  <td style="width: 40px; text-align: center;">
+    <%= button_to admin_election_candidacy_path(candidacy.race.election, candidacy), method: :delete, style: "background: none; border: none; cursor: pointer; color: #999; font-size: 13px; padding: 4px;", data: { turbo_confirm: "Remove #{candidacy.person.name}?" }, title: "Remove candidate" do %>
+      &times;
+    <% end %>
+  </td>
 </tr>

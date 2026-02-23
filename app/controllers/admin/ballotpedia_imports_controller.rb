@@ -34,6 +34,7 @@ class Admin::BallotpediaImportsController < Admin::BaseController
       results: import.results,
       races_created: import.races_created,
       candidates_created: import.candidates_created,
+      measures_created: import.measures_created,
       error_message: import.error_message
     }
   end

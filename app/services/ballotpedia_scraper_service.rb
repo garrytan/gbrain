@@ -1,6 +1,12 @@
 class BallotpediaScraperService
   include VerboseLogging
 
+  SCOPE_MAP = {
+    "ca" => { scope_key: "state_exec", scope_value: "CA" },
+    "ca_sf" => { scope_key: "local_exec", scope_value: "SAN FRANCISCO" },
+    "us" => { scope_key: "national_exec", scope_value: "UNITED STATES" }
+  }.freeze
+
   def initialize(verbose: false)
     self.verbose_logging = verbose
   end
@@ -11,6 +17,7 @@ class BallotpediaScraperService
 
     total_races = 0
     total_candidates = 0
+    total_measures = 0
     all_results = []
 
     import.urls.each_with_index do |url, idx|
@@ -20,16 +27,18 @@ class BallotpediaScraperService
 
       total_races += result[:races]&.size || 0
       total_candidates += result[:races]&.sum { |r| r[:candidates_imported] || 0 } || 0
+      total_measures += result[:ballot_measures]&.size || 0
 
       import.update!(
         results: all_results,
         races_created: total_races,
-        candidates_created: total_candidates
+        candidates_created: total_candidates,
+        measures_created: total_measures
       )
     end
 
     import.complete!
-    log "[BallotpediaScraperService].process_import! - complete: #{total_races} races, #{total_candidates} candidates"
+    log "[BallotpediaScraperService].process_import! - complete: #{total_races} races, #{total_candidates} candidates, #{total_measures} measures"
   rescue => e
     import.failed!("#{e.class}: #{e.message}")
     raise
@@ -54,6 +63,7 @@ class BallotpediaScraperService
       error: nil,
       elections: import_result[:elections],
       races: import_result[:races],
+      ballot_measures: import_result[:ballot_measures],
       errors: import_result[:errors]
     }
   rescue => e
@@ -65,6 +75,7 @@ class BallotpediaScraperService
       error: "#{e.class}: #{e.message}",
       elections: [],
       races: [],
+      ballot_measures: [],
       errors: []
     }
   end
@@ -73,13 +84,16 @@ class BallotpediaScraperService
     adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
 
     office_context = build_office_context
+    jurisdiction_context = build_jurisdiction_context
     system_prompt = <<~SYSTEM
-      You are a structured data extraction assistant. Extract election race and candidate data from Ballotpedia page content.
+      You are a structured data extraction assistant. Extract election race, candidate, and ballot measure data from Ballotpedia page content.
 
       Known offices and jurisdictions in our database:
       #{office_context}
 
-      Rules:
+      #{jurisdiction_context}
+
+      Rules for races:
       - Use exact office titles from the list above
       - Use exact jurisdiction codes from the list above
       - election_type should be one of: general, primary, special, runoff, recall
@@ -87,14 +101,22 @@ class BallotpediaScraperService
       - If you cannot determine a field, use null
       - Each race must include its own election_date and election_type
       - district_number should be an integer or null for citywide/at-large races
+
+      Rules for ballot measures:
+      - jurisdiction_code: "ca" for statewide California measures, "ca_sf" for San Francisco local measures, "us" for federal
+      - measure_type mapping: "initiated state statute" or citizen initiative → "initiative", "legislatively referred" → "referendum", "bond" → "bond", "constitutional amendment" → "constitutional_amendment", "charter amendment" → "charter_amendment", "tax measure" → "tax", "ordinance" → "ordinance"
+      - status mapping: "on the ballot" → "on_ballot", "cleared for signature gathering" or "gathering signatures" → "gathering_signatures", "qualified" → "qualified", "withdrawn" → "withdrawn", "failed to qualify" → "failed_to_qualify"
+      - placed_by mapping: "legislature" → "legislature", citizen initiative → "initiative", "referendum" → "referendum", board of supervisors → "supervisors"
+      - identifier: The official ballot number/letter (e.g. "Proposition 1", "Measure A"). If no official number has been assigned yet, use null.
+
+      A page may contain races, ballot measures, or both. Extract all that are present.
     SYSTEM
 
     tool = {
       name: "extract_election_data",
-      description: "Extract structured election, race, and candidate data from a Ballotpedia page.",
+      description: "Extract structured election, race, candidate, and ballot measure data from a Ballotpedia page.",
       input_schema: {
         type: "object",
-        required: ["races"],
         properties: {
           races: {
             type: "array",
@@ -123,6 +145,24 @@ class BallotpediaScraperService
                 }
               }
             }
+          },
+          ballot_measures: {
+            type: "array",
+            items: {
+              type: "object",
+              required: %w[title jurisdiction_code election_date],
+              properties: {
+                identifier: { type: ["string", "null"], description: "Official ballot number/letter (e.g. 'Proposition 1', 'Measure A'). Null if not yet assigned." },
+                title: { type: "string", description: "Short title of the measure" },
+                jurisdiction_code: { type: "string", description: "Jurisdiction code: 'ca' for statewide, 'ca_sf' for SF local" },
+                election_date: { type: "string", description: "YYYY-MM-DD format" },
+                status: { type: ["string", "null"], description: "on_ballot, gathering_signatures, qualified, withdrawn, or failed_to_qualify" },
+                measure_type: { type: ["string", "null"], description: "initiative, referendum, bond, constitutional_amendment, charter_amendment, tax, ordinance" },
+                placed_by: { type: ["string", "null"], description: "legislature, initiative, referendum, supervisors" },
+                official_summary: { type: ["string", "null"], description: "Official summary text if available" },
+                ballotpedia_url: { type: ["string", "null"], description: "URL of the Ballotpedia page for this measure" }
+              }
+            }
           }
         }
       }
@@ -140,7 +180,7 @@ class BallotpediaScraperService
     raise "Haiku did not return tool_use" unless tool_use
 
     extracted = tool_use[:input].deep_stringify_keys
-    log "[BallotpediaScraperService].extract_via_haiku - extracted #{extracted['races']&.size || 0} races"
+    log "[BallotpediaScraperService].extract_via_haiku - extracted #{extracted['races']&.size || 0} races, #{extracted['ballot_measures']&.size || 0} measures"
     extracted
   end
 
@@ -151,19 +191,31 @@ class BallotpediaScraperService
     offices.join("\n")
   end
 
+  def build_jurisdiction_context
+    <<~CONTEXT
+      Jurisdiction codes for ballot measures:
+      - "ca" → statewide California (propositions, state ballot measures)
+      - "ca_sf" → San Francisco local (city measures, charter amendments)
+      - "us" → federal/national
+    CONTEXT
+  end
+
   def import_extracted(extracted)
     elections = []
     races = []
+    ballot_measures = []
     errors = []
 
-    # Group races by date only — one election per date.
-    # Race-level type (special, primary) is set on the Race, not the Election.
-    grouped = (extracted["races"] || []).group_by { |r| r["election_date"] }
+    # Collect all items (races + measures) to determine election dates
+    all_items = (extracted["races"] || []) + (extracted["ballot_measures"] || [])
+    grouped_by_date = all_items.group_by { |item| item["election_date"] }
 
-    grouped.each do |date_str, race_data|
+    # Build election lookup by date
+    election_by_date = {}
+    grouped_by_date.each do |date_str, items|
       begin
         date = Date.parse(date_str)
-        jurisdiction_code = race_data.first["jurisdiction_code"] || "ca_sf"
+        jurisdiction_code = items.first["jurisdiction_code"] || "ca_sf"
 
         election = ElectionImportService.import_election(
           jurisdiction_code: jurisdiction_code,
@@ -173,70 +225,108 @@ class BallotpediaScraperService
           name: build_election_name(date, jurisdiction_code)
         )
 
+        election_by_date[date_str] = election
         elections << { election_id: election.id, election_name: election.name }
       rescue => e
         errors << "Election creation failed for #{date_str}: #{e.message}"
         log "[BallotpediaScraperService].import_extracted - election error: #{e.message}"
-        next
-      end
-
-      race_data.each do |race_hash|
-        begin
-          office_title = race_hash["office_title"]
-          district_number = race_hash["district_number"]
-          jcode = race_hash["jurisdiction_code"] || jurisdiction_code
-          race_election_type = race_hash["election_type"]
-
-          race = ElectionImportService.import_race(
-            election: election,
-            office_title: office_title,
-            jurisdiction_code: jcode,
-            district_number: district_number,
-            status: "upcoming"
-          )
-
-          # Set race-level type based on what Ballotpedia reported
-          race.update!(race_type: race_election_type) if race_election_type.present?
-
-          candidates_imported = []
-          (race_hash["candidates"] || []).each do |cand|
-            begin
-              ElectionImportService.import_candidacy(
-                race: race,
-                name: cand["name"],
-                party: cand["party"] || "No Party Preference",
-                incumbent: cand["is_incumbent"] || false,
-                withdrew: cand["withdrew"] || false,
-                campaign_website: cand["campaign_website"]
-              )
-              candidates_imported << {
-                name: cand["name"],
-                party: cand["party"],
-                is_incumbent: cand["is_incumbent"] || false
-              }
-            rescue => e
-              errors << "Candidate '#{cand['name']}' failed: #{e.message}"
-              log "[BallotpediaScraperService].import_extracted - candidate error: #{e.message}"
-            end
-          end
-
-          races << {
-            race_id: race.id,
-            name: race.name,
-            candidates_imported: candidates_imported.size,
-            candidates: candidates_imported
-          }
-        rescue ActiveRecord::RecordNotFound => e
-          errors << "Office not found: #{race_hash['office_title']}"
-          log "[BallotpediaScraperService].import_extracted - office not found: #{race_hash['office_title']}"
-        rescue => e
-          errors << "Race import failed for #{race_hash['office_title']}: #{e.message}"
-          log "[BallotpediaScraperService].import_extracted - race error: #{e.message}"
-        end
       end
     end
 
-    { elections: elections, races: races, errors: errors }
+    # Import races
+    (extracted["races"] || []).each do |race_hash|
+      election = election_by_date[race_hash["election_date"]]
+      next unless election
+
+      begin
+        office_title = race_hash["office_title"]
+        district_number = race_hash["district_number"]
+        jcode = race_hash["jurisdiction_code"] || "ca_sf"
+        race_election_type = race_hash["election_type"]
+
+        race = ElectionImportService.import_race(
+          election: election,
+          office_title: office_title,
+          jurisdiction_code: jcode,
+          district_number: district_number,
+          status: "upcoming"
+        )
+
+        race.update!(race_type: race_election_type) if race_election_type.present?
+
+        candidates_imported = []
+        (race_hash["candidates"] || []).each do |cand|
+          begin
+            ElectionImportService.import_candidacy(
+              race: race,
+              name: cand["name"],
+              party: cand["party"] || "No Party Preference",
+              incumbent: cand["is_incumbent"] || false,
+              withdrew: cand["withdrew"] || false,
+              campaign_website: cand["campaign_website"]
+            )
+            candidates_imported << {
+              name: cand["name"],
+              party: cand["party"],
+              is_incumbent: cand["is_incumbent"] || false
+            }
+          rescue => e
+            errors << "Candidate '#{cand['name']}' failed: #{e.message}"
+            log "[BallotpediaScraperService].import_extracted - candidate error: #{e.message}"
+          end
+        end
+
+        races << {
+          race_id: race.id,
+          name: race.name,
+          candidates_imported: candidates_imported.size,
+          candidates: candidates_imported
+        }
+      rescue ActiveRecord::RecordNotFound => e
+        errors << "Office not found: #{race_hash['office_title']}"
+        log "[BallotpediaScraperService].import_extracted - office not found: #{race_hash['office_title']}"
+      rescue => e
+        errors << "Race import failed for #{race_hash['office_title']}: #{e.message}"
+        log "[BallotpediaScraperService].import_extracted - race error: #{e.message}"
+      end
+    end
+
+    # Import ballot measures
+    (extracted["ballot_measures"] || []).each do |measure_hash|
+      election = election_by_date[measure_hash["election_date"]]
+      next unless election
+
+      begin
+        scope = SCOPE_MAP[measure_hash["jurisdiction_code"]] || {}
+        identifier = measure_hash["identifier"].presence || measure_hash["title"]
+
+        measure = ElectionImportService.import_ballot_measure(
+          election: election,
+          identifier: identifier,
+          title: measure_hash["title"],
+          jurisdiction_code: measure_hash["jurisdiction_code"],
+          summary: measure_hash["official_summary"],
+          measure_type: measure_hash["measure_type"],
+          placed_by: measure_hash["placed_by"],
+          status: measure_hash["status"],
+          ballotpedia_url: measure_hash["ballotpedia_url"],
+          scope_key: scope[:scope_key],
+          scope_value: scope[:scope_value]
+        )
+
+        ballot_measures << {
+          measure_id: measure.id,
+          identifier: measure.identifier,
+          title: measure.title,
+          status: measure.status
+        }
+      rescue => e
+        errors << "Measure import failed for #{measure_hash['identifier'] || measure_hash['title']}: #{e.message}"
+        log "[BallotpediaScraperService].import_extracted - measure error: #{e.message}"
+      end
+    end
+
+    { elections: elections.uniq, races: races, ballot_measures: ballot_measures, errors: errors }
   end
 
   def build_election_name(date, jurisdiction_code)

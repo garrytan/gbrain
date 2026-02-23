@@ -32,6 +32,7 @@
             <th>URLs</th>
             <th>Races</th>
             <th>Candidates</th>
+            <th>Measures</th>
             <th>Status</th>
             <th></th>
           </tr>
@@ -44,6 +45,7 @@
               <td><span class="font-medium"><%= import.urls.size %></span></td>
               <td><span class="font-medium"><%= import.races_created %></span></td>
               <td><span class="font-medium"><%= import.candidates_created %></span></td>
+              <td><span class="font-medium"><%= import.measures_created %></span></td>
               <td>
                 <% case import.status %>
                 <% when "complete" %>

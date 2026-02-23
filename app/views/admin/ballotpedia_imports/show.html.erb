@@ -37,6 +37,7 @@
     <span class="text-sm">
       <strong><%= @import.races_created %></strong> races ·
       <strong><%= @import.candidates_created %></strong> candidates ·
+      <strong><%= @import.measures_created %></strong> measures ·
       <strong><%= @import.urls.size %></strong> URL(s)
     </span>
   </div>
@@ -103,6 +104,18 @@
                   <% end %>
                 </div>
               <% end %>
+            </div>
+          <% end %>
+
+          <%# Ballot Measures %>
+          <% result["ballot_measures"]&.each do |measure| %>
+            <div style="margin-bottom: 12px;">
+              <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">
+                <%= measure["identifier"] %>: <%= measure["title"] %>
+                <% if measure["status"].present? %>
+                  <span class="badge badge-neutral" style="font-size: 10px;"><%= measure["status"].humanize %></span>
+                <% end %>
+              </div>
             </div>
           <% end %>
 

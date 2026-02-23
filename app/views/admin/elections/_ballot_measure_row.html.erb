@@ -1,11 +1,15 @@
 <tr id="ballot_measure_<%= ballot_measure.id %>">
   <td>
-    <span class="font-medium text-primary"><%= ballot_measure.identifier %></span>
+    <% if ballot_measure.identifier == ballot_measure.title %>
+      <span class="text-light">—</span>
+    <% else %>
+      <span class="font-medium text-primary"><%= ballot_measure.identifier %></span>
+    <% end %>
   </td>
   <td>
     <span class="text-primary"><%= ballot_measure.title %></span>
-    <% if ballot_measure.measure_type.present? %>
-      <span class="badge badge-neutral ml-1"><%= ballot_measure.measure_type.titleize %></span>
+    <% if ballot_measure.status.present? %>
+      <span class="badge badge-neutral ml-1"><%= ballot_measure.status.humanize %></span>
     <% end %>
   </td>
   <td>
@@ -39,5 +43,10 @@
         </div>
       <% end %>
     </div>
+  </td>
+  <td style="width: 40px; text-align: center;">
+    <%= button_to admin_election_ballot_measure_path(election, ballot_measure), method: :delete, style: "background: none; border: none; cursor: pointer; color: #999; font-size: 13px; padding: 4px;", data: { turbo_confirm: "Delete #{ballot_measure.identifier}?" }, title: "Delete measure" do %>
+      &times;
+    <% end %>
   </td>
 </tr>

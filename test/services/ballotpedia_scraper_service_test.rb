@@ -152,6 +152,82 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_match(/ca_sf/, context)
   end
 
+  # ── Ballot measure imports ──
+
+  test "imports ballot measures from a measure page" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+
+    @service.process_import!(@import)
+
+    @import.reload
+    assert_equal "complete", @import.status
+    assert_equal 2, @import.measures_created
+
+    result = @import.results.first
+    assert_equal 2, result["ballot_measures"].size
+
+    # Check the statewide measure
+    state_measure = BallotMeasure.find_by(identifier: "Proposition 1")
+    assert_not_nil state_measure
+    assert_equal "on_ballot", state_measure.status
+    assert_equal "state_exec", state_measure.scope_key
+    assert_equal "CA", state_measure.scope_value
+    assert_equal "initiative", state_measure.measure_type
+    assert_equal "https://ballotpedia.org/California_Prop_1_(2026)", state_measure.ballotpedia_url
+
+    # Check the local measure
+    local_measure = BallotMeasure.find_by(identifier: "Measure A")
+    assert_not_nil local_measure
+    assert_equal "qualified", local_measure.status
+    assert_equal "local_exec", local_measure.scope_key
+    assert_equal "SAN FRANCISCO", local_measure.scope_value
+  end
+
+  test "handles pages with both races and measures" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_races_and_measures)
+
+    @service.process_import!(@import)
+
+    @import.reload
+    assert_equal "complete", @import.status
+    assert @import.races_created >= 1
+    assert @import.measures_created >= 1
+
+    result = @import.results.first
+    assert result["races"].size >= 1
+    assert result["ballot_measures"].size >= 1
+  end
+
+  test "idempotent re-import of measures" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+
+    @service.process_import!(@import)
+    measures_before = BallotMeasure.count
+
+    import2 = BallotpediaImport.create!(
+      user: @admin,
+      urls: ["https://ballotpedia.org/City_elections_in_San_Francisco"]
+    )
+    @service.process_import!(import2)
+
+    assert_equal measures_before, BallotMeasure.count
+  end
+
+  test "handles unknown jurisdiction gracefully for measures" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_unknown_jurisdiction_measure)
+
+    @service.process_import!(@import)
+
+    @import.reload
+    assert_equal "complete", @import.status
+
+    # Measure should still be created, just without scope
+    measure = BallotMeasure.find_by(identifier: "Proposition X")
+    assert_not_nil measure
+    assert_nil measure.scope_key
+    assert_nil measure.scope_value
+  end
+
   private
 
   def sample_markdown
@@ -273,6 +349,107 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
               "candidates" => [
                 { "name" => "Alice Johnson", "party" => "Nonpartisan", "is_incumbent" => true, "withdrew" => false }
               ]
+            }
+          ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_response_with_measures
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_measures",
+        name: "extract_election_data",
+        input: {
+          "ballot_measures" => [
+            {
+              "identifier" => "Proposition 1",
+              "title" => "Public Campaign Financing",
+              "jurisdiction_code" => "ca",
+              "election_date" => "2026-11-03",
+              "status" => "on_ballot",
+              "measure_type" => "initiative",
+              "placed_by" => "initiative",
+              "official_summary" => "Allows public financing of election campaigns.",
+              "ballotpedia_url" => "https://ballotpedia.org/California_Prop_1_(2026)"
+            },
+            {
+              "identifier" => "Measure A",
+              "title" => "Parks and Recreation Bond",
+              "jurisdiction_code" => "ca_sf",
+              "election_date" => "2026-11-03",
+              "status" => "qualified",
+              "measure_type" => "bond",
+              "placed_by" => "supervisors",
+              "official_summary" => "Authorizes bonds for park improvements.",
+              "ballotpedia_url" => nil
+            }
+          ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_response_races_and_measures
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_mixed",
+        name: "extract_election_data",
+        input: {
+          "races" => [
+            {
+              "office_title" => "Board of Supervisors",
+              "jurisdiction_code" => "ca_sf",
+              "district_number" => 2,
+              "election_date" => "2026-11-03",
+              "election_type" => "general",
+              "candidates" => [
+                { "name" => "Stephen Sherrill", "party" => "Nonpartisan", "is_incumbent" => true, "withdrew" => false }
+              ]
+            }
+          ],
+          "ballot_measures" => [
+            {
+              "identifier" => "Proposition 2",
+              "title" => "AI Accountability Commission",
+              "jurisdiction_code" => "ca",
+              "election_date" => "2026-11-03",
+              "status" => "on_ballot",
+              "measure_type" => "initiative",
+              "placed_by" => "legislature",
+              "official_summary" => "Establishes a public benefit AI accountability commission.",
+              "ballotpedia_url" => "https://ballotpedia.org/California_AI_Commission_(2026)"
+            }
+          ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_response_unknown_jurisdiction_measure
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_unknown",
+        name: "extract_election_data",
+        input: {
+          "ballot_measures" => [
+            {
+              "identifier" => "Proposition X",
+              "title" => "Unknown Jurisdiction Measure",
+              "jurisdiction_code" => "ca_oakland",
+              "election_date" => "2026-11-03",
+              "status" => "on_ballot",
+              "measure_type" => "ordinance"
             }
           ]
         }

@@ -1,6 +1,6 @@
 <div class="py-4">
   <p class="font-display text-lg font-bold text-earth-dark">
-    <%= measure.identifier %>: <%= measure.title %>
+    <% if measure.identifier != measure.title %><%= measure.identifier %>: <% end %><%= measure.title %>
     <% if measure.gl_position_yes? %>
       <span class="text-sm font-bold text-white bg-bridge px-2 py-0.5 rounded align-middle">YES</span>
     <% elsif measure.gl_position_no? %>

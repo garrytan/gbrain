@@ -261,11 +261,11 @@ CREATE TABLE public.action_groups (
     name character varying NOT NULL,
     description text,
     join_info text,
+    emoji character varying,
     "position" integer DEFAULT 0 NOT NULL,
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    emoji character varying
+    updated_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -744,7 +744,11 @@ CREATE TABLE public.ballot_measures (
     updated_at timestamp(6) without time zone NOT NULL,
     verified boolean DEFAULT false,
     yes_pct numeric(5,2),
-    yes_votes integer
+    yes_votes integer,
+    status character varying,
+    ballotpedia_url text,
+    scope_key character varying,
+    scope_value character varying
 );
 
 
@@ -784,7 +788,8 @@ CREATE TABLE public.ballotpedia_imports (
     duration_ms integer,
     error_message text,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    measures_created integer DEFAULT 0 NOT NULL
 );
 
 
@@ -1456,41 +1461,6 @@ CREATE SEQUENCE public.districts_id_seq
 --
 
 ALTER SEQUENCE public.districts_id_seq OWNED BY public.districts.id;
-
-
---
--- Name: election_sources; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.election_sources (
-    id bigint NOT NULL,
-    name character varying NOT NULL,
-    url character varying NOT NULL,
-    jurisdiction_code character varying NOT NULL,
-    active boolean DEFAULT true NOT NULL,
-    last_scraped_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
-);
-
-
---
--- Name: election_sources_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.election_sources_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: election_sources_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.election_sources_id_seq OWNED BY public.election_sources.id;
 
 
 --
@@ -3799,13 +3769,6 @@ ALTER TABLE ONLY public.districts ALTER COLUMN id SET DEFAULT nextval('public.di
 
 
 --
--- Name: election_sources id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.election_sources ALTER COLUMN id SET DEFAULT nextval('public.election_sources_id_seq'::regclass);
-
-
---
 -- Name: elections id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4427,14 +4390,6 @@ ALTER TABLE ONLY public.districts
 
 
 --
--- Name: election_sources election_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.election_sources
-    ADD CONSTRAINT election_sources_pkey PRIMARY KEY (id);
-
-
---
 -- Name: elections elections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4862,6 +4817,13 @@ CREATE UNIQUE INDEX idx_article_entity_uniq ON public.article_entity_mentions US
 --
 
 CREATE UNIQUE INDEX idx_article_figure_uniq ON public.article_figure_mentions USING btree (article_analysis_id, figure_id);
+
+
+--
+-- Name: idx_ballot_measures_election_identifier; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_ballot_measures_election_identifier ON public.ballot_measures USING btree (election_id, identifier);
 
 
 --
@@ -5688,20 +5650,6 @@ CREATE INDEX index_districts_on_jurisdiction_id ON public.districts USING btree 
 --
 
 CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_code ON public.districts USING btree (jurisdiction_id, district_type, code);
-
-
---
--- Name: index_election_sources_on_active; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_election_sources_on_active ON public.election_sources USING btree (active);
-
-
---
--- Name: index_election_sources_on_jurisdiction_code; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_election_sources_on_jurisdiction_code ON public.election_sources USING btree (jurisdiction_code);
 
 
 --
@@ -8196,6 +8144,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260223033340'),
 ('20260223012917'),
 ('20260223010342'),
+('20260222230742'),
 ('20260222223456'),
 ('20260222221315'),
 ('20260222220000'),

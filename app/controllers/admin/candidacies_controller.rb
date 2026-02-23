@@ -13,6 +13,23 @@ class Admin::CandidaciesController < Admin::BaseController
     end
   end
 
+  def destroy
+    @election = Election.find(params[:election_id])
+    @candidacy = @election.candidacies.find(params[:id])
+    name = @candidacy.person.name
+
+    respond_to do |format|
+      format.turbo_stream do
+        @candidacy.destroy!
+        render turbo_stream: turbo_stream.remove("candidacy_#{@candidacy.id}")
+      end
+      format.html do
+        @candidacy.destroy!
+        redirect_to admin_election_path(@election), notice: "Removed #{name}."
+      end
+    end
+  end
+
   private
 
   def candidacy_params

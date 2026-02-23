@@ -84,7 +84,7 @@ class ElectionImportService
     end
 
     # Import a ballot measure
-    def import_ballot_measure(election:, identifier:, title:, jurisdiction_code: nil, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil)
+    def import_ballot_measure(election:, identifier:, title:, jurisdiction_code: nil, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil, status: nil, ballotpedia_url: nil, scope_key: nil, scope_value: nil)
       measure = BallotMeasure.find_or_create_by!(
         election: election,
         identifier: identifier
@@ -101,7 +101,11 @@ class ElectionImportService
         yes_pct: yes_pct,
         no_pct: no_pct,
         measure_type: measure_type,
-        placed_by: placed_by
+        placed_by: placed_by,
+        status: status,
+        ballotpedia_url: ballotpedia_url,
+        scope_key: scope_key,
+        scope_value: scope_value
       )
 
       puts "    Added ballot measure: #{identifier} - #{title}"
