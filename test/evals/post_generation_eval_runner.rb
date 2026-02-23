@@ -394,7 +394,12 @@ class PostGenerationEvalRunner
     end
 
     cache_data = extract_post_data(post)
-    EvalCache.write(SUITE_NAME, cache_key, cache_data) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, cache_data)
+      traced = FileTracer.trace(%w[PostGenerationService PostResearchService PostPromptBuilder])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     # Don't clean up yet - we need the bundle for source_context
     [post, bundle]

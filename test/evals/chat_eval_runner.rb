@@ -77,7 +77,26 @@ class ChatEvalRunner
   # IMPORTANT: Update this list when changing chat prompt sources.
   PROMPT_SOURCE_FILES = [
     "app/services/chat_responder_service.rb",
-    "app/services/concerns/garry_voice_concern.rb"
+    "app/services/concerns/garry_voice_concern.rb",
+    "app/models/concerns/tool_calling_loop.rb",
+    "app/services/chat_tools/base_tool.rb",
+    "app/services/chat_tools/candidate_lookup_tool.rb",
+    "app/services/chat_tools/election_results_tool.rb",
+    "app/services/chat_tools/endorsements_lookup_tool.rb",
+    "app/services/chat_tools/get_profile_context_tool.rb",
+    "app/services/chat_tools/measure_lookup_tool.rb",
+    "app/services/chat_tools/my_ballot_tool.rb",
+    "app/services/chat_tools/news_explorer_tool.rb",
+    "app/services/chat_tools/organization_recommendations_tool.rb",
+    "app/services/chat_tools/recall_memories_tool.rb",
+    "app/services/chat_tools/save_memory_tool.rb",
+    "app/services/chat_tools/search_knowledge_tool.rb",
+    "app/services/chat_tools/set_address_tool.rb",
+    "app/services/chat_tools/set_name_tool.rb",
+    "app/services/chat_tools/set_user_district_tool.rb",
+    "app/services/chat_tools/update_profile_tool.rb",
+    "app/services/chat_tools/web_search_tool.rb",
+    "app/services/web_search_service.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
@@ -268,7 +287,12 @@ class ChatEvalRunner
       metadata: result[:metadata]
     }
 
-    EvalCache.write(SUITE_NAME, cache_key, response_data) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, response_data)
+      traced = FileTracer.trace(%w[ChatResponderService])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     response_data
   end

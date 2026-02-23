@@ -85,7 +85,8 @@ class ApplicantAffinityEvalRunner
   # IMPORTANT: Update this list when changing scorer prompt sources.
   PROMPT_SOURCE_FILES = [
     "app/services/applicant_affinity_scorer.rb",
-    "app/services/chat_tools/score_applicant_tool.rb"
+    "app/services/chat_tools/score_applicant_tool.rb",
+    "app/models/concerns/tool_calling_loop.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
@@ -188,7 +189,12 @@ class ApplicantAffinityEvalRunner
 
     EvalLogger.llm_complete("ApplicantAffinityScorer", duration_s: score_duration)
 
-    EvalCache.write(SUITE_NAME, cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[ApplicantAffinityScorer])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end

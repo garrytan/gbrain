@@ -15,7 +15,8 @@ class WelcomeEmailEvalRunner
   SUITE_NAME = "welcome_email"
 
   PROMPT_SOURCE_FILES = [
-    "app/services/welcome_prompt_builder.rb"
+    "app/services/welcome_prompt_builder.rb",
+    "app/services/concerns/garry_voice_concern.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
@@ -227,7 +228,12 @@ class WelcomeEmailEvalRunner
       word_count: body.split.size
     }
 
-    EvalCache.write(SUITE_NAME, cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[WelcomePromptBuilder])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end

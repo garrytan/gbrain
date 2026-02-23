@@ -27,6 +27,8 @@ class XThreadEvalRunner
     app/services/x_thread_tools/search_garry_takes_tool.rb
     app/services/x_thread_tools/search_knowledge_tool.rb
     app/services/x_thread_tools/search_x_posts_tool.rb
+    app/models/concerns/tool_calling_loop.rb
+    app/services/concerns/verbose_logging.rb
   ].freeze
 
   JUDGE_SOURCE_FILES = %w[
@@ -87,7 +89,7 @@ class XThreadEvalRunner
 
     if cached
       log "Cache HIT (key: #{cache_key})"
-      tweets = cached[:tweets]
+      tweets = cached[:tweets].map { |t| t.is_a?(Hash) ? t.transform_keys(&:to_s) : t }
     else
       log "Cache MISS — running XThreadDesignerService"
 
@@ -107,7 +109,12 @@ class XThreadEvalRunner
       tweets = x_thread.tweets
 
       # Cache the result
-      EvalCache.write(SUITE_NAME, cache_key, { tweets: tweets }) if @cache_enabled
+      if @cache_enabled
+        EvalCache.write(SUITE_NAME, cache_key, { tweets: tweets })
+        traced = FileTracer.trace(%w[XThreadDesignerService XThreadPromptBuilder])
+        FileTracer.write_manifest(SUITE_NAME, traced)
+        FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+      end
       log "Cached result (key: #{cache_key})"
     end
 

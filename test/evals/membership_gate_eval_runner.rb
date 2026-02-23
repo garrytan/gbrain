@@ -159,7 +159,12 @@ class MembershipGateEvalRunner
 
     EvalLogger.llm_complete("MembershipApplicationEvaluator", duration_s: eval_duration)
 
-    EvalCache.write(SUITE_NAME, cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[MembershipApplicationEvaluator])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end

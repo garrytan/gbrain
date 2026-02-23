@@ -12,7 +12,8 @@ class ScoringEvalRunner
   SUITE_NAME = "scoring"
 
   PROMPT_SOURCE_FILES = [
-    "app/services/affinity_score_agent.rb"
+    "app/services/affinity_score_agent.rb",
+    "app/services/concerns/llm_response_parser.rb"
   ].freeze
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :score, :reasoning, :expected_range, :duration
@@ -134,7 +135,12 @@ class ScoringEvalRunner
     context = agent.send(:build_scoring_context)
     result = agent.send(:call_llm_for_score, context)
 
-    EvalCache.write(SUITE_NAME, cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[AffinityScoreAgent])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end

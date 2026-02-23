@@ -16,7 +16,9 @@ class ImageConceptEvalRunner
   SUITE_NAME = "image_concept"
 
   PROMPT_SOURCE_FILES = [
-    "app/services/image_concept_service.rb"
+    "app/services/image_concept_service.rb",
+    "app/services/concerns/llm_response_parser.rb",
+    "app/services/concerns/verbose_logging.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
@@ -176,7 +178,12 @@ class ImageConceptEvalRunner
       EvalLogger.llm_complete("ImageConceptService", duration_s: (Time.current - start).round(1))
     end
 
-    EvalCache.write(SUITE_NAME, cache_key, concepts) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, concepts)
+      traced = FileTracer.trace(%w[ImageConceptService])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     concepts
   end
