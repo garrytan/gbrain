@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.13.0] - 2026-02-22
+
+### Added
+- **FileTracer auto-dependency discovery** — Subprocess-based `$LOADED_FEATURES` tracer (`Open3.capture3`) auto-discovers which source files influence each eval suite. Runs on every cache miss, writes `_traced_deps.json` manifests, and warns when files are missing from `PROMPT_SOURCE_FILES`.
+- **Eval cache rake tasks** — `eval:cache:verify` (JSON validity), `eval:cache:stats` (per-suite disk usage), `eval:cache:traced_files` (diff manifests vs PROMPT_SOURCE_FILES)
+- `SUITE_NAME` and `JUDGE_SOURCE_FILES` constants on all 10 eval runners
+- `EVAL_JUDGE_CACHE=0` env var — rerun judges fresh while keeping cached service output
+- 53 unit tests for EvalCache (atomic writes, versioned envelope, validation, clear, verify)
+
+### Changed
+- **Shared EvalCache module** — All 10 eval runners now use `EvalCache.read`/`EvalCache.write` with atomic writes (tmp + rename), versioned envelope, and validation blocks. Eliminates cache poisoning from parallel runs.
+- **PROMPT_SOURCE_FILES expanded via FileTracer** — scoring (+llm_response_parser), welcome_email (+garry_voice_concern), image_concept (+llm_response_parser, verbose_logging), applicant_affinity (+tool_calling_loop), x_threads (+tool_calling_loop, verbose_logging), chat (+19 tool/service files). Cache now properly invalidates when any dependency changes.
+- **Cache opt-out by default** — Fixed 6 eval test files that used opt-in (`ENV["EVAL_CACHE"] == "1"`) to use opt-out (`EvalCache.enabled?`). Cache is now ON by default for all 10 suites.
+- **EVALS.md updated** — All 10 suites listed, PROMPT_SOURCE_FILES table with verified file counts, FileTracer architecture, shared infrastructure docs.
+
+### Fixed
+- **FileTracer rewritten from fork to subprocess** — Fork-based tracing produced empty results because the parent's `$LOADED_FEATURES` already had service classes loaded. Now uses `Open3.capture3("bin/rails", "runner", ...)` for a fresh Rails boot.
+- **Cache clear preserves manifests** — `clear_all!` now skips `_` prefixed files (e.g. `_traced_deps.json`)
+- **X thread cache round-trip** — Fixed `symbolize_names: true` breaking string-keyed tweet hashes on cache read
+
 ## [1.6.12.0] - 2026-02-22
 
 ### Added

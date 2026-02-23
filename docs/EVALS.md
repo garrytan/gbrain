@@ -32,11 +32,16 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 
 | Suite | Test File | Runner | Judge | Cases Dir |
 |-------|-----------|--------|-------|-----------|
-| Chat agent | `eval_test.rb` | `chat_eval_runner.rb` | `voice_judge.rb` | `cases/{tool_usage,voice_fidelity,...}/` |
+| Chat agent | `chat_eval_test.rb` | `chat_eval_runner.rb` | `voice_judge.rb` | `cases/{tool_usage,voice_fidelity,...}/` |
 | Post generation | `post_generation_eval_test.rb` | `post_generation_eval_runner.rb` | `post_generation_judge.rb` | `cases/post_generation/` |
 | Applicant affinity | `applicant_affinity_eval_test.rb` | `applicant_affinity_eval_runner.rb` | `applicant_affinity_judge.rb` | `cases/applicant_affinity/` |
-| Summarization | `summarization_eval_test.rb` | (inline) | — | — |
 | X Thread | `x_thread_eval_test.rb` | `x_thread_eval_runner.rb` | `x_thread_judge.rb` | `cases/x_threads/` |
+| Scoring | `scoring_eval_test.rb` | `scoring_eval_runner.rb` | — | (inline YAML) |
+| Membership gate | `membership_gate_eval_test.rb` | `membership_gate_eval_runner.rb` | `membership_gate_judge.rb` | `cases/membership_gate/` |
+| Welcome email | `welcome_email_eval_test.rb` | `welcome_email_eval_runner.rb` | `welcome_email_judge.rb` | `cases/welcome_email/` |
+| Digest email | `digest_email_eval_test.rb` | `digest_email_eval_runner.rb` | `digest_email_judge.rb` | `cases/digest_email/` |
+| Response email | `response_email_eval_test.rb` | `response_email_eval_runner.rb` | `response_email_judge.rb` | `cases/response_email/` |
+| Image concept | `image_concept_eval_test.rb` | `image_concept_eval_runner.rb` | `image_concept_judge.rb` | `cases/image_concept/` |
 
 ## Shared Infrastructure
 
@@ -44,9 +49,10 @@ All eval suites share the same patterns and support code:
 
 | File | Purpose |
 |------|---------|
+| `test/evals/support/eval_cache.rb` | Shared cache read/write with atomic writes, versioned envelope, validation blocks |
+| `test/evals/support/file_tracer.rb` | Auto-discovers which source files influence each suite via `$LOADED_FEATURES` tracing |
 | `test/evals/support/eval_logger.rb` | Persistent file logging with `IN:\|`/`OUT:\|` prefixes |
 | `test/evals/judges/` | LLM-as-judge evaluators (Sonnet judges Sonnet/Opus output) |
-| `test/evals/cache/` | Response cache keyed by prompt SHA (gitignored) |
 | `test/evals/results/` | JSON results files (gitignored) |
 
 ## Eval Architecture Pattern (for new eval suites)
@@ -54,13 +60,17 @@ All eval suites share the same patterns and support code:
 Every eval suite follows this pattern:
 
 1. **Runner** (`*_eval_runner.rb`): Loads YAML cases, executes the service under test, evaluates expectations. Shared patterns:
+   - `SUITE_NAME` constant — identifies the cache directory and log prefix
+   - `PROMPT_SOURCE_FILES` constant — files whose content is SHA-hashed into the cache key
    - `load_all_cases` class method — skips `_legacy/` dirs and `_` prefixed files
-   - Cache with prompt SHA invalidation (on by default, `EVAL_CACHE=0` to disable)
+   - Cache via `EvalCache.read`/`EvalCache.write` (on by default, `EVAL_CACHE=0` to disable)
+   - On cache miss: runs `FileTracer.trace` → writes `_traced_deps.json` → logs warnings for missing files
    - `EvalLogger` integration — `start_persistent_log`, `llm_start`/`llm_complete`, `close_persistent_log`
    - `quality_check` expectation type — calls the judge, returns array of failures
 
 2. **Test** (`*_eval_test.rb`): Minitest harness that dynamically defines tests from YAML. Shared patterns:
    - Gated by `PROMPT_EVAL=1`
+   - `cache_enabled = EvalCache.enabled?` — opt-out caching (ON by default)
    - `parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)`
    - Unstubs `AnthropicAdapter` in setup for real LLM calls
    - `[SUITE_NAME EVAL]` log prefix, `[PASS]`/`[FAIL]` labels
@@ -108,7 +118,9 @@ All runners use the shared `EvalCache` module for reads/writes:
 
 Each runner defines `PROMPT_SOURCE_FILES` — a list of source files whose content is SHA-hashed into the cache key. When any listed file changes, the cache key changes, and old entries are never hit.
 
-**FileTracer** (`test/evals/support/file_tracer.rb`) auto-discovers which files influence a suite's output by forking a subprocess, referencing the service class (triggering Zeitwerk autoload), and diffing `$LOADED_FEATURES`. The traced files are stored per-suite in `_traced_deps.json` manifests and compared against `PROMPT_SOURCE_FILES` to catch missing dependencies.
+**FileTracer** (`test/evals/support/file_tracer.rb`) auto-discovers which files influence a suite's output by spawning a fresh Rails subprocess (`Open3.capture3("bin/rails", "runner", ...)`), referencing each service class (triggering Zeitwerk autoload), and diffing `$LOADED_FEATURES`. The traced files are stored per-suite in `_traced_deps.json` manifests and compared against `PROMPT_SOURCE_FILES` to catch missing dependencies.
+
+**FileTracer runs automatically on every cache miss** — whenever a runner writes a new cache entry, it also traces dependencies, writes the manifest, and logs warnings if any traced files are missing from `PROMPT_SOURCE_FILES`. This means the manifests stay up-to-date as the codebase evolves.
 
 ### Rake Tasks
 
@@ -120,18 +132,20 @@ bin/rails eval:cache:traced_files  # Diff _traced_deps.json against PROMPT_SOURC
 
 ### PROMPT_SOURCE_FILES per Runner
 
+All file lists verified by FileTracer manifests (`_traced_deps.json`). Run `bin/rails eval:cache:traced_files` to check.
+
 | Runner | Suite | Files |
 |--------|-------|-------|
-| PostGeneration | `post_generation` | 14 files (service, research, prompt builder, concerns, constants) |
-| Chat | `chat` | 2 files + system prompt file |
-| ApplicantAffinity | `applicant_affinity` | 2 files (scorer, tool) |
-| XThread | `x_threads` | 10 files (designer, prompt builder, all tools) |
-| Scoring | `scoring` | 1 file (affinity_score_agent.rb) |
-| MembershipGate | `membership_gate` | 1 file (membership_application_evaluator.rb) |
-| WelcomeEmail | `welcome_email` | 1 file (welcome_prompt_builder.rb) |
-| DigestEmail | `digest_email` | 2 files (digest_prompt_builder.rb, garry_voice_concern.rb) |
-| ResponseEmail | `response_email` | 2 files (response_prompt_builder.rb, garry_voice_concern.rb) |
-| ImageConcept | `image_concept` | 1 file (image_concept_service.rb) |
+| PostGeneration | `post_generation` | 14 files (service, research, prompt builder, 5 concerns, constants, web_search, source_audit, related_bundle) |
+| Chat | `chat` | 21 files (responder, garry_voice, tool_calling_loop, 16 chat tools, web_search) |
+| ApplicantAffinity | `applicant_affinity` | 3 files (scorer, score_applicant_tool, tool_calling_loop) |
+| XThread | `x_threads` | 12 files (designer, prompt builder, 8 tools, tool_calling_loop, verbose_logging) |
+| Scoring | `scoring` | 2 files (affinity_score_agent, llm_response_parser) |
+| MembershipGate | `membership_gate` | 1 file (membership_application_evaluator) |
+| WelcomeEmail | `welcome_email` | 2 files (welcome_prompt_builder, garry_voice_concern) |
+| DigestEmail | `digest_email` | 2 files (digest_prompt_builder, garry_voice_concern) |
+| ResponseEmail | `response_email` | 2 files (response_prompt_builder, garry_voice_concern) |
+| ImageConcept | `image_concept` | 3 files (image_concept_service, llm_response_parser, verbose_logging) |
 
 ## Categories
 
