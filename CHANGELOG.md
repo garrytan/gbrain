@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.17.0] - 2026-02-23
+
+### Fixed
+- **ToolCallingLoop error resilience** — Tool exceptions no longer crash the entire loop. Failed tools are wrapped in `rescue => e`, error message sent back to the LLM as `tool_result` with `is_error: true` so it can retry or pivot. Errors logged in `tool_call_log` with class name, and `:tool_error` callback emitted. All 4 consumers (ChatResponderService, ResponseGenerationService, XThreadDesignerService, ApplicantAffinityScorer) benefit automatically.
+
+### Changed
+- **TODOS.md audit and reprioritization** — Removed 13 stale items confirmed already done, reorganized ~57 remaining items by feature area with P0/P1/P2/P3 priority tiers focused on X Threads + Email quality.
+
 ## [1.6.16.1] - 2026-02-23
 
 ### Fixed
