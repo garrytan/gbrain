@@ -80,6 +80,7 @@ Avoid unnecessary boxes - use spacing and contrast first.
 - **No over-confirmation** - Don't ask "should I proceed?"
 - **Be direct** - Skip preamble and caveats.
 - **Explain during long waits** - When running long commands or doing multi-step debugging, output your reasoning: what theories you have, what you're checking, what you expect to find. Don't go silent for extended periods.
+- **PR link in every response** - When there's an active open PR for the current branch, end every response with the PR URL so Garry can click through without asking.
 
 ### Logging Preferences
 - **No truncation** - Never truncate log output. Show full prompts, responses, and data.
