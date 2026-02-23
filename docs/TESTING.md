@@ -1,5 +1,40 @@
 # Testing
 
+**Purpose:** Test infrastructure, stubbing patterns, and test quality rules.
+**When to read:** Before ANY test writing, failure investigation, stubbing, or rake task logic extraction.
+**Last updated:** 2026-02-22
+
+> This is the authoritative source for testing rules. CLAUDE.md links here.
+
+## Rake Tasks MUST Be Thin (CRITICAL)
+
+**THIS IS THE #1 RECURRING SOURCE OF PRODUCTION BUGS.**
+
+Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS. See [docs/BATCH_PROCESSING.md](BATCH_PROCESSING.md) for the full mandatory checklist.
+
+Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. The ONLY defense is writing service tests that verify the actual method signatures and response shapes you depend on.
+
+**All new rake tasks MUST be documented in MAINTENANCE.md.** Add the command under the appropriate section with a one-line description.
+
+**MANDATORY checklist before writing a rake task:**
+1. Does it have conditional logic, error handling, or data transformation? -> **Extract to a service/model method**
+2. Does it call external APIs or do complex queries? -> **Extract to a service/model method**
+3. Can the core logic be unit tested? -> If no, **refactor until it can be**
+4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
+5. **Is every service method called by this rake task covered by a test that verifies the correct method signature (constructor kwargs vs method kwargs)?** -> If no, **write that test before shipping**
+
+## Test Failure Investigation (MANDATORY)
+
+**Always investigate EVERY test failure and error in the full suite.** Never assume a failure is "pre-existing" or "unrelated to our changes" without reading the test code and understanding exactly why it fails. Fixtures, routes, layouts, and model changes can have non-obvious ripple effects across the test suite (e.g., adding fixtures can break unrelated tests that scan all records). After running the full suite, read every failure/error, trace it to root cause, and fix any that our branch introduced — even indirectly.
+
+## Test Output
+
+**Always save test output to a file** — don't rely on scrollback:
+```bash
+bin/test-lane 2>&1 | tee /tmp/test_output.txt
+```
+Then read `/tmp/test_output.txt` to find failures instead of re-running.
+
 ## Test Lane Architecture
 
 Garry's List uses a **two-lane database pool** so you can run up to 2 test suites simultaneously without DB collisions. Each lane gets 8 parallel worker databases.
@@ -152,8 +187,6 @@ Recommended for canonical repo setups (no Conductor) to avoid a slow first run.
 | `post_generation_eval_test.rb` | 3 | Opus + ActionText = heavy per-worker load |
 
 ## Stubbing Patterns
-
-> **Quick reference in [CLAUDE.md](../CLAUDE.md)** — the DANGER warning about silent kwargs is there. This file has full patterns and examples.
 
 **Framework:** Mocha (`require "mocha/minitest"`), NOT WebMock. Use `.stubs()` and `.expects()` on instances/classes.
 

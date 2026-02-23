@@ -1,6 +1,27 @@
 # Batch Processing & Long-Running Tasks
 
-> **Quick reference in [CLAUDE.md](../CLAUDE.md)** — mandatory checklist and run commands are there. This file has boilerplate, examples, and deep reference.
+**Purpose:** Rake task patterns, batch processing requirements, and long-running task boilerplate.
+**When to read:** Before ANY rake task, batch job, or long-running background task.
+**Last updated:** 2026-02-22
+
+> This is the authoritative source for rake task and batch processing rules. CLAUDE.md links here.
+
+## Rake Tasks MUST Be Thin (CRITICAL)
+
+**THIS IS THE #1 RECURRING SOURCE OF PRODUCTION BUGS. PAY ATTENTION.**
+
+**Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS.**
+
+**All new rake tasks MUST be documented in MAINTENANCE.md.** Add the command under the appropriate section with a one-line description.
+
+Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. The ONLY defense is writing service tests that verify the actual method signatures and response shapes you depend on.
+
+**MANDATORY checklist before writing a rake task:**
+1. Does it have conditional logic, error handling, or data transformation? -> **Extract to a service/model method**
+2. Does it call external APIs or do complex queries? -> **Extract to a service/model method**
+3. Can the core logic be unit tested? -> If no, **refactor until it can be**
+4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
+5. **Is every service method called by this rake task covered by a test that verifies the correct method signature (constructor kwargs vs method kwargs)?** -> If no, **write that test before shipping**
 
 ## Principles
 

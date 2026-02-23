@@ -1457,7 +1457,7 @@ google_places_api_key: "..."  # Already have?
 | Doc | Purpose |
 |-----|---------|
 | `docs/meta/AFFINITY_SCORES.md` | Detailed affinity score examples (TODO) |
-| `docs/meta/CLAUDE-EVOLUTION.md` | Rake task patterns |
+| `docs/BATCH_PROCESSING.md` | Rake task patterns and batch processing |
 | `MAINTENANCE.md` | Cron setup, troubleshooting |
 
 ---
