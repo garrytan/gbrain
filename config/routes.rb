@@ -369,10 +369,10 @@ Rails.application.routes.draw do
         post :batch_invite_above_threshold
       end
     end
-    resources :elections, only: [:index, :show] do
-      resources :races, only: [:destroy]
-      resources :candidacies, only: [:update, :destroy]
-      resources :ballot_measures, only: [:update, :destroy]
+    resources :elections, only: [:index, :show, :create] do
+      resources :races, only: [:create, :destroy]
+      resources :candidacies, only: [:create, :update, :destroy]
+      resources :ballot_measures, only: [:create, :update, :destroy]
     end
     resources :ballotpedia_imports, only: [:index, :show, :create] do
       member { get :import_status }

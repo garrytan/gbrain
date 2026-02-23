@@ -1,4 +1,15 @@
 class Admin::BallotMeasuresController < Admin::BaseController
+  def create
+    @election = Election.find(params[:election_id])
+    @ballot_measure = @election.ballot_measures.build(ballot_measure_create_params)
+
+    if @ballot_measure.save
+      redirect_to admin_election_path(@election), notice: "Created ballot measure: #{@ballot_measure.identifier}."
+    else
+      redirect_to admin_election_path(@election), alert: "Failed to create ballot measure: #{@ballot_measure.errors.full_messages.join(', ')}"
+    end
+  end
+
   def update
     @election = Election.find(params[:election_id])
     @ballot_measure = @election.ballot_measures.find(params[:id])
@@ -33,5 +44,9 @@ class Admin::BallotMeasuresController < Admin::BaseController
 
   def ballot_measure_params
     params.require(:ballot_measure).permit(:gl_position, :gl_reasoning, :status)
+  end
+
+  def ballot_measure_create_params
+    params.require(:ballot_measure).permit(:identifier, :title, :jurisdiction_id, :measure_type, :status, :placed_by, :official_summary, :ballotpedia_url)
   end
 end

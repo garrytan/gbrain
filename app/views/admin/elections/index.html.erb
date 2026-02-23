@@ -1,3 +1,28 @@
+<style>
+  .election-index-form .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills, #7A7570);
+    margin-bottom: 4px;
+  }
+  .election-index-form .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .election-index-form .form-input:focus {
+    outline: none;
+    border-color: var(--bridge, #B04A32);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+</style>
+
 <div class="admin-panel min-h-screen p-6">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
     <h1 class="text-xl font-semibold">Elections</h1>
@@ -5,6 +30,25 @@
       Import from Ballotpedia
     <% end %>
   </div>
+
+  <details class="mb-4" style="font-size: 13px;">
+    <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 6px 0;">+ New Election</summary>
+    <div class="election-index-form card" style="padding: 16px; margin-top: 8px;">
+      <%= form_with url: admin_elections_path, method: :post do |f| %>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div>
+            <%= f.label :name, "Name", class: "form-label" %>
+            <%= f.text_field :name, class: "form-input", placeholder: "e.g., November 2026 General Election", required: true %>
+          </div>
+          <div>
+            <%= f.label :date, "Date", class: "form-label" %>
+            <%= f.date_field :date, class: "form-input", required: true %>
+          </div>
+        </div>
+        <%= f.submit "Create Election", class: "btn btn-primary", style: "font-size: 13px;" %>
+      <% end %>
+    </div>
+  </details>
 
   <% if @elections.empty? %>
     <div class="card p-8 text-center">

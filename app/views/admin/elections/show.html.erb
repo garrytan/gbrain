@@ -1,6 +1,36 @@
+<style>
+  .election-show-form .form-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--hills, #7A7570);
+    margin-bottom: 4px;
+  }
+  .election-show-form .form-input {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--fog-dark, #C9C5C0);
+    border-radius: 4px;
+    background: white;
+    color: var(--earth-dark, #2F2C27);
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+  }
+  .election-show-form .form-input:focus {
+    outline: none;
+    border-color: var(--bridge, #B04A32);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+  .election-show-form .form-hint {
+    font-size: 11px;
+    color: var(--water, #9E9A94);
+    margin-top: 4px;
+  }
+</style>
+
 <div class="admin-panel min-h-screen p-6">
   <div class="mb-4">
-    <%= link_to "← Elections", admin_elections_path, style: "font-size: 13px; color: var(--earth-mid); text-decoration: none;" %>
+    <%= link_to "\u2190 Elections", admin_elections_path, style: "font-size: 13px; color: var(--earth-mid); text-decoration: none;" %>
   </div>
 
   <div class="mb-6">
@@ -11,9 +41,49 @@
   </div>
 
   <%# ── Races & Candidacy Endorsements ── %>
-  <% if @races.any? %>
-    <h2 class="text-lg font-semibold mb-3">Races</h2>
+  <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+    <h2 class="text-lg font-semibold">Races</h2>
+  </div>
 
+  <details class="mb-4" style="font-size: 13px;">
+    <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 6px 0;">+ Add Race</summary>
+    <div class="election-show-form card" style="padding: 16px; margin-top: 8px;">
+      <%= form_with url: admin_election_races_path(@election), method: :post, scope: :race do |f| %>
+        <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div>
+            <%= f.label :office_id, "Office", class: "form-label" %>
+            <select name="race[office_id]" class="form-input" required>
+              <option value="">Select office...</option>
+              <% @offices.group_by(&:jurisdiction).each do |jurisdiction, offices| %>
+                <optgroup label="<%= jurisdiction.name %>">
+                  <% offices.each do |office| %>
+                    <option value="<%= office.id %>"><%= office.title %></option>
+                  <% end %>
+                </optgroup>
+              <% end %>
+            </select>
+          </div>
+          <div>
+            <%= f.label :district_number, "District Number", class: "form-label" %>
+            <%= f.number_field :district_number, class: "form-input", min: 1 %>
+            <p class="form-hint">For districted offices only</p>
+          </div>
+        </div>
+        <div style="margin-bottom: 12px; max-width: 50%;">
+          <%= f.label :race_type, "Race Type", class: "form-label" %>
+          <select name="race[race_type]" class="form-input">
+            <option value="">Select type...</option>
+            <% Race::RACE_TYPES.each do |type| %>
+              <option value="<%= type %>" <%= "selected" if type == "general" %>><%= type.titleize %></option>
+            <% end %>
+          </select>
+        </div>
+        <%= f.submit "Create Race", class: "btn btn-primary", style: "font-size: 13px;" %>
+      <% end %>
+    </div>
+  </details>
+
+  <% if @races.any? %>
     <% @races.each do |race| %>
       <div class="card mb-4" id="race_<%= race.id %>">
         <div style="padding: 10px 12px; background: var(--fog); border-bottom: 1px solid var(--fog-dark); display: flex; align-items: center; justify-content: space-between;">
@@ -46,18 +116,119 @@
               <%= render "admin/elections/candidacy_row", candidacy: candidacy %>
             <% end %>
             <% if race.candidacies.empty? %>
-              <tr><td colspan="3" class="text-light" style="text-align: center; padding: 16px;">Candidates TBD</td></tr>
+              <tr><td colspan="4" class="text-light" style="text-align: center; padding: 16px;">Candidates TBD</td></tr>
             <% end %>
           </tbody>
         </table>
+
+        <div style="padding: 8px 12px; border-top: 1px solid var(--fog-dark);">
+          <details style="font-size: 13px;">
+            <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 4px 0;">+ Add Candidate</summary>
+            <div class="election-show-form" style="padding: 12px 0 4px;">
+              <%= form_with url: admin_election_candidacies_path(@election), method: :post, scope: :candidacy do |f| %>
+                <%= f.hidden_field :race_id, value: race.id %>
+                <div style="display: grid; grid-template-columns: 2fr 1fr auto auto; gap: 12px; align-items: end; margin-bottom: 8px;">
+                  <div>
+                    <%= f.label :person_name, "Name", class: "form-label" %>
+                    <%= f.text_field :person_name, class: "form-input", placeholder: "Full name", required: true %>
+                  </div>
+                  <div>
+                    <%= f.label :party, "Party", class: "form-label" %>
+                    <select name="candidacy[party]" class="form-input">
+                      <option value="">None</option>
+                      <% Person::PARTIES.each do |party| %>
+                        <option value="<%= party %>"><%= party.titleize %></option>
+                      <% end %>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="form-label" style="display: flex; align-items: center; gap: 6px; margin-bottom: 0; padding-bottom: 8px;">
+                      <%= f.check_box :is_incumbent, style: "margin: 0;" %> Incumbent
+                    </label>
+                  </div>
+                  <div>
+                    <%= f.submit "Add", class: "btn btn-primary", style: "font-size: 13px;" %>
+                  </div>
+                </div>
+              <% end %>
+            </div>
+          </details>
+        </div>
       </div>
     <% end %>
   <% end %>
 
   <%# ── Ballot Measures ── %>
-  <% if @ballot_measures.any? %>
-    <h2 class="text-lg font-semibold mb-3 mt-6">Ballot Measures</h2>
+  <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; margin-top: 24px;">
+    <h2 class="text-lg font-semibold">Ballot Measures</h2>
+  </div>
 
+  <details class="mb-4" style="font-size: 13px;">
+    <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 6px 0;">+ Add Ballot Measure</summary>
+    <div class="election-show-form card" style="padding: 16px; margin-top: 8px;">
+      <%= form_with url: admin_election_ballot_measures_path(@election), method: :post, scope: :ballot_measure do |f| %>
+        <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 12px; margin-bottom: 12px;">
+          <div>
+            <%= f.label :identifier, "Identifier", class: "form-label" %>
+            <%= f.text_field :identifier, class: "form-input", placeholder: "e.g., Prop A", required: true %>
+          </div>
+          <div>
+            <%= f.label :title, "Title", class: "form-label" %>
+            <%= f.text_field :title, class: "form-input", placeholder: "e.g., Affordable Housing Bond", required: true %>
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div>
+            <%= f.label :jurisdiction_id, "Jurisdiction", class: "form-label" %>
+            <select name="ballot_measure[jurisdiction_id]" class="form-input">
+              <option value="">Select...</option>
+              <% @jurisdictions.each do |j| %>
+                <option value="<%= j.id %>"><%= j.name %></option>
+              <% end %>
+            </select>
+          </div>
+          <div>
+            <%= f.label :measure_type, "Type", class: "form-label" %>
+            <select name="ballot_measure[measure_type]" class="form-input">
+              <option value="">Select...</option>
+              <% BallotMeasure::MEASURE_TYPES.each do |type| %>
+                <option value="<%= type %>"><%= type.titleize %></option>
+              <% end %>
+            </select>
+          </div>
+          <div>
+            <%= f.label :status, "Status", class: "form-label" %>
+            <select name="ballot_measure[status]" class="form-input">
+              <option value="">Select...</option>
+              <% BallotMeasure::STATUSES.each do |status| %>
+                <option value="<%= status %>"><%= status.titleize %></option>
+              <% end %>
+            </select>
+          </div>
+          <div>
+            <%= f.label :placed_by, "Placed By", class: "form-label" %>
+            <select name="ballot_measure[placed_by]" class="form-input">
+              <option value="">Select...</option>
+              <% BallotMeasure::PLACED_BY.each do |placed_by| %>
+                <option value="<%= placed_by %>"><%= placed_by.titleize %></option>
+              <% end %>
+            </select>
+          </div>
+        </div>
+        <div style="margin-bottom: 12px;">
+          <%= f.label :official_summary, "Official Summary", class: "form-label" %>
+          <%= f.text_area :official_summary, class: "form-input", rows: 3 %>
+        </div>
+        <div style="margin-bottom: 12px;">
+          <%= f.label :ballotpedia_url, "Ballotpedia URL", class: "form-label" %>
+          <%= f.text_field :ballotpedia_url, class: "form-input", placeholder: "https://ballotpedia.org/..." %>
+        </div>
+        <%= f.submit "Create Ballot Measure", class: "btn btn-primary", style: "font-size: 13px;" %>
+      <% end %>
+    </div>
+  </details>
+
+  <% if @ballot_measures.any? %>
     <div class="card">
       <table>
         <thead>
@@ -79,8 +250,8 @@
   <% end %>
 
   <% if @races.empty? && @ballot_measures.empty? %>
-    <div class="card p-8 text-center">
-      <p class="text-light">No races or ballot measures for this election yet.</p>
+    <div class="card p-8 text-center" style="margin-top: 16px;">
+      <p class="text-light">No races or ballot measures for this election yet. Use the forms above to add them.</p>
     </div>
   <% end %>
 </div>

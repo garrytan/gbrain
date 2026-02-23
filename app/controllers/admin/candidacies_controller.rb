@@ -1,4 +1,27 @@
 class Admin::CandidaciesController < Admin::BaseController
+  def create
+    @election = Election.find(params[:election_id])
+    race = @election.races.find(params[:candidacy][:race_id])
+
+    person = Person.find_or_create_by!(name: params[:candidacy][:person_name].strip)
+    if params[:candidacy][:party].present?
+      person.update(party: params[:candidacy][:party])
+    end
+
+    @candidacy = race.candidacies.build(
+      person: person,
+      is_incumbent: params[:candidacy][:is_incumbent] == "1"
+    )
+
+    if @candidacy.save
+      redirect_to admin_election_path(@election), notice: "Added #{person.name} to #{race}."
+    else
+      redirect_to admin_election_path(@election), alert: "Failed to add candidate: #{@candidacy.errors.full_messages.join(', ')}"
+    end
+  rescue ActiveRecord::RecordNotFound
+    redirect_to admin_election_path(@election), alert: "Race not found."
+  end
+
   def update
     @election = Election.find(params[:election_id])
     @candidacy = @election.candidacies.find(params[:id])
