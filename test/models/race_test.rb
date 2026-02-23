@@ -69,4 +69,26 @@ class RaceTest < ActiveSupport::TestCase
     race = races(:sf_mayor_2022)
     assert_nil race.endorsed_candidate
   end
+
+  # ── to_s ──
+
+  test "to_s appends district when name is generic" do
+    race = Race.new(name: "Board of Supervisors", district_number: 6)
+    assert_equal "Board of Supervisors - District 6", race.to_s
+  end
+
+  test "to_s does not double-append when name already contains District" do
+    race = Race.new(name: "Supervisor District 6", district_number: 6)
+    assert_equal "Supervisor District 6", race.to_s
+  end
+
+  test "to_s returns plain name when no district_number" do
+    race = Race.new(name: "Mayor", district_number: nil)
+    assert_equal "Mayor", race.to_s
+  end
+
+  test "to_s does not match Redistricting as District" do
+    race = Race.new(name: "Redistricting Commission", district_number: 3)
+    assert_equal "Redistricting Commission - District 3", race.to_s
+  end
 end

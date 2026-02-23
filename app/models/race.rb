@@ -84,7 +84,7 @@ class Race < ApplicationRecord
   end
 
   def to_s
-    if district_number.present?
+    if district_number.present? && !name.to_s.match?(/district\s/i)
       "#{name} - District #{district_number}"
     else
       name
