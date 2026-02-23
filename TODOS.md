@@ -146,6 +146,10 @@ Tracked tasks and future work for Garry's List.
 
 ## Pre-Launch (P2)
 
+### Chat Engagement & Retention
+- [ ] **Push notifications for user interests** — When a new article is published about a topic a user cares about (based on chat memories + channel preferences), send a push notification. Requires: web push subscription (service worker + VAPID keys), notification preference in user settings, matching logic (user memories → article channels), NotificationJob that triggers on post publish. **Context:** Chat return rate is 3.5% — users have no reason to come back. Push notifications create the "pull" that brings them back when something relevant happens.
+- [ ] **Follow-up emails from chat context** — "Remember when we talked about school board races? Here's an update." Periodic email that references the user's chat history and links to new relevant content. Requires: ChatFollowUpService that queries user memories + recent articles on those topics, templates, frequency settings (weekly or on-event). **Context:** Email is the proven engagement channel. Combining personalized chat context with new content creates a compelling reason to re-engage.
+
 ### RAG & Post Generation
 - [x] **Investigate entity search and RAG as a tool** - DONE: Already investigated and addressed.
 
