@@ -19,8 +19,7 @@
       <% if params[:user_id].present? %>
         <div>
           <label class="text-xs text-muted block mb-1">User</label>
-          <% user = User.find_by(id: params[:user_id]) %>
-          <span class="text-xs font-medium"><%= user&.name || user&.email_address || "User ##{params[:user_id]}" %></span>
+          <span class="text-xs font-medium"><%= @filter_user&.name || @filter_user&.email_address || "User ##{params[:user_id]}" %></span>
           <input type="hidden" name="user_id" value="<%= params[:user_id] %>">
           <%= link_to "clear", admin_audit_events_path(action_type: params[:action_type]), class: "link text-xs ml-2" %>
         </div>
