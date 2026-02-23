@@ -292,7 +292,13 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 
 **KEY:** Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.
 
-**Env vars:** `EVAL_CACHE=0` (disable cache), `EVAL_CACHE_CLEAR=1` (bust stale cache). Cache is ON by default. When adding new concerns to PostPromptBuilder/PostResearchService, update `PROMPT_SOURCE_FILES` in the corresponding eval runner.
+**Env vars:** `EVAL_CACHE=0` (disable cache), `EVAL_CACHE_CLEAR=1` (bust stale cache), `EVAL_JUDGE_CACHE=0` (rerun judges fresh). Cache is ON by default.
+
+**Cache Invalidation Contract (MANDATORY):**
+- When changing ANY file under `app/services/` or `app/services/concerns/` used by an eval-tested service: check that file is in the runner's `PROMPT_SOURCE_FILES`. If not, add it.
+- After running evals with a cache miss (fresh generation): check `[FILE TRACE]` output. If files appear that aren't in `PROMPT_SOURCE_FILES`, update the list and commit.
+- Run `bin/rails eval:cache:traced_files` to verify — the trace manifest is the source of truth.
+- All runners use `EvalCache.read`/`EvalCache.write` (atomic, validated, versioned). Never bypass with raw `File.write`.
 
 ## Working Style with Garry
 

@@ -63,10 +63,49 @@ Every eval suite follows this pattern:
 | `EVAL_VERBOSE=1` | Show full prompts/responses in output + persistent log files |
 | `EVAL_CACHE=0` | Disable eval cache (cache is ON by default) |
 | `EVAL_CACHE_CLEAR=1` | Clear all cached eval results before running |
+| `EVAL_JUDGE_CACHE=0` | Skip cached judge scores (rerun judges fresh) |
 
 ## Eval Caching
 
-Eval results are cached at `~/.garryslist_eval_cache/` (shared across Conductor workspaces). Cache auto-invalidates when any prompt-contributing source file changes (checksummed via `PROMPT_SOURCE_FILES` in each runner). If you suspect stale cache (e.g. after changing fixture data or model behavior not in the file list), use `EVAL_CACHE_CLEAR=1` to bust it. When adding new concerns to PostPromptBuilder/PostResearchService, update `PROMPT_SOURCE_FILES` in the corresponding eval runner.
+Eval results are cached at `~/.garryslist_eval_cache/` (shared across Conductor workspaces). Cache auto-invalidates when any prompt-contributing source file changes (checksummed via `PROMPT_SOURCE_FILES` in each runner).
+
+### Cache Architecture
+
+All runners use the shared `EvalCache` module for reads/writes:
+
+- **Atomic writes:** `tmp file + File.rename` (POSIX same-filesystem guarantee) — no more cache poisoning from parallel runs
+- **Versioned envelope:** `{ _cache_version, _cached_at, _suite, data: {...} }` — bump `CACHE_VERSION` to globally invalidate
+- **Validation blocks:** `EvalCache.read(suite, key) { |d| d[:title].present? }` — rejects garbage data on read
+- **Central location:** `~/.garryslist_eval_cache/<suite_name>/<key>.json` for all runners
+
+### Cache Invalidation via PROMPT_SOURCE_FILES
+
+Each runner defines `PROMPT_SOURCE_FILES` — a list of source files whose content is SHA-hashed into the cache key. When any listed file changes, the cache key changes, and old entries are never hit.
+
+**FileTracer** (`test/evals/support/file_tracer.rb`) auto-discovers which files influence a suite's output by forking a subprocess, referencing the service class (triggering Zeitwerk autoload), and diffing `$LOADED_FEATURES`. The traced files are stored per-suite in `_traced_deps.json` manifests and compared against `PROMPT_SOURCE_FILES` to catch missing dependencies.
+
+### Rake Tasks
+
+```bash
+bin/rails eval:cache:verify        # Check all entries for JSON validity, version, data presence
+bin/rails eval:cache:stats         # Per-suite file count and disk usage
+bin/rails eval:cache:traced_files  # Diff _traced_deps.json against PROMPT_SOURCE_FILES per runner
+```
+
+### PROMPT_SOURCE_FILES per Runner
+
+| Runner | Suite | Files |
+|--------|-------|-------|
+| PostGeneration | `post_generation` | 14 files (service, research, prompt builder, concerns, constants) |
+| Chat | `chat` | 2 files + system prompt file |
+| ApplicantAffinity | `applicant_affinity` | 2 files (scorer, tool) |
+| XThread | `x_threads` | 10 files (designer, prompt builder, all tools) |
+| Scoring | `scoring` | 1 file (affinity_score_agent.rb) |
+| MembershipGate | `membership_gate` | 1 file (membership_application_evaluator.rb) |
+| WelcomeEmail | `welcome_email` | 1 file (welcome_prompt_builder.rb) |
+| DigestEmail | `digest_email` | 2 files (digest_prompt_builder.rb, garry_voice_concern.rb) |
+| ResponseEmail | `response_email` | 2 files (response_prompt_builder.rb, garry_voice_concern.rb) |
+| ImageConcept | `image_concept` | 1 file (image_concept_service.rb) |
 
 ## Categories
 
