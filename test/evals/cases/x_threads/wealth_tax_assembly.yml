@@ -43,6 +43,8 @@ expectations:
 
   - type: link_in_last_tweet
 
+  - type: no_duplicate_content
+
   - type: quality_check
     criteria:
       hook_quality: 0.6

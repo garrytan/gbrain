@@ -12,8 +12,9 @@
 #            ▼
 #   ┌────────────────────┐     ┌──────────────────┐
 #   │  Opus LLM call     │────►│ Tool: search_*   │──┐
-#   │  (with 7 tools)    │◄────│ Tool: grok_*     │  │
-#   └────────┬───────────┘     │ Tool: get_*      │  │
+#   │  (with 8 tools)    │◄────│ Tool: grok_*     │  │
+#   └────────┬───────────┘     │ Tool: exa_*      │  │
+#                              │ Tool: get_*      │  │
 #            │                 └──────────────────┘  │
 #            │ (up to 8 iterations)                   │
 #            │◄──────────────────────────────────────┘
@@ -42,7 +43,9 @@
 #   │   tool only)       │
 #   └────────┬───────────┘
 #            │  create_thread called?
-#            ├── YES ──► Enrich with atom media/quotes, save
+#            ├── YES ──► Enrich with atom media/quotes
+#            │           + ensure article URL in last tweet
+#            │           save
 #            └── NO ───► Nudge once, then fail
 #
 class XThreadDesignerService
@@ -54,6 +57,7 @@ class XThreadDesignerService
     @post = x_thread.post
     @direction = direction || x_thread.direction
     @grok_service = GrokSearchService.new
+    @exa_service = ExaService.new
     @llm = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS)
   end
 
@@ -73,7 +77,9 @@ class XThreadDesignerService
     response = @llm.chat(
       system: system_prompt,
       messages: [{ role: "user", content: user_prompt }],
-      tools: [XThreadTools::CreateThreadTool.to_tool_definition]
+      tools: [XThreadTools::CreateThreadTool.to_tool_definition],
+      thinking: { type: "enabled", budget_tokens: 10_000 },
+      max_tokens: 16_000
     )
 
     thread_data = nil
@@ -95,7 +101,9 @@ class XThreadDesignerService
           { role: "assistant", content: response[:content].to_s },
           { role: "user", content: "You MUST call the create_thread tool now with your thread design." }
         ],
-        tools: [XThreadTools::CreateThreadTool.to_tool_definition]
+        tools: [XThreadTools::CreateThreadTool.to_tool_definition],
+        thinking: { type: "enabled", budget_tokens: 10_000 },
+        max_tokens: 16_000
       )
 
       if nudge[:tool_use].present?
@@ -109,6 +117,7 @@ class XThreadDesignerService
 
     if thread_data
       enrich_tweets_with_atoms!(thread_data[:tweets], atoms)
+      ensure_article_url_in_last_tweet!(thread_data[:tweets])
 
       @x_thread.update!(
         tweets: thread_data[:tweets],
@@ -140,12 +149,34 @@ class XThreadDesignerService
   # @return [XThread] the updated thread
   def design!
     log "[XThreadDesignerService:#{@x_thread.id}].design! - starting"
+    design_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     @x_thread.update!(generation_status: "generating")
 
     prompt_builder = XThreadPromptBuilder.new(@post, direction: @direction)
     system_prompt = prompt_builder.build_system_prompt
     user_prompt = prompt_builder.build_user_prompt
+
+    # If editor curated atoms, inject them as guidance for the agentic loop
+    if @x_thread.atoms.present? && @x_thread.atoms.any?
+      atom_lines = @x_thread.atoms.each_with_index.map do |atom, i|
+        atom = atom.with_indifferent_access
+        line = "#{i + 1}. [#{atom[:type]}] #{atom[:content]}"
+        line += " (Media ID: #{atom[:media_id]})" if atom[:media_id].present?
+        line += " (Quote: #{atom[:quote_tweet_url]})" if atom[:quote_tweet_url].present?
+        line
+      end
+
+      user_prompt += <<~ATOMS
+
+        ## Editor's Selected Atoms (prioritize these)
+        The editor curated these content atoms as the strongest material.
+        Your thread SHOULD incorporate most of these. You may research
+        additional supporting evidence, but these are the core building blocks.
+
+        #{atom_lines.join("\n")}
+      ATOMS
+    end
 
     # Save the full prompt for debugging/evals
     @x_thread.update!(generation_prompt: "SYSTEM:\n#{system_prompt}\n\nUSER:\n#{user_prompt}")
@@ -192,19 +223,32 @@ class XThreadDesignerService
       end
     end
 
+    # Persist telemetry
+    duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - design_start) * 1000).round
+    telemetry = {
+      "tool_calls" => result[:tool_call_log] || [],
+      "messages" => @_last_loop_messages || [],
+      "model" => AnthropicAdapter::MODEL_OPUS,
+      "duration_ms" => duration_ms
+    }
+
     if thread_data
+      ensure_article_url_in_last_tweet!(thread_data[:tweets])
+
       @x_thread.update!(
         tweets: thread_data[:tweets],
         generation_status: "generated",
         generation_response: result[:content].to_s + "\n\nRationale: #{thread_data[:rationale]}",
-        generated_at: Time.current
+        generated_at: Time.current,
+        tool_call_log: telemetry
       )
-      log "[XThreadDesignerService:#{@x_thread.id}].design! - success, #{thread_data[:tweets].length} tweets"
+      log "[XThreadDesignerService:#{@x_thread.id}].design! - success, #{thread_data[:tweets].length} tweets (#{duration_ms}ms)"
     else
       @x_thread.update!(
         generation_status: "failed",
         generation_response: result[:content],
-        last_error: "LLM did not call create_thread tool"
+        last_error: "LLM did not call create_thread tool",
+        tool_call_log: telemetry
       )
       log "[XThreadDesignerService:#{@x_thread.id}].design! - failed: no create_thread call"
     end
@@ -230,6 +274,7 @@ class XThreadDesignerService
       XThreadTools::SearchXPostsTool,
       XThreadTools::GetStoryContextTool,
       XThreadTools::GrokXSearchTool,
+      XThreadTools::ExaWebSearchTool,
       XThreadTools::GetThreadExamplesTool,
       XThreadTools::CreateThreadTool
     ]
@@ -263,8 +308,9 @@ class XThreadDesignerService
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = if tool_class
         tool = tool_class.new(user: loop_user)
-        # Inject grok service for the grok search tool
+        # Inject shared service instances for search tools
         tool.grok_service = @grok_service if tool.respond_to?(:grok_service=)
+        tool.exa_service = @exa_service if tool.respond_to?(:exa_service=)
         tool.call(tool_use[:input] || {})
       else
         "Unknown tool: #{tool_use[:name]}"
@@ -294,21 +340,39 @@ class XThreadDesignerService
     examples = XThreadTools::GetThreadExamplesTool.new(user: @x_thread.created_by).call({})
 
     <<~PROMPT
-      You are a thread designer for @garrytan on X/Twitter. Your job is to create
-      a thread of 3-8 tweets from pre-selected content atoms.
+      You are @garrytan writing an X/Twitter thread. 800K followers, YC managing partner,
+      angel investor, civic engagement advocate. You're promoting a Garry's List article.
 
-      The atoms are the RAW MATERIAL. The article context gives you NARRATIVE ARC.
-      Your job: turn atoms into a thread that builds to a crescendo —
-      each tweet more compelling than the last.
+      Write a thread of 3-8 tweets that a founder would actually post — specific,
+      punchy, opinionated. Every tweet must earn the next click.
 
-      CRITICAL: You MUST call the create_thread tool with your final thread.
-      Do NOT respond with text — only call the tool.
+      IRON RULE: Never repeat content across tweets. Each quote tweet URL, each image,
+      each stat appears in exactly ONE tweet. If you have 3 quote tweets, spread them
+      across different tweets. Never attach the same media or quote to multiple tweets.
 
-      #{prompt_builder.thread_design_rules}
+      IRON RULE: The last tweet MUST include the article URL (https://garryslist.org/posts/...).
+      The entire point of the thread is driving traffic to our article. No exceptions.
+
+      You MUST call the create_thread tool with your final thread.
 
       #{prompt_builder.voice_rules}
 
+      ## Character Limits
+      - Each tweet: max 280 weighted characters
+      - URLs count as 23 characters (t.co wrapping)
+      - Emojis count as 2 characters each
+      - Attached media (images/video) count as 0 characters
+
+      ## Opener Archetypes (pick the best fit)
+      1. GUT PUNCH + MEDIA: Ultra-short (< 10 words), blunt moral claim. Image does the talking.
+      2. MYSTERY BOX: Withhold the answer. Make them click for the reveal.
+      3. BOLD CLAIM + SHOCKING MATH: Specific numbers that make you stop scrolling.
+      4. CONTRARIAN PROVOCATION: Statement so bold people have to engage.
+      5. INSIDER ACCESS: You were there, you saw it, authority from experience.
+      6. PHILOSOPHICAL FOUNDER TAKE: Big-picture truth that resonates with builders.
+
       ## Reference: @garrytan's Top Viral Threads
+      Study the arc, the specificity, the voice. These are the standard.
       #{examples}
     PROMPT
   end
@@ -319,7 +383,7 @@ class XThreadDesignerService
     sections = []
     sections << "## Article\n"
     sections << "Title: #{@post.title}"
-    sections << "URL: https://garryslist.org/posts/#{@post.to_param}"
+    sections << "URL: #{@post.article_url}"
     sections << "TLDR: #{@post.tldr}" if @post.tldr.present?
     sections << ""
 
@@ -337,30 +401,33 @@ class XThreadDesignerService
     end
     sections << ""
 
-    # Crescendo-aware instructions
+    # Media catalog: give the LLM full descriptions of available images
+    image_atoms = atoms.select { |a| a.with_indifferent_access[:type] == "image" && a.with_indifferent_access[:media_id].present? }
+    if image_atoms.any?
+      sections << "## Available Media for Attachment"
+      sections << "When writing a tweet that references an image, set media_content_media_ids to the correct ID."
+      sections << ""
+      image_atoms.each do |atom|
+        atom = atom.with_indifferent_access
+        sections << "### Media ID #{atom[:media_id]}"
+        sections << "  #{atom[:content]}"
+        sections << ""
+      end
+    end
+
     sections << "## Instructions"
     sections << ""
-    sections << "BUILD A CRESCENDO: The thread must escalate in intensity."
-    sections << "- Tweet 1: Hook that stops the scroll. Use the article's hook angle above."
-    sections << "- Middle tweets: Each MUST incorporate its atom's content directly into"
-    sections << "  punchy text. Don't just mention it — weave the stat/quote/fact in."
-    sections << "- Final tweets: Peak intensity ('so what' moment), then CTA with article link."
+    sections << "Write 3-8 tweets that build to a crescendo."
     sections << ""
-    sections << "ATOM INCORPORATION RULES:"
-    sections << "- STAT atoms: Lead with the number. '$6.5B/yr' not 'significant impact'"
-    sections << "- BANGER TAKE atoms: Use the take AS the tweet, edit for punch only"
-    sections << "- QUOTE TWEET atoms: Write a reaction/setup, set quote_tweet_url in the tool call"
-    sections << "- IMAGE atoms: Write text that complements the image, set media_content_media_ids"
-    sections << "- NEWS FACT atoms: Frame with 'why it matters' angle"
-    sections << "- LINK CARD: Last tweet. Punchy CTA + URL"
+    sections << "- Use the article's actual numbers, names, and language — no vague paraphrasing"
+    sections << "- Each tweet adds something new — never restate tweet 1"
+    sections << "- Shorter tweets hit harder. Stay under 280 weighted chars."
+    sections << "- Hook tweet (tweet 1) should be SHORT and punchy — one claim, one number, or one image"
+    sections << "- Last tweet: punchy CTA + article URL: #{@post.article_url}"
+    sections << "- Set media_content_media_ids for image atoms, quote_tweet_url for quote tweets"
+    sections << "- IRON RULE: Each quote tweet URL and each image appears in exactly ONE tweet — never duplicate"
     sections << ""
-    sections << "CRITICAL CHARACTER LIMIT:"
-    sections << "- EVERY tweet MUST be under 280 weighted chars. URLs count as 23, emoji as 2."
-    sections << "- Hook tweet (tweet 1) must be SHORT and punchy — don't cram the entire stat."
-    sections << "  Pull ONE number or ONE claim for the hook, save detail for tweet 2."
-    sections << "- If a tweet is close to 280 chars, CUT words. Shorter is better."
-    sections << ""
-    sections << "- Call create_thread with the result"
+    sections << "Call create_thread when done."
 
     if @direction.present?
       sections << "\n## Direction from Editor\n#{@direction}"
@@ -369,7 +436,9 @@ class XThreadDesignerService
     sections.join("\n")
   end
 
-  # Auto-populate media IDs and quote URLs from atoms onto generated tweets
+  # Auto-populate media IDs and quote URLs from atoms onto generated tweets.
+  # This is a FALLBACK — if the LLM already set media_content_media_ids or
+  # quote_tweet_url on a tweet, we respect those and skip heuristic matching.
   def enrich_tweets_with_atoms!(tweets, atoms)
     atoms_by_type = atoms.group_by { |a| (a["type"] || a[:type]).to_s }
 
@@ -377,29 +446,74 @@ class XThreadDesignerService
     image_atoms = (atoms_by_type["image"] || []).select { |a| (a["media_id"] || a[:media_id]).present? }
     quote_atoms = (atoms_by_type["quote_tweet"] || []).select { |a| (a["quote_tweet_url"] || a[:quote_tweet_url]).present? }
 
+    # IRON RULE: Track used URLs/media to prevent duplicates across tweets
+    used_quote_urls = Set.new(tweets.filter_map { |t| t["quote_tweet_url"] })
+    used_media_ids = Set.new(tweets.flat_map { |t| t["media_content_media_ids"] || [] })
+
     tweets.each do |tweet|
       text = tweet["text"].to_s.downcase
 
-      # Try to match image atoms to tweets by content overlap
-      image_atoms.each do |atom|
-        content = (atom["content"] || atom[:content]).to_s.downcase
-        # Simple overlap: if tweet text contains key words from atom content
-        key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
-        if key_words.any? && key_words.any? { |w| text.include?(w) }
-          media_id = atom["media_id"] || atom[:media_id]
-          tweet["media_content_media_ids"] ||= []
-          tweet["media_content_media_ids"] << media_id unless tweet["media_content_media_ids"].include?(media_id)
+      # Skip image enrichment if LLM already set media IDs
+      unless tweet["media_content_media_ids"].present?
+        image_atoms.each do |atom|
+          content = (atom["content"] || atom[:content]).to_s.downcase
+          key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
+          if key_words.any? && key_words.any? { |w| text.include?(w) }
+            media_id = atom["media_id"] || atom[:media_id]
+            next if used_media_ids.include?(media_id)
+            tweet["media_content_media_ids"] ||= []
+            tweet["media_content_media_ids"] << media_id
+            used_media_ids.add(media_id)
+          end
         end
       end
 
-      # Try to match quote tweet atoms
-      quote_atoms.each do |atom|
-        content = (atom["content"] || atom[:content]).to_s.downcase
-        key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
-        if key_words.any? && key_words.any? { |w| text.include?(w) }
-          tweet["quote_tweet_url"] ||= atom["quote_tweet_url"] || atom[:quote_tweet_url]
+      # Skip quote enrichment if LLM already set quote URL
+      unless tweet["quote_tweet_url"].present?
+        quote_atoms.each do |atom|
+          content = (atom["content"] || atom[:content]).to_s.downcase
+          key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
+          if key_words.any? && key_words.any? { |w| text.include?(w) }
+            url = atom["quote_tweet_url"] || atom[:quote_tweet_url]
+            next if used_quote_urls.include?(url)
+            tweet["quote_tweet_url"] = url
+            used_quote_urls.add(url)
+          end
         end
       end
+    end
+  end
+
+  # Guarantee the last tweet contains the article URL.
+  # Handles 4 cases:
+  #   text has URL + card_url set   → no-op
+  #   text has URL + card_url blank → set card_url
+  #   card_url has URL + text lacks → append card_url to text
+  #   neither has URL               → append article_url to text, set card_url
+  def ensure_article_url_in_last_tweet!(tweets)
+    last_tweet = tweets.last
+    return unless last_tweet
+
+    article_url = @post.article_url
+    text = last_tweet["text"].to_s
+    card = last_tweet["card_url"].to_s
+    text_has_url = text.include?("garryslist.org")
+    card_has_url = card.include?("garryslist.org")
+
+    if text_has_url
+      # URL already in text — just ensure card_url is set for link card preview
+      last_tweet["card_url"] = article_url if !card_has_url
+    elsif card_has_url
+      # URL in card_url but not in text — append the card_url value to text
+      separator = text.rstrip.match?(/[:\u2014—-]\s*\z/) ? " " : "\n"
+      last_tweet["text"] = text.rstrip + separator + card
+      log "[XThreadDesignerService:#{@x_thread.id}] auto-injected article URL into last tweet (was in card_url only)"
+    else
+      # URL missing entirely — append article URL and set card_url
+      separator = text.rstrip.match?(/[:\u2014—-]\s*\z/) ? " " : "\n"
+      last_tweet["text"] = text.rstrip + separator + article_url
+      last_tweet["card_url"] = article_url
+      log "[XThreadDesignerService:#{@x_thread.id}] auto-injected article URL into last tweet (was missing entirely)"
     end
   end
 

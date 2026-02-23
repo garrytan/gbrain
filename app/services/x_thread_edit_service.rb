@@ -125,7 +125,7 @@ class XThreadEditService
           #{tweet["text"]}
 
           Article being promoted: #{@x_thread.post.title}
-          Article URL: https://garryslist.org/posts/#{@x_thread.post.to_param}
+          Article URL: #{@x_thread.post.article_url}
 
           Return ONLY the new tweet text, nothing else.
         PROMPT

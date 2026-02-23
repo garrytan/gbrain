@@ -47,10 +47,17 @@ class ContentAtomMinerService
     atoms += extract_key_points
     atoms << link_card_atom
 
+    log "[ContentAtomMinerService].mine! - #{atoms.length} raw atoms extracted"
+
+    # Clean: remove garbage, then dedup
+    atoms = atoms.reject { |a| garbage_atom?(a) }
+    pre_dedup = atoms.length
+    atoms = dedup_atoms(atoms)
+    log "[ContentAtomMinerService].mine! - #{pre_dedup} after garbage filter, #{atoms.length} after dedup"
+
     # Assign stable IDs
     atoms.each_with_index { |a, i| a[:id] = "atom_#{i}" }
 
-    log "[ContentAtomMinerService].mine! - #{atoms.length} atoms extracted"
     indent do
       type_counts = atoms.group_by { |a| a[:type] }.transform_values(&:count)
       type_counts.each { |type, count| log "  #{type}: #{count}" }
@@ -70,7 +77,7 @@ class ContentAtomMinerService
     parts = [fact&.strip&.chomp(".")]
     parts << detail.strip.chomp(".") if detail.present? && detail != fact
     parts << context.strip.chomp(".") if context.present? && context != fact
-    parts.compact.join(". ").concat(".").truncate(400)
+    parts.compact.join(". ").concat(".").truncate(2000)
   end
 
   def extract_stats
@@ -111,12 +118,12 @@ class ContentAtomMinerService
       author = source.metadata&.dig("author_username") || source.metadata&.dig("author")
       next unless tweet_id && author
 
-      text = source.generated_summary.presence || source.title.presence || "(tweet)"
+      text = source.raw_content.presence || source.generated_summary.presence || source.title.presence || "(tweet)"
       likes = source.metadata&.dig("metrics", "like_count")
 
       tweets << {
         type: "quote_tweet",
-        content: text.truncate(400),
+        content: text,
         source: source.source_url,
         source_label: likes ? "bundle tweet · #{format_likes(likes)} likes" : "bundle tweet",
         quote_tweet_url: "https://x.com/#{author}/status/#{tweet_id}",
@@ -139,9 +146,16 @@ class ContentAtomMinerService
                cm.media_metadata&.dig("alt_text").presence ||
                cm.media_type
 
+        # Build rich context: description + source info + OCR text
+        parts = [desc.to_s]
+        parts << "From: #{source.author}" if source.respond_to?(:author) && source.author.present?
+        parts << "Source: #{source.title.truncate(100)}" if source.respond_to?(:title) && source.title.present?
+        parts << "Text in image: #{cm.extracted_text.truncate(2000)}" if cm.extracted_text.present?
+        full_content = parts.join("\n")
+
         images << {
           type: "image",
-          content: desc.to_s.truncate(200),
+          content: full_content,
           source: "content_media ##{cm.id}",
           source_label: "content_media · #{cm.media_type}",
           media_id: cm.id,
@@ -163,7 +177,7 @@ class ContentAtomMinerService
         text = match[0].strip
         quotes << {
           type: "verbatim_quote",
-          content: text.truncate(400),
+          content: text.truncate(2000),
           source: source.source_url || source.title,
           source_label: "#{source.source_type} · verbatim"
         }
@@ -217,7 +231,7 @@ class ContentAtomMinerService
     ideas.map do |idea|
       {
         type: "experimental_idea",
-        content: idea.to_s.truncate(400),
+        content: idea.to_s.truncate(2000),
         source: "outline",
         source_label: "experimental_ideas · wild card"
       }
@@ -231,7 +245,7 @@ class ContentAtomMinerService
       (section["key_points"] || []).each do |point|
         points << {
           type: "key_point",
-          content: point.to_s.truncate(400),
+          content: point.to_s.truncate(2000),
           source: section["header"] || "outline section",
           source_label: "outline · #{(section["theme"] || section["header"]).to_s.truncate(30)}"
         }
@@ -241,13 +255,49 @@ class ContentAtomMinerService
   end
 
   def link_card_atom
-    url = "https://garryslist.org/posts/#{@post.to_param}"
     {
       type: "link_card",
-      content: url,
+      content: @post.article_url,
       source: "article URL",
       source_label: "article link (always last tweet)"
     }
+  end
+
+  # ─── Cleaning ────────────────────────────────────────────────
+
+  # Garbage atoms: too short, user agents, bare numbers, meaningless fragments.
+  GARBAGE_PATTERNS = [
+    /\AMozilla\/\d/,           # Browser user agent strings
+    /\AAppleWebKit/,
+    /\AHTML, like Gecko/,
+    /\A[\d.,\s%$]+\z/,        # Just numbers/currency with no words
+  ].freeze
+
+  MIN_CONTENT_LENGTH = 15     # Atoms shorter than this are not useful
+
+  def garbage_atom?(atom)
+    return false if atom[:type] == "link_card" # always keep
+    return false if atom[:type] == "image"     # images are useful even with short content
+
+    content = atom[:content].to_s.strip
+    return true if content.length < MIN_CONTENT_LENGTH
+    return true if GARBAGE_PATTERNS.any? { |p| content.match?(p) }
+
+    false
+  end
+
+  # Dedup atoms by normalized content (first 80 chars, downcased, whitespace-collapsed).
+  # For images, dedup by media_id instead (same image from multiple sources).
+  def dedup_atoms(atoms)
+    seen = Set.new
+    atoms.select do |atom|
+      key = if atom[:media_id]
+              "media_#{atom[:media_id]}"
+            else
+              atom[:content].to_s.downcase.gsub(/\s+/, " ").strip[0, 80]
+            end
+      seen.add?(key) # returns nil if already present
+    end
   end
 
   # ─── Ranking ─────────────────────────────────────────────────
@@ -270,31 +320,50 @@ class ContentAtomMinerService
   end
 
   def llm_rank(atoms)
-    # Build a concise description of each atom for the LLM
+    # Build a concise description of each atom for the LLM — show more context
     atom_descriptions = atoms.each_with_index.map do |a, i|
-      "#{i}. [#{a[:type]}] #{a[:content].to_s.truncate(120)}"
+      label = a[:source_label].to_s
+      "#{i}. [#{a[:type]}] #{a[:content].to_s.truncate(2000)} (#{label})"
     end.join("\n")
 
     prompt = <<~PROMPT
-      You are scoring content atoms for a viral X/Twitter thread about this article:
+      You are scoring content atoms as BUILDING BLOCKS for an X/Twitter thread about:
 
       Title: #{@post.title}
-      TLDR: #{@post.tldr.to_s.truncate(200)}
+      TLDR: #{@post.tldr.to_s.truncate(300)}
 
-      Score each atom 0-100 for "scroll-stopping power" — how likely it is to make
-      someone stop scrolling and engage. Consider: specificity, emotional impact,
-      shareability, visual potential, controversy/surprise value.
+      Score each atom 0-100 for how useful it is as a thread building block.
+
+      HIGH scores (80-100):
+      - Specific numbers/stats that advance the article's argument
+      - Bold takes that sound like the author (punchy, opinionated, direct)
+      - Quotes from named people that support or challenge the thesis
+      - Charts/images with data that reinforce a point
+      - Controversial claims that invite engagement
+
+      MID scores (50-79):
+      - Supporting evidence that's relevant but not punchy
+      - Generic industry data tangentially related
+      - Quotes that are interesting but don't advance the argument
+
+      LOW scores (0-49):
+      - Generic quotes that could be about anything
+      - Content unrelated to the article's core argument
+      - Boilerplate, promotional copy, or filler
+      - Quotes that don't add anything the article doesn't already say better
+
+      USE THE FULL RANGE. A good distribution has scores from 30-95, not 60-85.
 
       Atoms:
       #{atom_descriptions}
 
-      Return a JSON array of scores in the same order, e.g. [85, 72, 91, ...]
+      Return a JSON array of #{atoms.length} scores in the same order, e.g. [92, 45, 78, ...]
       Return ONLY the JSON array, nothing else.
     PROMPT
 
     adapter = AnthropicAdapter.new(model: MODEL)
     response = adapter.chat(
-      system: "You score content for viral potential. Return only a JSON array of integers.",
+      system: "You score content atoms for X thread building potential. Use the full 0-100 range. Return only a JSON array of integers.",
       messages: [{ role: "user", content: prompt }]
     )
 
@@ -319,7 +388,7 @@ class ContentAtomMinerService
     when "stat" then 80
     when "banger_take" then 85
     when "quote_tweet" then 75
-    when "image" then 70
+    when "image" then image_heuristic_score(atom)
     when "screenshottable" then 82
     when "verbatim_quote" then 65
     when "news_fact" then 60
@@ -329,6 +398,29 @@ class ContentAtomMinerService
     when "link_card" then 40
     else 50
     end
+  end
+
+  # Score images by richness: charts with OCR > rich descriptions > bare photos.
+  # Generic headshot = 55, photo with description = 60-65, chart with OCR = 85.
+  def image_heuristic_score(atom)
+    content = atom[:content].to_s
+    score = 55 # Base: generic photo
+
+    # OCR text present → chart/infographic/document (most valuable)
+    score += 20 if content.include?("Text in image:")
+
+    # Rich visual description (Claude Vision analysis)
+    desc_length = content.split("\n").first.to_s.length
+    if desc_length > 100
+      score += 10
+    elsif desc_length > 50
+      score += 5
+    end
+
+    # pdf_chart media type
+    score += 10 if atom[:source_label].to_s.include?("pdf_chart")
+
+    score.clamp(0, 100)
   end
 
   def format_likes(count)

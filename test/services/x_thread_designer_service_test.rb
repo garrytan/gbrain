@@ -36,16 +36,17 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # ─── Tool configuration ───────────────────────────────────────
 
-  test "has all 7 tool classes" do
+  test "has all 8 tool classes including exa_web_search" do
     service = XThreadDesignerService.new(@x_thread)
     tool_classes = service.send(:tool_classes)
 
-    assert_equal 7, tool_classes.length
+    assert_equal 8, tool_classes.length
     assert_includes tool_classes, XThreadTools::SearchKnowledgeTool
     assert_includes tool_classes, XThreadTools::SearchGarryTakesTool
     assert_includes tool_classes, XThreadTools::SearchXPostsTool
     assert_includes tool_classes, XThreadTools::GetStoryContextTool
     assert_includes tool_classes, XThreadTools::GrokXSearchTool
+    assert_includes tool_classes, XThreadTools::ExaWebSearchTool
     assert_includes tool_classes, XThreadTools::GetThreadExamplesTool
     assert_includes tool_classes, XThreadTools::CreateThreadTool
   end
@@ -277,6 +278,93 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     result = service.design!
 
     assert_equal "generated", result.generation_status
+  end
+
+  # ─── Exa service injection ────────────────────────────────────
+
+  test "injects exa_service into ExaWebSearchTool during tool execution" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    adapter_mock = mock("adapter")
+    adapter_mock.stubs(:chat).returns(
+      {
+        content: "Searching web...",
+        tool_use: [{
+          id: "call_exa",
+          name: "exa_web_search",
+          input: { "query" => "California wealth tax" }
+        }]
+      }
+    ).then.returns(
+      {
+        content: "Creating thread...",
+        tool_use: [{
+          id: "call_create",
+          name: "create_thread",
+          input: {
+            "tweets" => [
+              { "text" => "Tweet 1" },
+              { "text" => "Link: https://garryslist.org/posts/test" }
+            ],
+            "thread_rationale" => "test"
+          }
+        }]
+      }
+    ).then.returns(
+      { content: "Done.", tool_use: nil }
+    )
+
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    # ExaService is globally stubbed — the test passes if no error during tool execution
+    service = XThreadDesignerService.new(@x_thread)
+    result = service.design!
+
+    assert_equal "generated", result.generation_status
+  end
+
+  test "ExaWebSearchTool formats results correctly" do
+    tool = XThreadTools::ExaWebSearchTool.new(user: nil)
+    exa_mock = mock("exa_service")
+    exa_mock.stubs(:search).returns([
+      { title: "Housing Crisis in California", url: "https://example.com/housing", summary: "California faces a severe housing shortage." },
+      { title: "Wealth Tax Analysis", url: "https://example.com/tax", summary: "Analysis of wealth tax proposals." }
+    ])
+    tool.exa_service = exa_mock
+
+    result = tool.call({ "query" => "California housing" })
+
+    assert_includes result, "Found 2 web result(s)"
+    assert_includes result, "Housing Crisis in California"
+    assert_includes result, "example.com/housing"
+    assert_includes result, "Wealth Tax Analysis"
+  end
+
+  test "ExaWebSearchTool returns error when no service injected" do
+    tool = XThreadTools::ExaWebSearchTool.new(user: nil)
+    result = tool.call({ "query" => "test" })
+    assert_equal "Exa search service not available.", result
+  end
+
+  test "ExaWebSearchTool returns error when query is blank" do
+    tool = XThreadTools::ExaWebSearchTool.new(user: nil)
+    tool.exa_service = ExaService.new
+    result = tool.call({ "query" => "" })
+    assert_equal "Please provide a search query.", result
+  end
+
+  test "ExaWebSearchTool enforces search limit" do
+    tool = XThreadTools::ExaWebSearchTool.new(user: nil)
+    exa_mock = mock("exa_service")
+    exa_mock.stubs(:search).returns([{ title: "Result", url: "https://example.com", summary: "Summary" }])
+    tool.exa_service = exa_mock
+
+    # Make 5 searches (the limit)
+    5.times { tool.call({ "query" => "test" }) }
+
+    # 6th should be blocked
+    result = tool.call({ "query" => "test" })
+    assert_includes result, "search limit reached"
   end
 
   # ─── Nudge retry ──────────────────────────────────────────────
@@ -654,23 +742,42 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_includes prompt, "[stat]"
     assert_includes prompt, "[link_card]"
 
-    # Crescendo instructions
-    assert_includes prompt, "BUILD A CRESCENDO"
-    assert_includes prompt, "ATOM INCORPORATION RULES"
+    # Thread instructions
+    assert_includes prompt, "build to a crescendo"
+    assert_includes prompt, "actual numbers, names"
+    assert_includes prompt, "IRON RULE"
   end
 
   test "assembly system prompt includes thread examples and voice rules" do
     service = XThreadDesignerService.new(@x_thread)
     system = service.send(:build_assemble_system_prompt)
 
-    assert_includes system, "thread designer for @garrytan"
-    assert_includes system, "OPENER ARCHETYPES"
+    assert_includes system, "@garrytan"
+    assert_includes system, "Opener Archetypes"
     assert_includes system, "Voice Rules"
     assert_includes system, "NO hashtags"
     assert_includes system, "Top Viral Threads"
+    assert_includes system, "IRON RULE"
     # Thread examples should be inlined
     assert_includes system, "Mississippi"
     assert_includes system, "wealth tax"
+  end
+
+  test "assembly system prompt includes IRON RULE for article link" do
+    service = XThreadDesignerService.new(@x_thread)
+    system = service.send(:build_assemble_system_prompt)
+
+    assert_includes system, "last tweet MUST include the article URL"
+    assert_includes system, "garryslist.org/posts/"
+    assert_includes system, "driving traffic to our article"
+  end
+
+  test "assembly prompt includes explicit article URL in last tweet instruction" do
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [{ type: "stat", content: "test" }]
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    assert_includes prompt, "Last tweet: punchy CTA + article URL: https://garryslist.org/posts/"
   end
 
   test "assembly prompt includes direction when provided" do
@@ -681,6 +788,36 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     assert_includes prompt, "Direction from Editor"
     assert_includes prompt, "Focus on the math"
+  end
+
+  test "assembly prompt includes media catalog when image atoms present" do
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [
+      { type: "image", content: "Chart showing housing costs over time\nFrom: SF Standard\nText in image: 45% increase", media_id: 42 },
+      { type: "stat", content: "$6.5B/yr forced liquidation" },
+      { type: "image", content: "Photo of downtown SF skyline", media_id: 99 }
+    ]
+
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    assert_includes prompt, "## Available Media for Attachment"
+    assert_includes prompt, "### Media ID 42"
+    assert_includes prompt, "Chart showing housing costs"
+    assert_includes prompt, "Text in image: 45% increase"
+    assert_includes prompt, "### Media ID 99"
+    assert_includes prompt, "media_content_media_ids"
+  end
+
+  test "assembly prompt omits media catalog when no image atoms" do
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [
+      { type: "stat", content: "$6.5B/yr forced liquidation" },
+      { type: "banger_take", content: "This is the French wealth tax all over again" }
+    ]
+
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    refute_includes prompt, "## Available Media for Attachment"
   end
 
   test "assembly prompt includes media ID and quote URL from atoms" do
@@ -786,6 +923,324 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_includes result.last_error, "Connection refused"
   end
 
+  # ─── enrich_tweets_with_atoms! fallback behavior ─────────────
+
+  test "enrichment skips media when LLM already set media_content_media_ids" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs are skyrocketing", "media_content_media_ids" => [99] }
+    ]
+    atoms = [
+      { "type" => "image", "content" => "Housing costs chart over time", "media_id" => 42 }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    # LLM's choice (99) should be preserved, not overwritten with 42
+    assert_equal [99], tweets[0]["media_content_media_ids"]
+  end
+
+  test "enrichment adds media when LLM did not set any" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs are skyrocketing over time" }
+    ]
+    atoms = [
+      { "type" => "image", "content" => "Housing costs chart over time", "media_id" => 42 }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    assert_includes tweets[0]["media_content_media_ids"], 42
+  end
+
+  test "enrichment skips quote URL when LLM already set it" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs are skyrocketing", "quote_tweet_url" => "https://x.com/user/status/999" }
+    ]
+    atoms = [
+      { "type" => "quote_tweet", "content" => "Housing costs at all-time high", "quote_tweet_url" => "https://x.com/sfstandard/status/123" }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    # LLM's choice should be preserved
+    assert_equal "https://x.com/user/status/999", tweets[0]["quote_tweet_url"]
+  end
+
+  test "enrichment adds quote URL when LLM did not set any" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs at all-time high point" }
+    ]
+    atoms = [
+      { "type" => "quote_tweet", "content" => "Housing costs at all-time high", "quote_tweet_url" => "https://x.com/sfstandard/status/123" }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    assert_equal "https://x.com/sfstandard/status/123", tweets[0]["quote_tweet_url"]
+  end
+
+  # IRON RULE: same quote URL must not appear on multiple tweets
+  test "enrichment does not duplicate quote URL across tweets" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs at all-time high point" },
+      { "text" => "Housing costs keep rising every year" }
+    ]
+    atoms = [
+      { "type" => "quote_tweet", "content" => "Housing costs at all-time high", "quote_tweet_url" => "https://x.com/sfstandard/status/123" }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    # First tweet gets it
+    assert_equal "https://x.com/sfstandard/status/123", tweets[0]["quote_tweet_url"]
+    # Second tweet should NOT get the same URL
+    assert_nil tweets[1]["quote_tweet_url"]
+  end
+
+  # IRON RULE: same media ID must not appear on multiple tweets
+  test "enrichment does not duplicate media across tweets" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs are skyrocketing over time" },
+      { "text" => "The costs keep going higher over time" }
+    ]
+    atoms = [
+      { "type" => "image", "content" => "Housing costs chart over time", "media_id" => 42 }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    # First tweet gets it
+    assert_includes tweets[0]["media_content_media_ids"], 42
+    # Second tweet should NOT get the same media
+    assert_nil tweets[1]["media_content_media_ids"]
+  end
+
+  # IRON RULE: enrichment respects LLM-set values as "used" for dedup tracking
+  test "enrichment tracks LLM-set quote URLs as used" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs rising", "quote_tweet_url" => "https://x.com/sfstandard/status/123" },
+      { "text" => "Housing costs at all-time high point" }
+    ]
+    atoms = [
+      { "type" => "quote_tweet", "content" => "Housing costs at all-time high", "quote_tweet_url" => "https://x.com/sfstandard/status/123" }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    # Second tweet should NOT get the same URL even though it matches
+    assert_nil tweets[1]["quote_tweet_url"]
+  end
+
+  # ─── ensure_article_url_in_last_tweet! ────────────────────────
+
+  test "ensure_article_url is no-op when URL in text and card_url set" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Opener 🧵" },
+      { "text" => "Full story: https://garryslist.org/posts/test", "card_url" => "https://garryslist.org/posts/test" }
+    ]
+
+    service.send(:ensure_article_url_in_last_tweet!, tweets)
+
+    assert_equal "Full story: https://garryslist.org/posts/test", tweets.last["text"]
+    assert_equal "https://garryslist.org/posts/test", tweets.last["card_url"]
+  end
+
+  test "ensure_article_url sets card_url when URL in text but card_url blank" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Opener 🧵" },
+      { "text" => "Full story: https://garryslist.org/posts/test", "card_url" => nil }
+    ]
+
+    service.send(:ensure_article_url_in_last_tweet!, tweets)
+
+    assert_equal "Full story: https://garryslist.org/posts/test", tweets.last["text"]
+    assert_includes tweets.last["card_url"], "garryslist.org"
+  end
+
+  test "ensure_article_url appends to text when URL only in card_url" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Opener 🧵" },
+      { "text" => "Full breakdown", "card_url" => "https://garryslist.org/posts/test" }
+    ]
+
+    service.send(:ensure_article_url_in_last_tweet!, tweets)
+
+    assert_includes tweets.last["text"], "garryslist.org"
+    assert_includes tweets.last["text"], "Full breakdown"
+  end
+
+  test "ensure_article_url appends URL when missing from both text and card_url" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Opener 🧵" },
+      { "text" => "Full breakdown", "card_url" => nil }
+    ]
+
+    service.send(:ensure_article_url_in_last_tweet!, tweets)
+
+    assert_includes tweets.last["text"], "garryslist.org"
+    assert_includes tweets.last["card_url"], "garryslist.org"
+  end
+
+  test "ensure_article_url uses space separator when text ends with colon" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Opener 🧵" },
+      { "text" => "Full breakdown:", "card_url" => nil }
+    ]
+
+    service.send(:ensure_article_url_in_last_tweet!, tweets)
+
+    # Should be "Full breakdown: https://..." not "Full breakdown:\nhttps://..."
+    assert_match(/Full breakdown: https:/, tweets.last["text"])
+  end
+
+  test "ensure_article_url uses newline separator when text ends with normal sentence" do
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Opener 🧵" },
+      { "text" => "This changes everything.", "card_url" => nil }
+    ]
+
+    service.send(:ensure_article_url_in_last_tweet!, tweets)
+
+    # Should be "This changes everything.\nhttps://..."
+    assert_match(/everything\.\nhttps:/, tweets.last["text"])
+  end
+
+  # Integration test: assemble! auto-injects URL when LLM forgets it
+  test "assemble! auto-injects article URL when LLM omits it from last tweet" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    adapter_mock = mock("adapter")
+    adapter_mock.stubs(:chat).returns({
+      content: "Creating thread.",
+      tool_use: [{
+        id: "call_1",
+        name: "create_thread",
+        input: {
+          "tweets" => [
+            { "text" => "Banger opener 🧵" },
+            { "text" => "The data is clear." },
+            { "text" => "Full breakdown:" }
+          ],
+          "thread_rationale" => "Bold claim"
+        }
+      }]
+    })
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [
+      { "type" => "stat", "content" => "$6.5B/yr forced liquidation" },
+      { "type" => "link_card", "content" => @x_thread.post.article_url }
+    ]
+
+    result = service.assemble!(atoms: atoms)
+
+    assert_equal "generated", result.generation_status
+    last_tweet = result.tweets.last
+    assert_includes last_tweet["text"], "garryslist.org", "Article URL should be auto-injected into last tweet text"
+    assert_includes last_tweet["card_url"], "garryslist.org", "card_url should be set for link card preview"
+  end
+
+  # ─── CreateThreadTool duplicate validation ───────────────────
+
+  test "create_thread rejects duplicate quote_tweet_url" do
+    tool = XThreadTools::CreateThreadTool.new(user: nil)
+    result = tool.call({
+      "tweets" => [
+        { "text" => "Tweet 1", "quote_tweet_url" => "https://x.com/user/status/123" },
+        { "text" => "Tweet 2", "quote_tweet_url" => "https://x.com/user/status/123" },
+        { "text" => "Read more: https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    assert_includes result, "Duplicate quote_tweet_url"
+  end
+
+  test "create_thread rejects duplicate media_content_media_ids" do
+    tool = XThreadTools::CreateThreadTool.new(user: nil)
+    result = tool.call({
+      "tweets" => [
+        { "text" => "Tweet 1", "media_content_media_ids" => [42] },
+        { "text" => "Tweet 2", "media_content_media_ids" => [42] },
+        { "text" => "Read more: https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    assert_includes result, "Duplicate media_content_media_ids"
+  end
+
+  test "create_thread allows unique quote URLs and media IDs" do
+    tool = XThreadTools::CreateThreadTool.new(user: nil)
+    result = tool.call({
+      "tweets" => [
+        { "text" => "Tweet 1", "quote_tweet_url" => "https://x.com/user/status/123", "media_content_media_ids" => [42] },
+        { "text" => "Tweet 2", "quote_tweet_url" => "https://x.com/user/status/456", "media_content_media_ids" => [99] },
+        { "text" => "Read more: https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    # Should be valid JSON, not an error
+    refute_includes result, "Duplicate"
+    parsed = JSON.parse(result)
+    assert_equal 3, parsed["tweets"].length
+  end
+
+  # ─── design! atom injection ──────────────────────────────────
+
+  test "design! injects atom context when atoms are present" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    @x_thread.update!(atoms: [
+      { "type" => "stat", "content" => "$6.5B/yr forced liquidation", "media_id" => 42 },
+      { "type" => "banger_take", "content" => "This is the French wealth tax all over again" }
+    ])
+
+    adapter_mock = mock("adapter")
+    adapter_mock.stubs(:chat).returns({ content: "No tools.", tool_use: nil })
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    service = XThreadDesignerService.new(@x_thread)
+    service.design!
+
+    @x_thread.reload
+    assert_includes @x_thread.generation_prompt, "Editor's Selected Atoms"
+    assert_includes @x_thread.generation_prompt, "$6.5B/yr forced liquidation"
+    assert_includes @x_thread.generation_prompt, "(Media ID: 42)"
+    assert_includes @x_thread.generation_prompt, "[banger_take]"
+  end
+
+  test "design! omits atom section when atoms are empty" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+
+    @x_thread.update!(atoms: [])
+
+    adapter_mock = mock("adapter")
+    adapter_mock.stubs(:chat).returns({ content: "No tools.", tool_use: nil })
+    AnthropicAdapter.stubs(:new).returns(adapter_mock)
+
+    service = XThreadDesignerService.new(@x_thread)
+    service.design!
+
+    @x_thread.reload
+    refute_includes @x_thread.generation_prompt, "Editor's Selected Atoms"
+  end
+
   # ─── XThreadPromptBuilder integration ──────────────────────────
 
   test "prompt builder includes post title and URL" do
@@ -803,8 +1258,15 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_includes system, "OPENER ARCHETYPES"
     assert_includes system, "Voice Rules"
     assert_includes system, "NO hashtags"
-    # Strengthened prompt: MUST call create_thread
     assert_includes system, "MUST call the create_thread tool"
+  end
+
+  test "prompt builder mentions exa_web_search in task instructions" do
+    builder = XThreadPromptBuilder.new(@x_thread.post)
+    user_prompt = builder.build_user_prompt
+
+    assert_includes user_prompt, "exa_web_search"
+    assert_includes user_prompt, "grok_x_search"
   end
 
   test "prompt builder includes direction when provided" do
@@ -889,9 +1351,9 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_equal [], sections
   end
 
-  test "article_context_sections truncates body to 3000 chars" do
+  test "article_context_sections truncates body to 6000 chars" do
     post = @x_thread.post
-    post.update_columns(structured_content: { "body" => "A" * 5000 }.to_json.then { |j| JSON.parse(j) }, outline: nil, research_context: nil)
+    post.update_columns(structured_content: { "body" => "A" * 10000 }.to_json.then { |j| JSON.parse(j) }, outline: nil, research_context: nil)
 
     builder = XThreadPromptBuilder.new(post.reload)
     sections = builder.article_context_sections
@@ -899,7 +1361,7 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     body_section = sections.find { |s| s.include?("## Article Body") }
     assert body_section.present?
     # Truncated body should be shorter than original
-    assert body_section.length < 5000
+    assert body_section.length < 10000
   end
 
   test "thread_design_rules and voice_rules are public methods" do

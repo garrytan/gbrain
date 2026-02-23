@@ -53,7 +53,7 @@ class XThreadPromptBuilder
     sections << "## Article to Promote\n"
     sections << "Title: #{@post.title}"
     sections << "Subtitle: #{@post.subtitle}" if @post.subtitle.present?
-    sections << "URL: https://garryslist.org/posts/#{@post.to_param}"
+    sections << "URL: #{@post.article_url}"
     sections << ""
 
     if @post.tldr.present?
@@ -67,19 +67,27 @@ class XThreadPromptBuilder
     if @bundle.present?
       media = collect_available_media
       if media.any?
-        sections << "## Available Media (can attach to tweets)"
-        media.each do |m|
-          sections << "- [Media ID #{m[:id]}] #{m[:description]} (#{m[:type]})"
-        end
+        sections << "## Available Media (can attach to tweets via media_content_media_ids)"
+        sections << "Pick the most impactful images to attach. Match media to tweets where the image reinforces the point."
         sections << ""
+        media.each do |m|
+          sections << "### Media ID #{m[:id]} (#{m[:type]})"
+          sections << "  #{m[:description]}"
+          sections << ""
+        end
       end
 
-      # Available tweets for quoting
-      tweet_urls = collect_quotable_tweets
-      if tweet_urls.any?
+      # Available tweets for quoting (with full text so LLM can choose wisely)
+      quotable_tweets = collect_quotable_tweets
+      if quotable_tweets.any?
         sections << "## Available Tweets to Quote"
-        tweet_urls.each { |t| sections << "- #{t}" }
+        sections << "Pick tweets that directly support your argument. Do NOT quote tweets that are off-topic."
         sections << ""
+        quotable_tweets.each do |t|
+          sections << "- @#{t[:author]}: #{t[:text]}"
+          sections << "  #{t[:url]}"
+          sections << ""
+        end
       end
     end
 
@@ -90,11 +98,12 @@ class XThreadPromptBuilder
 
     sections << "## Your Task"
     sections << "1. Call get_thread_examples first for voice reference"
-    sections << "2. Use 1-3 more research tools for supporting evidence and quote targets"
+    sections << "2. Use 1-3 more research tools for supporting evidence and quote targets."
+    sections << "   grok_x_search finds tweets; exa_web_search finds articles and data."
     sections << "3. Call create_thread with your final design — this is MANDATORY"
     sections << "\nIMPORTANT: You have a limited number of turns. Do NOT spend more than 4 turns"
     sections << "on research. You MUST call create_thread before your turns run out."
-    sections << "\nThe last tweet MUST include the article URL: https://garryslist.org/posts/#{@post.to_param}"
+    sections << "\nThe last tweet MUST include the article URL: #{@post.article_url}"
 
     sections.join("\n")
   end
@@ -116,7 +125,7 @@ class XThreadPromptBuilder
     sections = []
 
     if @post.body.present?
-      sections << "## Article Body\n#{@post.body.truncate(3000)}\n"
+      sections << "## Article Body\n#{@post.body.truncate(6000)}\n"
     end
 
     if @post.outline.present?
@@ -214,11 +223,17 @@ class XThreadPromptBuilder
         next unless cm.photo? || cm.video?
 
         desc = cm.visual_description.presence || cm.media_metadata["alt_text"].presence || cm.media_type
+
+        # Build rich context: full description + source info + OCR text
+        context_parts = [desc.to_s]
+        context_parts << "From: #{source.author}" if source.respond_to?(:author) && source.author.present?
+        context_parts << "Source article: #{source.title}" if source.respond_to?(:title) && source.title.present? && source.title != desc.to_s.truncate(50)
+        context_parts << "Text in image: #{cm.extracted_text.truncate(300)}" if cm.extracted_text.present?
+
         media << {
           id: cm.id,
           type: cm.media_type,
-          description: desc.to_s.truncate(100),
-          url: cm.public_url
+          description: context_parts.join("\n  ")
         }
       end
     end
@@ -228,14 +243,31 @@ class XThreadPromptBuilder
   def collect_quotable_tweets
     return [] unless @bundle
 
-    urls = []
+    tweets = []
+    seen_urls = Set.new
+
     @bundle.content_sources.where(source_type: "tweet").each do |source|
+      # Skip pure retweets — resolve to the original tweet instead
+      # (RTs add no commentary; quoting "RT @user: ..." looks bad)
+      if source.raw_content.to_s.start_with?("RT @") && source.parent_content_source.present?
+        source = source.parent_content_source
+      end
+
       tweet_id = source.metadata&.dig("tweet_id")
       author = source.metadata&.dig("author_username") || source.metadata&.dig("author")
-      if tweet_id && author
-        urls << "https://x.com/#{author}/status/#{tweet_id}"
-      end
+      next unless tweet_id && author
+
+      url = "https://x.com/#{author}/status/#{tweet_id}"
+      next if seen_urls.include?(url) # Deduplicate after RT resolution
+
+      seen_urls << url
+
+      # Include tweet text so LLM can judge relevance (not just a bare URL)
+      text = source.raw_content.to_s.truncate(300)
+      text = source.title.to_s.truncate(300) if text.blank?
+
+      tweets << { url: url, author: author, text: text.presence || "(text unavailable)" }
     end
-    urls.first(10)
+    tweets.first(10)
   end
 end

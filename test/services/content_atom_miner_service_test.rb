@@ -464,13 +464,13 @@ class ContentAtomMinerServiceTest < ActiveSupport::TestCase
     assert_equal "Same content.", result
   end
 
-  test "build_atom_content truncates to 400 chars" do
+  test "build_atom_content truncates to 2000 chars" do
     service = ContentAtomMinerService.new(@post)
-    long_fact = "A" * 500
+    long_fact = "A" * 2500
 
     result = service.send(:build_atom_content, long_fact)
 
-    assert result.length <= 400
+    assert result.length <= 2000
   end
 
   # ─── Stats use build_atom_content with context/detail ────────
@@ -506,6 +506,141 @@ class ContentAtomMinerServiceTest < ActiveSupport::TestCase
 
     assert_equal 78, service.send(:heuristic_score, { type: "experimental_idea" })
     assert_equal 65, service.send(:heuristic_score, { type: "key_point" })
+  end
+
+  # ─── Image heuristic scoring ────────────────────────────────
+
+  test "image_heuristic_score: bare image gets base score 55" do
+    service = ContentAtomMinerService.new(@post)
+    atom = { type: "image", content: "photo", source_label: "content_media · photo" }
+    assert_equal 55, service.send(:image_heuristic_score, atom)
+  end
+
+  test "image_heuristic_score: chart with OCR text scores highest" do
+    service = ContentAtomMinerService.new(@post)
+    atom = {
+      type: "image",
+      content: "Detailed bar chart showing California housing costs over time with annotations showing yearly percentage changes and projected trend lines through 2030\nFrom: SF Standard\nText in image: Housing costs rose 45% since 2020",
+      source_label: "content_media · photo"
+    }
+    # 55 base + 20 (OCR) + 10 (desc > 100 chars) = 85
+    assert_equal 85, service.send(:image_heuristic_score, atom)
+  end
+
+  test "image_heuristic_score: rich description without OCR scores mid-range" do
+    service = ContentAtomMinerService.new(@post)
+    atom = {
+      type: "image",
+      content: "A detailed photograph showing the San Francisco skyline with construction cranes visible across the downtown area indicating active development",
+      source_label: "content_media · photo"
+    }
+    # 55 base + 10 (desc > 100 chars) = 65
+    assert_equal 65, service.send(:image_heuristic_score, atom)
+  end
+
+  test "image_heuristic_score: short description scores 60" do
+    service = ContentAtomMinerService.new(@post)
+    atom = {
+      type: "image",
+      content: "A photograph of downtown San Francisco with visible cranes",
+      source_label: "content_media · photo"
+    }
+    # 55 base + 5 (desc > 50 chars) = 60
+    assert_equal 60, service.send(:image_heuristic_score, atom)
+  end
+
+  test "image_heuristic_score: pdf_chart media type gets bonus" do
+    service = ContentAtomMinerService.new(@post)
+    atom = {
+      type: "image",
+      content: "Tax revenue chart\nText in image: $6.5B projected",
+      source_label: "content_media · pdf_chart"
+    }
+    # 55 base + 20 (OCR) + 10 (pdf_chart) = 85
+    assert_equal 85, service.send(:image_heuristic_score, atom)
+  end
+
+  test "image_heuristic_score: charts score higher than bare photos" do
+    service = ContentAtomMinerService.new(@post)
+    bare = { type: "image", content: "photo", source_label: "content_media · photo" }
+    chart = {
+      type: "image",
+      content: "Detailed bar chart showing California housing costs over time with annotations showing yearly percentage changes\nText in image: 45% increase since 2020",
+      source_label: "content_media · photo"
+    }
+    assert_operator service.send(:image_heuristic_score, chart), :>, service.send(:image_heuristic_score, bare)
+  end
+
+  # ─── Garbage filter ──────────────────────────────────────────
+
+  test "garbage_atom? filters browser user agent strings" do
+    service = ContentAtomMinerService.new(@post)
+    atom = { type: "verbatim_quote", content: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' }
+    assert service.send(:garbage_atom?, atom)
+  end
+
+  test "garbage_atom? filters very short content" do
+    service = ContentAtomMinerService.new(@post)
+    atom = { type: "verbatim_quote", content: "eye-popping" }
+    assert service.send(:garbage_atom?, atom)
+  end
+
+  test "garbage_atom? filters bare numbers" do
+    service = ContentAtomMinerService.new(@post)
+    atom = { type: "verbatim_quote", content: "$600 million" }
+    assert service.send(:garbage_atom?, atom)
+  end
+
+  test "garbage_atom? keeps real content" do
+    service = ContentAtomMinerService.new(@post)
+    atom = { type: "verbatim_quote", content: "Enterprise AI has surged from $1.7B to $37B since 2023" }
+    refute service.send(:garbage_atom?, atom)
+  end
+
+  test "garbage_atom? always keeps link_card" do
+    service = ContentAtomMinerService.new(@post)
+    atom = { type: "link_card", content: "https://garryslist.org/posts/test" }
+    refute service.send(:garbage_atom?, atom)
+  end
+
+  test "garbage_atom? always keeps images even with short content" do
+    service = ContentAtomMinerService.new(@post)
+    atom = { type: "image", content: "photo", media_id: 1 }
+    refute service.send(:garbage_atom?, atom)
+  end
+
+  # ─── Dedup ──────────────────────────────────────────────────
+
+  test "dedup_atoms removes duplicate text content" do
+    service = ContentAtomMinerService.new(@post)
+    atoms = [
+      { type: "verbatim_quote", content: "Enterprise AI has surged from $1.7B to $37B" },
+      { type: "verbatim_quote", content: "Enterprise AI has surged from $1.7B to $37B" },
+      { type: "stat", content: "Different content here for testing purposes" }
+    ]
+    result = service.send(:dedup_atoms, atoms)
+    assert_equal 2, result.length
+  end
+
+  test "dedup_atoms removes near-duplicates (case-insensitive, same first 80 chars)" do
+    service = ContentAtomMinerService.new(@post)
+    atoms = [
+      { type: "verbatim_quote", content: "Enterprise AI has surged from $1.7B to $37B since 2023, now capturing 6% of the global SaaS market" },
+      { type: "key_point", content: "Enterprise AI has surged from $1.7B to $37B since 2023, now capturing 6% of the global SaaS market and growing faster than any software category in history" }
+    ]
+    result = service.send(:dedup_atoms, atoms)
+    assert_equal 1, result.length, "Atoms sharing the same first 80 chars should dedup"
+  end
+
+  test "dedup_atoms deduplicates images by media_id" do
+    service = ContentAtomMinerService.new(@post)
+    atoms = [
+      { type: "image", content: "Chart from source A", media_id: 42 },
+      { type: "image", content: "Chart from source B", media_id: 42 },
+      { type: "image", content: "Different chart", media_id: 43 }
+    ]
+    result = service.send(:dedup_atoms, atoms)
+    assert_equal 2, result.length
   end
 
   # ─── Format helpers ──────────────────────────────────────────
