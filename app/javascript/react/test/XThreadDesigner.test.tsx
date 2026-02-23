@@ -66,6 +66,7 @@ const createMockThread = (overrides = {}) => ({
   thread_url: null,
   last_error: null,
   error_count: 0,
+  atoms: [],
   created_at: '2026-02-22T00:00:00Z',
   updated_at: '2026-02-22T00:00:00Z',
   ...overrides,
@@ -475,11 +476,12 @@ describe('XThreadDesigner', () => {
 
   // ─── Empty state ────────────────────────────────────────────
 
-  it('shows empty state with add button when no tweets', async () => {
+  it('shows atom selector phase when no tweets', async () => {
     await renderDesigner({ tweets: [] });
 
-    expect(screen.getByText('No tweets yet.')).toBeInTheDocument();
-    expect(screen.getByText('+ Add first tweet')).toBeInTheDocument();
+    // With no tweets, the designer shows the atom selector phase
+    expect(screen.getByText('1. Pick Atoms')).toBeInTheDocument();
+    expect(screen.getByText('2. Edit Thread')).toBeInTheDocument();
   });
 
   // ═══════════════════════════════════════════════════════════
@@ -1076,5 +1078,111 @@ describe('XThreadDesigner', () => {
       const matches = screen.getAllByText(/\(3s\)/);
       expect(matches.length).toBeGreaterThanOrEqual(1);
     });
+  });
+
+  // ═══════════════════════════════════════════════════════════
+  // P5: X.com Composer Structural Elements
+  // ═══════════════════════════════════════════════════════════
+
+  it('renders thread connector lines between tweets', async () => {
+    await renderDesigner();
+
+    const connectors = document.querySelectorAll('[data-testid="thread-connector"]');
+    // 3 tweets, connectors between 1→2 and 2→3 (not after last tweet)
+    expect(connectors.length).toBe(2);
+  });
+
+  it('renders upload button and hidden file input for each tweet', async () => {
+    await renderDesigner();
+
+    // Upload button for each tweet
+    const uploadButtons = document.querySelectorAll('[data-testid^="upload-button-"]');
+    expect(uploadButtons.length).toBe(3);
+
+    // Hidden file inputs for each tweet
+    const fileInputs = document.querySelectorAll('[data-testid^="file-input-"]');
+    expect(fileInputs.length).toBe(3);
+
+    // File inputs should be hidden
+    fileInputs.forEach(input => {
+      expect(input).toHaveClass('hidden');
+    });
+  });
+
+  it('renders media grid with correct data-media-count', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Tweet with 2 images',
+          media_content_media_ids: [1, 2],
+          media: [
+            { id: 1, url: 'https://cdn.example.com/a.jpg', content_type: 'image/jpeg' },
+            { id: 2, url: 'https://cdn.example.com/b.jpg', content_type: 'image/jpeg' },
+          ],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    const mediaGrid = screen.getByTestId('media-grid');
+    expect(mediaGrid).toBeInTheDocument();
+    expect(mediaGrid.getAttribute('data-media-count')).toBe('2');
+  });
+
+  it('renders dashed add-tweet button between tweets', async () => {
+    await renderDesigner();
+
+    // Add tweet buttons between tweets (not after last)
+    const addButtons = document.querySelectorAll('[data-testid^="add-tweet-after-"]');
+    expect(addButtons.length).toBe(2); // Between tweet 0→1 and 1→2
+  });
+
+  it('does not render thread connector after last tweet', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Only tweet',
+          media_content_media_ids: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    // Single tweet = no connector
+    const connectors = document.querySelectorAll('[data-testid="thread-connector"]');
+    expect(connectors.length).toBe(0);
+  });
+
+  it('upload button disabled when 4 media attached', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Full media tweet',
+          media_content_media_ids: [1, 2, 3, 4],
+          media: [
+            { id: 1, url: 'https://cdn.example.com/1.jpg', content_type: 'image/jpeg' },
+            { id: 2, url: 'https://cdn.example.com/2.jpg', content_type: 'image/jpeg' },
+            { id: 3, url: 'https://cdn.example.com/3.jpg', content_type: 'image/jpeg' },
+            { id: 4, url: 'https://cdn.example.com/4.jpg', content_type: 'image/jpeg' },
+          ],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+    });
+
+    const uploadButton = screen.getByTestId('upload-button-0');
+    expect(uploadButton).toBeDisabled();
   });
 });
