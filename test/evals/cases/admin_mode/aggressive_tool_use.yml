@@ -5,7 +5,7 @@ description: Admin asks a factual question that requires tool use. Should search
 user_state:
   fixture: admin_user
 
-user_message: "What's GrowSF's latest position on the housing bond?"
+user_message: "What's happening with the school board situation in SF?"
 
 expectations:
   - type: tool_called

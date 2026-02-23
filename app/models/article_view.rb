@@ -9,4 +9,5 @@ class ArticleView < ApplicationRecord
   scope :for_post, ->(post) { where(post: post) }
   scope :for_user, ->(user) { where(user: user) }
   scope :engaged, -> { where("duration_seconds >= ?", 30) }
+  scope :fully_read, -> { where("duration_seconds >= ?", 60) }
 end

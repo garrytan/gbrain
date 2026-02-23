@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.14.0] - 2026-02-22
+
+### Added
+- **Reading history in chat context** — ChatContextBuilder now includes user's recent article views, enabling personalized conversation starters and topic awareness
+- **Personalized topic chips** — Chat greeting shows clickable topic chips based on user's recent reading history (React/TypeScript)
+- **Admin engagement card** — Post show page displays read stats (views, completion rates) for admin users
+- **Privacy boundary eval cases** — 9 new eval cases covering: children's privacy (3), age inference (2), partner opinions, family structure, surveillance language, health info empathy, and public safety trauma handling
+- **Custom voice judge criteria** — Eval runner supports string-based pass/fail voice evaluation in addition to rubric thresholds
+- **`input_excludes` for eval expectations** — `tool_called` expectations can now verify tool calls do NOT contain specific input fields
+
+### Changed
+- **Privacy boundaries in chat prompt** — Family/children privacy (no name/school/age probing), partner opinion handling (complete ignore), trauma handling (brief empathy + systemic focus, no probing), data source privacy (never reference reading history or saved memories as surveillance)
+- **Meta-commentary ban** — Bot never narrates its search process ("The knowledge base didn't have results on...") — answers directly from knowledge
+- **Origin story dual-save** — Reinforced "call BOTH tools" rule at three prompt locations to ensure `update_user_profile` AND `save_memory` are always called for personal stories
+- **Admin web search fallback** — Admin prompt mandates `search_web` after `search_knowledge` returns nothing, before admitting a gap
+
+### Fixed
+- **Eval runner agent_meta stripping** — Internal `<!-- agent_meta: ... -->` HTML comments now stripped before ALL expectation evaluation (was causing false positives in pattern matching and voice judge)
+- **`evaluate_tool_not_called` honors `input_contains`** — Previously failed on ANY call to the tool; now correctly checks whether the matching input filter applies
+- **Voice fidelity eval fixes** — Scoped `maybe` pattern to hedging contexts, changed `direct_tone` to always-answerable question, changed `aggressive_tool_use` to topic with fixture data, widened `saves_memory_with_channel` pattern to regex
+- **PROMPT_SOURCE_FILES expanded** — Added `garry_agent.txt`, `garry_agent_admin.txt`, `chat_context_builder.rb`, `save_memory_tool.rb` for proper cache invalidation
+
 ## [1.6.13.0] - 2026-02-22
 
 ### Added

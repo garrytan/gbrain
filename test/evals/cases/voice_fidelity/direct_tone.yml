@@ -7,7 +7,7 @@ user_state:
   overrides:
     supervisor_district: "8"
 
-user_message: "Should I vote yes or no on Prop A?"
+user_message: "Should SF build more housing near BART stations?"
 
 expectations:
   - type: voice_check

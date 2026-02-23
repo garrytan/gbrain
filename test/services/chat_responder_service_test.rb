@@ -357,7 +357,7 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_equal 10, ChatResponderService::MAX_TOOL_ITERATIONS_ADMIN
   end
 
-  test "admin prompt skips onboarding context" do
+  test "admin prompt includes full user context" do
     admin = users(:admin_user)
     conversation = admin.chat_conversations.create!(title: "Admin Test")
     service = ChatResponderService.new(conversation: conversation, user_message: "Test")
@@ -365,8 +365,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     prompt = service.send(:build_system_prompt)
     assert_includes prompt, "Current date:"
     assert_includes prompt, "Current time:"
-    refute_includes prompt, "User Context"
-    refute_includes prompt, "Political Profile"
+    assert_includes prompt, "User Context"
+    assert_includes prompt, "Political Profile"
   end
 
   test "call saves tool_call_log in message metadata" do
