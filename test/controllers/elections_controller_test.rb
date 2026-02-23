@@ -79,6 +79,7 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     get elections_path
     assert_response :success
     assert_match "San Francisco", response.body
+    assert_match "Your ballot is based on this address", response.body
     assert_no_match "Enter your address", response.body
   end
 
