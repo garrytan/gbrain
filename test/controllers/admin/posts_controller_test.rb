@@ -1850,6 +1850,81 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(user)
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Source Finder: search_sources + search_sources_status
+  # ─────────────────────────────────────────────────────────
+
+  test "search_sources enqueues PostSourceSearchJob and returns search_id" do
+    assert_enqueued_with(job: PostSourceSearchJob) do
+      post search_sources_admin_post_path(@new_post), params: { query: "housing reform" }, as: :json
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["search_id"].present?
+    assert_equal "searching", json["status"]
+  end
+
+  test "search_sources passes query param to job" do
+    post search_sources_admin_post_path(@new_post), params: { query: "housing reform" }, as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+
+    # Verify the enqueued job has the right args
+    job = ActiveJob::Base.queue_adapter.enqueued_jobs.last
+    assert_equal @new_post.id, job[:args][0]
+    assert_equal "housing reform", job[:args][1]
+    assert_equal json["search_id"], job[:args][2]
+  end
+
+  test "search_sources defaults query to post title when no query param" do
+    post search_sources_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+
+    job = ActiveJob::Base.queue_adapter.enqueued_jobs.last
+    assert_equal @new_post.title, job[:args][1]
+  end
+
+  test "search_sources_status returns cache contents" do
+    search_id = SecureRandom.uuid
+    cache_key = PostSourceSearchJob.cache_key(@new_post.id, search_id)
+    cached_data = { status: "complete", result: { clusters: [] } }
+
+    Rails.cache.stubs(:read).with(cache_key).returns(cached_data)
+
+    get search_sources_status_admin_post_path(@new_post), params: { search_id: search_id }, as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "complete", json["status"]
+  end
+
+  test "search_sources_status returns not_found for missing search_id" do
+    get search_sources_status_admin_post_path(@new_post), params: { search_id: "nonexistent" }, as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "not_found", json["status"]
+  end
+
+  test "search_sources requires admin auth" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    post search_sources_admin_post_path(@new_post), params: { query: "test" }, as: :json
+
+    assert_response :redirect
+  end
+
+  test "search_sources_status requires admin auth" do
+    sign_out_and_sign_in_as(users(:verified_user))
+
+    get search_sources_status_admin_post_path(@new_post), params: { search_id: "test" }, as: :json
+
+    assert_response :redirect
+  end
+
   def create_post_with_bundle(title, generation_status: "generated")
     source = ContentSource.create!(
       source_url: "https://x.com/garrytan/status/#{SecureRandom.hex(8)}",

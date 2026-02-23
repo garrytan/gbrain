@@ -189,6 +189,9 @@ Rails.application.routes.draw do
         # Image upload
         post :upload_media
         get "media_status/:media_id", action: :media_status, as: :media_status
+        # Source finder
+        post :search_sources
+        get :search_sources_status
         # AI image generation
         post :generate_image_concepts
         get :concept_generation_status
