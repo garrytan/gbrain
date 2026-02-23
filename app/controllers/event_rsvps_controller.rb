@@ -56,6 +56,11 @@ class EventRsvpsController < ApplicationController
 
     @token = params[:token]
 
+    # Save date_of_birth on first RSVP (skip on change-mind flows)
+    if @user.date_of_birth.blank? && params[:date_of_birth].present?
+      @user.update!(date_of_birth: Date.parse(params[:date_of_birth]))
+    end
+
     case params[:response]
     when "confirm"
       if @event.at_capacity? && @invitation.status != "confirmed"
