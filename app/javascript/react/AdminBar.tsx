@@ -491,6 +491,16 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
   const pollingRef = useRef<number | null>(null);
+  const revisionRef = useRef<HTMLTextAreaElement>(null);
+
+  // Auto-resize revision textarea
+  useEffect(() => {
+    const el = revisionRef.current;
+    if (el) {
+      el.style.height = 'auto';
+      el.style.height = el.scrollHeight + 'px';
+    }
+  }, [revisionInstructions]);
 
   const isGenerating = post.generation_status !== null && PROCESSING_STATUSES.includes(post.generation_status);
   const isReingesting = isGenerating && (
@@ -928,6 +938,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                 </div>
 
                 <textarea
+                  ref={revisionRef}
                   value={revisionInstructions}
                   onChange={(e) => setRevisionInstructions(e.target.value)}
                   placeholder={`Add instructions or URLs. URLs are automatically processed on Regen/Reingest.
@@ -936,8 +947,8 @@ Examples:
 The author is John Smith, not Jane Doe
 https://x.com/garrytan/status/123456
 Make the tone more measured`}
-                  className="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40"
-                  style={{ minHeight: '100px' }}
+                  className="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40 resize-none overflow-hidden"
+                  rows={3}
                   disabled={isGenerating}
                 />
 
