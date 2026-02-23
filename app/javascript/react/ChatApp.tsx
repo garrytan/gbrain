@@ -541,8 +541,15 @@ function renderMarkdown(text: string): string {
 // ─── Streaming Block Helpers ────────────────────────────────────
 
 /**
- * When answer_start arrives, find the last thinking block (that has no
- * tool block after it) and restyle it as an answer block.
+ * When answer_start arrives, convert the last thinking block into an answer block
+ * — but only if no tool block follows it.
+ *
+ * Walks backward because we need the MOST RECENT thinking block. Stops at the
+ * first tool block encountered (walking backward = "tool appears after this
+ * thinking block"), since thinking before a tool is reasoning, not the answer.
+ *
+ * Example: [thinking, tool, thinking] → answer_start → [thinking, tool, answer]
+ *          [thinking, tool]           → answer_start → [thinking, tool] (unchanged)
  */
 function restyleBlocksOnAnswerStart(blocks: StreamingBlock[]): StreamingBlock[] {
   for (let i = blocks.length - 1; i >= 0; i--) {

@@ -94,11 +94,14 @@ module Chat
 
     # SSE streaming endpoint
     #
-    # Event flow:
-    #   user_message → chunk* → (thinking_end | answer_start)* → (tool_start → tool_result)* → done
+    # Event flow (per iteration):
+    #   user_message → (thinking_start → thinking_chunk* → thinking_block_end)?
+    #                → chunk* → (tool_start → tool_result)* → (reasoning_end | answer_start)
+    #                → ... (repeat for next iteration) ... → done
     #
     # Reasoning trace classification:
-    #   Text from iterations ending in tool_use = "thinking" (reasoning)
+    #   :thinking events     → persisted as "model_thinking" traces (real Claude thinking)
+    #   Text from iterations ending in tool_use = "reasoning" (pre-tool-call text)
     #   Text from the final iteration (no tools) = "answer"
     #   Classification happens retroactively via iteration_end events from ToolCallingLoop
     #
