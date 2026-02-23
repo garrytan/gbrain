@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.8.1] - 2026-02-22
+
+### Changed
+- **Eval cache robustness** — All 10 eval runners now use shared `EvalCache.read`/`EvalCache.write` with atomic writes (tmp + rename), versioned envelope format, and validation blocks. Eliminates cache poisoning from parallel runs.
+- **File-based cache invalidation for all runners** — Converted scoring, membership_gate, welcome_email, and image_concept runners from runtime constant hashing to file-based `PROMPT_SOURCE_FILES` pattern. Fixed image_concept runner having no prompt SHA at all (cache never invalidated).
+- **Expanded x_thread PROMPT_SOURCE_FILES** — Added all 8 tool files (was missing 6) so cache invalidates when any tool changes.
+
+### Added
+- `FileTracer` module — Fork-based `$LOADED_FEATURES` snapshot tracer that auto-discovers which files influence an eval suite's output. Stores per-suite `_traced_deps.json` manifests.
+- `eval:cache:verify` rake task — Checks all cache entries for JSON validity, version, and data presence
+- `eval:cache:stats` rake task — Per-suite file count and disk usage
+- `eval:cache:traced_files` rake task — Diffs traced dependencies against `PROMPT_SOURCE_FILES` per runner
+- `SUITE_NAME` constant on all 10 eval runners
+- `JUDGE_SOURCE_FILES` constant on runners with judges (9 of 10)
+- `EVAL_JUDGE_CACHE=0` env var support — Force-rerun judges while keeping cached service output
+- 10 new tests verifying `PROMPT_SOURCE_FILES` existence and `SUITE_NAME` on all runners
+
 ## [1.6.8.0] - 2026-02-22
 
 ### Fixed
