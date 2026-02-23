@@ -277,24 +277,27 @@ class ChatContextBuilder
   end
 
   # Look up current supervisor from database (not Claude's potentially stale training data)
-  def lookup_supervisor_info(district_number)
-    return nil unless district_number.present?
+  # Cached at class level — supervisor data only changes with redistricting (~once per decade)
+  def self.supervisor_data
+    @supervisor_data ||= begin
+      csv_path = Rails.root.join("db", "data", "sf_supervisor_districts.csv")
+      return {} unless File.exist?(csv_path)
 
-    # Load supervisor data from CSV
-    csv_path = Rails.root.join("db", "data", "sf_supervisor_districts.csv")
-    return nil unless File.exist?(csv_path)
-
-    CSV.foreach(csv_path, headers: true) do |row|
-      if row["sup_dist_num"].to_i == district_number.to_i
-        return {
+      data = {}
+      CSV.foreach(csv_path, headers: true) do |row|
+        data[row["sup_dist_num"].to_i] = {
           district: row["sup_dist_num"].to_i,
           supervisor: row["sup_name"],
           name: row["sup_dist_name"]
         }
       end
+      data
     end
+  end
 
-    nil
+  def lookup_supervisor_info(district_number)
+    return nil unless district_number.present?
+    self.class.supervisor_data[district_number.to_i]
   rescue => e
     Rails.logger.error("Failed to lookup supervisor info: #{e.message}")
     nil
