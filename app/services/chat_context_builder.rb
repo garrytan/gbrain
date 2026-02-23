@@ -86,6 +86,10 @@ class ChatContextBuilder
     channel_prefs_context = build_channel_prefs_context
     parts << channel_prefs_context if channel_prefs_context.present?
 
+    # Recent reading history — what articles they've spent time on
+    reading_context = build_reading_history
+    parts << reading_context if reading_context.present?
+
     parts.join("\n")
   end
 
@@ -188,10 +192,63 @@ class ChatContextBuilder
     parts.join("\n")
   end
 
+  # Recent articles the user has fully read (60s+), so the LLM can reference their reading.
+  # TODO: consolidate with UserContextBuilder.build_reading_behavior when chat migrates to UserContextBuilder
+  def build_reading_history
+    # NOTE: filters to published posts only — if this context is ever shown to
+    # end users, revisit whether archived posts should show differently
+    reads = @user.article_views
+      .fully_read
+      .where(visited_at: 30.days.ago..)
+      .joins(:post)
+      .where(posts: { status: "published" })
+      .order(visited_at: :desc)
+      .limit(10)
+      .includes(post: { post_classifications: :channel })
+
+    return nil if reads.empty?
+
+    parts = ["\n## Articles This User Has Read"]
+    reads.each do |view|
+      title = view.post.title
+      mins = (view.duration_seconds / 60.0).round(1)
+      days_ago = (Date.current - view.visited_at.to_date).to_i
+      channels = view.post.channels.where.not(channel_type: "system").map(&:display_name)
+      topic = channels.any? ? " (#{channels.first})" : ""
+      ago = days_ago == 0 ? "today" : "#{days_ago}d ago"
+      parts << "- \"#{title}\"#{topic} — #{mins}min read, #{ago}"
+    end
+    parts << "\nReference articles they've read when relevant to the conversation."
+    parts.join("\n")
+  end
+
   # Build the greeting instruction based on user state
+  #
+  # For returning users with district, enriches greeting based on available context:
+  #   reading history → pick a relevant topic (no surveillance language)
+  #   memories → reference something known
+  #   political profile → reference known positions
+  #   none → ask a specific onboarding question
   def build_greeting_instruction
     if @user.supervisor_district.present? || (@user.primary_district_type.present? && @user.primary_district_code.present?)
-      "[System: User just opened a new chat. They already have their address and district on file (see User Context). Welcome them back briefly with their district info, then ask ONE specific question to learn about them (what brought them here, what issues matter to them, etc.). End with a **bold question**.]"
+      parts = ["[System: User just opened a new chat. They already have their address and district on file (see User Context)."]
+
+      # Check for reading history — use it to pick a TOPIC, not to reference their reading
+      if @user.article_views.fully_read.where(visited_at: 30.days.ago..).exists?
+        parts << "Check the 'Articles This User Has Read' section — use it to pick a relevant current topic to open with. DO NOT say 'I see you've been reading about X' — that's creepy. Instead, naturally bring up the topic as current events: 'Did you see that [thing] happened?' or 'There's been some wild stuff happening with [topic] lately.' Make it feel like you're just up on what's happening, not that you're tracking their behavior."
+      end
+
+      # Check for existing memories
+      if @user.memories.active.exists?
+        parts << "You already know things about this user from previous conversations — check their Memories section. Reference something specific you know about them."
+      elsif @user.political_profile&.completeness_score.to_i > 0
+        parts << "They have political profile data — reference their known positions or interests."
+      else
+        parts << "This is a returning user but you don't know much about them yet. Ask a SPECIFIC onboarding question about what issues matter to them."
+      end
+
+      parts << "Keep it brief (2-3 sentences). End with a **bold question** that connects to something you know about them or a current topic.]"
+      parts.join(" ")
     elsif @user.address_1.present? && user_in_sf?
       # User in SF with address but no district - we need their district for local races
       "[System: User just opened a new chat. They're in San Francisco but we couldn't determine their supervisor district from their address. Welcome them briefly and ask for their nearest cross streets or a more specific address so we can figure out their district. End with a **bold question**.]"
