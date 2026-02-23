@@ -52,6 +52,9 @@ module EvalCache
 
   def clear_all!
     Dir.glob(CACHE_DIR.join("**/*.json")).each do |f|
+      # Preserve manifest files (leading underscore, e.g. _traced_deps.json)
+      next if File.basename(f).start_with?("_")
+
       File.delete(f)
     rescue Errno::ENOENT
       # Already deleted by parallel process — safe to ignore

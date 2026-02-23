@@ -2,20 +2,22 @@
 
 # Auto-discovers which source files influence an eval suite's output.
 #
-# Uses $LOADED_FEATURES snapshots in a forked subprocess to capture exactly
-# which files Zeitwerk autoloads when a service class is referenced. The fork
-# guarantees cold autoloads regardless of eager_load settings or test ordering.
+# Spawns a fresh Ruby/Rails subprocess that references the service class to
+# trigger Zeitwerk autoloading, captures the $LOADED_FEATURES diff, and returns
+# the list of project files that were loaded. A fresh subprocess is required
+# because the parent test process has already loaded the service classes —
+# fork() inherits the parent's $LOADED_FEATURES, making the diff empty.
 #
 #                      HOW IT WORKS
 #                      ════════════
-#   Parent process                  Forked child
-#   ──────────────                  ────────────
+#   Parent process                  Spawned subprocess (bin/rails runner)
+#   ──────────────                  ────────────────────────────────────
 #   FileTracer.trace(["PostGen"])
 #       │                           snapshot $LOADED_FEATURES (before)
 #       │                           Object.const_get("PostGen")  ← triggers Zeitwerk
 #       │                           snapshot $LOADED_FEATURES (after)
-#       │                           diff → write to pipe
-#       │   ◄──── pipe ────         exit!(0)
+#       │                           diff → write JSON to stdout
+#       │   ◄──── stdout ────       exit
 #       │
 #       ▼
 #   ["app/services/post_generation_service.rb", ...]
@@ -23,57 +25,56 @@
 # The traced files are stored per-suite in _traced_deps.json and compared
 # against PROMPT_SOURCE_FILES to catch missing invalidation dependencies.
 #
-# No DB connections or LLM calls in the child. ~50ms per trace.
+# ~2-3s per trace (Rails boot). Runs once per suite on cache miss, not per test.
 
 require "json"
+require "open3"
 require_relative "eval_cache"
 
 module FileTracer
   module_function
 
-  # Fork a child process to trace which files are autoloaded when referencing
-  # the given service classes. Returns array of relative file paths.
+  # Spawn a fresh subprocess to trace which files are autoloaded when
+  # referencing the given service classes. Returns array of relative file paths.
   #
   #   FileTracer.trace(["PostGenerationService", "PostResearchService"])
   #   # => ["app/services/post_generation_service.rb", ...]
   #
   def trace(service_classes)
-    reader, writer = IO.pipe
+    # Build a small Ruby script that does the tracing in a fresh Rails env
+    class_list = service_classes.map { |c| %("#{c}") }.join(", ")
 
-    pid = fork do
-      reader.close
+    script = <<~RUBY
       before = $LOADED_FEATURES.dup
-
-      # Trigger Zeitwerk autoloading by referencing each class
-      service_classes.each do |klass_name|
-        Object.const_get(klass_name)
-      rescue NameError
-        # Class doesn't exist — skip
-      end
-
+      [#{class_list}].each { |k| Object.const_get(k) rescue nil }
       after = $LOADED_FEATURES
       root = Rails.root.to_s
-
       files = (after - before)
         .select { |f| f.start_with?(root) }
         .select { |f| f.match?(%r{/(app|config|lib)/}) }
-        .map { |f| f.sub("#{root}/", "") }
+        .map { |f| f.sub(root + "/", "") }
         .reject { |f| f.start_with?("app/assets") }
         .sort
+      puts files.to_json
+    RUBY
 
-      writer.write(JSON.generate(files))
-      writer.close
-      exit!(0) # Skip at_exit hooks — no cleanup needed in child
+    stdout, stderr, status = Open3.capture3(
+      "bin/rails", "runner", script,
+      chdir: Rails.root.to_s
+    )
+
+    unless status.success?
+      puts "  [FILE TRACE] Subprocess failed: #{stderr.lines.first&.chomp}"
+      return []
     end
 
-    writer.close
-    result = reader.read
-    reader.close
-    Process.wait(pid)
+    # Find the JSON line in stdout (skip Rails boot noise)
+    json_line = stdout.lines.map(&:strip).find { |l| l.start_with?("[") }
+    return [] unless json_line
 
-    JSON.parse(result)
+    JSON.parse(json_line)
   rescue => e
-    puts "  [FILE TRACE] Fork failed: #{e.message}"
+    puts "  [FILE TRACE] Trace failed: #{e.message}"
     []
   end
 
@@ -93,6 +94,8 @@ module FileTracer
       puts "  [CACHE WARNING] #{missing.size} files loaded but not in PROMPT_SOURCE_FILES for #{suite_name}:"
       missing.each { |f| puts "    #{f}" }
       puts "  [CACHE WARNING] Run: bin/rails eval:cache:traced_files to see full diff"
+    else
+      puts "  [FILE TRACE] All #{relevant_traced.size} traced files covered by PROMPT_SOURCE_FILES for #{suite_name}"
     end
   end
 
