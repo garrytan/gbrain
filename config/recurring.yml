@@ -83,6 +83,18 @@ production:
     queue: low
     schedule: every hour at minute 45
 
+  # Scheduled post publishing - check for posts due to publish every 5 minutes
+  scheduled_post_publish:
+    class: ScheduledPostPublishJob
+    queue: low
+    schedule: every 5 minutes
+
+  # Scheduled X thread posting - check for threads due to post every 5 minutes
+  scheduled_thread_post:
+    class: ScheduledThreadPostJob
+    queue: low
+    schedule: every 5 minutes
+
   # Stuck email detection - recover emails/runs stuck in "sending" (defensive cron)
   stuck_email_recovery:
     class: StuckEmailRecoveryJob

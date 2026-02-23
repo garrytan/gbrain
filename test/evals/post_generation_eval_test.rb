@@ -4,6 +4,120 @@ require "test_helper"
 require_relative "post_generation_eval_runner"
 require_relative "fixtures/bundle_fixture_loader"
 
+# Parallel result aggregation
+#
+# With parallelize(workers: 3), each forked worker has its own @@results.
+# Workers write partial results to tmp/.eval_partials/post_gen/worker_<pid>.json.
+# Minitest.after_run fires in both workers and parent. Workers detect their
+# own PID file and skip. Parent (no PID file) aggregates all partials into
+# one final JSON + one S3 upload.
+#
+#   ┌──────────┐  ┌──────────┐  ┌──────────┐
+#   │ Worker 0 │  │ Worker 1 │  │ Worker 2 │
+#   └────┬─────┘  └────┬─────┘  └────┬─────┘
+#        │              │              │
+#        ▼              ▼              ▼
+#     partial.json   partial.json   partial.json   (tmp/.eval_partials/post_gen/)
+#        │              │              │
+#        └──────────────┼──────────────┘
+#                       ▼
+#            Minitest.after_run (parent)
+#                       │
+#             ┌─────────┴──────────┐
+#             │  Merge → final JSON │
+#             │  Upload → S3        │
+#             │  Clean up tmp/      │
+#             └────────────────────┘
+#
+if ENV["PROMPT_EVAL"] == "1"
+  Minitest.after_run do
+    partials_dir = Rails.root.join("tmp/.eval_partials/post_gen")
+    next unless Dir.exist?(partials_dir)
+
+    partial_files = Dir.glob(partials_dir.join("*.json"))
+    next if partial_files.empty?
+
+    # Both workers AND parent run Minitest.after_run. Only the parent
+    # should aggregate. Workers wrote a file named worker_<pid>.json —
+    # if one exists for our PID, we're a worker. Skip and let the parent handle it.
+    next if partials_dir.join("worker_#{Process.pid}.json").exist?
+
+    # Merge all worker partials
+    all_results = []
+    start_time = nil
+    partial_files.each do |f|
+      data = JSON.parse(File.read(f))
+      all_results.concat(data["results"])
+      worker_start = Time.parse(data["start_time"]) if data["start_time"]
+      start_time = worker_start if worker_start && (start_time.nil? || worker_start < start_time)
+    end
+
+    next if all_results.empty?
+
+    # Build merged summary
+    prompt_source = File.read(Rails.root.join("app/services/post_generation_service.rb"))
+    prompt_sha = Digest::SHA256.hexdigest(prompt_source)[0..7]
+
+    estimated_llm_calls = all_results.count * 2
+    judge_tests = all_results.count { |r| r["judge_scores"].present? }
+    estimated_llm_calls += judge_tests
+
+    git_branch = `git rev-parse --abbrev-ref HEAD 2>/dev/null`.strip
+    git_sha = `git rev-parse --short HEAD 2>/dev/null`.strip
+    pr_number = `gh pr view --json number -q .number 2>/dev/null`.strip
+
+    summary = {
+      timestamp: Time.current.iso8601,
+      type: "post_generation",
+      prompt_sha: prompt_sha,
+      duration_seconds: start_time ? (Time.current - start_time).round(2) : 0,
+      total: all_results.count,
+      passed: all_results.count { |r| r["passed"] },
+      failed: all_results.count { |r| !r["passed"] },
+      estimated_llm_calls: estimated_llm_calls,
+      git_branch: git_branch,
+      git_sha: git_sha,
+      hostname: Socket.gethostname,
+      ran_at: Time.current.iso8601,
+      failures: all_results.reject { |r| r["passed"] },
+      all_results: all_results
+    }
+    summary[:pr_number] = pr_number.to_i if pr_number.present? && pr_number.match?(/\A\d+\z/)
+
+    # Write merged local JSON
+    results_dir = Rails.root.join("test/evals/results")
+    FileUtils.mkdir_p(results_dir)
+    label = EvalResultStorage.auto_label
+    timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
+    results_file = results_dir.join("post_generation_#{timestamp}_#{summary[:passed]}of#{summary[:total]}_#{label}.json")
+    File.write(results_file, JSON.pretty_generate(summary))
+
+    puts "\n" + "=" * 70
+    puts "[POST GENERATION EVAL SUMMARY]"
+    puts "=" * 70
+    puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
+    puts "  Branch: #{git_branch} (#{git_sha})#{summary[:pr_number] ? " PR ##{summary[:pr_number]}" : ""}"
+    puts "  Estimated LLM API calls: ~#{estimated_llm_calls} (Phase 1 + Phase 2 per test)"
+    puts "  Duration: #{summary[:duration_seconds]}s"
+    puts "  Results: #{results_file}"
+    puts "=" * 70
+
+    # Upload to S3
+    begin
+      urls = EvalResultStorage.upload(summary)
+      puts "\n[EVAL RESULTS] Uploaded to S3:"
+      puts "  Label: #{label}"
+      puts "  JSON:  #{urls[:json_url]}"
+      puts "  MD:    #{urls[:md_url]}"
+    rescue => e
+      puts "\n[EVAL RESULTS] S3 upload failed (non-fatal): #{e.message}"
+    end
+
+    # Clean up partials
+    FileUtils.rm_rf(partials_dir)
+  end
+end
+
 # PostGenerationEvalTest tests the PostGenerationService's output quality
 # Gated by PROMPT_EVAL=1 environment variable to avoid accidental API costs
 #
@@ -48,10 +162,10 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
     end
 
     teardown do
-      # Write results after all tests complete
-      if @@results.any? && self.class.runnable_methods.last == @NAME
-        write_results
-      end
+      # Write this worker's partial results after every test (overwrites).
+      # Each worker writes to its own PID-named file, so the final teardown
+      # captures all results accumulated by that worker.
+      write_worker_partial if @@results.any?
     end
 
     # Dynamically define tests from YAML files
@@ -162,65 +276,21 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       end
     end
 
-    def write_results
-      results_dir = Rails.root.join("test/evals/results")
-      FileUtils.mkdir_p(results_dir)
+    # Each worker writes its partial results to a temp file.
+    # Minitest.after_run (registered at top of file) merges all partials
+    # into one final JSON + one S3 upload after all workers exit.
+    def write_worker_partial
+      partials_dir = Rails.root.join("tmp/.eval_partials/post_gen")
+      FileUtils.mkdir_p(partials_dir)
 
-      timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
-      results_file = results_dir.join("post_generation_#{timestamp}.json")
-
-      # Get prompt SHA from the service file
-      prompt_source = File.read(Rails.root.join("app/services/post_generation_service.rb"))
-      prompt_sha = Digest::SHA256.hexdigest(prompt_source)[0..7]
-
-      # Each post generation = ~2-3 LLM calls (Phase 1 + Phase 2 + optional judge)
-      # This is expensive! Consider consolidating tests that use the same bundle
-      estimated_llm_calls = @@results.count * 2  # Minimum: Phase 1 + Phase 2
-      # Add judge calls
-      judge_tests = @@results.count { |r| r[:judge_scores].present? }
-      estimated_llm_calls += judge_tests
-
-      summary = {
-        timestamp: Time.current.iso8601,
-        type: "post_generation",
-        prompt_sha: prompt_sha,
-        duration_seconds: (Time.current - @@start_time).round(2),
-        total: @@results.count,
-        passed: @@results.count { |r| r[:passed] },
-        failed: @@results.count { |r| !r[:passed] },
-        estimated_llm_calls: estimated_llm_calls,
-        failures: @@results.reject { |r| r[:passed] },
-        all_results: @@results
+      partial = {
+        results: @@results,
+        start_time: @@start_time&.iso8601
       }
 
-      File.write(results_file, JSON.pretty_generate(summary))
-      puts "\n" + "=" * 70
-      puts "[POST GENERATION EVAL SUMMARY]"
-      puts "=" * 70
-      puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
-      puts "  Estimated LLM API calls: ~#{estimated_llm_calls} (Phase 1 + Phase 2 per test)"
-      puts "  Duration: #{summary[:duration_seconds]}s"
-      puts "  Results: #{results_file}"
-      puts ""
-      puts "  NOTE: Post gen tests are expensive (~$0.20-0.50 each with Opus)."
-      puts "  Consider consolidating tests that can share the same bundle."
-      puts "=" * 70
-
-      # Upload to S3 with git + developer metadata
-      begin
-        summary[:git_branch] = `git rev-parse --abbrev-ref HEAD`.strip
-        summary[:git_sha] = `git rev-parse --short HEAD`.strip
-        summary[:hostname] = Socket.gethostname
-        summary[:ran_at] = Time.current.iso8601
-
-        urls = EvalResultStorage.upload(summary)
-        puts "\n[EVAL RESULTS] Uploaded to S3:"
-        puts "  Label: #{EvalResultStorage.auto_label}"
-        puts "  JSON:  #{urls[:json_url]}"
-        puts "  MD:    #{urls[:md_url]}"
-      rescue => e
-        puts "\n[EVAL RESULTS] S3 upload failed (non-fatal): #{e.message}"
-      end
+      partial_file = partials_dir.join("worker_#{Process.pid}.json")
+      File.write(partial_file, JSON.pretty_generate(partial))
+      puts "\n[WORKER #{Process.pid}] Wrote #{@@results.count} results to #{partial_file}"
     end
   end
 end

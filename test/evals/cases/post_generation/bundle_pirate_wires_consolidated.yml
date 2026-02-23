@@ -227,6 +227,9 @@ expectations:
       - "/according to \\[/i"
       - "/\\]\\(https:\\/\\//i"
 
+  # Phase 3 source audit should run (Exa unavailable in eval, but claims extracted)
+  - type: source_audit_ran
+
   # == outline_sources_cited expectations ==
   # Outline section sources should appear as links in the generated body.
   # Catches Phase 1 finding a source, outline saying "cite this", Phase 2 dropping it.

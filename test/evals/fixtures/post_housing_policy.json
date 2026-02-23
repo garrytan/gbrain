@@ -1,0 +1,67 @@
+{
+  "post": {
+    "title": "SF Housing Bill Passes Committee in Landmark Vote",
+    "subtitle": "SB 423 clears its biggest hurdle with 7-2 vote, despite fierce NIMBY opposition",
+    "status": "published",
+    "generation_status": "generated",
+    "tldr": "SB 423 passed the SF Housing Committee 7-2, removing parking mandates and streamlining approvals for projects near transit. NIMBYs fought it hard but the math won. This is the biggest housing win in years and could add 15,000 units over the next decade."
+  },
+  "outline": {
+    "hook": "SF just passed a housing bill that NIMBYs have been fighting for 3 years. It won 7-2.",
+    "screenshottable_lines": [
+      "15,000 new homes could be built under this bill in the next decade",
+      "The parking mandate removal alone saves $50,000 per unit in construction costs",
+      "Every single NIMBY group opposed this. They all lost."
+    ],
+    "sounds_like_garry": [
+      "Direct confrontation of NIMBY obstructionism",
+      "Specific numbers and costs, not vague claims",
+      "Names the specific bill and vote count"
+    ],
+    "article_type": "policy_analysis"
+  },
+  "research_context": {
+    "prior_takes": [
+      "Parking mandates are a hidden tax on housing that makes everything more expensive",
+      "SF's housing crisis is a policy choice, not an inevitable outcome",
+      "Every new unit helps — filtering works, supply matters"
+    ],
+    "key_facts": [
+      "SB 423 passed 7-2 in committee",
+      "Removes parking mandates within 0.5 miles of transit",
+      "Streamlines approval from 18 months to 6 months",
+      "Estimated 15,000 new units over 10 years",
+      "$50,000 per unit savings from parking removal",
+      "Every major NIMBY group opposed the bill"
+    ]
+  },
+  "body_text": "The San Francisco Housing Committee voted 7-2 Tuesday to advance SB 423, a landmark bill that removes parking mandates near transit and streamlines housing approvals. The bill had been stuck in committee for three years.\n\nThe math is staggering: removing parking mandates alone saves an estimated $50,000 per unit in construction costs. Combined with streamlined approvals cutting timelines from 18 months to 6, the bill could unlock 15,000 new housing units over the next decade.\n\nEvery major NIMBY organization testified against the bill. The SF Coalition for Adequate Review, Sunset Families United, and the Richmond District Homeowners Association all sent representatives. They lost anyway.\n\nSupervisor Matt Dorsey, who authored the bill, called it 'the most significant housing reform in a generation.' Supervisor Dean Preston voted against it, calling it 'a giveaway to developers.'\n\nThe bill now heads to the full Board of Supervisors, where it's expected to pass with a comfortable margin. Mayor Breed has indicated she will sign it.",
+  "content_sources": [
+    {
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/1800000000000000001",
+      "raw_content": "SB 423 passed committee 7-2. Every NIMBY group opposed it. They all lost. This is huge for SF housing.",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "role": "root",
+      "metadata": {
+        "tweet_id": "1800000000000000001",
+        "author_username": "garrytan",
+        "public_metrics": { "like_count": 5200, "retweet_count": 890 }
+      }
+    },
+    {
+      "source_type": "tweet",
+      "source_url": "https://x.com/MattDorseySF/status/1800000000000000002",
+      "raw_content": "Proud to announce SB 423 passed the Housing Committee today 7-2. This will streamline housing approvals and remove outdated parking mandates. SF can build again.",
+      "title": "Tweet by @MattDorseySF",
+      "author": "Matt Dorsey",
+      "role": "quoted",
+      "metadata": {
+        "tweet_id": "1800000000000000002",
+        "author_username": "MattDorseySF",
+        "public_metrics": { "like_count": 1200, "retweet_count": 320 }
+      }
+    }
+  ]
+}

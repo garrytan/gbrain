@@ -6,8 +6,8 @@
 #   - On feature branch → sanitized branch name (e.g. "garrytan_fix-terseness")
 #
 # S3 key format:
-#   eval-results/{label}/{YYYY-MM-DD_HHMMSS}.json
-#   eval-results/{label}/{YYYY-MM-DD_HHMMSS}.md
+#   eval-results/{label}/{YYYY-MM-DD_HHMMSS}_{passed}of{total}_{label}.json
+#   eval-results/{label}/{YYYY-MM-DD_HHMMSS}_{passed}of{total}_{label}.md
 #
 class EvalResultStorage
   PREFIX = "eval-results"
@@ -17,8 +17,11 @@ class EvalResultStorage
   def self.upload(results, label: nil)
     label ||= auto_label
     timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
-    json_key = "#{PREFIX}/#{label}/#{timestamp}.json"
-    md_key = "#{PREFIX}/#{label}/#{timestamp}.md"
+    passed = val(results, :passed) || 0
+    total = val(results, :total) || 0
+    slug = "#{timestamp}_#{passed}of#{total}_#{label}"
+    json_key = "#{PREFIX}/#{label}/#{slug}.json"
+    md_key = "#{PREFIX}/#{label}/#{slug}.md"
 
     s3_client.put_object(
       bucket: bucket,

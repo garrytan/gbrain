@@ -73,6 +73,58 @@ class NewsScanTest < ActiveSupport::TestCase
     scan.append_error("Channel B failed")
     assert_equal "Channel A failed; Channel B failed", scan.error_message
   end
+
+  # ═══════════════════════════════════════════════════════════════
+  # Scoping and staleness
+  # ═══════════════════════════════════════════════════════════════
+
+  test "active scope returns in-progress scans created within 15 minutes" do
+    fresh = NewsScan.create!(status: "searching", started_at: Time.current)
+    assert_includes NewsScan.active, fresh
+  end
+
+  test "active scope excludes stale scans" do
+    stale = NewsScan.create!(status: "searching", started_at: 20.minutes.ago)
+    stale.update_column(:created_at, 20.minutes.ago)
+    assert_not_includes NewsScan.active, stale
+  end
+
+  test "active scope excludes complete/failed scans" do
+    complete = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    failed = NewsScan.create!(status: "failed", started_at: 1.minute.ago, completed_at: Time.current)
+    assert_not_includes NewsScan.active, complete
+    assert_not_includes NewsScan.active, failed
+  end
+
+  test "for_channel scope filters by channel_id" do
+    housing = channels(:housing)
+    safety = channels(:public_safety)
+    scan_housing = NewsScan.create!(channel: housing)
+    scan_safety = NewsScan.create!(channel: safety)
+    scan_cron = NewsScan.create!  # no channel (cron scan)
+
+    results = NewsScan.for_channel(housing)
+    assert_includes results, scan_housing
+    assert_not_includes results, scan_safety
+    assert_not_includes results, scan_cron
+  end
+
+  test "stale? returns true for old in-progress scans" do
+    scan = NewsScan.create!(status: "searching", started_at: 20.minutes.ago)
+    scan.update_column(:created_at, 20.minutes.ago)
+    assert scan.stale?
+  end
+
+  test "stale? returns false for recent in-progress scans" do
+    scan = NewsScan.create!(status: "searching", started_at: Time.current)
+    assert_not scan.stale?
+  end
+
+  test "stale? returns false for completed scans" do
+    scan = NewsScan.create!(status: "complete", started_at: 20.minutes.ago, completed_at: Time.current)
+    scan.update_column(:created_at, 20.minutes.ago)
+    assert_not scan.stale?
+  end
 end
 
 class NewsScanArticleTest < ActiveSupport::TestCase

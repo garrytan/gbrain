@@ -1,0 +1,53 @@
+{
+  "post": {
+    "title": "Starting a Company Is the Only Way to Escape Bullshit Jobs",
+    "subtitle": "David Graeber was right about the problem. He was wrong about the solution.",
+    "status": "published",
+    "generation_status": "generated",
+    "tldr": "Most knowledge workers are trapped in bullshit jobs — roles that even the people doing them know are pointless. The corporate antibodies always win. Starting a company is the one reliable escape hatch because you get to define what matters."
+  },
+  "outline": {
+    "hook": "David Graeber was right: most white-collar jobs are bullshit. But his solution (communism) was worse than the problem.",
+    "screenshottable_lines": [
+      "I've funded 2-4 companies per year at YC where the founder's origin story is: I was doing a bullshit job and couldn't take it anymore",
+      "The corporate antibodies always win. You can't reform a bureaucracy from inside it.",
+      "Starting a company is probably the only way to escape bullshit jobs"
+    ],
+    "sounds_like_garry": [
+      "Personal experience funding YC companies",
+      "Specific numbers (2-4 per year at YC)",
+      "Philosophical take grounded in real experience",
+      "Names Graeber by name, engages with the argument directly"
+    ],
+    "article_type": "philosophical_essay"
+  },
+  "research_context": {
+    "prior_takes": [
+      "The best founders are refugees from corporate dysfunction",
+      "YC exists to give people permission to leave their bullshit jobs",
+      "Bureaucracy is a cancer that kills innovation"
+    ],
+    "key_facts": [
+      "David Graeber coined 'bullshit jobs' in 2013",
+      "40% of workers in surveys say their job makes no meaningful contribution",
+      "Garry has funded 2-4 companies per year at YC where the founder escaped a bullshit job",
+      "Graeber advocated for universal basic income as the solution"
+    ]
+  },
+  "body_text": "David Graeber was right about the problem. His 2013 essay 'On the Phenomenon of Bullshit Jobs' struck a nerve because it described something everyone already knew: a huge percentage of white-collar work is pointless. People know their jobs are bullshit. They do them anyway.\n\nI've seen the data from the other side. At YC, we fund 2-4 companies per year where the founder's origin story is some version of: I was doing a bullshit job, I couldn't take it anymore, I quit to build something real.\n\nGraeber's solution was communism, which is worse than the disease. The real solution is entrepreneurship. Starting a company is probably the only way to escape bullshit jobs, because you get to define what matters.\n\nThe corporate antibodies always win. You can't reform a bureaucracy from inside it. Every attempt to 'fix the culture' or 'drive change from within' gets absorbed and neutralized. The org chart always wins.\n\nSo if you're reading this from your bullshit job: apply to YC. Build something. The world needs more people who refuse to accept pointless work as inevitable.",
+  "content_sources": [
+    {
+      "source_type": "tweet",
+      "source_url": "https://x.com/garrytan/status/1800000000000000010",
+      "raw_content": "Starting a company is probably the only way to escape bullshit jobs",
+      "title": "Tweet by @garrytan",
+      "author": "Garry Tan",
+      "role": "root",
+      "metadata": {
+        "tweet_id": "1800000000000000010",
+        "author_username": "garrytan",
+        "public_metrics": { "like_count": 10200, "retweet_count": 1890 }
+      }
+    }
+  ]
+}

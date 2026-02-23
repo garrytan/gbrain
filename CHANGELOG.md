@@ -4,6 +4,109 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.10.0] - 2026-02-22
+
+### Changed
+- **CLAUDE.md restructured as hub-and-spoke index** — slimmed from 511 to ~210 lines (~60% reduction, ~4,500 tokens saved per message). Architecture, content pipeline, deployment, testing, evals, batch processing details extracted to dedicated topic docs with mandatory trigger table.
+- **New topic docs created** — `docs/ARCHITECTURE.md`, `docs/CONTENT_PIPELINE.md`, `docs/DEPLOYMENT.md`, `docs/ENVIRONMENT_SETUP.md`, `docs/ELECTION_DATA.md` extract reference material from CLAUDE.md and MAINTENANCE.md.
+- **Existing docs expanded** — `docs/BATCH_PROCESSING.md`, `docs/TESTING.md`, `docs/EVALS.md` absorb content from CLAUDE.md and dissolved CLAUDE-EVOLUTION.md.
+- **MAINTENANCE.md slimmed** — extracted Docker build architecture, staging environment setup, and election data sections to dedicated docs (1706 → 1112 lines).
+- **Glob-pattern eval triggers** — CLAUDE.md safety rails list file path patterns (`*_prompt_builder.rb`, `*_generation_service.rb`, etc.) so Claude loads EVALS.md before modifying any LLM-related code.
+
+### Removed
+- **`docs/meta/CLAUDE-EVOLUTION.md` dissolved** — useful content distributed to topic docs, duplicates and discoverable content dropped.
+
+## [1.6.9.0] - 2026-02-22
+
+### Added
+- **Admin audit trail** — New `admin_audit_events` table and `AdminAuditEvent` model. All state-changing admin actions (impersonate, block/unblock, approve/reject/unapprove/unreject, grant_lifetime, skip/unskip) are logged with admin identity, target, IP address, and metadata via `Current.session`.
+- **CSP violation reporting endpoint** — `POST /csp-violations` logs Content-Security-Policy violations to Rails logger with structured `[CSP Violation]` tags. Rate limited to 10/min per IP via Rack::Attack.
+- **Security response headers** — `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` via `config.action_dispatch.default_headers`.
+
+### Fixed
+- **OAuth CSRF protection** — Google OAuth flow now uses a `state` parameter (random hex stored in session) to prevent cross-site request forgery on the callback.
+- **OAuth token in header** — Google userinfo API call sends access token via `Authorization: Bearer` header instead of query string parameter.
+- **Session cleanup on logout** — Logout now destroys all user sessions (`delete_all`) instead of just the current one, signing out everywhere.
+- **Invite code timing attack** — Invite code comparison uses `ActiveSupport::SecurityUtils.secure_compare` instead of `==`.
+- **Invite cookie security flags** — Added `httponly`, `secure` (production/staging), and `same_site: :lax` to the invite cookie.
+- **Sentry PII** — Disabled `send_default_pii` to stop sending cookies and IP addresses to Sentry.
+- **File upload magic byte validation** — `ContentMedia.create_from_upload!` validates image file headers against known magic bytes (JPEG, PNG, GIF, WebP, AVIF) before accepting uploads, regardless of declared content-type.
+- **SoQL injection prevention** — `SfElectionsService` validates year format and sanitizes candidate name input before building Socrata API queries.
+- **API metadata sanitization** — `ContentSource.sanitize_metadata` filters arbitrary JSON metadata to scalar values only, capped at 50 keys.
+- **html_safe cleanup** — Replaced 4 instances of `.html_safe` with safe alternatives: literal Unicode arrows, ERB conditionals, and `tag.span` helper.
+- **CSP report_uri** — Added `report_uri "/csp-violations"` to Content-Security-Policy header (report-only mode).
+
+## [1.6.8.1] - 2026-02-22
+
+### Removed
+- **Dead homepage chat widget** — Deleted 12 files of dead code from the old homepage chat widget experiment: `chat_controller.js`, `chat_modal_controller.js`, `home_chat_controller` (Ruby + JS), `sse_parser.test.js`, `chat_controller.test.js`, widget partial, `home_v1` view, `home_chat/` views, and associated routes (`/homepage2`, `/start-chat`, `/complete-signup`). The live `/chat` page (React-based `ChatApp.tsx`) is unaffected — zero shared code. Resolves the stale P0 TODO about the `marked` importmap pin, which was moot since the widget was unused.
+
+## [1.6.8.0] - 2026-02-22
+
+### Fixed
+- **Chat scroll pegging during streaming** — Removed aggressive scrollToBottom calls on every SSE chunk in both Stimulus (`chat_controller.js`) and React (`ChatApp.tsx`). Viewport now scrolls to bottom once when streaming completes, not on every chunk.
+- **Chat layout CSS leak via Turbo navigation** — Added `data-turbo-track="reload"` to chat layout's `<style>` tag to force full page reload when navigating between chat and non-chat layouts.
+- **Timer leak in chat controller** — `disconnect()` now cleans up all pending `setTimeout`/`setInterval` timers from Twitter widget polling, preventing memory leaks on Turbo navigation.
+
+### Added
+- `chat_controller.test.js` — 8 Stimulus controller tests covering scroll behavior, MutationObserver, timer cleanup
+- ChatApp scroll behavior tests — 4 new tests verifying scroll-on-completion, no-scroll-during-streaming, scroll-on-conversation-switch
+
+## [1.6.7.0] - 2026-02-22
+
+### Fixed
+- **News Scan channel scoping** — `@active_scan` and `scan_status` polling endpoint now scoped to the current channel. A scan for Housing no longer blocks the UI on other channel pages.
+- **News Scan staleness timeout** — Scans stuck in pending/searching/clustering for >15 minutes are treated as failed. The polling loop terminates instead of spinning forever.
+
+### Added
+- `NewsScan.channel_id` nullable FK — nil for cron scans (all channels), set for single-channel admin scans
+- `NewsScan` scopes: `in_progress`, `not_stale`, `active`, `for_channel`
+
+### Changed
+- **CLAUDE.md slimmed from 1216 → ~500 lines** — Extracted deep reference content into secondary docs while preserving all critical rules and safety constraints inline
+- **docs/EVALS.md** — New file with eval architecture, case tables, S3 storage, PG approval score, and full eval infrastructure docs
+- **docs/BATCH_PROCESSING.md** — New file with rake task boilerplate, logging patterns, visual log format, and kill files table
+- **docs/TESTING.md** — Added stubbing patterns section (Mocha dangers, defensive patterns, API credential paths)
+- **MAINTENANCE.md** — Expanded workspace management, stuck worker recovery, ProcessJob telemetry, Sentry daily loop
+
+## [1.6.6.0] - 2026-02-22
+
+### Added
+- **X Thread Posting System** — Full pipeline for promoting Garry's List articles to X as threads from @garrytan
+- **XThread model** — JSONB tweets array with state machine (draft→scheduled→posting→posted/failed), partial posting recovery
+- **XThreadDesignerService** — Agentic tool-using loop (Opus 4.6) with 7 tools: search_knowledge, search_garry_takes, search_x_posts, get_story_context, grok_x_search, get_thread_examples, create_thread. Includes nudge retry: if the loop ends without create_thread, sends one more call with full conversation context and only the create_thread tool
+- **XThreadEditService** — Single-tweet operations: regenerate (Opus), rewrite_to_fit (Sonnet), split (Sonnet). Server-save pattern prevents auto-save races.
+- **XThreadPostingService** — Posts threads to X via OAuth 2.0 user tokens. Resumes from first un-posted tweet on retry.
+- **XApiService write methods** — `create_tweet` (X API v2) and `upload_media` (v1.1 multipart)
+- **GrokSearchService** — Real-time X search via Grok API (x_search tool), 10 searches per generation cap
+- **XThreadPromptBuilder** — Packages Post data (title, body, outline, research_context, media, quotable tweets) into thread design prompt with voice rules and opener archetypes
+- **Admin::XThreadsController** — Full CRUD + regenerate, edit_tweet, schedule, unschedule, post_now, upload_media, generation_status
+- **XThreadDesigner React component** — Full-page thread editor with useReducer state, twitter-text character counting, auto-save (500ms debounce), generation polling, image paste upload, schedule/post controls
+- **Background jobs** — XThreadDesignJob, XThreadPostJob (high queue), ScheduledPostPublishJob, ScheduledThreadPostJob (low queue, recurring 5min)
+- **OAuth scope upgrade** — Added `tweet.write media.write` to X OAuth scope (re-auth required)
+- **twitter-text** — Ruby gem + npm package for accurate weighted character counting (URLs=23, emoji=2)
+- **X Thread eval suite** — Judge with 5 criteria (hook_quality, thread_coherence, voice_fidelity, engagement_potential, no_ai_tells), 3 fixture posts, 3 YAML test cases
+- **publish_at on Posts** — New column + ScheduledPostPublishJob for scheduled post publishing
+- **Admin sidebar** — "X Threads" nav item with scheduled count badge
+- **"Design X Thread" button** on admin post show pages
+- **ToolCallingLoop nudge support** — Exposes `@_last_loop_messages` for post-loop retry patterns (used by designer nudge)
+- **Phase 3 Source Audit** — After Phase 2 writes the post body, a new Phase 3 scans for unsourced factual claims (numbers, votes, dates) and patches them with Exa-sourced inline links. Configurable via `config/constants.yml` under `source_audit`. Non-fatal: errors are captured and the post ships without patching.
+- **Related Bundle Discovery** — Phase 1 research now has a `discover_related_content` tool that finds sources from other posts (draft/published/rejected) evaluated by argument role (supporting evidence, case studies, counter-narratives). Called once per research session, early in iteration 1-2.
+- **`source_linking` judge criterion** — New eval criterion that scores whether specific factual claims have inline markdown links. Catches unsourced statistics and named events.
+- **`source_audit_ran` eval expectation** — Verifies Phase 3 executed (claims extracted, even if Exa unavailable in eval).
+
+### Added
+- **Phase 3 Source Audit** — After Phase 2 writes the post body, a new Phase 3 scans for unsourced factual claims (numbers, votes, dates) and patches them with Exa-sourced inline links. Configurable via `config/constants.yml` under `source_audit`. Non-fatal: errors are captured and the post ships without patching.
+- **Related Bundle Discovery** — Phase 1 research now has a `discover_related_content` tool that finds sources from other posts (draft/published/rejected) evaluated by argument role (supporting evidence, case studies, counter-narratives). Called once per research session, early in iteration 1-2.
+- **`source_linking` judge criterion** — New eval criterion that scores whether specific factual claims have inline markdown links. Catches unsourced statistics and named events.
+- **`source_audit_ran` eval expectation** — Verifies Phase 3 executed (claims extracted, even if Exa unavailable in eval).
+
+### Changed
+- **Eval cache auto-versioning** — `CACHED_POST_FIELDS` constant is the single source of truth for cached post fields. Adding/removing a field auto-invalidates all cache entries via `cache_fields_sha` in the cache key. Eliminates stale-cache failures.
+- **Eval parallel aggregation** — Workers write partials on every teardown (not just last test). `Minitest.after_run` in parent merges all worker partials into one JSON + one S3 upload. S3 filenames include `{passed}of{total}` counts.
+- **`has_featured_image` eval check** — Now checks `featured_content_media_id` column value (works for cached posts) instead of only the ActiveRecord association (which fails when ContentMedia record doesn't exist in test DB).
+- **`bundle_fixture_loader` TweetLink lookup** — Fixed uniqueness constraint: looks up by `(linked_content_id, x_account_id)` instead of `(tweet, linked_content)`.
+
 ## [1.6.5.0] - 2026-02-22
 
 ### Added

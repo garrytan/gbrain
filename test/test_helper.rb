@@ -131,6 +131,19 @@ module ActiveSupport
         EmbeddingService.stubs(:embed).returns([0.1] * 1536)
         EmbeddingService.stubs(:embed_batch).returns([[0.1] * 1536])
 
+        # Stub Grok search (xAI API)
+        GrokSearchService.any_instance.stubs(:x_search).returns([
+          { text: "Stubbed tweet result", author: "testuser", url: "https://x.com/testuser/status/123" }
+        ])
+
+        # Stub X API write operations (OAuth 2.0 user context)
+        XApiService.any_instance.stubs(:create_tweet).returns({
+          "data" => { "id" => "mock_tweet_id", "text" => "Stubbed tweet" }
+        })
+        XApiService.any_instance.stubs(:upload_media).returns({
+          "media_id" => 12345, "media_id_string" => "12345"
+        })
+
         # Stub election data source services (no real HTTP calls)
         VoteSmartService.any_instance.stubs(:http_get).returns({})
         CaSosService.any_instance.stubs(:http_get).returns({})

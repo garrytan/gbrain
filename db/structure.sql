@@ -183,7 +183,8 @@ CREATE TABLE public.posts (
     view_count_synced_at timestamp(6) without time zone,
     median_time_on_page_7d double precision,
     median_time_on_page double precision,
-    search_vector tsvector
+    search_vector tsvector,
+    publish_at timestamp(6) without time zone
 );
 
 
@@ -418,6 +419,43 @@ CREATE SEQUENCE public.active_storage_variant_records_id_seq
 --
 
 ALTER SEQUENCE public.active_storage_variant_records_id_seq OWNED BY public.active_storage_variant_records.id;
+
+
+--
+-- Name: admin_audit_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.admin_audit_events (
+    id bigint NOT NULL,
+    admin_user_id bigint NOT NULL,
+    target_user_id bigint,
+    action character varying NOT NULL,
+    target_type character varying,
+    target_id bigint,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    ip_address character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: admin_audit_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.admin_audit_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: admin_audit_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.admin_audit_events_id_seq OWNED BY public.admin_audit_events.id;
 
 
 --
@@ -2038,7 +2076,8 @@ CREATE TABLE public.news_scans (
     article_count integer DEFAULT 0,
     cluster_count integer DEFAULT 0,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    channel_id bigint
 );
 
 
@@ -2493,7 +2532,9 @@ CREATE TABLE public.processing_runs (
     research_response text,
     generation_prompt text,
     generation_response text,
-    user_id bigint
+    user_id bigint,
+    phase_3_started_at timestamp(6) without time zone,
+    phase_3_completed_at timestamp(6) without time zone
 );
 
 
@@ -3416,6 +3457,51 @@ ALTER SEQUENCE public.x_posts_id_seq OWNED BY public.x_posts.id;
 
 
 --
+-- Name: x_threads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.x_threads (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    created_by_id bigint NOT NULL,
+    tweets jsonb DEFAULT '[]'::jsonb NOT NULL,
+    status character varying DEFAULT 'draft'::character varying NOT NULL,
+    scheduled_at timestamp(6) without time zone,
+    posted_at timestamp(6) without time zone,
+    direction text,
+    generation_prompt text,
+    generation_response text,
+    generation_status character varying,
+    generated_at timestamp(6) without time zone,
+    last_error text,
+    error_count integer DEFAULT 0 NOT NULL,
+    last_attempted_at timestamp(6) without time zone,
+    root_tweet_id character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: x_threads_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.x_threads_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: x_threads_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.x_threads_id_seq OWNED BY public.x_threads.id;
+
+
+--
 -- Name: action_group_memberships id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -3455,6 +3541,13 @@ ALTER TABLE ONLY public.active_storage_blobs ALTER COLUMN id SET DEFAULT nextval
 --
 
 ALTER TABLE ONLY public.active_storage_variant_records ALTER COLUMN id SET DEFAULT nextval('public.active_storage_variant_records_id_seq'::regclass);
+
+
+--
+-- Name: admin_audit_events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events ALTER COLUMN id SET DEFAULT nextval('public.admin_audit_events_id_seq'::regclass);
 
 
 --
@@ -3976,6 +4069,13 @@ ALTER TABLE ONLY public.x_posts ALTER COLUMN id SET DEFAULT nextval('public.x_po
 
 
 --
+-- Name: x_threads id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads ALTER COLUMN id SET DEFAULT nextval('public.x_threads_id_seq'::regclass);
+
+
+--
 -- Name: action_group_memberships action_group_memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4021,6 +4121,14 @@ ALTER TABLE ONLY public.active_storage_blobs
 
 ALTER TABLE ONLY public.active_storage_variant_records
     ADD CONSTRAINT active_storage_variant_records_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: admin_audit_events admin_audit_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events
+    ADD CONSTRAINT admin_audit_events_pkey PRIMARY KEY (id);
 
 
 --
@@ -4632,6 +4740,14 @@ ALTER TABLE ONLY public.x_posts
 
 
 --
+-- Name: x_threads x_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT x_threads_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: idx_article_entity_uniq; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4797,6 +4913,34 @@ CREATE UNIQUE INDEX index_active_storage_blobs_on_key ON public.active_storage_b
 --
 
 CREATE UNIQUE INDEX index_active_storage_variant_records_uniqueness ON public.active_storage_variant_records USING btree (blob_id, variation_digest);
+
+
+--
+-- Name: index_admin_audit_events_on_action; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_action ON public.admin_audit_events USING btree (action);
+
+
+--
+-- Name: index_admin_audit_events_on_admin_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_admin_user_id ON public.admin_audit_events USING btree (admin_user_id);
+
+
+--
+-- Name: index_admin_audit_events_on_target_type_and_target_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_target_type_and_target_id ON public.admin_audit_events USING btree (target_type, target_id);
+
+
+--
+-- Name: index_admin_audit_events_on_target_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_target_user_id ON public.admin_audit_events USING btree (target_user_id);
 
 
 --
@@ -5857,6 +6001,13 @@ CREATE INDEX index_news_scan_clusters_on_worthiness_score ON public.news_scan_cl
 
 
 --
+-- Name: index_news_scans_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scans_on_channel_id ON public.news_scans USING btree (channel_id);
+
+
+--
 -- Name: index_news_scans_on_completed_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6078,6 +6229,13 @@ CREATE INDEX index_posts_on_featured_content_media_id ON public.posts USING btre
 --
 
 CREATE INDEX index_posts_on_generation_status ON public.posts USING btree (generation_status);
+
+
+--
+-- Name: index_posts_on_publish_at_drafts; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_publish_at_drafts ON public.posts USING btree (publish_at) WHERE ((publish_at IS NOT NULL) AND ((status)::text = 'draft'::text));
 
 
 --
@@ -6823,6 +6981,34 @@ CREATE INDEX index_x_posts_on_x_account_id_and_tweeted_at ON public.x_posts USIN
 
 
 --
+-- Name: index_x_threads_on_created_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_created_by_id ON public.x_threads USING btree (created_by_id);
+
+
+--
+-- Name: index_x_threads_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_post_id ON public.x_threads USING btree (post_id);
+
+
+--
+-- Name: index_x_threads_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_status ON public.x_threads USING btree (status);
+
+
+--
+-- Name: index_x_threads_on_status_and_scheduled_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_status_and_scheduled_at ON public.x_threads USING btree (status, scheduled_at);
+
+
+--
 -- Name: content_sources content_sources_search_vector_update; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -6917,6 +7103,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: x_threads fk_rails_0a289097a8; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_0a289097a8 FOREIGN KEY (created_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: x_posts fk_rails_1069cc1479; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6970,6 +7164,14 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 ALTER TABLE ONLY public.story_channels
     ADD CONSTRAINT fk_rails_1a65bed0c6 FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+
+--
+-- Name: admin_audit_events fk_rails_1b9f64c4cc; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events
+    ADD CONSTRAINT fk_rails_1b9f64c4cc FOREIGN KEY (admin_user_id) REFERENCES public.users(id);
 
 
 --
@@ -7221,6 +7423,14 @@ ALTER TABLE ONLY public.article_analyses
 
 
 --
+-- Name: news_scans fk_rails_61a532fc6a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scans
+    ADD CONSTRAINT fk_rails_61a532fc6a FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+
+--
 -- Name: user_channel_preferences fk_rails_61da68148e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7370,6 +7580,14 @@ ALTER TABLE ONLY public.content_bundle_items
 
 ALTER TABLE ONLY public.candidates
     ADD CONSTRAINT fk_rails_8b69f7bf42 FOREIGN KEY (race_id) REFERENCES public.races(id);
+
+
+--
+-- Name: x_threads fk_rails_8b71891d34; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_8b71891d34 FOREIGN KEY (post_id) REFERENCES public.posts(id);
 
 
 --
@@ -7554,6 +7772,14 @@ ALTER TABLE ONLY public.user_replies
 
 ALTER TABLE ONLY public.active_storage_attachments
     ADD CONSTRAINT fk_rails_c3b3935057 FOREIGN KEY (blob_id) REFERENCES public.active_storage_blobs(id);
+
+
+--
+-- Name: admin_audit_events fk_rails_c7c78977ff; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events
+    ADD CONSTRAINT fk_rails_c7c78977ff FOREIGN KEY (target_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -7843,7 +8069,13 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260223012917'),
+('20260223010342'),
+('20260222210645'),
 ('20260222175218'),
+('20260222092105'),
+('20260222085713'),
+('20260222085712'),
 ('20260222074302'),
 ('20260222061108'),
 ('20260222034803'),

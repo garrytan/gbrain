@@ -75,18 +75,12 @@ Rails.application.routes.draw do
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
-  get "homepage2", to: "pages#home_v1", as: :homepage2
-
   # Search
   get "search", to: "search#index", as: :search
 
   # Feed
   get "feed", to: "pages#feed", as: :feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
-
-  # Home chat (email capture + instant chat start)
-  post "start-chat", to: "home_chat#start", as: :home_chat_start
-  post "complete-signup", to: "home_chat#complete_signup", as: :complete_signup
 
   # Membership
   resource :membership, only: %i[show create update], controller: "memberships" do
@@ -332,6 +326,17 @@ Rails.application.routes.draw do
         post :force_ingest
       end
     end
+    resources :x_threads do
+      member do
+        post :regenerate
+        post :edit_tweet
+        get :generation_status
+        post :upload_media
+        post :schedule
+        post :unschedule
+        post :post_now
+      end
+    end
     resources :processing_runs, only: [:index, :show] do
       member do
         post :retry
@@ -432,6 +437,9 @@ Rails.application.routes.draw do
     resources :article_views, only: :create
     resources :articles, only: :create
   end
+
+  # CSP violation reports
+  post "csp-violations", to: "csp_violations#create"
 
   # Health checks
   get "up" => "rails/health#show", as: :rails_health_check

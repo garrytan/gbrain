@@ -1,0 +1,48 @@
+# XThread fixtures
+
+draft_thread:
+  post: published_post
+  created_by: admin_user
+  status: draft
+  tweets: <%= [
+    { "position" => 0, "text" => "This is a banger opener 🧵", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => nil, "posted_at" => nil },
+    { "position" => 1, "text" => "The second tweet develops the argument.", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => nil, "posted_at" => nil },
+    { "position" => 2, "text" => "Read the full story: https://garryslist.org/posts/test", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => nil, "posted_at" => nil }
+  ].to_json %>
+  generation_status: generated
+
+scheduled_thread:
+  post: published_post
+  created_by: admin_user
+  status: scheduled
+  scheduled_at: <%= 1.hour.from_now %>
+  tweets: <%= [
+    { "position" => 0, "text" => "Scheduled opener tweet", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => nil, "posted_at" => nil },
+    { "position" => 1, "text" => "Full story: https://garryslist.org/posts/test", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => nil, "posted_at" => nil }
+  ].to_json %>
+  generation_status: generated
+
+posted_thread:
+  post: secondary_post
+  created_by: admin_user
+  status: posted
+  posted_at: <%= 1.day.ago %>
+  root_tweet_id: "1234567890"
+  tweets: <%= [
+    { "position" => 0, "text" => "Posted opener", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => "1234567890", "posted_at" => "2026-02-21T00:00:00Z" },
+    { "position" => 1, "text" => "Link: https://garryslist.org/posts/test", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => "1234567891", "posted_at" => "2026-02-21T00:00:01Z" }
+  ].to_json %>
+  generation_status: generated
+
+failed_thread:
+  post: draft_post
+  created_by: admin_user
+  status: failed
+  last_error: "X API rate limit exceeded"
+  error_count: 1
+  last_attempted_at: <%= 1.hour.ago %>
+  tweets: <%= [
+    { "position" => 0, "text" => "First tweet posted", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => "9999999990", "posted_at" => "2026-02-21T00:00:00Z" },
+    { "position" => 1, "text" => "Second tweet not posted", "media_content_media_ids" => [], "quote_tweet_url" => nil, "card_url" => nil, "x_tweet_id" => nil, "posted_at" => nil }
+  ].to_json %>
+  generation_status: generated

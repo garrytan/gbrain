@@ -25,6 +25,8 @@ describe('AdminBar', () => {
     linked_bundles: [],
     edit_url: '/admin/posts/1/edit',
     view_url: '/posts/test-post',
+    latest_x_thread: null,
+    can_design_thread: false,
     ...overrides,
   });
 
@@ -431,6 +433,100 @@ describe('AdminBar', () => {
         expect(screen.getByText('Draft')).toBeInTheDocument();
         expect(screen.getByText('Approve')).toBeInTheDocument();
       });
+    });
+  });
+
+  describe('Design X Thread', () => {
+    it('shows Design X Thread button when can_design_thread is true', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_design_thread: true });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open the Revise Post section
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Design X Thread')).toBeInTheDocument();
+      });
+    });
+
+    it('hides Design X Thread button when can_design_thread is false', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_design_thread: false });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open the Revise Post section
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Regenerate')).toBeInTheDocument();
+        expect(screen.queryByText('Design X Thread')).not.toBeInTheDocument();
+      });
+    });
+
+    it('shows Open Thread link when latest_x_thread exists', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        can_design_thread: true,
+        latest_x_thread: { id: 42, url: '/admin/x_threads/42', status: 'draft' },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open the Revise Post section
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        const link = screen.getByText('Open Thread');
+        expect(link).toBeInTheDocument();
+        expect(link.closest('a')).toHaveAttribute('href', '/admin/x_threads/42');
+      });
+    });
+
+    it('POSTs to /admin/x_threads with direction when clicking Design X Thread', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_design_thread: true });
+
+      // Mock window.location.href setter for redirect
+      const originalLocation = window.location;
+      delete (window as any).location;
+      let redirectedTo = '';
+      window.location = {
+        ...originalLocation,
+        get href() { return ''; },
+        set href(url: string) { redirectedTo = url; },
+      } as any;
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ thread: { id: 99 } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open the Revise Post section
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Design X Thread'));
+
+      // Type direction into the textarea
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/);
+      fireEvent.change(textarea, { target: { value: 'focus on housing data' } });
+
+      // Click Design X Thread
+      fireEvent.click(screen.getByText('Design X Thread'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith('/admin/x_threads', expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ post_id: 1, direction: 'focus on housing data' }),
+        }));
+        expect(redirectedTo).toBe('/admin/x_threads/99');
+      });
+
+      // Restore window.location
+      window.location = originalLocation;
     });
   });
 

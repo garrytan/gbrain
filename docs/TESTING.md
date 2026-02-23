@@ -1,5 +1,40 @@
 # Testing
 
+**Purpose:** Test infrastructure, stubbing patterns, and test quality rules.
+**When to read:** Before ANY test writing, failure investigation, stubbing, or rake task logic extraction.
+**Last updated:** 2026-02-22
+
+> This is the authoritative source for testing rules. CLAUDE.md links here.
+
+## Rake Tasks MUST Be Thin (CRITICAL)
+
+**THIS IS THE #1 RECURRING SOURCE OF PRODUCTION BUGS.**
+
+Rake tasks are THIN ORCHESTRATION ONLY. ALL business logic MUST live in models/services with FULL test coverage. NO EXCEPTIONS. See [docs/BATCH_PROCESSING.md](BATCH_PROCESSING.md) for the full mandatory checklist.
+
+Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task instead of a testable service, it ships untested and BREAKS IN PRODUCTION. The ONLY defense is writing service tests that verify the actual method signatures and response shapes you depend on.
+
+**All new rake tasks MUST be documented in MAINTENANCE.md.** Add the command under the appropriate section with a one-line description.
+
+**MANDATORY checklist before writing a rake task:**
+1. Does it have conditional logic, error handling, or data transformation? -> **Extract to a service/model method**
+2. Does it call external APIs or do complex queries? -> **Extract to a service/model method**
+3. Can the core logic be unit tested? -> If no, **refactor until it can be**
+4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
+5. **Is every service method called by this rake task covered by a test that verifies the correct method signature (constructor kwargs vs method kwargs)?** -> If no, **write that test before shipping**
+
+## Test Failure Investigation (MANDATORY)
+
+**Always investigate EVERY test failure and error in the full suite.** Never assume a failure is "pre-existing" or "unrelated to our changes" without reading the test code and understanding exactly why it fails. Fixtures, routes, layouts, and model changes can have non-obvious ripple effects across the test suite (e.g., adding fixtures can break unrelated tests that scan all records). After running the full suite, read every failure/error, trace it to root cause, and fix any that our branch introduced — even indirectly.
+
+## Test Output
+
+**Always save test output to a file** — don't rely on scrollback:
+```bash
+bin/test-lane 2>&1 | tee /tmp/test_output.txt
+```
+Then read `/tmp/test_output.txt` to find failures instead of re-running.
+
 ## Test Lane Architecture
 
 Garry's List uses a **two-lane database pool** so you can run up to 2 test suites simultaneously without DB collisions. Each lane gets 8 parallel worker databases.
@@ -150,3 +185,52 @@ Recommended for canonical repo setups (no Conductor) to avoid a slow first run.
 | Rails tests (`test_helper.rb`) | 8 | Standard parallelization |
 | Most eval suites | 8 | API calls are I/O-bound, more workers = faster |
 | `post_generation_eval_test.rb` | 3 | Opus + ActionText = heavy per-worker load |
+
+## Stubbing Patterns
+
+**Framework:** Mocha (`require "mocha/minitest"`), NOT WebMock. Use `.stubs()` and `.expects()` on instances/classes.
+
+### DANGER: Mocha Stubs Silently Accept ANY Kwargs
+
+If you stub `AnthropicAdapter.any_instance.stubs(:chat).returns(...)`, the stub will happily accept `adapter.chat(model: "haiku", wrong_param: true)` — kwargs that the REAL method would reject with `ArgumentError`. Your tests pass, production crashes. This has caused multiple production outages.
+
+### Defensive Patterns Against Silent Stub Masking
+
+- **Test constructor kwargs are correct:** verify `AnthropicAdapter.new(model: MODEL_HAIKU)` vs `adapter.chat(model: ...)` — model goes in constructor, NOT in chat()
+- **Test response shape:** `AnthropicAdapter#chat` returns `{ content: "..." }`, NOT `{ text: "..." }`. If your service reads `response[:text]`, the stub with `{ text: ... }` passes but production returns `nil`
+- **When writing a new service that calls an adapter:** write a test that verifies the exact call signature (which kwargs go to `new` vs which go to the method)
+
+### Global Stubs (test_helper.rb)
+
+No external API calls — all stubbed globally:
+
+| Service | Stub |
+|---------|------|
+| X/Twitter | `XApiService.any_instance.stubs(...)` |
+| Firecrawl | `FirecrawlService.stubs(:scrape)` |
+| Anthropic | `AnthropicAdapter.any_instance.stubs(:chat)` |
+| OpenAI | `EmbeddingService.stubs(:embed)` |
+| S3 | `:test` service (local disk) |
+
+### Bypassing Stubs
+
+- **Eval tests:** `PROMPT_EVAL=1` bypasses stubs for real LLM testing
+- **Smoke tests:** `API_SMOKE=1` to test external APIs with real calls
+
+```bash
+API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb           # All APIs
+API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just YouTube
+```
+
+### API Credential Paths
+
+| API | Service | Credential Path |
+|-----|---------|-----------------|
+| YouTube transcripts | Supadata | `supadata.api_key` |
+| PDF OCR | Mistral | `mistral.api_key` |
+| Web scraping | Firecrawl | `firecrawl.api_key` |
+| Twitter | X API | `x.bearer_token` |
+| Embeddings | OpenAI | `openai.api_key` |
+| Video transcription | Groq Whisper | `groq.api_key` |
+| Districts | Cicero | `cicero.api_key` |
+| Web search | Exa | `exa.api_key` |

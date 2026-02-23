@@ -78,6 +78,12 @@ class Rack::Attack
     req.ip if req.path == "/passwords" && req.post?
   end
 
+  ### CSP Violation Reports ###
+  # Browsers can send many CSP reports from extensions — cap at 10/min per IP
+  throttle("csp/ip", limit: 10, period: 1.minute) do |req|
+    req.ip if req.path == "/csp-violations" && req.post?
+  end
+
   ### Custom Response ###
   # Return a custom response for throttled requests
   # Serve a branded HTML page for browsers, JSON for API clients

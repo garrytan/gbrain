@@ -61,7 +61,7 @@ class PostResearchService
     @bundle_source_ids = @bundle.content_bundle_items.pluck(:content_source_id).to_set
 
     user_prompt = build_research_prompt
-    sys_prompt = system_prompt
+    sys_prompt = nil
     messages = [{ role: :user, content: user_prompt }]
     research_result = nil
     raw_response_json = nil
@@ -79,6 +79,10 @@ class PostResearchService
       end
 
       Rails.logger.info "[PostResearchService] Iteration #{iterations}/#{max_iter}"
+
+      # Recompute system prompt each iteration so dynamic sections
+      # (e.g. discover_related_content availability) reflect current state
+      sys_prompt = system_prompt
 
       # Verbose logging for evals
       if eval_verbose?
@@ -902,6 +906,7 @@ class PostResearchService
       If we've already covered something, you need to know — both to avoid contradicting prior
       coverage and to build on it.
 
+      #{related_content_discovery_prompt}
       ## Efficiency
       You can call multiple search tools in a single response. When exploring a topic,
       issue 2-3 searches simultaneously. For example, call both search_garry_takes AND
@@ -924,9 +929,27 @@ class PostResearchService
     base_prompt
   end
 
+  def discover_related_available?
+    !@discover_related_called && @bundle.persisted?
+  end
+
+  def related_content_discovery_prompt
+    return "" unless discover_related_available?
+
+    <<~PROMPT
+      ## Related Content Discovery
+      You have access to `discover_related_content` which finds content from other posts (draft,
+      published, rejected) that could strengthen this article. It evaluates each source by its
+      ARGUMENT ROLE — how it would help this specific post. Call it early in research (iteration 1-2).
+      After reviewing results, use search_knowledge to pull in specific sources you want to incorporate.
+
+    PROMPT
+  end
+
   def tool_definitions
     tools = [search_knowledge_tool, search_garry_takes_tool]
     tools << search_web_tool if WebSearchService.available?
+    tools << discover_related_content_tool if discover_related_available?
     tools << complete_research_tool
     tools
   end
@@ -1021,6 +1044,18 @@ class PostResearchService
         },
         required: ["query"]
       }
+    }
+  end
+
+  def discover_related_content_tool
+    {
+      name: "discover_related_content",
+      description: "Find content from related posts (draft, published, rejected) that could " \
+                   "strengthen this article's argument. Returns sources evaluated by HOW they " \
+                   "help: supporting evidence, case studies, counter-narratives, authority quotes, " \
+                   "or recent developments. Call ONCE, early in research. Follow up with " \
+                   "search_knowledge for specific sources you want to incorporate.",
+      input_schema: { type: "object", properties: {}, required: [] }
     }
   end
 
@@ -1310,6 +1345,8 @@ class PostResearchService
         execute_search_garry_takes(input)
       when "search_web"
         execute_search_web(input)
+      when "discover_related_content"
+        execute_discover_related_content(input)
       when "complete_research"
         "Research compiled successfully."
       else
@@ -1484,6 +1521,36 @@ class PostResearchService
   rescue WebSearchService::Error => e
     Rails.logger.warn "[PostResearchService] Web search failed: #{e.message}"
     "Web search temporarily unavailable. Continue with search_knowledge for research."
+  end
+
+  def execute_discover_related_content(_input)
+    @discover_related_called = true
+    discovery = RelatedBundleDiscovery.new(
+      @bundle,
+      excluded_bundle_ids: [@bundle.id, *@associated_bundles.map(&:id)]
+    )
+    results = discovery.discover
+
+    return "No related content found that would strengthen this article." if results.empty?
+
+    formatted = results.map.with_index(1) do |r, i|
+      bundle = ContentBundle.find_by(id: r[:bundle_id])
+      post_info = bundle&.post ? " (Post: \"#{bundle.post.title}\")" : ""
+      source_info = if r[:best_source_ids].present?
+        sources = ContentSource.where(id: r[:best_source_ids]).pluck(:source_type, :title)
+        sources.map { |type, title| "  - [#{type}] #{title}" }.join("\n")
+      else
+        ""
+      end
+
+      parts = []
+      parts << "**#{i}. #{r[:argument_role].humanize}** (relevance: #{r[:relevance_score]}/10)#{post_info}"
+      parts << "#{r[:how_it_helps]}"
+      parts << "Key sources:\n#{source_info}" if source_info.present?
+      parts.join("\n")
+    end
+
+    "Found #{results.size} related content bundles:\n\n#{formatted.join("\n---\n")}"
   end
 
   # ============================================================

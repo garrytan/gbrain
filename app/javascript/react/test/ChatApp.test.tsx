@@ -920,6 +920,149 @@ describe('ChatApp', () => {
       );
     });
   });
+
+  describe('Scroll behavior', () => {
+    it('scrolls to bottom on initial mount', async () => {
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      // scrollIntoView should be called on mount (messages effect)
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+
+    it('does NOT scroll on every streaming chunk', async () => {
+      // Set up a slow reader that sends chunks one at a time
+      let chunkIndex = 0;
+      const chunks = [
+        'event: chunk\ndata: {"content":"First "}\n\n',
+        'event: chunk\ndata: {"content":"second "}\n\n',
+        'event: chunk\ndata: {"content":"third "}\n\n',
+        'event: chunk\ndata: {"content":"fourth "}\n\n',
+        'event: chunk\ndata: {"content":"fifth"}\n\n',
+      ];
+
+      const mockReader = {
+        read: vi.fn().mockImplementation(() => {
+          if (chunkIndex < chunks.length) {
+            const value = new TextEncoder().encode(chunks[chunkIndex++]);
+            return Promise.resolve({ done: false, value });
+          }
+          return Promise.resolve({ done: true, value: undefined });
+        }),
+      };
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        body: { getReader: () => mockReader },
+      } as unknown as Response);
+
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+
+      // Clear initial mount scroll calls
+      scrollSpy.mockClear();
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Test' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      // Wait for stream to complete
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText('Ask anything...')).not.toBeDisabled();
+      });
+
+      // Should NOT have scrolled once per chunk (5 chunks).
+      // Should scroll at most a few times: once for optimistic user message (messages change),
+      // once for stream completion (isStreaming true→false).
+      // The key assertion: fewer calls than chunks sent.
+      expect(scrollSpy.mock.calls.length).toBeLessThan(chunks.length);
+    });
+
+    it('scrolls once when streaming ends (isStreaming true→false)', async () => {
+      const sseData = [
+        'event: chunk\ndata: {"content":"Response"}\n\n',
+        'event: done\ndata: {"html":"<div>Response</div>"}\n\n',
+      ].join('');
+
+      const mockReader = {
+        read: vi.fn()
+          .mockResolvedValueOnce({
+            done: false,
+            value: new TextEncoder().encode(sseData),
+          })
+          .mockResolvedValueOnce({ done: true, value: undefined }),
+      };
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        body: { getReader: () => mockReader },
+      } as unknown as Response);
+
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      scrollSpy.mockClear();
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Test' } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Send'));
+      });
+
+      // Wait for stream to complete
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText('Ask anything...')).not.toBeDisabled();
+      });
+
+      // Should have scrolled (at least once for stream completion)
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+
+    it('scrolls when messages change via conversation switch', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          conversation: { id: 2, title: 'Second chat', message_count: 1 },
+          messages: [
+            { id: 20, role: 'user', content: 'Other convo', created_at: '2026-01-02T00:00:00Z' },
+          ],
+        }),
+      } as unknown as Response);
+
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+
+      const { ChatApp } = await import('../ChatApp');
+      render(<ChatApp {...defaultProps} />);
+      scrollSpy.mockClear();
+
+      // Switch conversation
+      await act(async () => {
+        fireEvent.click(screen.getByText('Second chat'));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Other convo')).toBeInTheDocument();
+      });
+
+      // Should scroll after messages load
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+  });
 });
 
 // ─── StreamingMessage Component Tests ────────────────────────────

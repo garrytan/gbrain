@@ -287,6 +287,8 @@ namespace :db do
       unless Rails.env.production?
         cleared = Session.clear_after_restore!
         puts "[#{Time.current.strftime('%H:%M:%S')}] Cleared #{cleared} sessions (prevents cookie collisions with restored sessions)"
+        Rails.cache.clear
+        puts "[#{Time.current.strftime('%H:%M:%S')}] Cleared Rails cache (prevents stale homepage/fragment data)"
       end
     end
 

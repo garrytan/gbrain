@@ -15,6 +15,9 @@ Rails.application.configure do
     policy.media_src   :self, "https://dm2nowkhw0ff4.cloudfront.net", "https://*.s3.amazonaws.com"
     policy.connect_src :self, "https://us.i.posthog.com"
     policy.object_src  :none
+
+    # Send CSP violation reports to our logging endpoint
+    policy.report_uri "/csp-violations"
   end
 
   # Report violations without enforcing the policy.

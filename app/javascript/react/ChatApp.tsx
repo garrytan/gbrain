@@ -656,15 +656,25 @@ function ChatApp({
   const abortRef = useRef<AbortController | null>(null);
   const greetingFetchedRef = useRef(false);
   const retryTriggeredRef = useRef(false);
+  const wasStreamingRef = useRef(false);
 
   // Auto-scroll to bottom
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, []);
 
+  // Scroll once when streaming completes (isStreaming: true → false)
+  useEffect(() => {
+    if (wasStreamingRef.current && !isStreaming) {
+      scrollToBottom();
+    }
+    wasStreamingRef.current = isStreaming;
+  }, [isStreaming, scrollToBottom]);
+
+  // Scroll when messages change (initial load, conversation switch, greeting fetched)
   useEffect(() => {
     scrollToBottom();
-  }, [messages, streamingBlocks, doneHtml, scrollToBottom]);
+  }, [messages, scrollToBottom]);
 
   // Fetch greeting for new conversations
   useEffect(() => {

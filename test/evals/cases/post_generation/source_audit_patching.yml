@@ -1,0 +1,19 @@
+name: source_audit_patching
+description: |
+  Tests Phase 3 source audit with fixture Exa results.
+  Verifies that unsourced claims get patched with inline links.
+  Uses bundle_union_power (has specific factual claims about union votes/strikes).
+
+fixture_name: bundle_union_power
+web_search_fixture: web_search_source_audit
+
+expectations:
+  - type: has_title
+  - type: research_completed
+  - type: source_audit_ran
+    min_claims_found: 1
+  - type: quality_check
+    criteria:
+      source_linking: 0.6
+      attribution_accuracy: 0.7
+      pg_approval: 0.5

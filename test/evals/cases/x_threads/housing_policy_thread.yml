@@ -1,0 +1,24 @@
+name: housing_policy_thread
+description: |
+  Tests thread generation for a housing policy article.
+  Should produce a thread with specific policy numbers, name the bill,
+  and have a strong contrarian opener.
+
+fixture_name: post_housing_policy
+
+expectations:
+  - type: has_tweets
+    min_count: 3
+    max_count: 8
+
+  - type: char_limits
+
+  - type: link_in_last_tweet
+
+  - type: quality_check
+    criteria:
+      hook_quality: 0.6
+      thread_coherence: 0.7
+      voice_fidelity: 0.6
+      engagement_potential: 0.5
+      no_ai_tells: 0.7
