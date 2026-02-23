@@ -1,6 +1,8 @@
 require "test_helper"
 
 class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
+  include ActiveJob::TestHelper
+
   setup do
     @admin = users(:admin_user)
     @non_admin = users(:verified_user)
@@ -79,5 +81,51 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
     election = elections(:march_2024)
     get admin_election_path(election)
     assert_response :success
+  end
+
+  # ── Generate All Bios ──
+
+  test "generate_all_bios enqueues job when bios are missing" do
+    # Clear a bio so there's work to do
+    people(:daniel_lurie).update_column(:bio, nil)
+
+    assert_enqueued_with(job: ElectionEnrichmentJob, args: [@election.id, "bios"]) do
+      post generate_all_bios_admin_election_path(@election)
+    end
+
+    assert_redirected_to admin_election_path(@election)
+    assert_match "Bio generation started", flash[:notice]
+  end
+
+  test "generate_all_bios does not enqueue when all bios present" do
+    assert_no_enqueued_jobs(only: ElectionEnrichmentJob) do
+      post generate_all_bios_admin_election_path(@election)
+    end
+
+    assert_redirected_to admin_election_path(@election)
+    assert_match "already have bios", flash[:notice]
+  end
+
+  # ── Generate All Summaries ──
+
+  test "generate_all_summaries enqueues job when summaries are missing" do
+    # Clear a summary so there's work to do
+    ballot_measures(:prop_a_2024).update_column(:plain_english_summary, nil)
+
+    assert_enqueued_with(job: ElectionEnrichmentJob, args: [@election.id, "summaries"]) do
+      post generate_all_summaries_admin_election_path(@election)
+    end
+
+    assert_redirected_to admin_election_path(@election)
+    assert_match "Summary generation started", flash[:notice]
+  end
+
+  test "generate_all_summaries does not enqueue when all summaries present" do
+    assert_no_enqueued_jobs(only: ElectionEnrichmentJob) do
+      post generate_all_summaries_admin_election_path(@election)
+    end
+
+    assert_redirected_to admin_election_path(@election)
+    assert_match "already have summaries", flash[:notice]
   end
 end

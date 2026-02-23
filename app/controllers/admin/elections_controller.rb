@@ -16,53 +16,29 @@ class Admin::ElectionsController < Admin::BaseController
 
   def generate_all_bios
     @election = Election.find(params[:id])
-    candidacies = @election.candidacies.includes(:person).select { |c| c.person.bio.blank? }
+    missing_count = @election.candidacies.includes(:person).count { |c| c.person.bio.blank? }
 
-    service = BallotpediaScraperService.new(verbose: false)
-    results = { enriched: 0, failed: 0, skipped: 0 }
-
-    candidacies.each do |candidacy|
-      begin
-        result = Timeout.timeout(30) do
-          service.enrich_person(candidacy.person, candidacy: candidacy)
-        end
-        case result[:status]
-        when :enriched then results[:enriched] += 1
-        when :no_ballotpedia, :error then results[:failed] += 1
-        else results[:skipped] += 1
-        end
-      rescue Timeout::Error
-        results[:failed] += 1
-      end
+    if missing_count > 0
+      ElectionEnrichmentJob.perform_later(@election.id, "bios")
+      flash[:notice] = "Bio generation started for #{missing_count} candidates. Refresh to see results."
+    else
+      flash[:notice] = "All candidates already have bios."
     end
 
-    flash[:notice] = "Bio generation complete: #{results[:enriched]} enriched, #{results[:failed]} failed, #{results[:skipped]} skipped"
     redirect_to admin_election_path(@election)
   end
 
   def generate_all_summaries
     @election = Election.find(params[:id])
-    measures = @election.ballot_measures.select { |m| m.plain_english_summary.blank? }
+    missing_count = @election.ballot_measures.count { |m| m.plain_english_summary.blank? }
 
-    service = BallotpediaScraperService.new(verbose: false)
-    results = { enriched: 0, failed: 0, skipped: 0 }
-
-    measures.each do |measure|
-      begin
-        result = Timeout.timeout(30) do
-          service.enrich_measure(measure)
-        end
-        case result[:status]
-        when :enriched then results[:enriched] += 1
-        when :no_ballotpedia, :error then results[:failed] += 1
-        else results[:skipped] += 1
-        end
-      rescue Timeout::Error
-        results[:failed] += 1
-      end
+    if missing_count > 0
+      ElectionEnrichmentJob.perform_later(@election.id, "summaries")
+      flash[:notice] = "Summary generation started for #{missing_count} measures. Refresh to see results."
+    else
+      flash[:notice] = "All measures already have summaries."
     end
 
-    flash[:notice] = "Summary generation complete: #{results[:enriched]} enriched, #{results[:failed]} failed, #{results[:skipped]} skipped"
     redirect_to admin_election_path(@election)
   end
 
