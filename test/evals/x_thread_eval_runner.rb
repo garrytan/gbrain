@@ -8,11 +8,13 @@ require_relative "support/file_tracer"
 # Runs a single X thread eval case:
 #   1. Loads fixture → Post with all fields
 #   2. Creates XThread and runs XThreadDesignerService
+#      - mode: design (default) → agentic design! with research tools
+#      - mode: assembly → single-shot assemble! from pre-selected atoms
 #   3. Evaluates structural expectations (tweet count, char limits, link)
 #   4. Runs XThreadJudge for quality_check expectations
 #
-# Cache: Keyed by fixture name + prompt SHA. Stores the generated thread
-# so re-runs with unchanged prompts skip the expensive LLM call.
+# Cache: Keyed by fixture name + mode + prompt SHA. Stores the generated
+# thread so re-runs with unchanged prompts skip the expensive LLM call.
 class XThreadEvalRunner
   SUITE_NAME = "x_threads"
 
@@ -27,6 +29,7 @@ class XThreadEvalRunner
     app/services/x_thread_tools/search_garry_takes_tool.rb
     app/services/x_thread_tools/search_knowledge_tool.rb
     app/services/x_thread_tools/search_x_posts_tool.rb
+    app/services/content_atom_miner_service.rb
     app/models/concerns/tool_calling_loop.rb
     app/services/concerns/verbose_logging.rb
   ].freeze
@@ -91,7 +94,8 @@ class XThreadEvalRunner
       log "Cache HIT (key: #{cache_key})"
       tweets = cached[:tweets].map { |t| t.is_a?(Hash) ? t.transform_keys(&:to_s) : t }
     else
-      log "Cache MISS — running XThreadDesignerService"
+      mode = @test_case["mode"] || "design"
+      log "Cache MISS — running XThreadDesignerService (mode: #{mode})"
 
       # Create XThread
       x_thread = XThread.create!(
@@ -103,9 +107,17 @@ class XThreadEvalRunner
 
       # Run the designer service (real LLM call)
       service = XThreadDesignerService.new(x_thread)
-      service.design!
-      x_thread.reload
 
+      if mode == "assembly"
+        atoms = @test_case["atoms"] || []
+        raise "Assembly mode requires atoms in YAML case" if atoms.empty?
+        log "Assembling from #{atoms.length} atoms"
+        service.assemble!(atoms: atoms)
+      else
+        service.design!
+      end
+
+      x_thread.reload
       tweets = x_thread.tweets
 
       # Cache the result
@@ -217,8 +229,13 @@ class XThreadEvalRunner
     last_tweet = tweets.max_by { |t| t["position"] }
     slug = post.to_param
 
-    unless last_tweet["text"].include?("garryslist.org") || last_tweet["text"].include?(slug)
-      { type: :link_in_last_tweet, error: "Last tweet missing article link. Text: #{last_tweet["text"].truncate(100)}" }
+    # Check both text and card_url (Opus may put the link as a card instead of inline)
+    text = last_tweet["text"].to_s
+    card_url = last_tweet["card_url"].to_s
+    combined = text + " " + card_url
+
+    unless combined.include?("garryslist.org") || combined.include?(slug)
+      { type: :link_in_last_tweet, error: "Last tweet missing article link. Text: #{text.truncate(100)}" }
     end
   end
 
@@ -254,6 +271,7 @@ class XThreadEvalRunner
     input = {
       name: @test_case["name"],
       fixture: @test_case["fixture_name"],
+      mode: @test_case["mode"] || "design",
       prompt_sha: prompt_sha
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
