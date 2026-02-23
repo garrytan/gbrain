@@ -435,6 +435,9 @@ Rails.application.routes.draw do
     resources :articles, only: :create
   end
 
+  # CSP violation reports
+  post "csp-violations", to: "csp_violations#create"
+
   # Health checks
   get "up" => "rails/health#show", as: :rails_health_check
   get "health" => "health#show", as: :health_check

@@ -90,24 +90,33 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "approve changes status to approved" do
-    post approve_admin_membership_path(@membership)
+    assert_difference "AdminAuditEvent.count", 1 do
+      post approve_admin_membership_path(@membership)
+    end
     assert_redirected_to admin_memberships_path
     assert_equal "approved", @membership.reload.status
+    assert_equal "approve_membership", AdminAuditEvent.last.action
   end
 
   test "reject changes status to rejected" do
-    post reject_admin_membership_path(@membership)
+    assert_difference "AdminAuditEvent.count", 1 do
+      post reject_admin_membership_path(@membership)
+    end
     assert_redirected_to admin_memberships_path
     assert_equal "rejected", @membership.reload.status
+    assert_equal "reject_membership", AdminAuditEvent.last.action
   end
 
   test "grant_lifetime activates with lifetime type" do
     @membership.approve!
-    post grant_lifetime_admin_membership_path(@membership)
+    assert_difference "AdminAuditEvent.count", 1 do
+      post grant_lifetime_admin_membership_path(@membership)
+    end
     assert_redirected_to admin_membership_path(@membership)
     @membership.reload
     assert_equal "active", @membership.status
     assert_equal "lifetime", @membership.membership_type
+    assert_equal "grant_lifetime", AdminAuditEvent.last.action
   end
 
   test "unapprove reverts approved to applied" do

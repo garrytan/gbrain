@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.9.0] - 2026-02-22
+
+### Added
+- **Admin audit trail** — New `admin_audit_events` table and `AdminAuditEvent` model. All state-changing admin actions (impersonate, block/unblock, approve/reject/unapprove/unreject, grant_lifetime, skip/unskip) are logged with admin identity, target, IP address, and metadata via `Current.session`.
+- **CSP violation reporting endpoint** — `POST /csp-violations` logs Content-Security-Policy violations to Rails logger with structured `[CSP Violation]` tags. Rate limited to 10/min per IP via Rack::Attack.
+- **Security response headers** — `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` via `config.action_dispatch.default_headers`.
+
+### Fixed
+- **OAuth CSRF protection** — Google OAuth flow now uses a `state` parameter (random hex stored in session) to prevent cross-site request forgery on the callback.
+- **OAuth token in header** — Google userinfo API call sends access token via `Authorization: Bearer` header instead of query string parameter.
+- **Session cleanup on logout** — Logout now destroys all user sessions (`delete_all`) instead of just the current one, signing out everywhere.
+- **Invite code timing attack** — Invite code comparison uses `ActiveSupport::SecurityUtils.secure_compare` instead of `==`.
+- **Invite cookie security flags** — Added `httponly`, `secure` (production/staging), and `same_site: :lax` to the invite cookie.
+- **Sentry PII** — Disabled `send_default_pii` to stop sending cookies and IP addresses to Sentry.
+- **File upload magic byte validation** — `ContentMedia.create_from_upload!` validates image file headers against known magic bytes (JPEG, PNG, GIF, WebP, AVIF) before accepting uploads, regardless of declared content-type.
+- **SoQL injection prevention** — `SfElectionsService` validates year format and sanitizes candidate name input before building Socrata API queries.
+- **API metadata sanitization** — `ContentSource.sanitize_metadata` filters arbitrary JSON metadata to scalar values only, capped at 50 keys.
+- **html_safe cleanup** — Replaced 4 instances of `.html_safe` with safe alternatives: literal Unicode arrows, ERB conditionals, and `tag.span` helper.
+- **CSP report_uri** — Added `report_uri "/csp-violations"` to Content-Security-Policy header (report-only mode).
+
 ## [1.6.8.1] - 2026-02-22
 
 ### Removed

@@ -31,5 +31,13 @@ module Garryslist
     # Use structure.sql instead of schema.rb so Postgres-specific objects
     # (functions, triggers, custom indexes) are preserved in test databases.
     config.active_record.schema_format = :sql
+
+    # Security headers (middleware-level, covers all responses)
+    config.action_dispatch.default_headers.merge!(
+      "X-Content-Type-Options" => "nosniff",
+      "X-Frame-Options" => "SAMEORIGIN",
+      "Referrer-Policy" => "strict-origin-when-cross-origin",
+      "Permissions-Policy" => "camera=(), microphone=(), geolocation=()"
+    )
   end
 end

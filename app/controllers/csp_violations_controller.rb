@@ -1,0 +1,21 @@
+class CspViolationsController < ApplicationController
+  skip_before_action :verify_authenticity_token
+  skip_before_action :require_invite_or_login
+  allow_unauthenticated_access
+
+  # POST /csp-violations
+  # Receives CSP violation reports from the browser and logs them.
+  # Body is capped at 10KB by Rack::Attack to prevent abuse.
+  def create
+    report = begin
+      JSON.parse(request.body.read(10_240).to_s)
+    rescue JSON::ParserError
+      {}
+    end
+
+    violation = report["csp-report"] || report
+    Rails.logger.info("[CSP Violation] #{violation.to_json}")
+
+    head :no_content
+  end
+end

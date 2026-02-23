@@ -27,8 +27,14 @@ module InviteGate
     expected = ENV["INVITE_CODE"]
     return false if expected.blank?
 
-    if code.to_s.downcase.strip == expected.downcase.strip
-      cookies[:invited] = { value: "true", expires: 1.year.from_now }
+    if ActiveSupport::SecurityUtils.secure_compare(code.to_s.downcase.strip, expected.downcase.strip)
+      cookies[:invited] = {
+        value: "true",
+        expires: 1.year.from_now,
+        httponly: true,
+        secure: Rails.env.production? || Rails.env.staging?,
+        same_site: :lax
+      }
       true
     else
       false

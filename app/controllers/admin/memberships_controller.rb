@@ -57,6 +57,7 @@ class Admin::MembershipsController < Admin::BaseController
   def approve
     @membership = Membership.find(params[:id])
     @membership.approve!(approved_by: current_user)
+    AdminAuditEvent.log!(action: "approve_membership", target: @membership)
 
     if params[:send_welcome] || params[:queue_welcome]
       # Use explicit welcome_email_id when provided (prevents cross-person bugs from stale UI state).
@@ -127,6 +128,7 @@ class Admin::MembershipsController < Admin::BaseController
   def reject
     @membership = Membership.find(params[:id])
     @membership.reject!
+    AdminAuditEvent.log!(action: "reject_membership", target: @membership)
 
     respond_to do |format|
       format.html { redirect_to admin_memberships_path, notice: "Application rejected." }
@@ -144,6 +146,7 @@ class Admin::MembershipsController < Admin::BaseController
       return
     end
     @membership.unreject!
+    AdminAuditEvent.log!(action: "unreject_membership", target: @membership)
 
     respond_to do |format|
       format.html { redirect_to admin_membership_path(@membership), notice: "Rejection reverted. Application is back in the queue." }
@@ -259,12 +262,14 @@ class Admin::MembershipsController < Admin::BaseController
       return
     end
     @membership.unapprove!
+    AdminAuditEvent.log!(action: "unapprove_membership", target: @membership)
     redirect_to admin_membership_path(@membership), notice: "Approval reverted. Application is back in the queue."
   end
 
   def grant_lifetime
     @membership = Membership.find(params[:id])
     @membership.grant_lifetime!
+    AdminAuditEvent.log!(action: "grant_lifetime", target: @membership)
     redirect_to admin_membership_path(@membership), notice: "Lifetime membership granted."
   end
 
@@ -299,12 +304,14 @@ class Admin::MembershipsController < Admin::BaseController
   def skip
     membership = Membership.find(params[:id])
     membership.update!(skipped_at: Time.current)
+    AdminAuditEvent.log!(action: "skip_membership", target: membership)
     render json: { status: "skipped" }
   end
 
   def unskip
     membership = Membership.find(params[:id])
     membership.update!(skipped_at: nil)
+    AdminAuditEvent.log!(action: "unskip_membership", target: membership)
     render json: { status: "unskipped" }
   end
 

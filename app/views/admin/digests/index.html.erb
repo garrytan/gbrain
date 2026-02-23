@@ -22,7 +22,7 @@
           when 'failed' then 'admin-badge--danger'
           else 'admin-badge--neutral'
         end
-        "<span class='admin-badge #{badge_class}'>#{status.titleize}</span>".html_safe
+        tag.span(status.titleize, class: "admin-badge #{badge_class}")
       }
 
       progress_text = ->(run) {

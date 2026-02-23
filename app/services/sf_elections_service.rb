@@ -30,6 +30,7 @@ class SfElectionsService
   # Returns empty array on error.
   def fetch_ballot_props(year)
     raise ArgumentError, "year is required" unless year
+    year = validate_year!(year)
 
     data = http_get(
       "#{BASE_URL}/#{BALLOT_PROPS_DATASET}.json",
@@ -70,6 +71,8 @@ class SfElectionsService
   # Returns empty array on error.
   def fetch_campaign_finance(candidate, year)
     raise ArgumentError, "candidate and year are required" unless candidate && year
+    year = validate_year!(year)
+    candidate = sanitize_soql_string(candidate)
 
     data = http_get(
       "#{BASE_URL}/#{CAMPAIGN_FINANCE_DATASET}.json",
@@ -98,6 +101,18 @@ class SfElectionsService
   end
 
   private
+
+  def validate_year!(year)
+    year = year.to_s
+    raise ArgumentError, "year must be a 4-digit year" unless year.match?(/\A\d{4}\z/)
+    year
+  end
+
+  # Strip characters that could enable SoQL injection.
+  # Allows: letters, digits, spaces, hyphens, periods, commas, apostrophes.
+  def sanitize_soql_string(value)
+    value.to_s.gsub(/[^a-zA-Z0-9\s\-\.\,\']/, "")
+  end
 
   # "158,391" → 158391
   def parse_comma_int(val)
