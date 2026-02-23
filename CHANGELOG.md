@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.10.0] - 2026-02-22
+
+### Changed
+- **CLAUDE.md restructured as hub-and-spoke index** — slimmed from 511 to ~210 lines (~60% reduction, ~4,500 tokens saved per message). Architecture, content pipeline, deployment, testing, evals, batch processing details extracted to dedicated topic docs with mandatory trigger table.
+- **New topic docs created** — `docs/ARCHITECTURE.md`, `docs/CONTENT_PIPELINE.md`, `docs/DEPLOYMENT.md`, `docs/ENVIRONMENT_SETUP.md`, `docs/ELECTION_DATA.md` extract reference material from CLAUDE.md and MAINTENANCE.md.
+- **Existing docs expanded** — `docs/BATCH_PROCESSING.md`, `docs/TESTING.md`, `docs/EVALS.md` absorb content from CLAUDE.md and dissolved CLAUDE-EVOLUTION.md.
+- **MAINTENANCE.md slimmed** — extracted Docker build architecture, staging environment setup, and election data sections to dedicated docs (1706 → 1112 lines).
+- **Glob-pattern eval triggers** — CLAUDE.md safety rails list file path patterns (`*_prompt_builder.rb`, `*_generation_service.rb`, etc.) so Claude loads EVALS.md before modifying any LLM-related code.
+
+### Removed
+- **`docs/meta/CLAUDE-EVOLUTION.md` dissolved** — useful content distributed to topic docs, duplicates and discoverable content dropped.
+
 ## [1.6.9.0] - 2026-02-22
 
 ### Added

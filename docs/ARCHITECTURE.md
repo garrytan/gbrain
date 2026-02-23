@@ -1,0 +1,96 @@
+# Architecture
+
+**Purpose:** Models, services, auth, and frontend stack for Garry's List.
+**When to read:** Before ANY work on models, services, controllers, views, or understanding codebase structure.
+**Last updated:** 2026-02-22
+
+> This is the authoritative source for codebase structure. CLAUDE.md links here.
+
+## Core Models
+
+- `User` - Auth, admin flag. `verified?` delegates to `membership&.active?`
+- `Membership` - Application & membership lifecycle (draft/applied/approved/active/expired/rejected). Belongs to User.
+- `StripePayment` - Payment records for membership activation (pending/completed/failed)
+- `Post` - Blog posts with ActionText, visibility (public/members_only), status (draft/published/archived)
+- `Comment` - Threaded comments (active members only)
+- `Session` - Rails 8 authentication
+- `EmailEvent` - Resend webhook events (sent/delivered/opened/clicked/bounced/complained). Grouped by `resend_email_id`. Bounce detection via `EmailEvent.bounced?(email)`.
+
+## RAG & Content Models
+
+- `ContentSource` - Articles, tweets, docs with thread fields (conversation_id, parent_content_source_id)
+- `ContentChunk` - Text chunks with OpenAI embeddings for vector search
+- `ContentBundle` - Groups related content (threads, quotes) for AI
+- `ContentBundleItem` - Bundle membership with role (root, quoted, thread_item, linked_article, thread_context)
+- `XAccount` - Tracked X/Twitter accounts
+- `TweetLink` - Tweet->article relationships with sentiment
+- `Channel` - Classification ontology (issue, race, proposition, politician, region, system). "ignored" = non-political
+- `XPost` - Cached tweets with `channel_id` FK
+- `XThread` - X thread posts designed by LLM from blog posts. JSONB `tweets` array (3-8 tweets). Status: draft/scheduled/posting/posted/failed/cancelled. `belongs_to :post`, `belongs_to :created_by`
+
+## Key Services
+
+| Service | Purpose |
+|---------|---------|
+| `XApiService` | Twitter API v2 (fetch_user_tweets, fetch_thread, search_user_tweets) |
+| `ThreadIngestionService` | Recursive tweet ingestion with URL crawling + bundle creation |
+| `ContentMediaProcessor` | Unified media handling (attachments, og:images, OCR) |
+| `ContentBundleBuilder` | Bundle creation/lookup for non-tweets |
+| `ContentBundleFormatter` | Structured markdown for AI |
+| `PostGenerationService` | Claude Opus generates blog posts from bundles |
+| `PostWorthinessEvaluator` | Filters bundles for civic relevance |
+| `ChannelClassificationService` | Two-pass classifier (keywords then Haiku LLM) |
+| `FirecrawlService` | Web scraping via Firecrawl API |
+| `BlogPostRagService` | Syncs published Posts to RAG |
+| `UrlContentFetcher` | Unified URL routing (article/PDF/YouTube) |
+| `YouTubeTranscriptService` | Supadata API for YouTube transcripts |
+| `PdfExtractionService` | Mistral OCR for PDF text + charts |
+| `PdfHostingService` | S3 hosting with content hash dedup |
+| `ContentSummarizer` | Long doc summarization (>20k words) |
+| `XThreadDesignerService` | Agentic Opus thread design from blog posts (tool-calling loop) |
+| `XThreadEditService` | Single-tweet operations: regenerate (Opus), rewrite_to_fit/split (Sonnet) |
+| `XThreadPostingService` | Posts threads to X via API v2 with resume-from-failure |
+| `XThreadPromptBuilder` | Packages Post data + voice rules for thread designer LLM |
+| `GrokSearchService` | Grok API x_search for real-time X search (capped 10/generation) |
+| `WebSearchService` | Exa API web search for post research and chat |
+
+## Chat Tools
+
+- `SaveMemoryTool` - Saves user facts, links to channels via `channel_id` FK. Categories: issue, politician, group, personal, behavior, voting, civic, influence, product
+- `UpdateUserProfileTool` - Updates core political profile (positions, politicians)
+- `SearchKnowledgeTool` - RAG search for tweets, articles, policy content
+- `WebSearchTool` - Public web search via Exa API (rate limited per user)
+
+## Auth
+
+- Rails 8 built-in auth + Google OAuth via `oauth2` gem
+- Controllers: `OauthController`, `RegistrationsController`, `Admin::*`
+
+## Frontend
+
+- **Stimulus**: Default Rails JS framework for simple interactivity
+- **React + TypeScript**: For complex interactive components (admin tables with optimistic updates)
+- **esbuild**: Bundles React/TSX files from `app/javascript/react/` to `app/assets/builds/`
+- **Vitest**: React component testing (`npm run test`)
+
+| Path | Content |
+|------|---------|
+| `app/javascript/react/` | React components (*.tsx) |
+| `app/javascript/react/test/` | Vitest tests (*.test.tsx) |
+| `app/assets/builds/` | Compiled JS bundles (gitignored) |
+| `vitest.config.ts` | Vitest configuration |
+
+**Dev workflow:** `bin/dev` runs `npm run watch` alongside Rails server.
+**Build:** `npm run build` (runs automatically in Dockerfile for production).
+
+## File Locations
+
+| Path | Content |
+|------|---------|
+| `app/views/` | Views, layouts |
+| `app/assets/tailwind/application.css` | Tailwind config |
+| `config/routes.rb` | Routes |
+| `data_science/` | Project docs (code in `lib/tasks/`, `app/services/`) |
+| `MAINTENANCE.md` | Rake tasks, troubleshooting, recovery |
+
+**Seeds:** `seeds:export/import/upload/download`. RAG: `rag:sync` (idempotent, queues BulkJobs). ContentChunks NOT exported.
