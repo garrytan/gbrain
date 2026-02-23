@@ -292,10 +292,10 @@ class ContentAtomMinerService
     seen = Set.new
     atoms.select do |atom|
       key = if atom[:media_id]
-              "media_#{atom[:media_id]}"
-            else
-              atom[:content].to_s.downcase.gsub(/\s+/, " ").strip[0, 80]
-            end
+        "media_#{atom[:media_id]}"
+      else
+        atom[:content].to_s.downcase.gsub(/\s+/, " ").strip[0, 80]
+      end
       seen.add?(key) # returns nil if already present
     end
   end

@@ -3410,13 +3410,6 @@ CREATE TABLE public.x_posts (
     tweeted_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     x_account_id bigint,
-    channel_id bigint,
-    processing_step character varying DEFAULT 'pending'::character varying,
-    processing_error text,
-    processing_attempted_at timestamp(6) without time zone,
-    degraded_reason character varying,
-    degraded_details jsonb DEFAULT '{}'::jsonb,
-    can_retry boolean DEFAULT false,
     metrics jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
