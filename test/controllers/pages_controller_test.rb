@@ -120,14 +120,6 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     assert_select "h2", text: /No stories yet/
   end
 
-  test "homepage2 shows old layout" do
-    get homepage2_path
-
-    assert_response :success
-    # The old homepage should NOT have the hero-card class
-    assert_select ".hero-card", count: 0
-  end
-
   test "homepage shows posts ordered by view counts when data exists" do
     Post.destroy_all
     low_views = Post.create!(
@@ -607,6 +599,19 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     post capture_email_path, params: { email: user.email_address.upcase }
     assert_redirected_to new_session_path
     assert_match(/already have an account/, flash[:notice])
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Security Headers
+  # ─────────────────────────────────────────────────────────
+
+  test "responses include security headers" do
+    get root_path
+    assert_response :success
+    assert_equal "nosniff", response.headers["X-Content-Type-Options"]
+    assert_equal "SAMEORIGIN", response.headers["X-Frame-Options"]
+    assert_equal "strict-origin-when-cross-origin", response.headers["Referrer-Policy"]
+    assert_equal "camera=(), microphone=(), geolocation=()", response.headers["Permissions-Policy"]
   end
 
   private

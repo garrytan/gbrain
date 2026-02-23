@@ -422,6 +422,43 @@ ALTER SEQUENCE public.active_storage_variant_records_id_seq OWNED BY public.acti
 
 
 --
+-- Name: admin_audit_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.admin_audit_events (
+    id bigint NOT NULL,
+    admin_user_id bigint NOT NULL,
+    target_user_id bigint,
+    action character varying NOT NULL,
+    target_type character varying,
+    target_id bigint,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    ip_address character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: admin_audit_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.admin_audit_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: admin_audit_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.admin_audit_events_id_seq OWNED BY public.admin_audit_events.id;
+
+
+--
 -- Name: applicant_screenings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3507,6 +3544,13 @@ ALTER TABLE ONLY public.active_storage_variant_records ALTER COLUMN id SET DEFAU
 
 
 --
+-- Name: admin_audit_events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events ALTER COLUMN id SET DEFAULT nextval('public.admin_audit_events_id_seq'::regclass);
+
+
+--
 -- Name: applicant_screenings id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4077,6 +4121,14 @@ ALTER TABLE ONLY public.active_storage_blobs
 
 ALTER TABLE ONLY public.active_storage_variant_records
     ADD CONSTRAINT active_storage_variant_records_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: admin_audit_events admin_audit_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events
+    ADD CONSTRAINT admin_audit_events_pkey PRIMARY KEY (id);
 
 
 --
@@ -4861,6 +4913,34 @@ CREATE UNIQUE INDEX index_active_storage_blobs_on_key ON public.active_storage_b
 --
 
 CREATE UNIQUE INDEX index_active_storage_variant_records_uniqueness ON public.active_storage_variant_records USING btree (blob_id, variation_digest);
+
+
+--
+-- Name: index_admin_audit_events_on_action; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_action ON public.admin_audit_events USING btree (action);
+
+
+--
+-- Name: index_admin_audit_events_on_admin_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_admin_user_id ON public.admin_audit_events USING btree (admin_user_id);
+
+
+--
+-- Name: index_admin_audit_events_on_target_type_and_target_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_target_type_and_target_id ON public.admin_audit_events USING btree (target_type, target_id);
+
+
+--
+-- Name: index_admin_audit_events_on_target_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_target_user_id ON public.admin_audit_events USING btree (target_user_id);
 
 
 --
@@ -7087,6 +7167,14 @@ ALTER TABLE ONLY public.story_channels
 
 
 --
+-- Name: admin_audit_events fk_rails_1b9f64c4cc; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events
+    ADD CONSTRAINT fk_rails_1b9f64c4cc FOREIGN KEY (admin_user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: incumbents fk_rails_2284251647; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7687,6 +7775,14 @@ ALTER TABLE ONLY public.active_storage_attachments
 
 
 --
+-- Name: admin_audit_events fk_rails_c7c78977ff; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_audit_events
+    ADD CONSTRAINT fk_rails_c7c78977ff FOREIGN KEY (target_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
 -- Name: post_classifications fk_rails_cbb7271ac4; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7973,6 +8069,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260223012917'),
+('20260223010342'),
 ('20260222210645'),
 ('20260222175218'),
 ('20260222092105'),

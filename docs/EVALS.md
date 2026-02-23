@@ -1,6 +1,32 @@
 # Prompt Evaluation System
 
-> **Quick reference in [CLAUDE.md](../CLAUDE.md)** — mandatory checklist and run commands are there. This file has architecture, case tables, and deep reference.
+**Purpose:** Eval architecture, suites, fixtures, caching, and mandatory rules for prompt changes.
+**When to read:** Before ANY change to prompts, prompt builders, tools, tool definitions, eval fixtures, or eval judges.
+**Last updated:** 2026-02-22
+
+> This is the authoritative source for eval rules. CLAUDE.md links here.
+
+## When to Run Evals (MANDATORY — NO EXCEPTIONS)
+
+**CRITICAL:** All eval tests make real LLM API calls and cost money. They take a long time.
+
+**CRITICAL:** Eval tests NEVER touch the development database. Use JSON fixtures only (`test/evals/fixtures/`). Use fixture loaders (`BundleFixtureLoader`, `CommentaryFixtureLoader`) to populate test lane DB.
+
+- **ANY change to prompts, prompt workflow, tools, tool definitions, prompt builders, eval tests, eval fixtures, eval YAML cases, or eval judges** — you MUST run the affected evals before considering the task complete. Don't wait for approval — kick them off in the background as soon as code changes are done.
+- **Prompt changes are NOT verified by unit tests alone.** Only evals verify that the LLM actually follows the prompt instructions. Both must pass.
+- Before/after prompt changes — verify you didn't break existing behavior
+- **Non-deterministic failures are expected** — consistent failure across 2+ runs = real problem.
+
+## Run Commands
+
+```bash
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/chat_eval_test.rb 2>&1 | tee /tmp/eval_output.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_eval.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb 2>&1 | tee /tmp/affinity_eval.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /pro_tech/ 2>&1 | tee /tmp/affinity_eval.txt &
+```
+
+**KEY:** Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.
 
 ## Eval Suites
 

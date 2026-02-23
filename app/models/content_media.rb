@@ -44,6 +44,20 @@ class ContentMedia < ApplicationRecord
   # Returns the created ContentMedia with file attached.
   # Does NOT handle dedup, bundle linking, or job enqueuing — callers handle those.
   def self.create_from_upload!(file:, uploaded_by:, title: nil, metadata: {})
+    # Validate magic bytes for images (videos are passed through — format is validated by ffmpeg downstream)
+    io = file.respond_to?(:tempfile) ? file.tempfile : file
+    header = io.read(12)
+    io.rewind
+
+    media_type = if file.content_type.start_with?("video/")
+      :video
+    else
+      unless ImageFormatDetector.detect(header)
+        raise ArgumentError, "Unsupported image format. Accepted: JPEG, PNG, GIF, WebP, AVIF"
+      end
+      :photo
+    end
+
     source = ContentSource.create!(
       source_type: :uploaded_image,
       source_url: "upload://#{SecureRandom.uuid}",
@@ -51,8 +65,6 @@ class ContentMedia < ApplicationRecord
       crawl_status: :crawl_complete,
       metadata: { "uploaded_by" => uploaded_by }.merge(metadata)
     )
-
-    media_type = file.content_type.start_with?("video/") ? :video : :photo
     media = source.content_media.create!(
       media_type: media_type,
       processing_status: :downloaded,

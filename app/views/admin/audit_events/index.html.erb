@@ -1,0 +1,104 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Audit Log</h1>
+    <span class="text-xs text-light"><%= @pagy.count %> events</span>
+  </div>
+
+  <%# Filters %>
+  <div class="filter-card mb-4">
+    <%= form_with url: admin_audit_events_path, method: :get, class: "flex flex-wrap gap-3 items-end" do %>
+      <div>
+        <label class="text-xs text-muted block mb-1">Action</label>
+        <select name="action_type" class="text-xs">
+          <option value="">All actions</option>
+          <% @action_types.each do |action| %>
+            <option value="<%= action %>" <%= "selected" if params[:action_type] == action %>><%= action.titleize %></option>
+          <% end %>
+        </select>
+      </div>
+      <% if params[:user_id].present? %>
+        <div>
+          <label class="text-xs text-muted block mb-1">User</label>
+          <% user = User.find_by(id: params[:user_id]) %>
+          <span class="text-xs font-medium"><%= user&.name || user&.email_address || "User ##{params[:user_id]}" %></span>
+          <input type="hidden" name="user_id" value="<%= params[:user_id] %>">
+          <%= link_to "clear", admin_audit_events_path(action_type: params[:action_type]), class: "link text-xs ml-2" %>
+        </div>
+      <% end %>
+      <button type="submit" class="btn btn-secondary">Filter</button>
+    <% end %>
+  </div>
+
+  <% if @audit_events.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No audit events recorded yet.</p>
+    </div>
+  <% else %>
+    <%# Desktop table %>
+    <div class="hidden md:block card">
+      <table>
+        <thead>
+          <tr>
+            <th>Action</th>
+            <th>Admin</th>
+            <th>Target</th>
+            <th>IP</th>
+            <th>Details</th>
+            <th>When</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @audit_events.each do |event| %>
+            <%= render "admin/audit_events/event_row", event: event %>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile cards %>
+    <div class="md:hidden space-y-2">
+      <% @audit_events.each do |event| %>
+        <%
+          badge_class = case event.action
+          when "block_user", "reject_membership" then "badge-danger"
+          when "unblock_user", "approve_membership", "unreject_membership", "unskip_membership" then "badge-success"
+          when "impersonate_user", "stop_impersonating" then "badge-warning"
+          when "grant_lifetime" then "badge-purple"
+          when "skip_membership", "unapprove_membership" then "badge-neutral"
+          else "badge-info"
+          end
+        %>
+        <div class="card" style="padding: 10px 12px;">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <span class="badge <%= badge_class %>"><%= event.action.titleize %></span>
+            <span class="text-xs text-light"><%= time_ago_in_words(event.created_at) %> ago</span>
+          </div>
+          <div class="text-xs">
+            <% if event.admin_user %>
+              <span class="text-muted">by</span>
+              <%= link_to event.admin_user.name || event.admin_user.email_address, admin_user_path(event.admin_user), class: "link" %>
+            <% end %>
+            <% if event.target_user %>
+              <span class="text-muted ml-1">on</span>
+              <%= link_to event.target_user.name || event.target_user.email_address, admin_user_path(event.target_user), class: "link" %>
+            <% end %>
+          </div>
+          <% if event.ip_address.present? %>
+            <div class="text-xs text-light mt-1">IP: <%= event.ip_address %></div>
+          <% end %>
+          <% if event.metadata.present? && event.metadata.any? %>
+            <details class="mt-1">
+              <summary class="text-xs text-muted cursor-pointer">details</summary>
+              <div class="mt-1 text-xs font-mono" style="word-break: break-all;"><%= event.metadata.to_json %></div>
+            </details>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Pagination %>
+    <% if @pagy.last > 1 %>
+      <%== @pagy.series_nav %>
+    <% end %>
+  <% end %>
+</div>

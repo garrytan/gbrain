@@ -2,10 +2,6 @@
 
 Tracked tasks and future work for Garry's List.
 
-## P0: Blocking
-
-- [ ] **Fix `marked` importmap pin (chat broken)** — `chat_controller.js` imports `marked` via bare ES6 import but it's not pinned in `config/importmap.rb`. Controller fails to register entirely: `Failed to resolve module specifier 'marked'`. Chat UI is silently broken. Fix: `pin "marked"` in `config/importmap.rb`. Files: `config/importmap.rb`, `app/javascript/controllers/chat_controller.js`. Verify: browser console should be clean on any page with chat.
-
 ## P1: Should Do
 
 - [x] **Extract eval docs from CLAUDE.md into `docs/EVALS.md`** — DONE: CLAUDE.md slimmed from 1216 → ~500 lines. Eval docs → `docs/EVALS.md`, batch processing → `docs/BATCH_PROCESSING.md`, stubbing → `docs/TESTING.md`, ops → expanded `MAINTENANCE.md`. Zero information loss.
@@ -150,6 +146,10 @@ Tracked tasks and future work for Garry's List.
 
 ## Pre-Launch (P2)
 
+### Security Hardening Follow-ups
+- [ ] **CSP violation analysis rake task** — `rake csp:report[logfile]` parses Rails logs for `[CSP Violation]` entries, aggregates by directive + blocked-uri, flags unknown domains vs browser extension noise. Critical for eventual transition from report-only to enforced CSP. CspViolationsController (this branch) logs structured JSON tagged `[CSP Violation]`. Thin rake task — file I/O and string parsing only. **Depends on:** CSP violation endpoint (shipped in security hardening branch).
+- [ ] **Remove `:unsafe_inline` from CSP and add nonces** — Migrate ~18 inline script files + ~40 inline style files to CSP nonces, remove `:unsafe_inline`, switch to enforced. Rails nonce infra already wired (`csp_meta_tag` in all 4 layouts). Strategy: `nonce: true` on `javascript_tag`/`style_tag`, convert 7 `onclick=` to Stimulus, move inline `<style>` to external CSS. Hotspots: PostHog init (application.html.erb:51), Twitter widget (application.html.erb:64), article tracking (posts/show.html.erb:134). **Depends on:** CSP violation logging (shipped) + csp:report rake task.
+
 ### RAG & Post Generation
 - [x] **Investigate entity search and RAG as a tool** - DONE: Already investigated and addressed.
 
@@ -176,6 +176,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Faceted search** - Add filters to search results page: by date range, by channel/topic, by content type (post vs source). Implement as query params (`/search?q=housing&channel=yimby&since=2026-01-01`). **Context:** Only valuable after content volume grows. Over-engineered for v1. **Depends on:** Search v1 + potentially ContentSources search.
 
 ## Post-Launch (P3)
+
+### Security Hardening Follow-ups
+- [ ] **Social auth OAuth state parameters (X, LinkedIn)** — Add state parameter validation to X and LinkedIn OAuth flows in `social_auth_controller.rb`. Same CSRF fix as Google OAuth (SecureRandom.hex(32) stored in session, secure_compare on callback) but lower priority since these are social verification flows, not login. **Depends on:** nothing.
 
 - [ ] **God class decomposition** - Several services exceed 900 lines and would benefit from extraction:
   - PostPromptBuilder (1,326 lines): Extract LinkedArticleFormatter, TweetCatalogBuilder, MediaCatalogBuilder
@@ -214,6 +217,7 @@ Tracked tasks and future work for Garry's List.
 ### Web Search Enhancements
 - [x] **P1: Web search in applicant affinity scoring** — DONE (PR #168, v1.6.2.0): Add `search_web` as a tool in `ApplicantAffinityScorer` so the LLM can verify applicant claims and surface context. When an applicant says "I ran for city council in District 4" or "I co-founded [org name]", the scorer currently guesses from training data. Web search would verify: did they actually win? Is that org aligned or opposed? What's their public track record? **What:** Add WebSearchService as a tool in the scorer's tool definitions (same pattern as PostResearchService). Rate limit to 2-3 searches per applicant to keep costs low (~$0.018/applicant max). Store raw results in the scoring response for admin review. **Why:** High-stakes decisions (membership approval) benefit from evidence-based reasoning. A 30-second web search can catch misrepresentations or surface red flags that training data misses. **Context:** `ApplicantAffinityScorer` already uses an agentic loop with tools (`search_knowledge`). Adding `search_web` follows the exact same pattern. The scorer prompt already asks for evidence-based reasoning — web search gives it real evidence. **Files:** `app/services/applicant_affinity_scorer.rb` (add tool definition + executor), `config/constants.yml` (add `max_searches_per_applicant`). **Depends on:** WebSearchService v1 shipped (done), aggressive web search in post research shipped (this PR).
 - [x] **P1: Web search in email replies** — DONE (PR #168, v1.6.2.0): Add `search_web` as a tool in `ResponsePromptBuilder` / email reply generation so the reply agent can answer questions with current information. When a user emails back asking "what happened with SB 423?", the reply agent currently has only RAG + user memories. Web search would let it answer with current, citable info — same quality as the chat experience. **What:** Add WebSearchService as a tool in the email response generation pipeline. Rate limit to 2 searches per reply. Include web results in the response context. **Why:** Users already get web-search-powered answers in chat. Email replies should match that quality. Without it, email replies to substantive questions are weaker than chat answers about the same topic. **Context:** `ChatResponderService` already has WebSearchTool integrated (chat). The email reply pipeline uses `ResponsePromptBuilder` which builds context from memories + RAG but has no web search. The pattern is proven — just needs to be wired into the email path. **Files:** `app/services/response_prompt_builder.rb` or the service that orchestrates email reply generation, `config/constants.yml` (add `max_searches_per_reply`). **Depends on:** WebSearchService v1 shipped (done), evaluating web search quality in chat for a few weeks.
+- [ ] **P2: Enrich Exa query with post body/TLDR context** — Currently SourceFinder sends only the admin's query string to Exa. If `suggested_searches` + admin editing proves insufficient (Exa returns too-generic articles), explore appending TLDR or key entity names to the Exa query for better relevance. Risk: could narrow results too much or confuse Exa's keyword matching. **How to evaluate:** After shipping suggested_searches, review 10-20 real searches — if >50% return mostly off-topic articles despite good queries, this is worth pursuing. **Where to start:** `PostSourceFinderService#search!` line 38 — augment the `query:` param passed to `@exa.search`. Consider extracting named entities from post body via a lightweight NLP pass or LLM call. **Depends on:** SourceFinder v2 shipping and getting real usage data.
 - [ ] **On-demand RAG ingestion from web search results** — When WebSearchService returns results during post research, optionally crawl them via FirecrawlService and persist as ContentSource + ContentChunk records. This would build up the knowledge base over time from successful web searches, reducing future reliance on live web queries. **What:** After `execute_search_web` returns results, queue a background job that: (1) checks if each result URL already exists in ContentSource, (2) crawls new URLs via FirecrawlService, (3) creates ContentSource + ContentChunks for successful crawls. **Why:** Currently web search results are ephemeral — they appear in the article but don't enrich the RAG corpus. Persisting them means the next article on the same topic can find them via search_knowledge instead of needing another web search. **Context:** WebSearchService returns `{ url:, title:, content: }` per result. ContentSource already handles articles. ThreadIngestionService shows the pattern for creating sources from external content. The key design decision is whether to ingest during the post generation pipeline (adds latency) or queue for background processing (results available for future, not current article). **Depends on:** WebSearchService v1 shipping, evaluating web search result quality in production for a few weeks.
 
 ### Attribution Improvement
@@ -222,6 +226,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Admin review flags** - Show warnings in admin UI for posts citing un-crawled sources
 
 ## Completed
+
+### Dead Code Cleanup
+- [x] **Remove dead homepage chat widget** - Deleted chat_controller.js, chat_modal_controller.js, home_chat_controller (Ruby + JS), widget partial, home_v1 view, and associated routes/tests. The homepage chat widget was unused — live chat is React-based (`ChatApp.tsx`). The P0 `marked` importmap bug was moot since the widget was dead code.
 
 ### Smart Content Summarization (v0.14.3)
 - [x] **ContentSummarizer verbatim tags** - Summaries now use `{{verbatim: "..."}}` tags to preserve quotable content (anecdotes, stats, quotes)

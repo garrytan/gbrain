@@ -71,4 +71,19 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to root_path
     assert_empty cookies[:session_id]
   end
+
+  test "destroy deletes ALL sessions for user (sign out everywhere)" do
+    user = users(:regular_user)
+    # Create 3 sessions to simulate multiple devices
+    user.sessions.create!(user_agent: "Browser A", ip_address: "1.1.1.1")
+    user.sessions.create!(user_agent: "Browser B", ip_address: "2.2.2.2")
+    assert user.sessions.count >= 2
+
+    sign_in_as(user)
+    total_before = user.sessions.count
+
+    delete session_path
+
+    assert_equal 0, user.sessions.reload.count, "Logout should destroy all sessions for the user"
+  end
 end

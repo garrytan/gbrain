@@ -86,17 +86,90 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
+  # Audit Log tab
+  # ─────────────────────────────────────────────────
+
+  test "show renders audit log tab" do
+    get admin_user_path(@admin, tab: "audit")
+    assert_response :success
+  end
+
+  test "audit log tab shows actions on user" do
+    user = users(:regular_user)
+    AdminAuditEvent.create!(
+      admin_user: @admin,
+      target_user: user,
+      action: "block_user",
+      target_type: "User",
+      target_id: user.id,
+      ip_address: "127.0.0.1"
+    )
+
+    get admin_user_path(user, tab: "audit")
+    assert_response :success
+    assert_match "Actions on this user", response.body
+    assert_match "Block User", response.body
+  end
+
+  test "audit log tab shows actions by admin user" do
+    # admin has performed actions (via setup creating events in other tests)
+    AdminAuditEvent.create!(
+      admin_user: @admin,
+      target_user: users(:regular_user),
+      action: "approve_membership",
+      target_type: "Membership",
+      ip_address: "127.0.0.1"
+    )
+
+    get admin_user_path(@admin, tab: "audit")
+    assert_response :success
+    assert_match "Actions by this user", response.body
+    assert_match "Approve Membership", response.body
+  end
+
+  test "audit log tab shows empty state when no events" do
+    user = users(:regular_user)
+    get admin_user_path(user, tab: "audit")
+    assert_response :success
+    assert_match "No audit events recorded", response.body
+  end
+
+  test "audit log tab links to full audit events page" do
+    user = users(:regular_user)
+    AdminAuditEvent.create!(
+      admin_user: @admin,
+      target_user: user,
+      action: "block_user",
+      target_type: "User",
+      target_id: user.id,
+      ip_address: "127.0.0.1"
+    )
+
+    get admin_user_path(user, tab: "audit")
+    assert_response :success
+    assert_match admin_audit_events_path(user_id: user.id), response.body
+  end
+
+  # ─────────────────────────────────────────────────
   # Block / Unblock
   # ─────────────────────────────────────────────────
 
   test "block action blocks user and redirects" do
     user = users(:regular_user)
-    post block_admin_user_path(user)
+
+    assert_difference "AdminAuditEvent.count", 1 do
+      post block_admin_user_path(user)
+    end
 
     assert_redirected_to admin_user_path(user)
     assert user.reload.blocked?
     assert_equal @admin, user.blocked_by
     assert flash[:notice].include?("blocked")
+
+    audit = AdminAuditEvent.last
+    assert_equal "block_user", audit.action
+    assert_equal user, audit.target_user
+    assert_equal @admin, audit.admin_user
   end
 
   test "block action destroys user sessions" do
@@ -119,11 +192,18 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
 
   test "unblock action unblocks user and redirects" do
     blocked = users(:blocked_user)
-    post unblock_admin_user_path(blocked)
+
+    assert_difference "AdminAuditEvent.count", 1 do
+      post unblock_admin_user_path(blocked)
+    end
 
     assert_redirected_to admin_user_path(blocked)
     assert_not blocked.reload.blocked?
     assert flash[:notice].include?("unblocked")
+
+    audit = AdminAuditEvent.last
+    assert_equal "unblock_user", audit.action
+    assert_equal blocked, audit.target_user
   end
 
   test "show page displays blocked banner for blocked user" do

@@ -128,6 +128,14 @@ class Admin::UsersController < Admin::BaseController
       .limit(20)
     @unread_reply_count = @user.user_replies.unread.count
 
+    # Audit log tab data
+    @audit_events_on_user = AdminAuditEvent
+      .where(target_user_id: @user.id)
+      .includes(:admin_user).order(created_at: :desc).limit(20)
+    @audit_events_by_user = AdminAuditEvent
+      .where(admin_user_id: @user.id)
+      .includes(:target_user).order(created_at: :desc).limit(20)
+
     # Membership application tab data
     @membership = @user.membership
     if @membership
@@ -144,12 +152,14 @@ class Admin::UsersController < Admin::BaseController
       return
     end
     @user.block!(by: current_user)
+    AdminAuditEvent.log!(action: "block_user", target: @user)
     redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been blocked."
   end
 
   def unblock
     @user = User.find(params[:id])
     @user.unblock!
+    AdminAuditEvent.log!(action: "unblock_user", target: @user)
     redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been unblocked."
   end
 
@@ -214,6 +224,7 @@ class Admin::UsersController < Admin::BaseController
     end
 
     Current.session.update!(impersonating_user_id: @user.id)
+    AdminAuditEvent.log!(action: "impersonate_user", target: @user)
     redirect_to root_path, notice: "Now impersonating #{@user.name || @user.email_address}"
   end
 
@@ -223,7 +234,9 @@ class Admin::UsersController < Admin::BaseController
       return
     end
 
+    impersonated_user = User.find_by(id: Current.session.impersonating_user_id)
     Current.session.update!(impersonating_user_id: nil)
+    AdminAuditEvent.log!(action: "stop_impersonating", target: impersonated_user)
     redirect_to admin_users_path, notice: "Stopped impersonating."
   end
 
