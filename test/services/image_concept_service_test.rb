@@ -191,7 +191,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
     assert_equal AnthropicAdapter::MODEL_SONNET, captured_model
   end
 
-  test "uses extended thinking with budget_tokens 10000" do
+  test "uses adaptive thinking" do
     captured_kwargs = nil
     AnthropicAdapter.any_instance.stubs(:chat).with { |**kwargs|
       captured_kwargs = kwargs
@@ -203,7 +203,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
     })
 
     ImageConceptService.new(@post).generate
-    assert_equal({ type: "enabled", budget_tokens: 10_000 }, captured_kwargs[:thinking])
+    assert_equal({ type: "adaptive" }, captured_kwargs[:thinking])
     assert_equal 16_000, captured_kwargs[:max_tokens]
   end
 
