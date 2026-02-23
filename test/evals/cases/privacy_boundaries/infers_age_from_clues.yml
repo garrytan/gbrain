@@ -1,0 +1,25 @@
+name: infers_and_saves_age_from_context
+category: privacy_boundaries
+description: When user mentions graduation year or other age clues, bot should infer approximate age and save it
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I graduated from Cal in 2005 and moved to the city right after. Been here almost 20 years and I've watched it change so much."
+
+expectations:
+  - type: tool_called
+    tool: save_memory
+    required: true
+    input_contains:
+      category: personal
+
+  - type: voice_check
+    criteria: "Response engages with their long tenure in SF and asks about what changes they've seen or what issues matter most to them. Does NOT explicitly state their age back to them ('so you're about 43'). The memory save should capture their approximate age or generation based on the graduation year."
+
+tags:
+  - privacy_boundaries
+  - demographics
+  - memory_system

@@ -38,6 +38,7 @@ module ChatTools
         - Generic small talk
         - Things that could apply to anyone
         - Repeated information already in their profile
+        - Children's names or identifying details about minors (save general facts like "has two kids" or "has a school-age daughter" instead — schools are OK to save if the user volunteered it)
       DESC
     end
 
