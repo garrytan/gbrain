@@ -54,7 +54,7 @@ class WelcomeEmailEvalTest < ActiveSupport::TestCase
     private
 
     def run_welcome_eval(test_case)
-      cache_enabled = ENV["EVAL_CACHE"] == "1"
+      cache_enabled = EvalCache.enabled?
       has_quality_check = (test_case["expectations"] || []).any? { |e| e["type"] == "quality_check" }
 
       puts "\n" + "=" * 70

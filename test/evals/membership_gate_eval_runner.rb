@@ -6,10 +6,21 @@ require "digest"
 require "fileutils"
 require_relative "judges/membership_gate_judge"
 require_relative "support/eval_logger"
+require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # MembershipGateEvalRunner tests MembershipApplicationEvaluator.evaluate_step()
 # Pure class method taking strings — no DB, no fixtures, no ActiveRecord.
 class MembershipGateEvalRunner
+  SUITE_NAME = "membership_gate"
+
+  PROMPT_SOURCE_FILES = [
+    "app/services/membership_application_evaluator.rb"
+  ].freeze
+
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/membership_gate_judge.rb"
+  ].freeze
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :pass_result, :question, :comment,
                 :expected_pass, :expected_comment_type, :judge_scores, :duration
@@ -84,7 +95,6 @@ class MembershipGateEvalRunner
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/membership_gate")
   end
 
   def run
@@ -129,7 +139,7 @@ class MembershipGateEvalRunner
   def get_result
     cache_key = generate_cache_key
 
-    if @cache_enabled && (cached = read_cache(cache_key))
+    if @cache_enabled && (cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d.key?(:pass) })
       EvalLogger.step("Cache hit: #{cache_key}")
       return cached
     end
@@ -149,7 +159,12 @@ class MembershipGateEvalRunner
 
     EvalLogger.llm_complete("MembershipApplicationEvaluator", duration_s: eval_duration)
 
-    write_cache(cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[MembershipApplicationEvaluator])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end
@@ -166,25 +181,7 @@ class MembershipGateEvalRunner
   end
 
   def prompt_sha
-    step_prompt = MembershipApplicationEvaluator::STEP_PROMPTS[@test_case["step"]] || ""
-    combined = MembershipApplicationEvaluator::GL_VALUES +
-               MembershipApplicationEvaluator::VOICE_GUIDANCE +
-               step_prompt
-    Digest::SHA256.hexdigest(combined)[0..7]
-  end
-
-  def read_cache(key)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
+    EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   def evaluate_expectations(result)

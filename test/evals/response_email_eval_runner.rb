@@ -6,11 +6,24 @@ require "digest"
 require "fileutils"
 require_relative "judges/response_email_judge"
 require_relative "support/eval_logger"
+require_relative "support/eval_cache"
+require_relative "support/file_tracer"
 
 # ResponseEmailEvalRunner tests ResponsePromptBuilder + Sonnet's response email output quality.
 # Operates on ephemeral duck-typed objects (no DB records needed) — user_context and
 # conversation_thread from YAML. Single-shot LLM call with forced write_reply tool.
 class ResponseEmailEvalRunner
+  SUITE_NAME = "response_email"
+
+  PROMPT_SOURCE_FILES = [
+    "app/services/response_prompt_builder.rb",
+    "app/services/concerns/garry_voice_concern.rb"
+  ].freeze
+
+  JUDGE_SOURCE_FILES = [
+    "test/evals/judges/response_email_judge.rb"
+  ].freeze
+
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :body,
                 :judge_scores, :duration
@@ -74,7 +87,6 @@ class ResponseEmailEvalRunner
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
-    @cache_dir = Rails.root.join("test/evals/cache/response_email")
   end
 
   def run
@@ -113,7 +125,7 @@ class ResponseEmailEvalRunner
   def generate_reply
     cache_key = generate_cache_key
 
-    if @cache_enabled && (cached = read_cache(cache_key))
+    if @cache_enabled && (cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:body].present? })
       EvalLogger.step("Cache hit: #{cache_key}")
       return cached
     end
@@ -140,7 +152,12 @@ class ResponseEmailEvalRunner
 
     result = call_llm(prompt)
 
-    write_cache(cache_key, result) if @cache_enabled
+    if @cache_enabled
+      EvalCache.write(SUITE_NAME, cache_key, result)
+      traced = FileTracer.trace(%w[ResponsePromptBuilder])
+      FileTracer.write_manifest(SUITE_NAME, traced)
+      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+    end
 
     result
   end
@@ -431,22 +448,7 @@ class ResponseEmailEvalRunner
   end
 
   def prompt_sha
-    prompt_source = File.read(Rails.root.join("app/services/response_prompt_builder.rb"))
-    Digest::SHA256.hexdigest(prompt_source)[0..7]
-  end
-
-  def read_cache(key)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    return nil unless File.exist?(cache_file)
-
-    JSON.parse(File.read(cache_file), symbolize_names: true)
-  end
-
-  def write_cache(key, data)
-    FileUtils.mkdir_p(@cache_dir)
-    cache_file = @cache_dir.join("#{key}.json")
-    File.write(cache_file, JSON.pretty_generate(data))
+    EvalCache.files_sha(PROMPT_SOURCE_FILES)
   end
 
   # --- Expectations ---

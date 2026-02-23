@@ -3,11 +3,26 @@
 # Cache location: ~/.garryslist_eval_cache/ (shared across Conductor workspaces/worktrees)
 # Cache keys are content-based (prompt SHA), so results are valid across worktrees.
 #
+#                      CACHE ENTRY FORMAT
+#                      ══════════════════
+#   {key}.json
+#   ┌─────────────────────────┐
+#   │ _cache_version: 1       │  ← bump CACHE_VERSION to invalidate all
+#   │ _cached_at: "ISO8601"   │
+#   │ _suite: "post_gen"      │
+#   │ data: { ... }           │  ← service output (runner-specific)
+#   └─────────────────────────┘
+#
+#   Atomic writes: .{key}.tmp.{pid} → File.rename → {key}.json
+#   Validation: optional block on read rejects garbage data
+#
 # Env vars:
-#   EVAL_CACHE=0         — disable caching for this run (on by default)
-#   EVAL_CACHE_CLEAR=1   — clear all cached results before running
+#   EVAL_CACHE=0             — disable caching for this run (on by default)
+#   EVAL_CACHE_CLEAR=1       — clear all cached results before running
+#   EVAL_JUDGE_CACHE=0       — skip cached judge scores (rerun judges fresh)
 module EvalCache
   CACHE_DIR = Pathname.new(Dir.home).join(".garryslist_eval_cache")
+  CACHE_VERSION = 1  # Bump to globally invalidate all cached eval results
 
   module_function
 
@@ -15,8 +30,16 @@ module EvalCache
     ENV["EVAL_CACHE"] != "0"
   end
 
+  def judge_cache_enabled?
+    ENV["EVAL_JUDGE_CACHE"] != "0"
+  end
+
   def cache_dir
     CACHE_DIR
+  end
+
+  def suite_dir(suite)
+    CACHE_DIR.join(suite.to_s)
   end
 
   # Call at start of each eval suite's setup. Clears cache if EVAL_CACHE_CLEAR=1.
@@ -29,11 +52,80 @@ module EvalCache
 
   def clear_all!
     Dir.glob(CACHE_DIR.join("**/*.json")).each do |f|
+      # Preserve manifest files (leading underscore, e.g. _traced_deps.json)
+      next if File.basename(f).start_with?("_")
+
       File.delete(f)
     rescue Errno::ENOENT
       # Already deleted by parallel process — safe to ignore
     end
   end
+
+  # ─── Shared Read/Write ────────────────────────────────────
+
+  # Read a cached entry. Returns parsed data hash or nil.
+  # Optional block validates the data before returning — return false to reject.
+  #
+  #   EvalCache.read("x_threads", key) { |d| d[:tweets].is_a?(Array) }
+  #
+  def read(suite, key)
+    return nil unless enabled?
+
+    cache_file = suite_dir(suite).join("#{key}.json")
+    return nil unless File.exist?(cache_file)
+
+    raw = File.read(cache_file)
+    wrapper = JSON.parse(raw, symbolize_names: true)
+
+    # Reject entries from older cache format or different version
+    return nil if wrapper[:_cache_version] != CACHE_VERSION
+
+    data = wrapper[:data]
+
+    # Run optional validation block
+    if block_given? && !yield(data)
+      puts "  [EVAL CACHE] Validation failed for #{suite}/#{key}, treating as miss"
+      return nil
+    end
+
+    data
+  rescue JSON::ParserError
+    puts "  [EVAL CACHE] Corrupt JSON in #{suite}/#{key}, treating as miss"
+    nil
+  rescue Errno::ENOENT
+    nil
+  end
+
+  # Write a cached entry atomically with metadata envelope.
+  # Uses tmp file + File.rename for atomicity (same-filesystem guarantee).
+  #
+  #   EvalCache.write("x_threads", key, { tweets: [...] })
+  #
+  def write(suite, key, data)
+    return unless enabled?
+
+    dir = suite_dir(suite)
+    FileUtils.mkdir_p(dir)
+
+    cache_file = dir.join("#{key}.json")
+    tmp_file = dir.join(".#{key}.tmp.#{Process.pid}")
+
+    wrapper = {
+      _cache_version: CACHE_VERSION,
+      _cached_at: Time.now.iso8601,
+      _suite: suite.to_s,
+      data: data
+    }
+
+    File.write(tmp_file, JSON.pretty_generate(wrapper))
+    File.rename(tmp_file, cache_file)
+  rescue => e
+    # Clean up tmp file on failure
+    File.delete(tmp_file) if tmp_file && File.exist?(tmp_file)
+    puts "  [EVAL CACHE] Write failed for #{suite}/#{key}: #{e.message}"
+  end
+
+  # ─── SHA Helpers ──────────────────────────────────────────
 
   # Compute a SHA from the contents of multiple source files.
   # Returns an 8-char hex string. Changes to ANY listed file invalidate the cache.
@@ -44,5 +136,46 @@ module EvalCache
       ""
     end.join
     Digest::SHA256.hexdigest(content)[0..7]
+  end
+
+  # Alias for clarity when computing judge file SHAs
+  def judge_sha(file_paths)
+    files_sha(file_paths)
+  end
+
+  # ─── Cache Verification ──────────────────────────────────
+
+  # Verify all cache entries. Returns { valid:, invalid:, orphaned:, entries: [] }
+  def verify_all
+    results = { valid: 0, invalid: 0, orphaned: 0, entries: [] }
+
+    Dir.glob(CACHE_DIR.join("**/*.json")).each do |file|
+      # Skip manifest files (leading underscore)
+      next if File.basename(file).start_with?("_")
+
+      entry = verify_entry(file)
+      results[:entries] << entry
+      results[entry[:status]] += 1
+    end
+
+    results
+  end
+
+  def verify_entry(file)
+    parsed = JSON.parse(File.read(file), symbolize_names: true)
+
+    if parsed[:_cache_version].nil?
+      { file: file, status: :orphaned, reason: "No version (pre-migration format)" }
+    elsif parsed[:_cache_version] != CACHE_VERSION
+      { file: file, status: :invalid, reason: "Version #{parsed[:_cache_version]} != #{CACHE_VERSION}" }
+    elsif parsed[:data].nil?
+      { file: file, status: :invalid, reason: "No data key" }
+    else
+      { file: file, status: :valid, cached_at: parsed[:_cached_at], suite: parsed[:_suite] }
+    end
+  rescue JSON::ParserError
+    { file: file, status: :invalid, reason: "Corrupt JSON" }
+  rescue Errno::ENOENT
+    { file: file, status: :invalid, reason: "File disappeared" }
   end
 end
