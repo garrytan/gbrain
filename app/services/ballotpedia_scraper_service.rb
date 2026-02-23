@@ -25,9 +25,9 @@ class BallotpediaScraperService
       result = process_url(url)
       all_results << result
 
-      total_races += result[:races]&.size || 0
-      total_candidates += result[:races]&.sum { |r| r[:candidates_imported] || 0 } || 0
-      total_measures += result[:ballot_measures]&.size || 0
+      total_races += result[:races]&.count { |r| r[:import_status] == "created" } || 0
+      total_candidates += result[:races]&.sum { |r| r[:candidates]&.count { |c| c[:import_status] == "created" } || 0 } || 0
+      total_measures += result[:ballot_measures]&.count { |m| m[:import_status] == "created" } || 0
 
       import.update!(
         results: all_results,
@@ -47,7 +47,7 @@ class BallotpediaScraperService
   private
 
   def process_url(url)
-    scraped = FirecrawlService.scrape(url)
+    scraped = scrape_with_retry(url)
     markdown = scraped[:content]
     page_title = scraped[:title]
 
@@ -78,6 +78,26 @@ class BallotpediaScraperService
       ballot_measures: [],
       errors: []
     }
+  end
+
+  CDN_ERROR_PATTERN = /50[0-9]|backend fetch failed/i
+
+  def scrape_with_retry(url, max_attempts: 3)
+    max_attempts.times do |attempt|
+      scraped = FirecrawlService.scrape(url)
+      title = scraped[:title].to_s
+
+      if title.match?(CDN_ERROR_PATTERN)
+        if attempt < max_attempts - 1
+          log "[BallotpediaScraperService].scrape_with_retry - attempt #{attempt + 1}/#{max_attempts} got CDN error (#{title.truncate(60)}), retrying in 3s..."
+          sleep 3
+        else
+          raise "Ballotpedia CDN error after #{max_attempts} attempts: #{title}"
+        end
+      else
+        return scraped
+      end
+    end
   end
 
   def extract_via_haiku(markdown, url)
@@ -254,12 +274,17 @@ class BallotpediaScraperService
           status: "upcoming"
         )
 
+        race_import_status = race.previously_new_record? ? "created" : "unchanged"
+
         race.update!(race_type: race_election_type) if race_election_type.present?
+        if race_import_status == "unchanged" && race.saved_changes?
+          race_import_status = "updated"
+        end
 
         candidates_imported = []
         (race_hash["candidates"] || []).each do |cand|
           begin
-            ElectionImportService.import_candidacy(
+            candidacy = ElectionImportService.import_candidacy(
               race: race,
               name: cand["name"],
               party: cand["party"] || "No Party Preference",
@@ -267,10 +292,12 @@ class BallotpediaScraperService
               withdrew: cand["withdrew"] || false,
               campaign_website: cand["campaign_website"]
             )
+            cand_status = candidacy.previously_new_record? ? "created" : "unchanged"
             candidates_imported << {
               name: cand["name"],
               party: cand["party"],
-              is_incumbent: cand["is_incumbent"] || false
+              is_incumbent: cand["is_incumbent"] || false,
+              import_status: cand_status
             }
           rescue => e
             errors << "Candidate '#{cand['name']}' failed: #{e.message}"
@@ -281,6 +308,7 @@ class BallotpediaScraperService
         races << {
           race_id: race.id,
           name: race.name,
+          import_status: race_import_status,
           candidates_imported: candidates_imported.size,
           candidates: candidates_imported,
           extracted: {
@@ -309,6 +337,10 @@ class BallotpediaScraperService
         scope = SCOPE_MAP[measure_hash["jurisdiction_code"]] || {}
         identifier = measure_hash["identifier"].presence || measure_hash["title"]
 
+        # Pre-check existence since import_ballot_measure always calls update!
+        # which resets previously_new_record?
+        existed_before = BallotMeasure.where(election: election, identifier: identifier).exists?
+
         measure = ElectionImportService.import_ballot_measure(
           election: election,
           identifier: identifier,
@@ -323,11 +355,20 @@ class BallotpediaScraperService
           scope_value: scope[:scope_value]
         )
 
+        if !existed_before
+          measure_import_status = "created"
+        elsif measure.saved_changes?
+          measure_import_status = "updated"
+        else
+          measure_import_status = "unchanged"
+        end
+
         ballot_measures << {
           measure_id: measure.id,
           identifier: measure.identifier,
           title: measure.title,
           status: measure.status,
+          import_status: measure_import_status,
           extracted: {
             jurisdiction_code: measure_hash["jurisdiction_code"],
             scope_key: scope[:scope_key],

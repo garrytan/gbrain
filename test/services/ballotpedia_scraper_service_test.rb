@@ -36,6 +36,14 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert @import.races_created >= 2
     assert @import.candidates_created >= 5
     assert @import.duration_ms.present?
+
+    # All first-import items should be "created"
+    result["races"].each do |race|
+      assert_equal "created", race["import_status"], "Race '#{race['name']}' should be created on first import"
+      race["candidates"].each do |c|
+        assert_equal "created", c["import_status"], "Candidate '#{c['name']}' should be created on first import"
+      end
+    end
   end
 
   # ── Office miss ──
@@ -53,6 +61,40 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     # One race should succeed, one should fail
     assert_equal 1, result["races"].size
     assert result["errors"].any? { |e| e.include?("Office not found") }
+  end
+
+  # ── CDN 503 retry ──
+
+  test "retries on Ballotpedia CDN 503 error and succeeds" do
+    error_response = { content: "Backend fetch failed", title: "503 Backend fetch failed", url: "https://ballotpedia.org/City_elections_in_San_Francisco" }
+    ok_response = { content: sample_markdown, title: "City elections in San Francisco, California (2026)", url: "https://ballotpedia.org/City_elections_in_San_Francisco" }
+
+    FirecrawlService.unstub(:scrape)
+    call_count = 0
+    FirecrawlService.stubs(:scrape).with { call_count += 1; true }.returns(error_response).then.returns(ok_response)
+
+    @service.stubs(:sleep)
+    @service.process_import!(@import)
+
+    @import.reload
+    assert_equal "complete", @import.status
+    assert_equal "complete", @import.results.first["status"]
+    assert call_count >= 2, "Expected at least 2 scrape attempts, got #{call_count}"
+  end
+
+  test "fails after max retry attempts on persistent CDN error" do
+    error_response = { content: "Backend fetch failed", title: "503 Backend fetch failed", url: "https://ballotpedia.org/City_elections_in_San_Francisco" }
+
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).returns(error_response)
+
+    @service.stubs(:sleep)
+    @service.process_import!(@import)
+
+    @import.reload
+    assert_equal "complete", @import.status
+    assert_equal "failed", @import.results.first["status"]
+    assert_match(/CDN error after 3 attempts/, @import.results.first["error"])
   end
 
   # ── Firecrawl failure ──
@@ -130,6 +172,87 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
     assert_equal races_before, Race.count
     assert_equal candidates_before, Candidacy.count
+
+    # Second import should show "unchanged" status
+    import2.reload
+    result = import2.results.first
+    result["races"].each do |race|
+      assert_equal "unchanged", race["import_status"], "Race '#{race['name']}' should be unchanged on re-import"
+      race["candidates"].each do |c|
+        assert_equal "unchanged", c["import_status"], "Candidate '#{c['name']}' should be unchanged on re-import"
+      end
+    end
+
+    # Counters should be 0 since nothing was newly created
+    assert_equal 0, import2.races_created
+    assert_equal 0, import2.candidates_created
+  end
+
+  # ── Updated status detection ──
+
+  test "marks race as updated when race_type changes" do
+    # First import creates races with election_type "general"
+    @service.process_import!(@import)
+
+    # Second import with election_type changed to "special"
+    import2 = BallotpediaImport.create!(
+      user: @admin,
+      urls: ["https://ballotpedia.org/City_elections_in_San_Francisco"]
+    )
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_changed_election_type)
+    @service.process_import!(import2)
+
+    import2.reload
+    result = import2.results.first
+    race = result["races"].first
+    assert_equal "updated", race["import_status"], "Race should be 'updated' when race_type changes"
+  end
+
+  test "marks ballot measure as updated when attributes change" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    @service.process_import!(@import)
+
+    # Second import with changed status
+    import2 = BallotpediaImport.create!(
+      user: @admin,
+      urls: ["https://ballotpedia.org/City_elections_in_San_Francisco"]
+    )
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_measure_updated_status)
+    @service.process_import!(import2)
+
+    import2.reload
+    result = import2.results.first
+    prop1 = result["ballot_measures"].find { |m| m["identifier"] == "Proposition 1" }
+    assert_equal "updated", prop1["import_status"], "Measure should be 'updated' when status changes"
+  end
+
+  test "ballot measures import_status on first import is created" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    @service.process_import!(@import)
+
+    @import.reload
+    result = @import.results.first
+    result["ballot_measures"].each do |m|
+      assert_equal "created", m["import_status"], "Measure '#{m['identifier']}' should be created on first import"
+    end
+  end
+
+  test "ballot measures import_status on re-import with same data is unchanged" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    @service.process_import!(@import)
+
+    import2 = BallotpediaImport.create!(
+      user: @admin,
+      urls: ["https://ballotpedia.org/City_elections_in_San_Francisco"]
+    )
+    @service.process_import!(import2)
+
+    import2.reload
+    result = import2.results.first
+    result["ballot_measures"].each do |m|
+      assert_equal "unchanged", m["import_status"], "Measure '#{m['identifier']}' should be unchanged on re-import"
+    end
+    assert_equal 0, import2.measures_created
   end
 
   # ── State transitions ──
@@ -426,6 +549,70 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
               "placed_by" => "legislature",
               "official_summary" => "Establishes a public benefit AI accountability commission.",
               "ballotpedia_url" => "https://ballotpedia.org/California_AI_Commission_(2026)"
+            }
+          ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_response_changed_election_type
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_changed",
+        name: "extract_election_data",
+        input: {
+          "races" => [
+            {
+              "office_title" => "Board of Supervisors",
+              "jurisdiction_code" => "ca_sf",
+              "district_number" => 2,
+              "election_date" => "2026-11-03",
+              "election_type" => "special",
+              "candidates" => [
+                { "name" => "Stephen Sherrill", "party" => "Nonpartisan", "is_incumbent" => true, "withdrew" => false }
+              ]
+            }
+          ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_response_measure_updated_status
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_measure_updated",
+        name: "extract_election_data",
+        input: {
+          "ballot_measures" => [
+            {
+              "identifier" => "Proposition 1",
+              "title" => "Public Campaign Financing",
+              "jurisdiction_code" => "ca",
+              "election_date" => "2026-11-03",
+              "status" => "qualified",
+              "measure_type" => "initiative",
+              "placed_by" => "initiative",
+              "official_summary" => "Allows public financing of election campaigns.",
+              "ballotpedia_url" => "https://ballotpedia.org/California_Prop_1_(2026)"
+            },
+            {
+              "identifier" => "Measure A",
+              "title" => "Parks and Recreation Bond",
+              "jurisdiction_code" => "ca_sf",
+              "election_date" => "2026-11-03",
+              "status" => "qualified",
+              "measure_type" => "bond",
+              "placed_by" => "supervisors",
+              "official_summary" => "Authorizes bonds for park improvements.",
+              "ballotpedia_url" => nil
             }
           ]
         }
