@@ -8,16 +8,12 @@
 #   - evidence_preview [{title, url, date, key_quote}]
 #   - article_ids
 #
-# Inlines the LLM calling pattern from StoryClusteringService:
-#   LlmClient → single user message → tool_choice forced → parse tool_use response
-#   Not extracted to a concern because the tool schemas and response processing
-#   are completely different between the two services (~22 lines shared vs ~190 unique).
-#
 # Pipeline position:
 #   NewsScanJob → NewsScanService → [this service] → NewsScanCluster records
 #
 class NewsScanClusteringService
   include VerboseLogging
+  include ClusterBriefingTool
 
   def initialize(verbose: false)
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
@@ -31,7 +27,7 @@ class NewsScanClusteringService
     log "[NewsScanClusteringService].cluster! - channel=#{channel.display_name}, articles=#{articles.length}"
 
     prompt = build_prompt(channel, articles)
-    clusters_data = call_llm(prompt)
+    clusters_data = call_clustering_llm(prompt: prompt)
 
     unless clusters_data
       log "[NewsScanClusteringService].cluster! - no clusters returned from LLM"
@@ -42,39 +38,6 @@ class NewsScanClusteringService
   end
 
   private
-
-  # ─────────────────────────────────────────────────────────
-  # LLM calling pattern (inlined from StoryClusteringService):
-  #   1. Build single user message with channel context
-  #   2. Force tool_choice to produce_briefing
-  #   3. Parse tool_use response, extract clusters array
-  #   4. Handle both string and symbol keys (API inconsistency)
-  # ─────────────────────────────────────────────────────────
-  def call_llm(prompt)
-    response = @llm.chat(
-      messages: [{ role: :user, content: prompt }],
-      tools: [briefing_tool],
-      tool_choice: { type: "tool", name: "produce_briefing" },
-      max_tokens: 8192
-    )
-
-    tool_use = response[:tool_use]&.first
-    unless tool_use
-      log "[NewsScanClusteringService].call_llm - no tool response"
-      return nil
-    end
-
-    input = tool_use[:input]
-    clusters = input.is_a?(Hash) ? input["clusters"] || input[:clusters] : nil
-
-    unless clusters.is_a?(Array)
-      log "[NewsScanClusteringService].call_llm - invalid response format"
-      return nil
-    end
-
-    log "[NewsScanClusteringService].call_llm - LLM returned #{clusters.length} clusters"
-    clusters
-  end
 
   def persist_clusters(news_scan, channel, clusters_data, articles)
     article_id_set = articles.map(&:id).to_set
@@ -214,66 +177,5 @@ class NewsScanClusteringService
       lines << "Text:\n#{article.exa_text.to_s.truncate(3000)}" if article.exa_text.present?
       lines.join("\n")
     end.join("\n\n---\n\n")
-  end
-
-  def briefing_tool
-    {
-      name: "produce_briefing",
-      description: "Produce editorial briefing with scored story clusters",
-      input_schema: {
-        type: "object",
-        properties: {
-          clusters: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                headline: {
-                  type: "string",
-                  description: "Sharp, specific headline for this story angle"
-                },
-                angle: {
-                  type: "string",
-                  description: "Story angle (e.g., 'policy impact', 'community reaction', 'follow the money')"
-                },
-                why_interesting: {
-                  type: "string",
-                  description: "1-2 sentences: why an admin should care about this right now"
-                },
-                worthiness_score: {
-                  type: "integer",
-                  description: "0-100 worthiness score. 80+ = must cover, 50-79 = interesting, 40-49 = marginal, <40 = skip"
-                },
-                article_ids: {
-                  type: "array",
-                  items: { type: "integer" },
-                  description: "IDs of articles in this cluster"
-                },
-                evidence_preview: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    properties: {
-                      title: { type: "string" },
-                      url: { type: "string" },
-                      date: { type: "string" },
-                      key_quote: { type: "string", description: "Most telling quote from this article" }
-                    },
-                    required: %w[title url]
-                  },
-                  description: "Key evidence from articles for quick admin scanning"
-                },
-                editorial_brief: {
-                  type: "string",
-                  description: "Full editorial suggestion: factual core, angle, which sources to emphasize, what to dig deeper on"
-                }
-              },
-              required: %w[headline worthiness_score article_ids]
-            }
-          }
-        },
-        required: ["clusters"]
-      }
-    }
   end
 end

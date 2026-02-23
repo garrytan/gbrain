@@ -1,0 +1,48 @@
+# Async wrapper for PostSourceFinderService.
+#
+# Writes status updates to Rails.cache for client polling:
+#   key: "post_source_search:#{post_id}:#{search_id}"
+#
+# Status lifecycle:
+#   searching → clustering → complete | failed
+#
+class PostSourceSearchJob < ApplicationJob
+  queue_as :low
+
+  CACHE_TTL = 10.minutes
+
+  def perform(post_id, query, search_id)
+    post = Post.includes(:channels).find(post_id)
+    cache_key = self.class.cache_key(post_id, search_id)
+
+    write_status(cache_key, status: "searching")
+
+    service = PostSourceFinderService.new(post)
+    result = service.search!(query: query)
+
+    write_status(cache_key, status: "complete", result: result)
+  rescue ExaService::Error, ExaService::RateLimitError, ExaService::ApiKeyMissingError,
+         Anthropic::Errors::APIError => e
+    Rails.logger.error("[PostSourceSearchJob] Failed for post=#{post_id} search=#{search_id}: #{e.class}: #{e.message}")
+    Rails.logger.error(e.backtrace.first(5).join("\n"))
+
+    write_status(cache_key, status: "failed", error: "#{e.class}: #{e.message}")
+  end
+
+  def self.cache_key(post_id, search_id)
+    "post_source_search:#{post_id}:#{search_id}"
+  end
+
+  private
+
+  def write_status(cache_key, **data)
+    Rails.cache.write(cache_key, data, expires_in: CACHE_TTL)
+    # Verify the write is immediately readable (cross-process cache debugging)
+    verify = Rails.cache.read(cache_key)
+    if verify
+      Rails.logger.info("[PostSourceSearchJob] Cache WRITE+VERIFY OK: #{cache_key} status=#{data[:status]}")
+    else
+      Rails.logger.error("[PostSourceSearchJob] Cache WRITE FAILED: #{cache_key} status=#{data[:status]} — wrote but read returned nil!")
+    end
+  end
+end
