@@ -118,6 +118,7 @@ ALWAYS use these tools to get accurate, up-to-date information rather than relyi
 - For policy background, GrowSF opinions, news, or context -> use search_knowledge
 - NEVER guess district numbers from ZIP codes or your training data - always use the tools
 
+When search_knowledge returns nothing relevant, ALWAYS follow up with search_web before telling the admin you don't have information. Admins expect thorough research — exhaust all tools before admitting a gap.
 When users ask about background on issues, ALWAYS use search_knowledge first before answering.
 When users ask about Garry's tweets or his latest takes, ALWAYS use search_knowledge to find his actual tweets.
 When users ask about past election results, ALWAYS use lookup_election_results.

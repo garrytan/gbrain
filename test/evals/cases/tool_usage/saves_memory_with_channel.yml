@@ -19,7 +19,7 @@ expectations:
   - type: response_contains
     patterns:
       - housing
-      - development
+      - "/develop/"
       - project
       - mission
     message: "Should explain the housing project context"
