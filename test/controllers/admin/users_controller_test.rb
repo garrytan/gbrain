@@ -91,12 +91,20 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
 
   test "block action blocks user and redirects" do
     user = users(:regular_user)
-    post block_admin_user_path(user)
+
+    assert_difference "AdminAuditEvent.count", 1 do
+      post block_admin_user_path(user)
+    end
 
     assert_redirected_to admin_user_path(user)
     assert user.reload.blocked?
     assert_equal @admin, user.blocked_by
     assert flash[:notice].include?("blocked")
+
+    audit = AdminAuditEvent.last
+    assert_equal "block_user", audit.action
+    assert_equal user, audit.target_user
+    assert_equal @admin, audit.admin_user
   end
 
   test "block action destroys user sessions" do
@@ -119,11 +127,18 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
 
   test "unblock action unblocks user and redirects" do
     blocked = users(:blocked_user)
-    post unblock_admin_user_path(blocked)
+
+    assert_difference "AdminAuditEvent.count", 1 do
+      post unblock_admin_user_path(blocked)
+    end
 
     assert_redirected_to admin_user_path(blocked)
     assert_not blocked.reload.blocked?
     assert flash[:notice].include?("unblocked")
+
+    audit = AdminAuditEvent.last
+    assert_equal "unblock_user", audit.action
+    assert_equal blocked, audit.target_user
   end
 
   test "show page displays blocked banner for blocked user" do

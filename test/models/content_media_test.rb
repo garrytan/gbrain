@@ -1769,4 +1769,62 @@ class ContentMediaTest < ActiveSupport::TestCase
       )
     end
   end
+
+  # ─────────────────────────────────────────────────────────
+  # create_from_upload! magic byte validation
+  # ─────────────────────────────────────────────────────────
+
+  test "create_from_upload! rejects file with invalid magic bytes" do
+    # Random bytes that don't match any supported image format
+    bad_bytes = StringIO.new("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B")
+    file = ActionDispatch::Http::UploadedFile.new(
+      tempfile: bad_bytes,
+      filename: "fake.jpg",
+      type: "image/jpeg"
+    )
+
+    assert_raises(ArgumentError, "Unsupported image format") do
+      ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    end
+  end
+
+  test "create_from_upload! accepts file with valid JPEG magic bytes" do
+    # JPEG magic bytes: FF D8 FF + enough padding
+    jpeg_bytes = StringIO.new("\xFF\xD8\xFF\xE0" + "\x00" * 8)
+    file = ActionDispatch::Http::UploadedFile.new(
+      tempfile: jpeg_bytes,
+      filename: "photo.jpg",
+      type: "image/jpeg"
+    )
+
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    assert_equal "photo", media.media_type
+    assert media.persisted?
+  end
+
+  test "create_from_upload! accepts valid PNG regardless of declared content type" do
+    # PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A + padding
+    png_bytes = StringIO.new("\x89PNG\r\n\x1A\n" + "\x00" * 4)
+    file = ActionDispatch::Http::UploadedFile.new(
+      tempfile: png_bytes,
+      filename: "image.bmp",
+      type: "image/bmp"  # wrong content type — magic bytes should override
+    )
+
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    assert_equal "photo", media.media_type
+  end
+
+  test "create_from_upload! skips magic byte check for video files" do
+    # Random bytes — should not matter for video
+    random_bytes = StringIO.new(SecureRandom.random_bytes(12))
+    file = ActionDispatch::Http::UploadedFile.new(
+      tempfile: random_bytes,
+      filename: "clip.mp4",
+      type: "video/mp4"
+    )
+
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    assert_equal "video", media.media_type
+  end
 end
