@@ -42,7 +42,8 @@
     { id: "overview", label: "Overview", active: current_tab == "overview" },
     { id: "activity", label: "Activity", active: current_tab == "activity", count: @user.article_views.engaged.count },
     { id: "emails", label: "Emails", active: current_tab == "emails", count: @unread_reply_count > 0 ? @unread_reply_count : nil },
-    { id: "application", label: "Application", active: current_tab == "application", disabled: @membership.nil? }
+    { id: "application", label: "Application", active: current_tab == "application", disabled: @membership.nil? },
+    { id: "audit", label: "Audit Log", active: current_tab == "audit", count: @audit_events_on_user.size + @audit_events_by_user.size > 0 ? @audit_events_on_user.size + @audit_events_by_user.size : nil }
   ] %>
   <%= render "shared/tabs", tabs: tabs, size: "sm" %>
 
@@ -632,6 +633,131 @@
       <% else %>
         <div class="card p-4">
           <p class="text-muted">No membership application.</p>
+        </div>
+      <% end %>
+    </div>
+
+    <%# ═══════════════ Audit Log Tab ═══════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'audit' %>">
+      <% if @audit_events_on_user.empty? && @audit_events_by_user.empty? %>
+        <div class="card p-4">
+          <p class="text-light">No audit events recorded for this user.</p>
+        </div>
+      <% else %>
+        <%# Actions taken ON this user %>
+        <% if @audit_events_on_user.any? %>
+          <div class="card mb-3">
+            <div class="p-3" style="border-bottom: 1px solid var(--fog);">
+              <h2 class="text-sm font-semibold">Actions on this user</h2>
+            </div>
+            <%# Desktop table %>
+            <div class="hidden md:block">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Action</th>
+                    <th>Admin</th>
+                    <th>IP</th>
+                    <th>Details</th>
+                    <th>When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <% @audit_events_on_user.each do |event| %>
+                    <%= render "admin/audit_events/event_row", event: event, show_target: false %>
+                  <% end %>
+                </tbody>
+              </table>
+            </div>
+            <%# Mobile cards %>
+            <div class="md:hidden">
+              <% @audit_events_on_user.each do |event| %>
+                <%
+                  badge_class = case event.action
+                  when "block_user", "reject_membership" then "badge-danger"
+                  when "unblock_user", "approve_membership", "unreject_membership", "unskip_membership" then "badge-success"
+                  when "impersonate_user", "stop_impersonating" then "badge-warning"
+                  when "grant_lifetime" then "badge-purple"
+                  when "skip_membership", "unapprove_membership" then "badge-neutral"
+                  else "badge-info"
+                  end
+                %>
+                <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <span class="badge <%= badge_class %>"><%= event.action.titleize %></span>
+                    <span class="text-xs text-light"><%= time_ago_in_words(event.created_at) %> ago</span>
+                  </div>
+                  <div class="text-xs">
+                    <span class="text-muted">by</span>
+                    <% if event.admin_user %>
+                      <%= link_to event.admin_user.name || event.admin_user.email_address, admin_user_path(event.admin_user), class: "link" %>
+                    <% else %>
+                      <span class="text-light">Deleted user</span>
+                    <% end %>
+                  </div>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <%# Actions taken BY this user (if admin) %>
+        <% if @audit_events_by_user.any? %>
+          <div class="card mb-3">
+            <div class="p-3" style="border-bottom: 1px solid var(--fog);">
+              <h2 class="text-sm font-semibold">Actions by this user</h2>
+            </div>
+            <%# Desktop table %>
+            <div class="hidden md:block">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Action</th>
+                    <th>Target</th>
+                    <th>IP</th>
+                    <th>Details</th>
+                    <th>When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <% @audit_events_by_user.each do |event| %>
+                    <%= render "admin/audit_events/event_row", event: event, show_admin: false %>
+                  <% end %>
+                </tbody>
+              </table>
+            </div>
+            <%# Mobile cards %>
+            <div class="md:hidden">
+              <% @audit_events_by_user.each do |event| %>
+                <%
+                  badge_class = case event.action
+                  when "block_user", "reject_membership" then "badge-danger"
+                  when "unblock_user", "approve_membership", "unreject_membership", "unskip_membership" then "badge-success"
+                  when "impersonate_user", "stop_impersonating" then "badge-warning"
+                  when "grant_lifetime" then "badge-purple"
+                  when "skip_membership", "unapprove_membership" then "badge-neutral"
+                  else "badge-info"
+                  end
+                %>
+                <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <span class="badge <%= badge_class %>"><%= event.action.titleize %></span>
+                    <span class="text-xs text-light"><%= time_ago_in_words(event.created_at) %> ago</span>
+                  </div>
+                  <div class="text-xs">
+                    <% if event.target_user %>
+                      <span class="text-muted">on</span>
+                      <%= link_to event.target_user.name || event.target_user.email_address, admin_user_path(event.target_user), class: "link" %>
+                    <% end %>
+                  </div>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <div class="mt-2">
+          <%= link_to "View all audit events for this user →", admin_audit_events_path(user_id: @user.id), class: "link text-xs" %>
         </div>
       <% end %>
     </div>

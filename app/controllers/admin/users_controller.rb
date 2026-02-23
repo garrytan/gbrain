@@ -128,6 +128,14 @@ class Admin::UsersController < Admin::BaseController
       .limit(20)
     @unread_reply_count = @user.user_replies.unread.count
 
+    # Audit log tab data
+    @audit_events_on_user = AdminAuditEvent
+      .where(target_user_id: @user.id)
+      .includes(:admin_user).order(created_at: :desc).limit(20)
+    @audit_events_by_user = AdminAuditEvent
+      .where(admin_user_id: @user.id)
+      .includes(:target_user).order(created_at: :desc).limit(20)
+
     # Membership application tab data
     @membership = @user.membership
     if @membership

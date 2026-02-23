@@ -1,0 +1,59 @@
+<%#
+  Renders a single AdminAuditEvent as a table row.
+  Locals: event (AdminAuditEvent), show_target (bool, default true), show_admin (bool, default true)
+%>
+<% show_target = local_assigns.fetch(:show_target, true) %>
+<% show_admin = local_assigns.fetch(:show_admin, true) %>
+<%
+  badge_class = case event.action
+  when "block_user", "reject_membership"
+    "badge-danger"
+  when "unblock_user", "approve_membership", "unreject_membership", "unskip_membership"
+    "badge-success"
+  when "impersonate_user", "stop_impersonating"
+    "badge-warning"
+  when "grant_lifetime"
+    "badge-purple"
+  when "skip_membership", "unapprove_membership"
+    "badge-neutral"
+  else
+    "badge-info"
+  end
+%>
+<tr>
+  <td>
+    <span class="badge <%= badge_class %>"><%= event.action.titleize %></span>
+  </td>
+  <% if show_admin %>
+    <td>
+      <% if event.admin_user %>
+        <%= link_to event.admin_user.name || event.admin_user.email_address, admin_user_path(event.admin_user), class: "link" %>
+      <% else %>
+        <span class="text-light">Deleted user</span>
+      <% end %>
+    </td>
+  <% end %>
+  <% if show_target %>
+    <td>
+      <% if event.target_user %>
+        <%= link_to event.target_user.name || event.target_user.email_address, admin_user_path(event.target_user), class: "link" %>
+      <% elsif event.target_type.present? %>
+        <span class="text-light"><%= event.target_type %>#<%= event.target_id %></span>
+      <% else %>
+        <span class="text-light">—</span>
+      <% end %>
+    </td>
+  <% end %>
+  <td class="text-xs text-light"><%= event.ip_address || "—" %></td>
+  <td>
+    <% if event.metadata.present? && event.metadata.any? %>
+      <details>
+        <summary class="text-xs text-muted cursor-pointer">details</summary>
+        <div class="mt-1 text-xs font-mono" style="word-break: break-all;"><%= event.metadata.to_json %></div>
+      </details>
+    <% else %>
+      <span class="text-light">—</span>
+    <% end %>
+  </td>
+  <td class="text-xs text-light" style="white-space: nowrap;"><%= time_ago_in_words(event.created_at) %> ago</td>
+</tr>
