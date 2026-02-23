@@ -32,7 +32,7 @@ class ChatResponderService
     @llm = LlmClient.new(adapter: AnthropicAdapter.for_channel(:chat))
     @context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
     @tool_call_log = []
-    @max_tokens = @user.admin? ? 8192 : nil  # nil = adapter default (4096)
+    @max_tokens = 16_000  # Headroom for adaptive thinking + response
   end
 
   def call(stream: false, &block)
@@ -222,5 +222,14 @@ class ChatResponderService
 
   def loop_max_tokens
     @max_tokens
+  end
+
+  def loop_thinking_config
+    { type: "adaptive" }
+  end
+
+  def loop_output_config
+    effort = @user.admin? ? "high" : "medium"
+    { effort: effort }
   end
 end

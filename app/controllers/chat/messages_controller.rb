@@ -134,15 +134,23 @@ module Chat
         case chunk[:type]
         when :iteration_start
           current_iteration_text = ""
+        when :thinking_start
+          sse_write("thinking_start", {})
+        when :thinking
+          # Real model thinking (from extended/adaptive thinking)
+          sse_write("thinking_chunk", { content: chunk[:content] })
+        when :thinking_end
+          # End of a model thinking block
+          sse_write("thinking_block_end", {})
         when :text
           full_response += chunk[:content]
           current_iteration_text += chunk[:content]
           sse_write("chunk", { content: chunk[:content] })
         when :iteration_end
           if chunk[:has_tool_use]
-            # This iteration's text was reasoning
-            reasoning_traces << { type: "thinking", content: current_iteration_text } if current_iteration_text.present?
-            sse_write("thinking_end", {})
+            # This iteration's text was reasoning (pre-tool-call text)
+            reasoning_traces << { type: "reasoning", content: current_iteration_text } if current_iteration_text.present?
+            sse_write("reasoning_end", {})
           else
             # This iteration's text is the final answer
             sse_write("answer_start", {})
@@ -179,7 +187,7 @@ module Chat
             sse_write("tool_result", data)
           end
         else
-          # :tool_input and other adapter events — intentionally ignored
+          # :tool_input, :signature, and other adapter events — intentionally ignored
         end
       end
 
@@ -187,8 +195,8 @@ module Chat
       assistant_msg = @conversation.chat_messages.where(role: "assistant").last
       extra_metadata = {}
 
-      # Save reasoning traces (only if there was actual thinking or tool use)
-      if reasoning_traces.any? { |t| t[:type] == "thinking" || t[:type] == "tool" }
+      # Save reasoning traces (only if there was actual reasoning or tool use)
+      if reasoning_traces.any? { |t| t[:type] == "reasoning" || t[:type] == "tool" }
         extra_metadata["reasoning_traces"] = reasoning_traces
       end
 
