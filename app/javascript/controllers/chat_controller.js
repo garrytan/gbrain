@@ -35,13 +35,22 @@ export default class extends Controller {
   // Store pending message content while signup modal is open
   pendingMessageContent = null
 
+  // Streaming state — suppresses auto-scroll during chunk delivery
+  isStreaming = false
+
+  // Timer tracking for cleanup on disconnect
+  _pendingTimeouts = new Set()
+  _pendingInterval = null
+
   connect() {
     this.scrollToBottom()
 
-    // Watch for new messages being added and auto-scroll
+    // Watch for new messages being added and auto-scroll (but not during streaming)
     if (this.hasMessagesTarget) {
       this.observer = new MutationObserver(() => {
-        this.scrollToBottom()
+        if (!this.isStreaming) {
+          this.scrollToBottom()
+        }
       })
       this.observer.observe(this.messagesTarget, { childList: true, subtree: true })
     }
@@ -114,6 +123,29 @@ export default class extends Controller {
     if (this.observer) {
       this.observer.disconnect()
     }
+    // Clean up any pending timers
+    this._clearAllTimers()
+  }
+
+  _clearAllTimers() {
+    for (const id of this._pendingTimeouts) {
+      clearTimeout(id)
+    }
+    this._pendingTimeouts.clear()
+    if (this._pendingInterval) {
+      clearInterval(this._pendingInterval)
+      this._pendingInterval = null
+    }
+  }
+
+  // Tracked setTimeout that auto-cleans from the set when fired
+  _trackedTimeout(fn, ms) {
+    const id = setTimeout(() => {
+      this._pendingTimeouts.delete(id)
+      fn()
+    }, ms)
+    this._pendingTimeouts.add(id)
+    return id
   }
 
   submit(event) {
@@ -139,6 +171,7 @@ export default class extends Controller {
   // ─── SSE Streaming ───
 
   async submitStream(content) {
+    this.isStreaming = true
     this.appendUserMessage(content)
     this.inputTarget.value = ""
     this.showLoading()
@@ -186,6 +219,7 @@ export default class extends Controller {
           '<div class="text-bridge text-sm mt-2">Connection lost. Response may be incomplete.</div>')
       }
     } finally {
+      this.isStreaming = false
       this.hideLoading()
       this.enableInput()
       this.scrollToBottom()
@@ -200,7 +234,6 @@ export default class extends Controller {
           messageEl = this.createStreamingMessage()
         }
         this.appendChunk(messageEl, data.content)
-        this.scrollToBottom()
         break
 
       case "tool_start":
@@ -387,20 +420,23 @@ export default class extends Controller {
 
     // If twttr is ready, use it
     if (window.twttr && window.twttr.widgets) {
-      setTimeout(loadWidgets, 100)
+      this._trackedTimeout(loadWidgets, 100)
     } else if (window.twttr && window.twttr.ready) {
       window.twttr.ready(loadWidgets)
     } else {
       // twttr not loaded at all - poll for it
       console.log('[Twitter] Waiting for twttr to load...')
       let attempts = 0
-      const checkTwttr = setInterval(() => {
+      if (this._pendingInterval) clearInterval(this._pendingInterval)
+      this._pendingInterval = setInterval(() => {
         attempts++
         if (window.twttr && window.twttr.widgets) {
-          clearInterval(checkTwttr)
+          clearInterval(this._pendingInterval)
+          this._pendingInterval = null
           loadWidgets()
         } else if (attempts > 50) {
-          clearInterval(checkTwttr)
+          clearInterval(this._pendingInterval)
+          this._pendingInterval = null
           console.log('[Twitter] Gave up waiting for twttr')
         }
       }, 100)
@@ -437,12 +473,12 @@ export default class extends Controller {
 
       // Keep polling until all tweets are adjusted or timeout
       if (!allAdjusted && attempts < 50) {
-        setTimeout(checkAndAdjust, 200)
+        this._trackedTimeout(checkAndAdjust, 200)
       }
     }
 
     // Start polling after a short delay
-    setTimeout(checkAndAdjust, 500)
+    this._trackedTimeout(checkAndAdjust, 500)
   }
 
   showSignupModal() {
