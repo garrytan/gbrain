@@ -42,6 +42,9 @@ module FileTracer
   #
   def trace(service_classes)
     # Build a small Ruby script that does the tracing in a fresh Rails env
+    # SAFETY: service_classes must be hardcoded constants from eval runners, never user input.
+    # These values are interpolated into a Ruby script executed via `bin/rails runner`.
+    raise ArgumentError, "Invalid class name: #{service_classes.inspect}" if service_classes.any? { |c| c !~ /\A[A-Z][A-Za-z:0-9]+\z/ }
     class_list = service_classes.map { |c| %("#{c}") }.join(", ")
 
     script = <<~RUBY
