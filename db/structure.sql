@@ -2314,7 +2314,8 @@ CREATE TABLE public.people (
     updated_at timestamp(6) without time zone NOT NULL,
     website character varying,
     vote_smart_id integer,
-    interest_group_ratings jsonb DEFAULT '{}'::jsonb
+    interest_group_ratings jsonb DEFAULT '{}'::jsonb,
+    ballotpedia_url character varying
 );
 
 
@@ -2713,7 +2714,8 @@ CREATE TABLE public.races (
     total_votes integer,
     updated_at timestamp(6) without time zone NOT NULL,
     verified boolean DEFAULT false,
-    race_type character varying DEFAULT 'general'::character varying
+    race_type character varying DEFAULT 'general'::character varying,
+    ballotpedia_url character varying
 );
 
 
@@ -8144,6 +8146,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260223033340'),
 ('20260223012917'),
 ('20260223010342'),
+('20260222231000'),
 ('20260222230742'),
 ('20260222223456'),
 ('20260222221315'),

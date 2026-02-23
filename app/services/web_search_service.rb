@@ -44,6 +44,7 @@ class WebSearchService
   end
 
   API_URL = "https://api.exa.ai/search"
+  CONTENTS_URL = "https://api.exa.ai/contents"
   MAX_RETRIES = 3
   BASE_DELAY = 2 # seconds
   TIMEOUT = 30 # seconds
@@ -60,6 +61,32 @@ class WebSearchService
     # Check if the API key is configured (used for conditional tool inclusion)
     def available?
       api_key_configured?
+    end
+
+    # Fetch content for a specific URL via Exa /contents endpoint.
+    # Useful as a fallback when Firecrawl is blocked by CDN (e.g. Ballotpedia 503s).
+    #
+    # @param url [String] the URL to fetch content from
+    # @param max_characters [Integer] max content length (default 100_000 for full pages)
+    # @return [Hash] { title:, url:, content: }
+    def fetch_content(url, max_characters: 100_000)
+      raise Error, "EXA_API_KEY not configured" unless api_key_configured?
+      raise Error, "URL cannot be blank" if url.blank?
+
+      body = {
+        ids: [url],
+        text: { maxCharacters: max_characters }
+      }
+
+      response = with_retry(url) do
+        connection.post(CONTENTS_URL) do |req|
+          req.headers["Authorization"] = "Bearer #{api_key}"
+          req.headers["Content-Type"] = "application/json"
+          req.body = body.to_json
+        end
+      end
+
+      handle_contents_response(response, url)
     end
 
     # Search the web via Exa API
@@ -120,6 +147,31 @@ class WebSearchService
       body[:startPublishedDate] = start_date if start_date.present?
 
       body
+    end
+
+    def handle_contents_response(response, url)
+      case response.status
+      when 200
+        body = parse_body(response)
+        results = body["results"] || []
+        raise Error, "Exa /contents returned no results for #{url}" if results.empty?
+
+        result = results.first
+        content = result["text"] || result["content"]
+
+        { title: result["title"], url: result["url"] || url, content: content }
+      when 429
+        retry_after = response.headers["retry-after"]&.to_i || 60
+        raise RateLimitError.new("Rate limited by Exa API", retry_after: retry_after)
+      when 400..499
+        body = parse_body(response)
+        message = body["error"] || body["message"] || "Client error"
+        raise ClientError.new("Exa API error: #{message}", status_code: response.status)
+      when 500..599
+        raise ServerError.new("Exa API server error (#{response.status})", status_code: response.status)
+      else
+        raise Error, "Unexpected Exa API response: #{response.status}"
+      end
     end
 
     def handle_response(response, query)

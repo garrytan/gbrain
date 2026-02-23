@@ -15,7 +15,7 @@ class ElectionImportService
     end
 
     # Import a race for an office
-    def import_race(election:, office_title:, jurisdiction_code: nil, district_number: nil, district_type: nil, status: "completed")
+    def import_race(election:, office_title:, jurisdiction_code: nil, district_number: nil, district_type: nil, status: "completed", ballotpedia_url: nil)
       jurisdiction_code ||= "ca_sf"
       jurisdiction = Jurisdiction.find_by!(code: jurisdiction_code)
 
@@ -41,6 +41,11 @@ class ElectionImportService
         r.district_type = resolved_district_type
         r.district_number = district_number
         r.status = status
+        r.ballotpedia_url = ballotpedia_url if r.respond_to?(:ballotpedia_url=)
+      end
+
+      if ballotpedia_url.present? && race.respond_to?(:ballotpedia_url) && race.ballotpedia_url.blank?
+        race.update!(ballotpedia_url: ballotpedia_url)
       end
 
       puts "    Created/found race: #{race.name}"
@@ -48,9 +53,14 @@ class ElectionImportService
     end
 
     # Import a person and their candidacy
-    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {})
+    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {}, ballotpedia_url: nil)
       person = Person.find_or_create_by!(name: name) do |p|
         p.party = party
+        p.ballotpedia_url = ballotpedia_url if p.respond_to?(:ballotpedia_url=)
+      end
+
+      if ballotpedia_url.present? && person.respond_to?(:ballotpedia_url) && person.ballotpedia_url.blank?
+        person.update!(ballotpedia_url: ballotpedia_url)
       end
 
       candidacy = Candidacy.find_or_create_by!(race: race, person: person) do |c|

@@ -54,7 +54,10 @@ class BallotpediaScraperService
     log "[BallotpediaScraperService].process_url - scraped #{markdown.to_s.length} chars"
 
     extracted = extract_via_haiku(markdown, url)
-    import_result = import_extracted(extracted)
+    import_result = import_extracted(extracted, source_url: url)
+
+    # Enrich candidates with bios from individual Ballotpedia pages
+    enrich_candidates(import_result[:races])
 
     {
       url: url,
@@ -92,12 +95,21 @@ class BallotpediaScraperService
           log "[BallotpediaScraperService].scrape_with_retry - attempt #{attempt + 1}/#{max_attempts} got CDN error (#{title.truncate(60)}), retrying in 3s..."
           sleep 3
         else
-          raise "Ballotpedia CDN error after #{max_attempts} attempts: #{title}"
+          log "[BallotpediaScraperService].scrape_with_retry - Firecrawl CDN blocked after #{max_attempts} attempts, falling back to Exa content fetch"
+          return fetch_via_exa(url)
         end
       else
         return scraped
       end
     end
+  end
+
+  def fetch_via_exa(url)
+    result = WebSearchService.fetch_content(url)
+    log "[BallotpediaScraperService].fetch_via_exa - got #{result[:content].to_s.length} chars from Exa"
+    { content: result[:content], title: result[:title], url: result[:url] }
+  rescue => e
+    raise "Ballotpedia CDN error and Exa fallback also failed: #{e.class}: #{e.message}"
   end
 
   def extract_via_haiku(markdown, url)
@@ -161,7 +173,8 @@ class BallotpediaScraperService
                       party: { type: ["string", "null"] },
                       is_incumbent: { type: "boolean", description: "Whether this candidate is the incumbent" },
                       withdrew: { type: "boolean", description: "Whether this candidate withdrew" },
-                      campaign_website: { type: ["string", "null"] }
+                      campaign_website: { type: ["string", "null"] },
+                      ballotpedia_url: { type: ["string", "null"], description: "URL of the candidate's Ballotpedia page, extracted from markdown hyperlinks" }
                     }
                   }
                 }
@@ -222,7 +235,7 @@ class BallotpediaScraperService
     CONTEXT
   end
 
-  def import_extracted(extracted)
+  def import_extracted(extracted, source_url: nil)
     elections = []
     races = []
     ballot_measures = []
@@ -271,7 +284,8 @@ class BallotpediaScraperService
           office_title: office_title,
           jurisdiction_code: jcode,
           district_number: district_number,
-          status: "upcoming"
+          status: "upcoming",
+          ballotpedia_url: source_url
         )
 
         race_import_status = race.previously_new_record? ? "created" : "unchanged"
@@ -290,7 +304,8 @@ class BallotpediaScraperService
               party: cand["party"] || "No Party Preference",
               incumbent: cand["is_incumbent"] || false,
               withdrew: cand["withdrew"] || false,
-              campaign_website: cand["campaign_website"]
+              campaign_website: cand["campaign_website"],
+              ballotpedia_url: cand["ballotpedia_url"]
             )
             cand_status = candidacy.previously_new_record? ? "created" : "unchanged"
             candidates_imported << {
@@ -382,6 +397,159 @@ class BallotpediaScraperService
     end
 
     { elections: elections.uniq, races: races, ballot_measures: ballot_measures, errors: errors }
+  end
+
+  def enrich_candidates(race_results)
+    race_results.each do |race_result|
+      race_id = race_result[:race_id]
+      next unless race_id
+
+      candidacies = Candidacy.includes(:person).where(race_id: race_id)
+
+      candidacies.each do |candidacy|
+        person = candidacy.person
+        next if person.bio.present?
+        next if person.ballotpedia_url.blank?
+
+        begin
+          sleep 1 # Throttle to avoid Ballotpedia CDN 503s
+          scraped = scrape_with_retry(person.ballotpedia_url)
+          candidate_data = extract_candidate_via_haiku(scraped[:content], person.ballotpedia_url)
+
+          enriched_fields = []
+
+          # Update Person fields
+          person_updates = {}
+          if candidate_data["bio"].present?
+            person_updates[:bio] = candidate_data["bio"]
+            enriched_fields << "bio"
+          end
+          if candidate_data["photo_url"].present?
+            person_updates[:photo_url] = candidate_data["photo_url"]
+            enriched_fields << "photo_url"
+          end
+          if candidate_data["social_links"].present? && candidate_data["social_links"].values.any?(&:present?)
+            person_updates[:social_links] = candidate_data["social_links"]
+            enriched_fields << "social_links"
+          end
+          if candidate_data["campaign_website"].present?
+            person_updates[:website] = candidate_data["campaign_website"]
+            enriched_fields << "website"
+          end
+          if candidate_data["previous_offices"].present? && candidate_data["previous_offices"].any?
+            person_updates[:previous_offices] = candidate_data["previous_offices"]
+            enriched_fields << "previous_offices"
+          end
+          person.update!(person_updates) if person_updates.any?
+
+          # Update Candidacy fields
+          candidacy_updates = {}
+          if candidate_data["endorsements"].present? && candidate_data["endorsements"].any?
+            candidacy_updates[:endorsements] = candidate_data["endorsements"]
+            enriched_fields << "endorsements"
+          end
+          if candidate_data["funding_raised_cents"].present?
+            candidacy_updates[:funding_raised_cents] = candidate_data["funding_raised_cents"]
+            enriched_fields << "funding_raised_cents"
+          end
+          if candidate_data["funding_spent_cents"].present?
+            candidacy_updates[:funding_spent_cents] = candidate_data["funding_spent_cents"]
+            enriched_fields << "funding_spent_cents"
+          end
+          if candidate_data["policy_positions"].present? && candidate_data["policy_positions"].any?
+            candidacy_updates[:policy_positions] = candidate_data["policy_positions"]
+            enriched_fields << "policy_positions"
+          end
+          candidacy.update!(candidacy_updates) if candidacy_updates.any?
+
+          # Update results JSON for this candidate
+          cand_result = race_result[:candidates]&.find { |c| c[:name] == person.name }
+          if cand_result
+            cand_result[:enriched] = true
+            cand_result[:enrichment_fields] = enriched_fields
+          end
+
+          log "[BallotpediaScraperService].enrich_candidates - enriched #{person.name}: #{enriched_fields.join(', ')}"
+        rescue => e
+          log "[BallotpediaScraperService].enrich_candidates - FAILED for #{person.name}: #{e.class}: #{e.message}"
+          cand_result = race_result[:candidates]&.find { |c| c[:name] == person.name }
+          if cand_result
+            cand_result[:enriched] = false
+            cand_result[:enrichment_error] = e.message
+          end
+        end
+      end
+    end
+  end
+
+  def extract_candidate_via_haiku(markdown, url)
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
+
+    system_prompt = <<~SYSTEM
+      You are a structured data extraction assistant. Extract candidate biographical and campaign data from a Ballotpedia candidate page.
+      Extract all available information. If a field is not found on the page, use null.
+      For funding amounts, convert to cents (e.g. $1,234,567 → 123456700).
+      For endorsements, include the endorsing organization/person name and date if available.
+    SYSTEM
+
+    tool = {
+      name: "extract_candidate_data",
+      description: "Extract structured candidate data from a Ballotpedia candidate page.",
+      input_schema: {
+        type: "object",
+        properties: {
+          bio: { type: ["string", "null"], description: "2-3 sentence biographical summary" },
+          photo_url: { type: ["string", "null"], description: "URL of the candidate's photo" },
+          social_links: {
+            type: "object",
+            properties: {
+              twitter: { type: ["string", "null"] },
+              facebook: { type: ["string", "null"] },
+              instagram: { type: ["string", "null"] },
+              linkedin: { type: ["string", "null"] },
+              youtube: { type: ["string", "null"] }
+            }
+          },
+          campaign_website: { type: ["string", "null"], description: "Campaign website URL" },
+          endorsements: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                org: { type: "string", description: "Name of endorsing organization or person" },
+                date: { type: ["string", "null"], description: "Date of endorsement in YYYY-MM-DD format" }
+              }
+            }
+          },
+          funding_raised_cents: { type: ["integer", "null"], description: "Total campaign funding raised in cents" },
+          funding_spent_cents: { type: ["integer", "null"], description: "Total campaign funding spent in cents" },
+          policy_positions: {
+            type: "object",
+            description: "Key policy positions as topic → stance mappings"
+          },
+          previous_offices: {
+            type: "array",
+            items: { type: "string" },
+            description: "List of previously held offices"
+          }
+        }
+      }
+    }
+
+    response = adapter.chat(
+      system: system_prompt,
+      messages: [{ role: :user, content: "Extract candidate data from this Ballotpedia page (#{url}):\n\n#{markdown}" }],
+      tools: [tool],
+      tool_choice: { type: "tool", name: "extract_candidate_data" },
+      max_tokens: 4096
+    )
+
+    tool_use = response[:tool_use]&.first
+    raise "Haiku did not return tool_use for candidate extraction" unless tool_use
+
+    extracted = tool_use[:input].deep_stringify_keys
+    log "[BallotpediaScraperService].extract_candidate_via_haiku - extracted from #{url}"
+    extracted
   end
 
   def build_election_name(date, jurisdiction_code)

@@ -36,6 +36,9 @@
           <% endorsed = race.endorsed_candidate %>
           <p class="font-display text-lg font-bold text-earth-dark">
             <%= link_to race.to_s, election_race_path(race), class: "hover:text-bridge hover:underline" %>
+            <% if race.office&.jurisdiction %>
+              <span class="text-[11px] font-semibold text-hills/70 bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction.name %></span>
+            <% end %>
           </p>
 
           <% if endorsed %>

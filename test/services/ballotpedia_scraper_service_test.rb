@@ -82,11 +82,31 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert call_count >= 2, "Expected at least 2 scrape attempts, got #{call_count}"
   end
 
-  test "fails after max retry attempts on persistent CDN error" do
+  test "falls back to Exa when Firecrawl CDN errors persist" do
     error_response = { content: "Backend fetch failed", title: "503 Backend fetch failed", url: "https://ballotpedia.org/City_elections_in_San_Francisco" }
 
     FirecrawlService.unstub(:scrape)
     FirecrawlService.stubs(:scrape).returns(error_response)
+
+    WebSearchService.stubs(:fetch_content)
+      .with("https://ballotpedia.org/City_elections_in_San_Francisco")
+      .returns({ title: "City elections in San Francisco, California (2026)", url: "https://ballotpedia.org/City_elections_in_San_Francisco", content: sample_markdown })
+
+    @service.stubs(:sleep)
+    @service.process_import!(@import)
+
+    @import.reload
+    assert_equal "complete", @import.status
+    assert_equal "complete", @import.results.first["status"]
+  end
+
+  test "fails when both Firecrawl CDN and Exa fallback fail" do
+    error_response = { content: "Backend fetch failed", title: "503 Backend fetch failed", url: "https://ballotpedia.org/City_elections_in_San_Francisco" }
+
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).returns(error_response)
+
+    WebSearchService.stubs(:fetch_content).raises(WebSearchService::Error, "Exa API server error (500)")
 
     @service.stubs(:sleep)
     @service.process_import!(@import)
@@ -94,7 +114,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     @import.reload
     assert_equal "complete", @import.status
     assert_equal "failed", @import.results.first["status"]
-    assert_match(/CDN error after 3 attempts/, @import.results.first["error"])
+    assert_match(/Exa fallback also failed/, @import.results.first["error"])
   end
 
   # ── Firecrawl failure ──
@@ -349,6 +369,115 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_not_nil measure
     assert_nil measure.scope_key
     assert_nil measure.scope_value
+  end
+
+  # ── Candidate enrichment ──
+
+  test "enrichment populates person bio and candidacy endorsements from candidate page" do
+    # Use response with ballotpedia_url on candidates
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls)
+    @service.stubs(:sleep)
+
+    # Stub the candidate page scrape (second FirecrawlService call)
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/City_elections_in_San_Francisco").returns({
+      content: sample_markdown,
+      title: "City elections in San Francisco, California (2026)",
+      url: "https://ballotpedia.org/City_elections_in_San_Francisco"
+    })
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/Stephen_Sherrill").returns({
+      content: "Stephen Sherrill bio page content",
+      title: "Stephen Sherrill - Ballotpedia",
+      url: "https://ballotpedia.org/Stephen_Sherrill"
+    })
+
+    # Stub the candidate extraction Haiku call (second chat call)
+    # First call returns race data, subsequent calls return candidate data
+    chat_stub = sequence("chat_calls")
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls).once.in_sequence(chat_stub)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).in_sequence(chat_stub)
+
+    @service.process_import!(@import)
+
+    person = Person.find_by(name: "Stephen Sherrill")
+    assert_equal "Stephen Sherrill is a San Francisco politician and community advocate.", person.bio
+    assert_equal "https://www.sherrillforsf.com", person.website
+    assert_equal({ "twitter" => "https://twitter.com/sherrill", "facebook" => nil, "instagram" => nil, "linkedin" => nil, "youtube" => nil }, person.social_links)
+    assert_equal ["SF Planning Commissioner"], person.previous_offices
+
+    candidacy = Candidacy.find_by(person: person)
+    assert_equal [{ "org" => "Sierra Club", "date" => "2026-03-15" }], candidacy.endorsements
+    assert_equal 150000_00, candidacy.funding_raised_cents
+
+    # Check results JSON tracks enrichment
+    @import.reload
+    race_result = @import.results.first["races"].first
+    enriched_cand = race_result["candidates"].find { |c| c["name"] == "Stephen Sherrill" }
+    assert_equal true, enriched_cand["enriched"]
+    assert_includes enriched_cand["enrichment_fields"], "bio"
+    assert_includes enriched_cand["enrichment_fields"], "endorsements"
+  end
+
+  test "skips enrichment for person with existing bio" do
+    # Pre-create person with bio
+    person = Person.find_or_create_by!(name: "Stephen Sherrill") do |p|
+      p.party = "Nonpartisan"
+    end
+    person.update!(bio: "Already has a bio", ballotpedia_url: "https://ballotpedia.org/Stephen_Sherrill")
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls)
+    @service.stubs(:sleep)
+
+    # If enrichment is skipped, no second scrape should happen
+    scrape_count = 0
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with { scrape_count += 1; true }.returns({
+      content: sample_markdown,
+      title: "City elections in San Francisco, California (2026)",
+      url: "https://ballotpedia.org/City_elections_in_San_Francisco"
+    })
+
+    @service.process_import!(@import)
+
+    # Only 1 scrape call (the race page), NOT the candidate page
+    assert_equal 1, scrape_count, "Should not scrape candidate page when bio already present"
+
+    # Bio should remain unchanged
+    person.reload
+    assert_equal "Already has a bio", person.bio
+  end
+
+  test "scrape failure during enrichment does not fail the import" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls)
+    @service.stubs(:sleep)
+
+    # Race page succeeds, candidate page fails
+    FirecrawlService.unstub(:scrape)
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/City_elections_in_San_Francisco").returns({
+      content: sample_markdown,
+      title: "City elections in San Francisco, California (2026)",
+      url: "https://ballotpedia.org/City_elections_in_San_Francisco"
+    })
+    FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/Stephen_Sherrill").raises(
+      FirecrawlService::Error, "503 Backend fetch failed"
+    )
+
+    @service.process_import!(@import)
+
+    @import.reload
+    assert_equal "complete", @import.status
+    assert_equal "complete", @import.results.first["status"]
+
+    # Person should exist but without enrichment
+    person = Person.find_by(name: "Stephen Sherrill")
+    assert_not_nil person
+    assert_nil person.bio
+
+    # Results should show enrichment failed
+    race_result = @import.results.first["races"].first
+    failed_cand = race_result["candidates"].find { |c| c["name"] == "Stephen Sherrill" }
+    assert_equal false, failed_cand["enriched"]
+    assert_match(/503/, failed_cand["enrichment_error"])
   end
 
   private
@@ -639,6 +768,55 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
               "measure_type" => "ordinance"
             }
           ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_response_with_candidate_urls
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_enrich",
+        name: "extract_election_data",
+        input: {
+          "races" => [
+            {
+              "office_title" => "Board of Supervisors",
+              "jurisdiction_code" => "ca_sf",
+              "district_number" => 2,
+              "election_date" => "2026-11-03",
+              "election_type" => "general",
+              "candidates" => [
+                { "name" => "Stephen Sherrill", "party" => "Nonpartisan", "is_incumbent" => true, "withdrew" => false, "ballotpedia_url" => "https://ballotpedia.org/Stephen_Sherrill" }
+              ]
+            }
+          ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_candidate_enrichment_response
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_cand_enrich",
+        name: "extract_candidate_data",
+        input: {
+          "bio" => "Stephen Sherrill is a San Francisco politician and community advocate.",
+          "photo_url" => "https://ballotpedia.org/images/sherrill.jpg",
+          "social_links" => { "twitter" => "https://twitter.com/sherrill", "facebook" => nil, "instagram" => nil, "linkedin" => nil, "youtube" => nil },
+          "campaign_website" => "https://www.sherrillforsf.com",
+          "endorsements" => [{ "org" => "Sierra Club", "date" => "2026-03-15" }],
+          "funding_raised_cents" => 150000_00,
+          "funding_spent_cents" => nil,
+          "policy_positions" => { "housing" => "Pro-development" },
+          "previous_offices" => ["SF Planning Commissioner"]
         }
       }],
       stop_reason: "tool_use",
