@@ -720,4 +720,57 @@ class ContentSourceTest < ActiveSupport::TestCase
     source.update_columns(raw_content: "Unknown type content")
     assert_equal "Unknown type content", source.ai_readable_content
   end
+
+  # ─────────────────────────────────────────────────────────
+  # sanitize_metadata
+  # ─────────────────────────────────────────────────────────
+
+  test "sanitize_metadata returns empty hash for nil" do
+    assert_equal({}, ContentSource.sanitize_metadata(nil))
+  end
+
+  test "sanitize_metadata returns empty hash for blank string" do
+    assert_equal({}, ContentSource.sanitize_metadata(""))
+  end
+
+  test "sanitize_metadata passes through flat string/numeric/boolean values" do
+    input = { "title" => "Hello", "count" => 42, "active" => true, "ratio" => 3.14, "empty" => nil }
+    result = ContentSource.sanitize_metadata(input)
+    assert_equal "Hello", result["title"]
+    assert_equal 42, result["count"]
+    assert_equal true, result["active"]
+    assert_in_delta 3.14, result["ratio"]
+    assert_nil result["empty"]
+    assert_equal 5, result.size
+  end
+
+  test "sanitize_metadata strips nested objects and arrays" do
+    input = {
+      "good" => "kept",
+      "nested_hash" => { "evil" => "dropped" },
+      "nested_array" => [1, 2, 3],
+      "also_good" => 99
+    }
+    result = ContentSource.sanitize_metadata(input)
+    assert_equal({ "good" => "kept", "also_good" => 99 }, result)
+  end
+
+  test "sanitize_metadata strips non-string keys" do
+    input = { "valid_key" => "yes", 123 => "no" }
+    result = ContentSource.sanitize_metadata(input)
+    assert_equal({ "valid_key" => "yes" }, result)
+  end
+
+  test "sanitize_metadata caps at 50 keys" do
+    input = (1..60).each_with_object({}) { |i, h| h["key_#{i}"] = "val_#{i}" }
+    result = ContentSource.sanitize_metadata(input)
+    assert_equal 50, result.size
+  end
+
+  test "sanitize_metadata handles ActionController::Parameters" do
+    params = ActionController::Parameters.new("source" => "openclaw", "version" => 2)
+    result = ContentSource.sanitize_metadata(params)
+    assert_equal "openclaw", result["source"]
+    assert_equal 2, result["version"]
+  end
 end

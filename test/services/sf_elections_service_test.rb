@@ -74,11 +74,39 @@ class SfElectionsServiceTest < ActiveSupport::TestCase
     assert_raises(ArgumentError) { @service.fetch_ballot_props(nil) }
   end
 
+  test "raises ArgumentError for non-4-digit year" do
+    assert_raises(ArgumentError) { @service.fetch_ballot_props("20") }
+    assert_raises(ArgumentError) { @service.fetch_ballot_props("abcd") }
+    assert_raises(ArgumentError) { @service.fetch_ballot_props("2024'; DROP TABLE") }
+  end
+
+  test "accepts integer year" do
+    @service.stubs(:http_get).returns([])
+    result = @service.fetch_ballot_props(2024)
+    assert_equal [], result
+  end
+
   # ── fetch_campaign_finance ──
 
   test "raises ArgumentError when candidate or year is nil" do
     assert_raises(ArgumentError) { @service.fetch_campaign_finance(nil, 2024) }
     assert_raises(ArgumentError) { @service.fetch_campaign_finance("Lurie", nil) }
+  end
+
+  test "sanitizes candidate name — strips injection chars" do
+    @service.stubs(:http_get).returns([])
+    # Should not raise — dangerous chars are stripped, not rejected
+    result = @service.fetch_campaign_finance("'; DROP TABLE --", 2024)
+    assert_equal [], result
+  end
+
+  test "preserves normal candidate names with apostrophes" do
+    @service.stubs(:http_get).with do |_url, params:|
+      params["$where"].include?("O'Brien")
+    end.returns([])
+
+    result = @service.fetch_campaign_finance("John O'Brien", 2024)
+    assert_equal [], result
   end
 
   test "returns empty array on network error for campaign finance" do

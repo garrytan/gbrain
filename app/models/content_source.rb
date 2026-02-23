@@ -363,6 +363,15 @@ class ContentSource < ApplicationRecord
     exists?(source_url: canonicalize_url(url))
   end
 
+  # Sanitize metadata from external API input.
+  # Allows only flat key-value pairs (no nested objects/arrays), caps at 50 keys.
+  def self.sanitize_metadata(raw)
+    return {} if raw.blank?
+    hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
+    hash.select { |k, v| k.is_a?(String) && [String, Numeric, TrueClass, FalseClass, NilClass].any? { |t| v.is_a?(t) } }
+        .first(50).to_h
+  end
+
   # Affinity label and display helpers
   # Used by SearchKnowledgeTool, PostPromptBuilder, ContentBundleFormatter, NewsExplorerTool
   AFFINITY_LABELS = {
