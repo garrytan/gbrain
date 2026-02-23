@@ -150,6 +150,10 @@ Tracked tasks and future work for Garry's List.
 
 ## Pre-Launch (P2)
 
+### Security Hardening Follow-ups
+- [ ] **CSP violation analysis rake task** — `rake csp:report[logfile]` parses Rails logs for `[CSP Violation]` entries, aggregates by directive + blocked-uri, flags unknown domains vs browser extension noise. Critical for eventual transition from report-only to enforced CSP. CspViolationsController (this branch) logs structured JSON tagged `[CSP Violation]`. Thin rake task — file I/O and string parsing only. **Depends on:** CSP violation endpoint (shipped in security hardening branch).
+- [ ] **Remove `:unsafe_inline` from CSP and add nonces** — Migrate ~18 inline script files + ~40 inline style files to CSP nonces, remove `:unsafe_inline`, switch to enforced. Rails nonce infra already wired (`csp_meta_tag` in all 4 layouts). Strategy: `nonce: true` on `javascript_tag`/`style_tag`, convert 7 `onclick=` to Stimulus, move inline `<style>` to external CSS. Hotspots: PostHog init (application.html.erb:51), Twitter widget (application.html.erb:64), article tracking (posts/show.html.erb:134). **Depends on:** CSP violation logging (shipped) + csp:report rake task.
+
 ### RAG & Post Generation
 - [x] **Investigate entity search and RAG as a tool** - DONE: Already investigated and addressed.
 
@@ -176,6 +180,9 @@ Tracked tasks and future work for Garry's List.
 - [ ] **Faceted search** - Add filters to search results page: by date range, by channel/topic, by content type (post vs source). Implement as query params (`/search?q=housing&channel=yimby&since=2026-01-01`). **Context:** Only valuable after content volume grows. Over-engineered for v1. **Depends on:** Search v1 + potentially ContentSources search.
 
 ## Post-Launch (P3)
+
+### Security Hardening Follow-ups
+- [ ] **Social auth OAuth state parameters (X, LinkedIn)** — Add state parameter validation to X and LinkedIn OAuth flows in `social_auth_controller.rb`. Same CSRF fix as Google OAuth (SecureRandom.hex(32) stored in session, secure_compare on callback) but lower priority since these are social verification flows, not login. **Depends on:** nothing.
 
 - [ ] **God class decomposition** - Several services exceed 900 lines and would benefit from extraction:
   - PostPromptBuilder (1,326 lines): Extract LinkedArticleFormatter, TweetCatalogBuilder, MediaCatalogBuilder
