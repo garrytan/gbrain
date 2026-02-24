@@ -7,14 +7,50 @@ require "fileutils"
 require_relative "judges/post_generation_judge"
 require_relative "support/eval_logger"
 require_relative "support/eval_cache"
+require_relative "support/eval_post_serializer"
 require_relative "support/file_tracer"
 
 # PostGenerationEvalRunner tests the PostGenerationService's output quality
 # Uses real bundles or creates ephemeral ones, generates posts, and evaluates against expectations
+#
+# ┌─────────────────────────────────────────────────────────────────────────────┐
+# │  EVAL TIER PIPELINE — each tier builds on the previous tier's output       │
+# │                                                                             │
+# │  Production code path (posts_controller.rb:333-335):                        │
+# │    tier = params[:tier] || "quick"                                          │
+# │    thinking_mode = tier.in?(%w[lfg mega]) ? "max_thinking" : "standard"    │
+# │    synthesis = tier == "mega"                                               │
+# │                                                                             │
+# │  Eval mirrors this exactly via EVAL_TIER env var.                           │
+# │                                                                             │
+# │  EVAL_TIER=quick (default)                                                  │
+# │    PostGenerationService.new(bundle, thinking_mode: :standard)              │
+# │    → Post (Sonnet draft) → serialize quick_post.json                        │
+# │                                                                             │
+# │  EVAL_TIER=lfg                                                              │
+# │    1. Read quick_post.json → rebuild Post                                   │
+# │    2. PostRegenerationService.new(post, thinking_mode: :max_thinking)       │
+# │       Internally: auto-snapshots Quick as PV, then runs Opus LFG            │
+# │    → Post (Opus LFG) + 1 PostVersion (Quick)                               │
+# │    → serialize lfg_post.json + lfg_quick_post_version.json                  │
+# │                                                                             │
+# │  EVAL_TIER=mega                                                             │
+# │    1. Read lfg_post.json + lfg_quick_post_version.json                      │
+# │    2. PostVersionComparator.new(post).compare! (auto-pick)                  │
+# │    3. PostRegenerationService.new(post, synthesis_context: comparison)       │
+# │       Auto-snapshots LFG as PV, then overwrites with MEGA                   │
+# │    → Post (MEGA) + 2 PostVersions (Quick, LFG)                             │
+# │    → serialize mega_post.json + mega_comparator.json                        │
+# │                                                                             │
+# │  Serialized artifacts: test/evals/serialized_posts/{branch}_{date}/         │
+# │  Eval cache (~/.garryslist_eval_cache/) caches LLM output within a tier.    │
+# └─────────────────────────────────────────────────────────────────────────────┘
+#
 class PostGenerationEvalRunner
   SUITE_NAME = "post_generation"
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :post, :judge_scores, :duration
+    attr_accessor :comparator_output
 
     def initialize(name:, category:, passed:, failures: [], post: nil, judge_scores: nil, duration: 0)
       @name = name
@@ -27,7 +63,7 @@ class PostGenerationEvalRunner
     end
 
     def to_h
-      {
+      h = {
         name: name,
         category: category,
         passed: passed,
@@ -36,6 +72,18 @@ class PostGenerationEvalRunner
         judge_scores: judge_scores,
         duration_ms: (duration * 1000).round
       }
+      if post
+        h[:post_subtitle] = post.subtitle
+        h[:post_tldr] = post.structured_content&.dig("tldr")
+        h[:post_body] = post.structured_content&.dig("body")
+        h[:post_outline] = post.outline
+        h[:post_image_caption] = post.image_caption
+        h[:post_research_context] = post.research_context
+        h[:post_generation_prompt] = post.generation_prompt
+        h[:post_synthesis_context] = post.try(:synthesis_context)
+      end
+      h[:comparator_output] = comparator_output if comparator_output
+      h
     end
 
     def failure_message
@@ -114,25 +162,40 @@ class PostGenerationEvalRunner
     "test/evals/judges/post_generation_judge.rb"
   ].freeze
 
-  # Model modes for eval runs. Default: sonnet (standard thinking).
-  # Override: EVAL_MODEL=opus_max → Opus with max thinking + 65k tokens
-  #
-  #   EVAL_MODEL     thinking_mode    LLM model (Phase 2)     Phase 1
-  #   ──────────     ─────────────    ────────────────────     ───────
-  #   sonnet         :standard        claude-sonnet-4-6        Opus (always)
-  #   opus_max       :max_thinking    claude-opus-4-6          Opus (always)
-  #
-  MODEL_MODES = { "sonnet" => :standard, "opus_max" => :max_thinking }.freeze
-  DEFAULT_MODEL_MODE = "sonnet"
+  # MEGA tier additionally depends on the comparator — changing it should
+  # only invalidate MEGA cache, not Quick/LFG.
+  MEGA_SOURCE_FILES = [
+    "app/services/post_version_comparator.rb"
+  ].freeze
 
-  def self.eval_model_key
-    ENV.fetch("EVAL_MODEL", DEFAULT_MODEL_MODE).tap do |key|
-      raise "Invalid EVAL_MODEL=#{key}. Valid: #{MODEL_MODES.keys.join(', ')}" unless MODEL_MODES.key?(key)
+  # Tier config for eval runs. Mirrors posts_controller.rb:333-335 exactly.
+  # Override: EVAL_TIER=lfg or EVAL_TIER=mega
+  #
+  #   EVAL_TIER  thinking_mode    LLM model (Phase 2)     synthesis?
+  #   ─────────  ─────────────    ────────────────────     ──────────
+  #   quick      :standard        claude-sonnet-4-6        no
+  #   lfg        :max_thinking    claude-opus-4-6          no
+  #   mega       :max_thinking    claude-opus-4-6          yes
+  #
+  TIER_CONFIG = {
+    "quick" => { thinking_mode: :standard, synthesis: false },
+    "lfg"   => { thinking_mode: :max_thinking, synthesis: false },
+    "mega"  => { thinking_mode: :max_thinking, synthesis: true }
+  }.freeze
+  DEFAULT_TIER = "quick"
+
+  def self.eval_tier
+    ENV.fetch("EVAL_TIER", DEFAULT_TIER).tap do |tier|
+      raise "Invalid EVAL_TIER=#{tier}. Valid: #{TIER_CONFIG.keys.join(', ')}" unless TIER_CONFIG.key?(tier)
     end
   end
 
   def self.eval_thinking_mode
-    MODEL_MODES[eval_model_key]
+    TIER_CONFIG[eval_tier][:thinking_mode]
+  end
+
+  def self.eval_synthesis?
+    TIER_CONFIG[eval_tier][:synthesis]
   end
 
   def initialize(test_case, cache_enabled: false)
@@ -146,7 +209,7 @@ class PostGenerationEvalRunner
     # Initialize persistent file logging for this test
     EvalLogger.start_persistent_log(@test_case["name"]) if EvalLogger.enabled?
     EvalLogger.step("Fixture: #{@test_case['fixture_name'] || 'ephemeral'}")
-    EvalLogger.step("Model: #{self.class.eval_model_key}")
+    EvalLogger.step("Tier: #{self.class.eval_tier}")
     EvalLogger.step("Cache: #{@cache_enabled ? 'enabled' : 'disabled'}")
 
     # Load or create bundle
@@ -217,6 +280,7 @@ class PostGenerationEvalRunner
       judge_scores: @judge_scores,
       duration: duration
     )
+    result.comparator_output = @comparator_output if @comparator_output
 
     # Close persistent log with result summary
     EvalLogger.step("Title: #{post&.title}")
@@ -392,27 +456,40 @@ class PostGenerationEvalRunner
       end
     end
 
-    # Check if this is a revision instructions test
-    if @test_case["user_prompt"].present?
-      post = generate_with_user_prompt(bundle)
-    else
-      puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2) [model: #{self.class.eval_model_key}]..."
-      EvalLogger.task_start("PostGenerationService (Phase 1 + 2) [model: #{self.class.eval_model_key}]")
-      $stdout.flush
-      post = PostGenerationService.new(bundle, thinking_mode: self.class.eval_thinking_mode).generate!
-      puts "    [RUNNER] Generation complete: \"#{post.title}\""
-      EvalLogger.step("Generation complete: \"#{post.title}\"")
+    # Route to the appropriate tier's generation method.
+    # All setup (ephemeral bundle save, fixtures, web search stubs) is above.
+    case self.class.eval_tier
+    when "mega"
+      post = generate_mega(bundle)
+    when "lfg"
+      post = generate_lfg(bundle)
+    else # quick
+      if @test_case["user_prompt"].present?
+        post = generate_with_user_prompt(bundle)  # backward compat (decision #27)
+      else
+        puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2) [tier: #{self.class.eval_tier}]..."
+        EvalLogger.task_start("PostGenerationService (Phase 1 + 2) [tier: #{self.class.eval_tier}]")
+        $stdout.flush
+        post = PostGenerationService.new(bundle, thinking_mode: self.class.eval_thinking_mode).generate!
+        puts "    [RUNNER] Generation complete: \"#{post.title}\""
+        EvalLogger.step("Generation complete: \"#{post.title}\"")
 
-      if ENV["EVAL_VERBOSE"]
-        body = post.structured_content&.dig("body") || ""
-        EvalLogger.step("GENERATED ARTICLE BODY")
-        if body.present?
-          body.each_line { |line| EvalLogger.step(line.chomp) }
+        if ENV["EVAL_VERBOSE"]
+          body = post.structured_content&.dig("body") || ""
+          EvalLogger.step("GENERATED ARTICLE BODY")
+          if body.present?
+            body.each_line { |line| EvalLogger.step(line.chomp) }
+          end
+          puts "    " + "-" * 70
+          puts body.presence || "(no body)"
+          puts "    " + "=" * 70
         end
-        puts "    " + "-" * 70
-        puts body.presence || "(no body)"
-        puts "    " + "=" * 70
       end
+    end
+
+    # Serialize Quick artifacts for downstream tiers (LFG/MEGA)
+    if self.class.eval_tier == "quick"
+      EvalPostSerializer.serialize_post(post, artifacts_path("quick_post"), prompt_sha: prompt_sha)
     end
 
     cache_data = extract_post_data(post)
@@ -427,22 +504,13 @@ class PostGenerationEvalRunner
     [post, bundle]
   end
 
-  # Generate a post, add revision instructions and/or associated bundles, then regenerate
-  # This tests that revision instructions supersede original content
-  # and that associated bundle content is included in prompts
+  # Generate a post, add revision instructions and/or associated bundles, then regenerate.
+  # Used by Quick tier for user_prompt test cases (backward compat, decision #27).
   def generate_with_user_prompt(bundle)
-    # user_prompt can be string (new format) or array (legacy) - normalize to string
-    raw_instructions = @test_case["user_prompt"]
-    instructions = if raw_instructions.is_a?(Array)
-      raw_instructions.join("\n")
-    else
-      raw_instructions.to_s
-    end
-    associated_bundle_ids = @test_case["associated_bundle_ids"] || []
-    associated_fixtures = @test_case["associated_fixtures"] || []
+    instructions = normalize_user_prompt
 
     # First, generate the post normally
-    puts "    [RUNNER] Step 1: Initial generation [model: #{self.class.eval_model_key}]..."
+    puts "    [RUNNER] Step 1: Initial generation [tier: #{self.class.eval_tier}]..."
     $stdout.flush
     post = PostGenerationService.new(bundle, thinking_mode: self.class.eval_thinking_mode).generate!
     puts "    [RUNNER] Initial: \"#{post.title}\""
@@ -450,36 +518,8 @@ class PostGenerationEvalRunner
     # Store original content for comparison if needed
     @original_body = post.structured_content&.dig("body")
 
-    # Add associated bundles by ID if specified
-    if associated_bundle_ids.any?
-      puts "    [RUNNER] Step 2a: Linking #{associated_bundle_ids.length} associated bundles by ID..."
-      associated_bundle_ids.each do |bundle_id|
-        assoc_bundle = ContentBundle.find_by(id: bundle_id)
-        if assoc_bundle
-          post.post_bundle_associations.find_or_create_by!(content_bundle: assoc_bundle)
-          puts "      Linked bundle ##{bundle_id}"
-        else
-          puts "      WARNING: Bundle ##{bundle_id} not found"
-        end
-      end
-    end
-
-    # Add associated bundles by fixture name if specified
-    if associated_fixtures.any?
-      puts "    [RUNNER] Step 2a: Linking #{associated_fixtures.length} associated bundles by fixture..."
-      require_relative "fixtures/bundle_fixture_loader"
-      associated_fixtures.each do |fixture_name|
-        # Load the fixture (creates bundle if not exists)
-        assoc_bundle = BundleFixtureLoader.load(fixture_name)
-
-        if assoc_bundle
-          post.post_bundle_associations.find_or_create_by!(content_bundle: assoc_bundle)
-          puts "      Linked fixture '#{fixture_name}' (bundle ##{assoc_bundle.id})"
-        else
-          puts "      WARNING: Fixture bundle '#{fixture_name}' failed to load"
-        end
-      end
-    end
+    # Link associated bundles (shared with generate_lfg/generate_mega)
+    link_associated_bundles(post)
 
     # Add revision instructions if specified
     if instructions.present?
@@ -507,8 +547,140 @@ class PostGenerationEvalRunner
     post
   end
 
+  # ─────────────────────────────────────────────────────────────
+  # LFG TIER — reads Quick artifacts, runs PostRegenerationService
+  # ─────────────────────────────────────────────────────────────
+
+  def generate_lfg(bundle)
+    case_name = @test_case["name"]
+
+    # Read Quick artifact — skip if missing
+    quick_path = find_artifact(case_name, "quick_post")
+    unless quick_path
+      skip "LFG requires Quick artifacts. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+
+    puts "    [RUNNER] LFG: Reading Quick artifact: #{File.basename(quick_path)}"
+
+    # Rebuild Post from Quick serialization (validates prompt_sha matches current code)
+    begin
+      post = EvalPostSerializer.deserialize_post(quick_path, bundle: bundle, expected_prompt_sha: prompt_sha)
+    rescue EvalPostSerializer::StaleArtifact => e
+      skip "#{e.message}. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+    post.save!(validate: false)  # Must persist for PostVersion FK (with_lock needs id)
+
+    # DO NOT manually snapshot here. PostRegenerationService#regenerate! (line 38)
+    # checks @post.generated_at.present? and auto-snapshots the Quick content
+    # before overwriting with LFG. A manual snapshot would create a DOUBLE.
+
+    # Apply user_prompt if present (mirrors production: admin types instructions, clicks LFG)
+    instructions = normalize_user_prompt
+    post.update!(user_prompt: instructions) if instructions.present?
+
+    # Link associated bundles if specified
+    link_associated_bundles(post)
+
+    # Regen with max_thinking (same as controller tier=lfg → thinking_mode: :max_thinking)
+    post.reload
+    puts "    [RUNNER] LFG: Regenerating with max_thinking..."
+    $stdout.flush
+    PostRegenerationService.new(post, thinking_mode: :max_thinking).regenerate!
+    post.reload
+    puts "    [RUNNER] LFG complete: \"#{post.title}\""
+
+    # Serialize LFG artifacts for downstream MEGA
+    sha = prompt_sha
+    EvalPostSerializer.serialize_post(post, artifacts_path("lfg_post"), prompt_sha: sha)
+    # Serialize the Quick PostVersion (created internally by regen service)
+    quick_pv = post.post_versions.chronological.first
+    if quick_pv
+      EvalPostSerializer.serialize_post_version_from_db(
+        quick_pv, artifacts_path("lfg_quick_post_version"), prompt_sha: sha
+      )
+    end
+
+    log_verbose_body(post)
+    post
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # MEGA TIER — reads LFG artifacts, runs comparator + regen
+  # ─────────────────────────────────────────────────────────────
+
+  def generate_mega(bundle)
+    case_name = @test_case["name"]
+
+    # Read LFG artifacts — skip if missing
+    lfg_post_path = find_artifact(case_name, "lfg_post")
+    lfg_quick_pv_path = find_artifact(case_name, "lfg_quick_post_version")
+    unless lfg_post_path && lfg_quick_pv_path
+      skip "MEGA requires LFG artifacts. Run: EVAL_TIER=lfg bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+
+    puts "    [RUNNER] MEGA: Reading LFG artifacts..."
+
+    # Rebuild Post from LFG serialization (validates prompt_sha)
+    begin
+      post = EvalPostSerializer.deserialize_post(lfg_post_path, bundle: bundle, expected_prompt_sha: prompt_sha)
+    rescue EvalPostSerializer::StaleArtifact => e
+      skip "#{e.message}. Run: EVAL_TIER=lfg bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+    post.save!(validate: false)
+
+    # Rebuild Quick PostVersion from LFG's serialized snapshot (trigger: "reingest")
+    begin
+      EvalPostSerializer.deserialize_post_version(lfg_quick_pv_path, post: post, expected_prompt_sha: prompt_sha)
+    rescue EvalPostSerializer::StaleArtifact => e
+      skip "#{e.message}. Run: EVAL_TIER=lfg bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+
+    # Comparator — mirrors production exactly (auto-pick, no explicit version_ids)
+    # Sees: Quick PV (deserialized) + current post (LFG content) = 2 items
+    puts "    [RUNNER] MEGA: Running PostVersionComparator..."
+    comparison = PostVersionComparator.new(post).compare!
+    @comparator_output = comparison
+
+    # Apply user_prompt if present
+    instructions = normalize_user_prompt
+    post.update!(user_prompt: instructions) if instructions.present?
+
+    # Link associated bundles if specified
+    link_associated_bundles(post)
+
+    # MEGA generation — internally snapshots LFG as PostVersion, then overwrites with MEGA
+    post.reload
+    puts "    [RUNNER] MEGA: Regenerating with synthesis_context..."
+    $stdout.flush
+    PostRegenerationService.new(
+      post, thinking_mode: :max_thinking,
+      synthesis_context: comparison
+    ).regenerate!
+    post.reload
+    puts "    [RUNNER] MEGA complete: \"#{post.title}\""
+
+    # Serialize MEGA artifacts
+    sha = mega_prompt_sha
+    EvalPostSerializer.serialize_post(post, artifacts_path("mega_post"), prompt_sha: sha)
+    versions = post.post_versions.chronological
+    if versions.first
+      EvalPostSerializer.serialize_post_version_from_db(
+        versions.first, artifacts_path("mega_quick_post_version"), prompt_sha: sha
+      )
+    end
+    if versions.second
+      EvalPostSerializer.serialize_post_version_from_db(
+        versions.second, artifacts_path("mega_lfg_post_version"), prompt_sha: sha
+      )
+    end
+    File.write(artifacts_path("mega_comparator"), JSON.pretty_generate(comparison))
+
+    log_verbose_body(post)
+    post
+  end
+
   def cache_suite
-    "#{SUITE_NAME}/#{self.class.eval_model_key}"
+    "#{SUITE_NAME}/#{self.class.eval_tier}"
   end
 
   def generate_cache_key
@@ -520,13 +692,106 @@ class PostGenerationEvalRunner
       prompt_sha: prompt_sha,
       # Auto-invalidates when CACHED_POST_FIELDS changes (add/remove a field → new key)
       cache_fields_sha: Digest::SHA256.hexdigest(CACHED_POST_FIELDS.join("|"))[0..7],
-      model: self.class.eval_model_key
+      tier: self.class.eval_tier
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
   end
 
   def prompt_sha
     EvalCache.files_sha(PROMPT_SOURCE_FILES)
+  end
+
+  def mega_prompt_sha
+    EvalCache.files_sha(PROMPT_SOURCE_FILES + MEGA_SOURCE_FILES)
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # SHARED HELPERS (used by generate_with_user_prompt, generate_lfg, generate_mega)
+  # ─────────────────────────────────────────────────────────────
+
+  # Normalize user_prompt from test case — can be string or array (legacy)
+  def normalize_user_prompt
+    raw = @test_case["user_prompt"]
+    return nil if raw.blank?
+    raw.is_a?(Array) ? raw.join("\n") : raw.to_s
+  end
+
+  # Link associated bundles to a post (by ID or fixture name)
+  def link_associated_bundles(post)
+    associated_bundle_ids = @test_case["associated_bundle_ids"] || []
+    associated_fixtures = @test_case["associated_fixtures"] || []
+
+    if associated_bundle_ids.any?
+      puts "    [RUNNER] Linking #{associated_bundle_ids.length} associated bundles by ID..."
+      associated_bundle_ids.each do |bundle_id|
+        assoc_bundle = ContentBundle.find_by(id: bundle_id)
+        if assoc_bundle
+          post.post_bundle_associations.find_or_create_by!(content_bundle: assoc_bundle)
+          puts "      Linked bundle ##{bundle_id}"
+        else
+          puts "      WARNING: Bundle ##{bundle_id} not found"
+        end
+      end
+    end
+
+    if associated_fixtures.any?
+      puts "    [RUNNER] Linking #{associated_fixtures.length} associated bundles by fixture..."
+      require_relative "fixtures/bundle_fixture_loader"
+      associated_fixtures.each do |fixture_name|
+        assoc_bundle = BundleFixtureLoader.load(fixture_name)
+        if assoc_bundle
+          post.post_bundle_associations.find_or_create_by!(content_bundle: assoc_bundle)
+          puts "      Linked fixture '#{fixture_name}' (bundle ##{assoc_bundle.id})"
+        else
+          puts "      WARNING: Fixture bundle '#{fixture_name}' failed to load"
+        end
+      end
+    end
+  end
+
+  # Log post body in verbose mode
+  def log_verbose_body(post)
+    return unless ENV["EVAL_VERBOSE"]
+    body = post.structured_content&.dig("body") || ""
+    EvalLogger.step("GENERATED ARTICLE BODY")
+    body.each_line { |line| EvalLogger.step(line.chomp) } if body.present?
+    puts "    " + "-" * 70
+    puts body.presence || "(no body)"
+    puts "    " + "=" * 70
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # SERIALIZED ARTIFACT PATHS
+  # ─────────────────────────────────────────────────────────────
+
+  def artifacts_dir
+    label = EvalResultStorage.auto_label
+    date = Date.current.to_s
+    Rails.root.join("test/evals/serialized_posts/#{label}_#{date}")
+  end
+
+  def artifacts_path(artifact_type)
+    FileUtils.mkdir_p(artifacts_dir)
+    artifacts_dir.join("#{@test_case['name']}_#{artifact_type}.json")
+  end
+
+  def find_artifact(case_name, artifact_type)
+    base = Rails.root.join("test/evals/serialized_posts")
+    return nil unless Dir.exist?(base)
+
+    # Filter by current branch label first (decision #19)
+    label = EvalResultStorage.auto_label
+    candidates = Dir.glob(base.join("#{label}*/#{case_name}_#{artifact_type}.json")).sort
+    return candidates.last if candidates.any?
+
+    # Fallback: any matching artifact (cross-branch compat)
+    candidates = Dir.glob(base.join("*/#{case_name}_#{artifact_type}.json")).sort
+    candidates.last
+  end
+
+  # Minitest skip helper — works inside runner methods called from test context
+  def skip(message)
+    raise Minitest::Skip, message
   end
 
   def extract_post_data(post)
