@@ -329,9 +329,25 @@ class Admin::PostsController < Admin::BaseController
     updates[:display_date] = Time.current if @post.draft?
 
     @post.update!(updates)
-    thinking_mode = params[:use_opus_thinking].present? ? "max_thinking" : "standard"
+
+    tier = params[:tier] || "quick"
+    thinking_mode = tier.in?(%w[lfg mega]) ? "max_thinking" : "standard"
+    synthesis = tier == "mega"
+
+    # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
+    if synthesis && @post.post_versions.count < 1
+      respond_to do |format|
+        format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Need at least 1 past version for MEGA ULTRA LFG" }
+      end
+      return
+    end
+
+    # Set async_job_type based on tier
+    @post.update!(async_job_type: synthesis ? "synthesizing" : "regenerating")
+
     begin
-      PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode)
+      PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis)
     rescue => e
       @post.update!(generation_status: previous_status, async_job_type: nil, async_job_started_at: nil)
       raise
@@ -366,9 +382,25 @@ class Admin::PostsController < Admin::BaseController
     updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
 
     @post.update!(updates)
-    thinking_mode = params[:use_opus_thinking].present? ? "max_thinking" : "standard"
+
+    tier = params[:tier] || "quick"
+    thinking_mode = tier.in?(%w[lfg mega]) ? "max_thinking" : "standard"
+    synthesis = tier == "mega"
+
+    # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
+    if synthesis && @post.post_versions.count < 1
+      respond_to do |format|
+        format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Need at least 1 past version for MEGA ULTRA LFG" }
+      end
+      return
+    end
+
+    # Set async_job_type based on tier
+    @post.update!(async_job_type: synthesis ? "synthesizing" : "reingesting")
+
     begin
-      PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode)
+      PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis)
     rescue => e
       @post.update!(generation_status: previous_status, status: previous_post_status, async_job_type: nil, async_job_started_at: nil)
       raise
@@ -773,14 +805,15 @@ class Admin::PostsController < Admin::BaseController
   #
   def reingest_step_info(status)
     {
-      "step_1_urls"        => { number: 1, total: 4, label: "Processing URLs" },
-      "step_2_discovery"   => { number: 2, total: 4, label: "Discovering content" },
-      "step_3_parallel_io" => { number: 3, total: 4, label: "Fetching content" },
-      "step_4_generation"  => { number: 4, total: 4, label: "Writing post" },
-      "phase_1_research"   => { number: 4, total: 4, label: "Researching" },
-      "phase_2_write"      => { number: 4, total: 4, label: "Writing" },
-      "reingesting"        => { number: 0, total: 4, label: "Starting reingest" },
-      "generating"         => { number: 0, total: 1, label: "Generating" },
+      "step_1_urls"          => { number: 1, total: 4, label: "Processing URLs" },
+      "step_2_discovery"     => { number: 2, total: 4, label: "Discovering content" },
+      "step_3_parallel_io"   => { number: 3, total: 4, label: "Fetching content" },
+      "step_4_generation"    => { number: 4, total: 4, label: "Writing post" },
+      "phase_1_research"     => { number: 4, total: 4, label: "Researching" },
+      "phase_2_write"        => { number: 4, total: 4, label: "Writing" },
+      "comparing_versions"   => { number: 0, total: 1, label: "Comparing versions" },
+      "reingesting"          => { number: 0, total: 4, label: "Starting reingest" },
+      "generating"           => { number: 0, total: 1, label: "Generating" },
     }[status]
   end
 
