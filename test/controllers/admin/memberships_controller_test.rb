@@ -489,16 +489,24 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     data = JSON.parse(response.body)
-    assert_kind_of Array, data
-    assert data.any? { |m| m["id"] == @membership.id }
+    assert data.key?("items"), "Response must have 'items' key"
+    assert data.key?("counts"), "Response must have 'counts' key"
+    assert data.key?("page"), "Response must have 'page' key"
+    assert data.key?("has_more"), "Response must have 'has_more' key"
 
-    first = data.first
-    assert first.key?("user")
-    assert first["user"].key?("name")
-    assert first["user"].key?("email")
+    items = data["items"]
+    assert_kind_of Array, items
+    assert items.any? { |m| m["id"] == @membership.id }
+
+    item = items.find { |m| m["id"] == @membership.id }
+    assert item.key?("id")
+    assert item.key?("label")
+    assert item.key?("sub_label")
+    assert item.key?("status")
+    assert item.key?("score")
   end
 
-  test "review JSON includes complete screening with flags as objects" do
+  test "review_detail JSON includes complete screening with flags as objects" do
     @user.create_applicant_screening!(
       screening_status: "completed",
       affinity_score: 55,
@@ -511,11 +519,10 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       profile_snapshot: {}
     )
 
-    get review_admin_memberships_path(format: :json)
+    get review_detail_admin_membership_path(@membership, format: :json)
     assert_response :success
 
-    data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    entry = JSON.parse(response.body)
     assert_not_nil entry
 
     screening = entry["screening"]
@@ -539,13 +546,12 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Active YIMBY advocate", flags[0]["detail"]
   end
 
-  test "review JSON includes social connections with verified boolean" do
+  test "review_detail JSON includes social connections with verified boolean" do
     @user.social_connections.create!(provider: "x", uid: "x_123", username: "testuser", verified_at: Time.current)
     @user.social_connections.create!(provider: "linkedin", uid: "li_456", username: "testlinkedin", verified_at: 2.days.ago)
 
-    get review_admin_memberships_path(format: :json)
-    data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    get review_detail_admin_membership_path(@membership, format: :json)
+    entry = JSON.parse(response.body)
 
     scs = entry["social_connections"]
     assert_kind_of Array, scs
@@ -564,7 +570,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "review JSON includes welcome email when present" do
+  test "review_detail JSON includes welcome email when present" do
     UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -574,9 +580,8 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       generated_at: Time.current
     )
 
-    get review_admin_memberships_path(format: :json)
-    data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    get review_detail_admin_membership_path(@membership, format: :json)
+    entry = JSON.parse(response.body)
 
     we = entry["welcome_email"]
     assert_not_nil we
@@ -605,11 +610,10 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
-    assert_not_nil entry, "Approved membership should appear in review JSON"
-    assert_equal "approved", entry["status"]
-    assert_not_nil entry["welcome_email"]
-    assert_equal "approved", entry["welcome_email"]["status"]
+    item = data["items"].find { |m| m["id"] == @membership.id }
+    assert_not_nil item, "Approved membership should appear in review list"
+    # The item status is derived (email status for to_review items with queued email = "approved")
+    assert_equal "approved", item["status"]
   end
 
   test "review JSON includes membership status field" do
@@ -617,19 +621,92 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
-    assert_not_nil entry
-    assert_equal "applied", entry["status"]
+    item = data["items"].find { |m| m["id"] == @membership.id }
+    assert_not_nil item
+    # The derived status for an applied membership with no welcome email is "pending"
+    assert_equal "pending", item["status"]
   end
 
-  test "review JSON handles nil screening gracefully" do
-    get review_admin_memberships_path(format: :json)
+  test "review list accepts filter param and returns filtered items" do
+    # The default membership has no welcome email, so it's in "to_review"
+    # Create a skipped membership to appear in the "skipped" filter
+    other_user = User.create!(email_address: "skipped@example.com", password: "password123456")
+    skipped = other_user.create_membership!(
+      status: "applied",
+      location: "Oakland, CA",
+      civic_issues: "Transit",
+      civic_engagement: "Voted",
+      why_join: "Help",
+      grew_up: "a" * 140,
+      civic_anger_story: "a" * 140,
+      most_broken: "a" * 140,
+      influential_leader: "a" * 140,
+      applied_at: Time.current,
+      skipped_at: Time.current
+    )
+
+    get review_admin_memberships_path(format: :json, filter: "to_review")
+    assert_response :success
     data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    ids = data["items"].map { |m| m["id"] }
+    assert_includes ids, @membership.id
+    assert_not_includes ids, skipped.id
+
+    get review_admin_memberships_path(format: :json, filter: "skipped")
+    assert_response :success
+    data = JSON.parse(response.body)
+    ids = data["items"].map { |m| m["id"] }
+    assert_includes ids, skipped.id
+    assert_not_includes ids, @membership.id
+  end
+
+  test "review list accepts q param and returns search results" do
+    # Search by email address
+    get review_admin_memberships_path(format: :json, q: @user.email_address)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert data.key?("items")
+    items = data["items"]
+    assert items.any? { |m| m["id"] == @membership.id }
+
+    # Search for something that won't match
+    get review_admin_memberships_path(format: :json, q: "zzznomatch_xyz_9999")
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal 0, data["items"].length
+  end
+
+  test "review list returns proper counts" do
+    get review_admin_memberships_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    counts = data["counts"]
+    assert_kind_of Hash, counts
+    assert counts.key?("to_review")
+    assert counts.key?("skipped")
+    assert counts.key?("sent")
+    assert counts.key?("all")
+    assert counts.key?("queued")
+    assert counts.key?("skipped_only")
+    assert counts.key?("bounced")
+    assert counts.key?("sending")
+    assert counts.key?("failed")
+    assert counts.key?("ungenerated")
+    # The setup membership is applied with no welcome email → to_review + ungenerated
+    assert counts["to_review"] >= 1
+    assert counts["ungenerated"] >= 1
+  end
+
+  test "review_detail JSON handles nil screening gracefully" do
+    get review_detail_admin_membership_path(@membership, format: :json)
+    entry = JSON.parse(response.body)
     assert_nil entry["screening"]
   end
 
-  test "review JSON includes delivery events and status fields" do
+  test "review_detail JSON includes delivery events and status fields" do
     welcome = UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -662,11 +739,10 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       payload: {}
     )
 
-    get review_admin_memberships_path(format: :json)
+    get review_detail_admin_membership_path(@membership, format: :json)
     assert_response :success
 
-    data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    entry = JSON.parse(response.body)
     assert_not_nil entry
 
     we = entry["welcome_email"]
@@ -685,7 +761,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     events.each { |e| assert e.key?("at"), "Each event must have 'at' timestamp" }
   end
 
-  test "review JSON includes error_message for failed welcome email" do
+  test "review_detail JSON includes error_message for failed welcome email" do
     UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -697,9 +773,8 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       generated_at: Time.current
     )
 
-    get review_admin_memberships_path(format: :json)
-    data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    get review_detail_admin_membership_path(@membership, format: :json)
+    entry = JSON.parse(response.body)
 
     we = entry["welcome_email"]
     assert_not_nil we
@@ -709,7 +784,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal [], we["delivery_events"]
   end
 
-  test "review JSON handles empty flags gracefully" do
+  test "review_detail JSON handles empty flags gracefully" do
     @user.create_applicant_screening!(
       screening_status: "completed",
       affinity_score: 30,
@@ -717,9 +792,8 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       profile_snapshot: {}
     )
 
-    get review_admin_memberships_path(format: :json)
-    data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    get review_detail_admin_membership_path(@membership, format: :json)
+    entry = JSON.parse(response.body)
     assert_equal [], entry["screening"]["flags"]
   end
 
@@ -813,7 +887,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Hi there", welcome.final_body
   end
 
-  test "review JSON includes edit fields for welcome email" do
+  test "review_detail JSON includes edit fields for welcome email" do
     UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -826,9 +900,8 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       generated_at: Time.current
     )
 
-    get review_admin_memberships_path(format: :json)
-    data = JSON.parse(response.body)
-    entry = data.find { |m| m["id"] == @membership.id }
+    get review_detail_admin_membership_path(@membership, format: :json)
+    entry = JSON.parse(response.body)
 
     we = entry["welcome_email"]
     assert_not_nil we
@@ -1422,18 +1495,17 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # Review serializer includes skipped_at and address bounces
   # ============================================
 
-  test "review JSON includes skipped_at" do
+  test "review_detail JSON includes skipped_at" do
     @membership.update!(skipped_at: Time.current)
 
-    get review_admin_memberships_path, as: :json
+    get review_detail_admin_membership_path(@membership, format: :json)
     assert_response :success
 
-    data = JSON.parse(response.body)
-    m = data.find { |d| d["id"] == @membership.id }
-    assert_not_nil m["skipped_at"]
+    entry = JSON.parse(response.body)
+    assert_not_nil entry["skipped_at"]
   end
 
-  test "review JSON includes address-level bounce events" do
+  test "review_detail JSON includes address-level bounce events" do
     welcome = UserEmail.create!(
       user: @user, email_type: "welcome", status: "generated",
       generated_subject: "Welcome", generated_body: "Hi",
@@ -1448,12 +1520,11 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       payload: {}
     )
 
-    get review_admin_memberships_path, as: :json
+    get review_detail_admin_membership_path(@membership, format: :json)
     assert_response :success
 
-    data = JSON.parse(response.body)
-    m = data.find { |d| d["id"] == @membership.id }
-    events = m.dig("welcome_email", "delivery_events")
+    entry = JSON.parse(response.body)
+    events = entry.dig("welcome_email", "delivery_events")
     assert events.any? { |e| e["event_type"] == "bounced" }
   end
 

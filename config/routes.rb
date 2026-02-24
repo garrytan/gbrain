@@ -225,6 +225,7 @@ Rails.application.routes.draw do
         post :retry_stuck_sending
       end
       member do
+        get :review_detail
         post :approve
         post :reject
         post :unreject
