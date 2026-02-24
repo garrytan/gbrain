@@ -12,13 +12,37 @@ class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
   # Index (summary list)
   # ============================================
 
-  test "index returns email summaries as json" do
+  test "index returns email summaries with counts" do
     get admin_digest_emails_path(@run), as: :json
     assert_response :success
     data = JSON.parse(response.body)
-    assert data.is_a?(Array)
-    assert data.first.key?("user_name")
-    assert data.first.key?("status")
+    assert data.key?("items"), "Expected response to have 'items' key"
+    assert data.key?("counts"), "Expected response to have 'counts' key"
+    assert data["items"].is_a?(Array)
+    assert data["items"].first.key?("user_name")
+    assert data["items"].first.key?("status")
+    # Counts should have all tab keys
+    %w[to_review skipped sent all].each do |key|
+      assert data["counts"].key?(key), "Expected counts to have '#{key}' key"
+    end
+  end
+
+  test "index filters by status tab" do
+    get admin_digest_emails_path(@run, filter: "sent"), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    data["items"].each do |item|
+      assert_equal "sent", item["status"], "Expected only sent items in 'sent' filter"
+    end
+  end
+
+  test "index searches by user name" do
+    email = @run.digest_emails.includes(:user).first
+    name = email.user.display_name
+    get admin_digest_emails_path(@run, q: name), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert data["items"].any? { |i| i["user_name"] == name }, "Expected search to find user by name"
   end
 
   # ============================================
