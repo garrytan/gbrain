@@ -6,7 +6,8 @@ class Admin::DigestsController < Admin::BaseController
 
     # Compute smart defaults for the generate dialog
     @default_period_end = Time.current
-    @default_period_start = DigestGenerationService.default_period_start(@default_period_end)
+    @default_frequency = "daily"
+    @default_period_start = DigestGenerationService.default_period_start(@default_period_end, frequency: @default_frequency)
   end
 
   def show
@@ -19,7 +20,7 @@ class Admin::DigestsController < Admin::BaseController
   end
 
   def create
-    frequency = params[:frequency] || "weekly"
+    frequency = params[:frequency] || "daily"
     audience = params[:audience] || "active"
     special_instructions = params[:special_instructions]
 

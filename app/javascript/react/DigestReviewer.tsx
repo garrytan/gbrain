@@ -819,7 +819,7 @@ function DigestReviewer({
           ]}
         />
         <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-          {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+          {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}{failedCount > 0 ? ` | ${failedCount} failed` : ''}
         </div>
         <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
       </div>
@@ -881,7 +881,7 @@ function DigestReviewer({
           {/* Top bar */}
           <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
             <div className={`${isMobile ? 'text-[11px]' : 'text-[13px]'} text-gray-500`}>
-              {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+              {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}{failedCount > 0 ? ` | ${failedCount} failed` : ''}
             </div>
             <div className={`flex ${isMobile ? 'gap-1.5' : 'gap-2'}`}>
               {generatedCount > 0 && (

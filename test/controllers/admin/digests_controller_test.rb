@@ -71,7 +71,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   test "create with json responds with run data" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 
-    post admin_digests_path, params: { frequency: "weekly" }, as: :json
+    post admin_digests_path, params: { frequency: "daily" }, as: :json
     assert_response :success
     data = JSON.parse(response.body)
     assert data["id"].present?
