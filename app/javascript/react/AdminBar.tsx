@@ -2,9 +2,9 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 
 type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
-type GenerationStatus = 'manual' | 'generating' | 'reingesting' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | 'generated' | 'edited' | 'failed' | null;
+type GenerationStatus = 'manual' | 'generating' | 'reingesting' | 'comparing_versions' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | 'generated' | 'edited' | 'failed' | null;
 
-const PROCESSING_STATUSES: GenerationStatus[] = ['generating', 'reingesting', 'step_1_urls', 'step_2_discovery', 'step_3_parallel_io', 'step_4_generation', 'phase_1_research', 'phase_2_write'];
+const PROCESSING_STATUSES: GenerationStatus[] = ['generating', 'reingesting', 'comparing_versions', 'step_1_urls', 'step_2_discovery', 'step_3_parallel_io', 'step_4_generation', 'phase_1_research', 'phase_2_write'];
 
 interface Channel {
   id: number;
@@ -151,6 +151,7 @@ function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
 
   const isProcessing = PROCESSING_STATUSES.includes(status);
   const bgColor = status === 'reingesting' ? 'bg-purple-600' :
+                  status === 'comparing_versions' ? 'bg-indigo-600' :
                   status === 'failed' ? 'bg-red-600' :
                   isProcessing ? 'bg-amber-600' : 'bg-bridge/80';
 
@@ -489,7 +490,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
-  const [useOpusThinking, setUseOpusThinking] = useState(false);
+  const [tier, setTier] = useState<'quick' | 'lfg' | 'mega'>('quick');
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
@@ -617,7 +618,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions, use_opus_thinking: useOpusThinking }),
+        body: JSON.stringify({ user_prompt: revisionInstructions, tier }),
       });
 
       if (!response.ok) throw new Error('Regenerate failed');
@@ -632,7 +633,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, useOpusThinking]);
+  }, [post.id, csrfToken, revisionInstructions, tier]);
 
   const handleReingest = useCallback(async () => {
     if (!window.confirm('Re-download all source content and regenerate? Full refresh.')) return;
@@ -648,7 +649,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions, use_opus_thinking: useOpusThinking }),
+        body: JSON.stringify({ user_prompt: revisionInstructions, tier }),
       });
 
       if (!response.ok) throw new Error('Reingest failed');
@@ -663,7 +664,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, useOpusThinking]);
+  }, [post.id, csrfToken, revisionInstructions, tier]);
 
   const handleDesignThread = useCallback(async () => {
     setLoading('design_thread');
@@ -963,17 +964,23 @@ Make the tone more measured`}
                   disabled={isGenerating}
                 />
 
-                <label className="flex items-center gap-2 text-sm text-white/70 cursor-pointer select-none mt-2">
-                  <input
-                    type="checkbox"
-                    checked={useOpusThinking}
-                    onChange={(e) => setUseOpusThinking(e.target.checked)}
+                <div className="flex items-center gap-2 mt-2">
+                  <label className="text-sm text-white/70 select-none" htmlFor="tier-select">Quality tier</label>
+                  <select
+                    id="tier-select"
+                    value={tier}
+                    onChange={(e) => setTier(e.target.value as 'quick' | 'lfg' | 'mega')}
                     disabled={isGenerating}
-                    className="rounded"
-                  />
-                  Opus 4.6 Max Thinking
-                  <span className="text-white/40 text-xs">(slower, higher quality)</span>
-                </label>
+                    className="text-sm px-2 py-1 rounded bg-white/10 border border-white/20 text-white"
+                    data-testid="tier-select"
+                  >
+                    <option value="quick">Quick (Sonnet 4.6)</option>
+                    <option value="lfg">LFG (Opus 4.6 Max Thinking)</option>
+                    <option value="mega" disabled={(post.versions_count ?? 0) < 1}>
+                      MEGA ULTRA LFG (Version Synthesis)
+                    </option>
+                  </select>
+                </div>
 
                 <div className="flex flex-wrap gap-3 mt-3">
                   <ActionButton

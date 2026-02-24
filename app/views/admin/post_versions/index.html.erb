@@ -35,6 +35,101 @@
     <p class="text-muted text-sm mt-1"><%= @versions.size %> version<%= @versions.size == 1 ? '' : 's' %> saved</p>
   </div>
 
+  <%# Synthesis Analysis (from MEGA ULTRA LFG comparison) %>
+  <% if @post.synthesis_context.present? %>
+    <div class="mb-6 p-4" style="background: #F8FAFC; border: 1px solid var(--fog-dark); border-radius: 8px;">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
+        <span class="badge badge-purple">synthesis</span>
+        <span class="text-primary" style="font-size: 15px; font-weight: 600;">Version Comparison Analysis</span>
+        <% if @post.synthesis_context["compared_at"].present? %>
+          <span class="text-light" style="font-size: 12px;">
+            &middot; compared <%= Time.parse(@post.synthesis_context["compared_at"]).strftime("%b %d, %Y %l:%M %p") %>
+          </span>
+        <% end %>
+      </div>
+
+      <% if @post.synthesis_context["version_ids_compared"].present? %>
+        <div class="text-muted" style="font-size: 12px; margin-bottom: 12px;">
+          Compared version<%= @post.synthesis_context["version_ids_compared"].length == 1 ? '' : 's' %>
+          <%= @post.synthesis_context["version_ids_compared"].map { |id| "##{id}" }.join(", ") %>
+          <%= "and current post" if @post.synthesis_context["include_current_post"] %>
+        </div>
+      <% end %>
+
+      <%# Overall Assessment %>
+      <% if @post.synthesis_context["overall_assessment"].present? %>
+        <div style="margin-bottom: 16px;">
+          <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;">Overall Assessment</div>
+          <div class="text-primary" style="font-size: 14px; line-height: 1.6; white-space: pre-wrap;"><%= @post.synthesis_context["overall_assessment"] %></div>
+        </div>
+      <% end %>
+
+      <%# Per-Version Analysis %>
+      <% if @post.synthesis_context["per_version"].present? %>
+        <% @post.synthesis_context["per_version"].each do |pv| %>
+          <div style="margin-bottom: 16px; padding: 12px; background: white; border-radius: 6px; border: 1px solid var(--fog);">
+            <div class="text-primary" style="font-size: 14px; font-weight: 600; margin-bottom: 8px;"><%= pv["version_label"] %></div>
+
+            <% if pv["strengths"].present? %>
+              <div style="margin-bottom: 8px;">
+                <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Strengths</div>
+                <ul style="margin: 0; padding-left: 18px;">
+                  <% pv["strengths"].each do |s| %>
+                    <li class="text-primary" style="font-size: 13px; line-height: 1.5; margin-bottom: 4px;"><%= s %></li>
+                  <% end %>
+                </ul>
+              </div>
+            <% end %>
+
+            <% if pv["weaknesses"].present? %>
+              <div style="margin-bottom: 8px;">
+                <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Weaknesses</div>
+                <ul style="margin: 0; padding-left: 18px;">
+                  <% pv["weaknesses"].each do |w| %>
+                    <li class="text-primary" style="font-size: 13px; line-height: 1.5; margin-bottom: 4px;"><%= w %></li>
+                  <% end %>
+                </ul>
+              </div>
+            <% end %>
+
+            <% if pv["best_excerpts"].present? %>
+              <div>
+                <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Best Excerpts</div>
+                <% pv["best_excerpts"].each do |ex| %>
+                  <div style="margin-bottom: 8px; padding: 8px; background: #FEFCE8; border-radius: 4px;">
+                    <div class="text-muted" style="font-size: 11px; font-weight: 600; margin-bottom: 2px;"><%= ex["section"] %></div>
+                    <div class="text-primary" style="font-size: 13px; line-height: 1.5; font-style: italic;"><%= ex["excerpt"] %></div>
+                    <div class="text-muted" style="font-size: 12px; margin-top: 4px;"><%= ex["why"] %></div>
+                  </div>
+                <% end %>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+      <% end %>
+
+      <%# Synthesis Instructions %>
+      <% if @post.synthesis_context["synthesis_instructions"].present? %>
+        <div style="margin-bottom: 16px;">
+          <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;">Synthesis Instructions</div>
+          <div class="text-primary" style="font-size: 14px; line-height: 1.6; white-space: pre-wrap;"><%= @post.synthesis_context["synthesis_instructions"] %></div>
+        </div>
+      <% end %>
+
+      <%# Gaps All Versions Missed %>
+      <% if @post.synthesis_context["gaps_all_versions_missed"].present? %>
+        <div>
+          <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;">Gaps All Versions Missed</div>
+          <ul style="margin: 0; padding-left: 18px;">
+            <% @post.synthesis_context["gaps_all_versions_missed"].each do |gap| %>
+              <li class="text-primary" style="font-size: 13px; line-height: 1.5; margin-bottom: 4px;"><%= gap %></li>
+            <% end %>
+          </ul>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
   <% if @versions.empty? %>
     <%# Empty state %>
     <div class="empty-state">
