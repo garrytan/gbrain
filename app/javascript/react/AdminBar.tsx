@@ -46,6 +46,8 @@ interface Post {
   generation_started_at?: string;
   latest_x_thread?: { id: number; url: string; status: string } | null;
   can_design_thread: boolean;
+  versions_url?: string;
+  versions_count?: number;
 }
 
 interface EvidenceItem {
@@ -830,6 +832,14 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
             Bundle #{post.content_bundle.id}
           </a>
           {' '}&middot; {post.content_bundle.item_count} items
+          {post.versions_url && (post.versions_count ?? 0) > 0 && (
+            <>
+              {' '}&middot;{' '}
+              <a href={post.versions_url} className="text-blue-300 hover:text-blue-200 hover:underline">
+                {post.versions_count} past version{post.versions_count !== 1 ? 's' : ''}
+              </a>
+            </>
+          )}
           {post.generation_meta?.confidence && (
             <>
               {' '}&middot;{' '}

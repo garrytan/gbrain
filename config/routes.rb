@@ -203,6 +203,12 @@ Rails.application.routes.draw do
         get :preview
         get "rendered_media/:media_id", action: :rendered_media, as: :rendered_media
       end
+      resources :post_versions, only: [:index] do
+        member do
+          post :restore
+          get :preview
+        end
+      end
       collection do
         get :pending
         get :published

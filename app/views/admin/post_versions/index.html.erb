@@ -1,0 +1,193 @@
+<%
+  # Trigger badge color mapping
+  trigger_badges = {
+    "regeneration" => "badge-blue",
+    "reingest" => "badge-purple",
+    "restore" => "badge-warning",
+    "manual" => "badge-green"
+  }
+
+  # Fields to compare in the diff view
+  diff_fields = [
+    { key: "title", label: "Title" },
+    { key: "subtitle", label: "Subtitle" },
+    { key: "generation_status", label: "Generation Status" },
+    { key: "channel_names", label: "Channels" }
+  ]
+  # Structured content sub-fields
+  structured_fields = [
+    { key: "tldr", label: "TL;DR" },
+    { key: "body", label: "Body" }
+  ]
+%>
+
+<div class="admin-panel min-h-screen p-6">
+  <%# Header %>
+  <div class="mb-6">
+    <div class="flex items-center gap-2 mb-1">
+      <%= link_to "Posts", admin_posts_path, class: "link-muted text-sm" %>
+      <span class="text-light text-sm">/</span>
+      <%= link_to @post.title.truncate(40), edit_admin_post_path(@post), class: "link-muted text-sm" %>
+      <span class="text-light text-sm">/</span>
+      <span class="text-sm text-primary">Versions</span>
+    </div>
+    <h1 class="text-xl font-semibold" style="line-height: 1.3;">Past Post Versions</h1>
+    <p class="text-muted text-sm mt-1"><%= @versions.size %> version<%= @versions.size == 1 ? '' : 's' %> saved</p>
+  </div>
+
+  <% if @versions.empty? %>
+    <%# Empty state %>
+    <div class="empty-state">
+      <p class="text-muted" style="font-size: 14px;">No versions yet.</p>
+      <p class="text-light text-sm mt-2">Versions are created automatically when a post is regenerated, reingested, or manually edited.</p>
+    </div>
+  <% else %>
+    <div class="flex gap-6" style="align-items: flex-start;">
+      <%# Version timeline (left sidebar) %>
+      <div style="width: 280px; flex-shrink: 0;">
+        <div class="text-muted text-sm mb-3" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">Version History</div>
+        <% @versions.each do |v| %>
+          <%
+            is_selected = @selected_version && @selected_version.id == v.id
+            bg = is_selected ? "background: white; border: 1px solid var(--fog-dark);" : "border: 1px solid transparent;"
+          %>
+          <%= link_to admin_post_post_versions_path(@post, version_id: v.id),
+              style: "display: block; padding: 10px 12px; border-radius: 6px; margin-bottom: 4px; text-decoration: none; color: inherit; #{bg} transition: background 0.1s;",
+              class: "#{'hover:bg-white/60' unless is_selected}" do %>
+            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+              <span class="text-primary" style="font-size: 13px; font-weight: 600;">v<%= v.version_number %></span>
+              <span class="badge <%= trigger_badges[v.snapshot_trigger] || 'badge-neutral' %>"><%= v.snapshot_trigger %></span>
+            </div>
+            <div class="text-muted" style="font-size: 12px;"><%= v.created_at.strftime("%b %d, %Y %l:%M %p") %></div>
+            <% if v.respond_to?(:snapshot_title) && v.snapshot_title.present? %>
+              <div class="text-primary" style="font-size: 12px; margin-top: 2px; line-height: 1.3;"><%= v.snapshot_title.truncate(60) %></div>
+            <% end %>
+            <%# Manual version edit log %>
+            <% if v.snapshot_trigger == "manual" && v.edit_log.present? %>
+              <div style="margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--fog);">
+                <% v.edit_log.last(3).each do |entry| %>
+                  <div class="text-light" style="font-size: 11px; line-height: 1.5;">
+                    <% user = User.find_by(id: entry["by_user_id"]) %>
+                    <%= user&.name || "Unknown" %> edited
+                    <span class="text-muted"><%= Array(entry["changed_fields"]).join(", ") %></span>
+                    <% if entry["at"].present? %>
+                      <span class="text-light">&middot; <%= Time.parse(entry["at"]).strftime("%-m/%d %l:%M%P") %></span>
+                    <% end %>
+                  </div>
+                <% end %>
+                <% if v.edit_log.size > 3 %>
+                  <div class="text-light" style="font-size: 11px;">+ <%= v.edit_log.size - 3 %> more edit<%= v.edit_log.size - 3 == 1 ? '' : 's' %></div>
+                <% end %>
+              </div>
+            <% end %>
+          <% end %>
+        <% end %>
+      </div>
+
+      <%# Diff view (main area) %>
+      <div style="flex: 1; min-width: 0;">
+        <% if @selected_version && @diff_before && @diff_after %>
+          <%# Diff header %>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;">
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <span class="badge <%= trigger_badges[@selected_version.snapshot_trigger] || 'badge-neutral' %>"><%= @selected_version.snapshot_trigger %></span>
+              <span class="text-primary" style="font-size: 14px; font-weight: 600;">Version <%= @selected_version.version_number %></span>
+              <span class="text-light" style="font-size: 13px;">vs</span>
+              <% if @compare_version %>
+                <span class="text-primary" style="font-size: 14px; font-weight: 600;">Version <%= @compare_version.version_number %></span>
+              <% else %>
+                <span class="text-primary" style="font-size: 14px; font-weight: 600;">Current Post</span>
+              <% end %>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <%= link_to "Preview",
+                  preview_admin_post_post_version_path(@post, @selected_version),
+                  target: "_blank",
+                  class: "btn btn-secondary",
+                  style: "font-size: 12px;" %>
+              <%= button_to "Restore This Version",
+                  restore_admin_post_post_version_path(@post, @selected_version),
+                  method: :post,
+                  class: "btn btn-warning",
+                  style: "font-size: 12px;",
+                  data: { turbo_confirm: "Restore version #{@selected_version.version_number}? The current post content will be snapshotted first (undoable)." } %>
+            </div>
+          </div>
+
+          <%# Column headers %>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 8px;">
+            <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">
+              Before (v<%= @selected_version.version_number %>)
+            </div>
+            <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">
+              After (<%= @compare_version ? "v#{@compare_version.version_number}" : "Current" %>)
+            </div>
+          </div>
+
+          <hr style="border: none; border-top: 1px solid var(--fog-dark); margin-bottom: 16px;">
+
+          <%# Field-by-field diff %>
+          <% diff_fields.each do |field| %>
+            <%
+              before_val = @diff_before[field[:key]]
+              after_val = @diff_after[field[:key]]
+              # Normalize for comparison
+              before_str = before_val.is_a?(Array) ? before_val.join(", ") : before_val.to_s
+              after_str = after_val.is_a?(Array) ? after_val.join(", ") : after_val.to_s
+              changed = before_str != after_str
+              highlight = changed ? "background: #FEFCE8; border-radius: 4px; padding: 8px;" : "padding: 8px;"
+            %>
+            <div style="margin-bottom: 12px;">
+              <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">
+                <%= field[:label] %>
+                <% if changed %>
+                  <span style="color: #92400E; font-weight: 500; text-transform: none; letter-spacing: 0;">changed</span>
+                <% end %>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                <div style="<%= highlight %>; font-size: 14px; color: var(--earth-dark); word-break: break-word;">
+                  <%= before_str.presence || raw("<span class='text-light' style='font-style: italic;'>empty</span>") %>
+                </div>
+                <div style="<%= highlight %>; font-size: 14px; color: var(--earth-dark); word-break: break-word;">
+                  <%= after_str.presence || raw("<span class='text-light' style='font-style: italic;'>empty</span>") %>
+                </div>
+              </div>
+            </div>
+          <% end %>
+
+          <%# Structured content sub-fields %>
+          <% structured_fields.each do |field| %>
+            <%
+              before_val = @diff_before.dig("structured_content", field[:key]).to_s
+              after_val = @diff_after.dig("structured_content", field[:key]).to_s
+              changed = before_val != after_val
+              highlight = changed ? "background: #FEFCE8; border-radius: 4px; padding: 8px;" : "padding: 8px;"
+            %>
+            <div style="margin-bottom: 12px;">
+              <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">
+                <%= field[:label] %>
+                <% if changed %>
+                  <span style="color: #92400E; font-weight: 500; text-transform: none; letter-spacing: 0;">changed</span>
+                <% end %>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                <div style="<%= highlight %>; font-size: 14px; color: var(--earth-dark); white-space: pre-wrap; word-break: break-word; font-family: 'Source Sans 3', -apple-system, sans-serif; line-height: 1.6;">
+                  <%= before_val.presence || raw("<span class='text-light' style='font-style: italic;'>empty</span>") %>
+                </div>
+                <div style="<%= highlight %>; font-size: 14px; color: var(--earth-dark); white-space: pre-wrap; word-break: break-word; font-family: 'Source Sans 3', -apple-system, sans-serif; line-height: 1.6;">
+                  <%= after_val.presence || raw("<span class='text-light' style='font-style: italic;'>empty</span>") %>
+                </div>
+              </div>
+            </div>
+          <% end %>
+
+        <% else %>
+          <div class="empty-state">
+            <p class="text-muted" style="font-size: 14px;">Select a version from the timeline to view its diff.</p>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+</div>
