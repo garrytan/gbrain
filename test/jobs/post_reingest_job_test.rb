@@ -311,12 +311,16 @@ class PostReingestJobTest < ActiveJob::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "has concurrency limit per post" do
-    # The job has limits_concurrency to: 1, key: ->(post_id) { "post_reingest_#{post_id}" }
     job = PostReingestJob.new(@post.id)
-
-    # Check that concurrency controls are configured
     concurrency_key = job.concurrency_key
     assert_match /post_reingest_\d+/, concurrency_key
+  end
+
+  test "concurrency key lambda accepts keyword arguments" do
+    # SolidQueue splats all serialized args into the lambda — keyword args
+    # become a trailing hash. The lambda must accept ** to avoid arity errors.
+    job = PostReingestJob.new(@post.id, thinking_mode: "max_thinking")
+    assert_match(/post_reingest_#{@post.id}/, job.concurrency_key)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

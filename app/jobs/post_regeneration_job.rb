@@ -14,7 +14,7 @@ class PostRegenerationJob < ApplicationJob
   include VerboseLogging
 
   queue_as :high
-  limits_concurrency to: 1, key: ->(post_id) { "post_regen_#{post_id}" }
+  limits_concurrency to: 1, key: ->(post_id, **) { "post_regen_#{post_id}" }
 
   STANDARD_TIMEOUT = 15.minutes
   MAX_THINKING_TIMEOUT = 30.minutes

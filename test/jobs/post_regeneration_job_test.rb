@@ -56,6 +56,13 @@ class PostRegenerationJobTest < ActiveJob::TestCase
     assert_match(/post_regen_\d+/, concurrency_key)
   end
 
+  test "concurrency key lambda accepts keyword arguments" do
+    # SolidQueue splats all serialized args into the lambda — keyword args
+    # become a trailing hash. The lambda must accept ** to avoid arity errors.
+    job = PostRegenerationJob.new(@post.id, thinking_mode: "max_thinking")
+    assert_match(/post_regen_#{@post.id}/, job.concurrency_key)
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # HAPPY PATH
   # ═══════════════════════════════════════════════════════════════════════════

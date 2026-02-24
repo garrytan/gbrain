@@ -4,7 +4,7 @@ class GeneratePostFromBundleJob < ApplicationJob
   queue_as :high
 
   # Only one post generation per bundle at a time
-  limits_concurrency to: 1, key: ->(content_bundle_id) { "gen_post_#{content_bundle_id}" }
+  limits_concurrency to: 1, key: ->(content_bundle_id, **) { "gen_post_#{content_bundle_id}" }
 
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 
