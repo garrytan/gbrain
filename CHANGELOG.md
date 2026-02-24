@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.19.0] - 2026-02-24
+
+### Added
+- **Daily email digests** — Users can now receive daily digests in addition to weekly. Daily is the new default for all users (existing weekly users migrated). Separate cron jobs for daily (6am generate, 10am send) and weekly (Sunday 8am generate, Tuesday 11am send).
+- **Smart period detection** — `default_period_start` now uses `sent_count >= 100` threshold instead of `status: "sent"` to detect the last meaningful run. Fixes a bug where a "failed" run that delivered to 2000+ users was invisible to the next cron, causing content overlap. Hybrid lookup: same-frequency first, any-frequency fallback for the weekly→daily transition.
+- **Frequency-aware digest language** — Prompt builder, writer fallbacks, and cron schedules all respect daily vs weekly frequency for correct time references ("today" vs "this week").
+- **Admin digest improvements** — Frequency dropdown in generate modal, frequency column in table, errored count subtracts approved_count for accuracy during sending, `failedCount` shown in DigestReviewer stats line.
+- **Browser-local timezone** — Added `local_time` gem (Basecamp) for automatic UTC→local time rendering on admin digest index. Stimulus controller for datetime-local pickers converts UTC↔local on load/submit.
+
 ## [1.6.18.0] - 2026-02-23
 
 ### Fixed
