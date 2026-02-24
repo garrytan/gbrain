@@ -790,17 +790,16 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   # thinking_mode branching in LLM params
   # ─────────────────────────────────────────────────────────
 
-  test "standard thinking_mode sends adaptive thinking without effort" do
+  test "standard thinking_mode sends no thinking params" do
     mock_llm = mock("llm")
     service = PostResearchService.new(@bundle, llm: mock_llm, thinking_mode: :standard)
 
-    # Expect chat called with adaptive thinking but NO effort key
-    mock_llm.expects(:chat).with(
-      has_entries(
-        thinking: { type: "adaptive" },
-        max_tokens: 32768
-      )
-    ).returns({
+    # Standard mode: no thinking, max_tokens 8192
+    captured_params = nil
+    mock_llm.expects(:chat).with { |params|
+      captured_params = params
+      params[:max_tokens] == 8192
+    }.returns({
       content: "",
       tool_use: [{
         id: "t1", name: "complete_research",
@@ -810,10 +809,11 @@ class PostResearchServiceTest < ActiveSupport::TestCase
       }]
     })
 
-    # Verify effort was NOT passed
-    mock_llm.expects(:chat).never.with(has_entry(effort: "max"))
-
     service.research!
+
+    # Verify thinking and effort are NOT passed in standard mode
+    refute captured_params.key?(:thinking), "Standard mode should not send thinking params"
+    refute captured_params.key?(:effort), "Standard mode should not send effort param"
   end
 
   test "max_thinking mode sends adaptive thinking with effort max" do

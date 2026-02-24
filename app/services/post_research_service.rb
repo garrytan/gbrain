@@ -15,13 +15,14 @@ class PostResearchService
     AppConstants.max_research_iterations || 5
   end
 
-  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil)
+  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil, synthesis_context: nil)
     @bundle = bundle
     @post = post
     @processing_run = processing_run
     @associated_bundles = associated_bundles || []
     @thinking_mode = thinking_mode
     @prior_insights = prior_insights
+    @synthesis_context = synthesis_context
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @tool_log = []
     @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution
@@ -93,16 +94,19 @@ class PostResearchService
 
       start_time = Time.current
       # Branch LLM params on thinking_mode:
-      #   :standard    → adaptive thinking, no effort
-      #   :max_thinking → adaptive thinking, effort max
+      #   :standard     → no thinking, max_tokens 8192 (fast triage)
+      #   :max_thinking → adaptive thinking + effort max, max_tokens 32768
       llm_params = {
         messages: messages,
         system: sys_prompt,
         tools: tool_definitions,
-        max_tokens: 32768,
-        thinking: { type: "adaptive" }
+        max_tokens: 8192
       }
-      llm_params[:effort] = "max" if @thinking_mode == :max_thinking
+      if @thinking_mode == :max_thinking
+        llm_params[:thinking] = { type: "adaptive" }
+        llm_params[:effort] = "max"
+        llm_params[:max_tokens] = 32768
+      end
 
       response = @llm.chat(**llm_params)
 
@@ -492,6 +496,7 @@ class PostResearchService
 
       #{garry_voice_guide}
       #{prior_insights_prompt_section}
+      #{synthesis_context_prompt_section}
     PROMPT
   end
 
@@ -536,6 +541,40 @@ class PostResearchService
     end
     parts << "**Missing info:** #{@prior_insights[:missing_info].join('; ')}" if @prior_insights[:missing_info]&.any?
     parts << "**Confusing points:** #{@prior_insights[:confusion].join('; ')}" if @prior_insights[:confusion]&.any?
+    parts.join("\n")
+  end
+
+  # Injects synthesis context (from PostVersionComparator) into the research prompt.
+  # Provides structural guidance so the outline reflects the best elements of prior versions.
+  # Uses PostGenerationCore#format_synthesis_for_research which is available via the
+  # including service (PostRegenerationService includes PostGenerationCore).
+  def synthesis_context_prompt_section
+    return "" unless @synthesis_context.present?
+
+    # Delegate to PostGenerationCore's formatter if available (when called from a service
+    # that includes PostGenerationCore). Otherwise, format inline.
+    parts = ["\n## Prior Version Comparison (Synthesis Context)",
+             "A senior editor compared prior versions of this post. Key findings:"]
+
+    if @synthesis_context["overall_assessment"].present?
+      parts << ""
+      parts << @synthesis_context["overall_assessment"].truncate(800)
+    end
+
+    if @synthesis_context["synthesis_instructions"].present?
+      parts << ""
+      parts << "**Structural guidance for your outline:**"
+      parts << @synthesis_context["synthesis_instructions"].truncate(600)
+    end
+
+    if @synthesis_context["gaps_all_versions_missed"].is_a?(Array) && @synthesis_context["gaps_all_versions_missed"].any?
+      parts << ""
+      parts << "**Research gaps to fill (prioritize these searches):**"
+      @synthesis_context["gaps_all_versions_missed"].each { |gap| parts << "- #{gap}" }
+    end
+
+    parts << ""
+    parts << "Use this analysis to guide your research focus and outline structure."
     parts.join("\n")
   end
 

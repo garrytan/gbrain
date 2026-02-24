@@ -51,6 +51,17 @@ module PostGenerationCore
       log_info "Multi-pass: injecting #{prior_insights.keys.length} insight categories from prior generation"
     end
 
+    # Synthesis context: explicit param (MEGA run) OR persisted column (prior MEGA's residual).
+    # Only injected for max_thinking — Sonnet (standard) skips it entirely.
+    synth_ctx = nil
+    if @thinking_mode == :max_thinking
+      synth_ctx = @synthesis_context || @post&.synthesis_context
+      if synth_ctx.present?
+        log_info "Synthesis: injecting context (compared_at: #{synth_ctx['compared_at']}, " \
+                 "versions: #{synth_ctx['version_ids_compared']&.length || 0})"
+      end
+    end
+
     research_service = PostResearchService.new(
       @bundle,
       llm: @llm,
@@ -58,7 +69,8 @@ module PostGenerationCore
       processing_run: @processing_run,
       associated_bundles: associated_bundles,
       thinking_mode: @thinking_mode,
-      prior_insights: prior_insights
+      prior_insights: prior_insights,
+      synthesis_context: synth_ctx
     )
     research = research_service.research!
 
@@ -134,6 +146,13 @@ module PostGenerationCore
       insights_text = format_prior_insights_for_prompt(prior_insights)
       generation_prompt = "#{generation_prompt}\n\n#{insights_text}"
       log_info "Multi-pass: appended #{insights_text.length} chars of prior insights to Phase 2 prompt"
+    end
+
+    # Synthesis: append synthesis instructions + best excerpts to Phase 2 prompt
+    if synth_ctx.present?
+      synthesis_text = format_synthesis_for_prompt(synth_ctx)
+      generation_prompt = "#{generation_prompt}\n\n#{synthesis_text}"
+      log_info "Synthesis: appended #{synthesis_text.length} chars of synthesis instructions to Phase 2 prompt"
     end
 
     log_info "Prompt built (#{generation_prompt.length} chars)"
@@ -376,6 +395,91 @@ module PostGenerationCore
     parts.join("\n")
   end
 
+  # Format synthesis context for Phase 2 (writing prompt appendix).
+  # Includes synthesis_instructions (directive prose) + best_excerpts from each version.
+  #
+  #   synthesis_context (JSONB)
+  #     ├── overall_assessment        → concise summary for writer
+  #     ├── per_version[]             → strengths/weaknesses/best_excerpts per version
+  #     │   └── best_excerpts[]       → { section, excerpt, why } — quoted text to preserve
+  #     ├── synthesis_instructions    → directive prose for the final writer
+  #     └── gaps_all_versions_missed  → research gaps to fill
+  #
+  def format_synthesis_for_prompt(ctx)
+    return nil if ctx.blank?
+
+    parts = ["## Version Synthesis Instructions",
+             "Multiple prior versions of this post were compared by a senior editor. " \
+             "Follow these instructions to produce the best possible version."]
+
+    if ctx["overall_assessment"].present?
+      parts << ""
+      parts << "### Overall Assessment"
+      parts << ctx["overall_assessment"]
+    end
+
+    if ctx["synthesis_instructions"].present?
+      parts << ""
+      parts << "### What to Do (FOLLOW THESE DIRECTIVES)"
+      parts << ctx["synthesis_instructions"]
+    end
+
+    # Include best excerpts from each version — these are quoted text to preserve
+    if ctx["per_version"].is_a?(Array)
+      excerpts = ctx["per_version"].flat_map do |v|
+        (v["best_excerpts"] || []).map do |e|
+          "- **#{e['section']}** from #{v['version_label']}: \"#{e['excerpt']}\" — #{e['why']}"
+        end
+      end
+      if excerpts.any?
+        parts << ""
+        parts << "### Best Excerpts to Preserve (quoted from prior versions)"
+        parts += excerpts
+        parts << ""
+        parts << "Preserve these excerpts nearly verbatim where the synthesis instructions direct."
+      end
+    end
+
+    if ctx["gaps_all_versions_missed"].is_a?(Array) && ctx["gaps_all_versions_missed"].any?
+      parts << ""
+      parts << "### Gaps All Prior Versions Missed"
+      ctx["gaps_all_versions_missed"].each { |gap| parts << "- #{gap}" }
+      parts << "Address these gaps if your research uncovered relevant information."
+    end
+
+    parts.join("\n")
+  end
+
+  # Format synthesis context for Phase 1 (research prompt).
+  # Lighter than Phase 2 — structural recommendations to guide the outline, not full excerpts.
+  def format_synthesis_for_research(ctx)
+    return nil if ctx.blank?
+
+    parts = ["## Prior Version Comparison (Synthesis Context)",
+             "A senior editor compared prior versions of this post. Key findings:"]
+
+    if ctx["overall_assessment"].present?
+      parts << ""
+      parts << ctx["overall_assessment"].truncate(800)
+    end
+
+    if ctx["synthesis_instructions"].present?
+      parts << ""
+      parts << "**Structural guidance for your outline:**"
+      parts << ctx["synthesis_instructions"].truncate(600)
+    end
+
+    if ctx["gaps_all_versions_missed"].is_a?(Array) && ctx["gaps_all_versions_missed"].any?
+      parts << ""
+      parts << "**Research gaps to fill (prioritize these searches):**"
+      ctx["gaps_all_versions_missed"].each { |gap| parts << "- #{gap}" }
+    end
+
+    parts << ""
+    parts << "Use this analysis to guide your research focus and outline structure."
+    parts.join("\n")
+  end
+
   # Build the research_context hash for storage
   def build_research_context(research)
     {
@@ -444,30 +548,36 @@ module PostGenerationCore
 
   def generate_with_tool_use(generation_prompt)
     # Branch LLM params on thinking_mode:
-    #   :standard    → adaptive thinking, no effort, max_tokens 32768
-    #   :max_thinking → adaptive thinking, effort max, max_tokens 65536
-    llm_params = {
-      messages: [{ role: :user, content: generation_prompt }],
-      tools: [generation_tool],
-      tool_choice: { type: "auto" },
-      thinking: { type: "adaptive" }
-    }
-
+    #   :standard     → forced tool_choice, no thinking, max_tokens 16384 (fast triage)
+    #   :max_thinking → auto tool_choice + adaptive thinking + effort max, max_tokens 65536
     if @thinking_mode == :max_thinking
-      llm_params[:max_tokens] = 65536
-      llm_params[:effort] = "max"
+      llm_params = {
+        messages: [{ role: :user, content: generation_prompt }],
+        tools: [generation_tool],
+        tool_choice: { type: "auto" },
+        thinking: { type: "adaptive" },
+        effort: "max",
+        max_tokens: 65536
+      }
+
+      response = @llm.chat(**llm_params)
+      tool_use = response[:tool_use]&.find { |t| t[:name] == "create_post" }
+
+      # Retry once without thinking if model didn't use the tool
+      # (thinking + auto tool_choice sometimes skips the tool)
+      unless tool_use
+        log_warn "Model did not call create_post tool, retrying with forced tool_choice (no thinking)"
+        Sentry.add_breadcrumb(Sentry::Breadcrumb.new(category: "post_generation", message: "create_post tool not called, retrying without thinking")) if defined?(Sentry)
+        response = @llm.chat(
+          messages: [{ role: :user, content: generation_prompt }],
+          tools: [generation_tool],
+          tool_choice: { type: "tool", name: "create_post" },
+          max_tokens: 16384
+        )
+        tool_use = response[:tool_use]&.first
+      end
     else
-      llm_params[:max_tokens] = 32768
-    end
-
-    response = @llm.chat(**llm_params)
-
-    tool_use = response[:tool_use]&.find { |t| t[:name] == "create_post" }
-
-    # Retry once without thinking if model didn't use the tool
-    unless tool_use
-      log_warn "Model did not call create_post tool, retrying with forced tool_choice (no thinking)"
-      Sentry.add_breadcrumb(Sentry::Breadcrumb.new(category: "post_generation", message: "create_post tool not called, retrying without thinking")) if defined?(Sentry)
+      # Standard mode: forced tool use, no thinking (fast triage with Sonnet)
       response = @llm.chat(
         messages: [{ role: :user, content: generation_prompt }],
         tools: [generation_tool],

@@ -8,12 +8,13 @@ class PostRegenerationService
     generation_status
   ].freeze
 
-  def initialize(post, llm: nil, processing_run: nil, thinking_mode: :standard, snapshot_trigger: "regeneration")
+  def initialize(post, llm: nil, processing_run: nil, thinking_mode: :standard, snapshot_trigger: "regeneration", synthesis_context: nil)
     @post = post
     @bundle = post.content_bundle
     @original_status = post.status  # Preserve to restore after regeneration
     @thinking_mode = thinking_mode
     @snapshot_trigger = snapshot_trigger
+    @synthesis_context = synthesis_context
     model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
     @processing_run = processing_run

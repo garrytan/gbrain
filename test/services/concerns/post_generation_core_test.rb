@@ -380,9 +380,10 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   # generate_with_tool_use (Phase 2 retry logic)
   # ─────────────────────────────────────────────────────────
 
-  test "generate_with_tool_use retries with forced tool_choice when model skips create_post" do
+  test "generate_with_tool_use retries with forced tool_choice when model skips create_post in max_thinking mode" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :max_thinking)
 
     # First call: model responds with text only (no create_post tool)
     first_response = {
@@ -412,9 +413,10 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_kind_of String, raw_response
   end
 
-  test "generate_with_tool_use raises when both attempts fail" do
+  test "generate_with_tool_use raises when both attempts fail in max_thinking mode" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :max_thinking)
 
     # Both calls return no create_post tool
     no_tool_response = {
@@ -431,6 +433,26 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
       harness.send(:generate_with_tool_use, "Write a post about housing")
     end
 
+    assert_equal "No tool response from LLM", error.message
+  end
+
+  test "generate_with_tool_use raises immediately in standard mode when no tool response" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    no_tool_response = {
+      content: "I can't do that.",
+      tool_use: nil,
+      stop_reason: "end_turn"
+    }
+
+    # Standard mode: only one call (no retry)
+    mock_llm.expects(:chat).once.returns(no_tool_response)
+
+    error = assert_raises(RuntimeError) do
+      harness.send(:generate_with_tool_use, "Write a post")
+    end
     assert_equal "No tool response from LLM", error.message
   end
 
@@ -451,20 +473,20 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
     }
 
-    # Verify standard mode params: max_tokens 32768, thinking adaptive, NO effort
-    mock_llm.expects(:chat).with(
-      has_entries(
-        max_tokens: 32768,
-        thinking: { type: "adaptive" },
-        tool_choice: { type: "auto" }
-      )
-    ).returns(tool_response)
-
-    # Verify effort is NOT passed in standard mode
-    mock_llm.expects(:chat).never.with(has_entry(effort: "max"))
+    # Standard mode: forced tool_choice, no thinking, max_tokens 16384
+    captured_params = nil
+    mock_llm.expects(:chat).with { |params|
+      captured_params = params
+      params[:max_tokens] == 16384 &&
+        params[:tool_choice] == { type: "tool", name: "create_post" }
+    }.returns(tool_response)
 
     structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
     assert_equal "Test", structured[:title]
+
+    # Verify thinking and effort are NOT passed in standard mode
+    refute captured_params.key?(:thinking), "Standard mode should not send thinking params"
+    refute captured_params.key?(:effort), "Standard mode should not send effort param"
   end
 
   test "generate_with_tool_use sends max_thinking params when thinking_mode is max_thinking" do
