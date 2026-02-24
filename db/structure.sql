@@ -2428,6 +2428,43 @@ ALTER SEQUENCE public.post_classifications_id_seq OWNED BY public.post_classific
 
 
 --
+-- Name: post_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.post_versions (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    version_number integer NOT NULL,
+    content_snapshot jsonb DEFAULT '{}'::jsonb NOT NULL,
+    edit_log jsonb DEFAULT '[]'::jsonb NOT NULL,
+    superseded_by_processing_run_id bigint,
+    snapshot_trigger character varying NOT NULL,
+    generated_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: post_versions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.post_versions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: post_versions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.post_versions_id_seq OWNED BY public.post_versions.id;
+
+
+--
 -- Name: posts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -3902,6 +3939,13 @@ ALTER TABLE ONLY public.post_classifications ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: post_versions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_versions ALTER COLUMN id SET DEFAULT nextval('public.post_versions_id_seq'::regclass);
+
+
+--
 -- Name: posts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4538,6 +4582,14 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 ALTER TABLE ONLY public.post_classifications
     ADD CONSTRAINT post_classifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: post_versions post_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_versions
+    ADD CONSTRAINT post_versions_pkey PRIMARY KEY (id);
 
 
 --
@@ -6198,6 +6250,34 @@ CREATE INDEX index_post_classifications_on_post_id ON public.post_classification
 
 
 --
+-- Name: index_post_versions_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_versions_on_post_id ON public.post_versions USING btree (post_id);
+
+
+--
+-- Name: index_post_versions_on_post_id_and_snapshot_trigger; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_versions_on_post_id_and_snapshot_trigger ON public.post_versions USING btree (post_id, snapshot_trigger);
+
+
+--
+-- Name: index_post_versions_on_post_id_and_version_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_post_versions_on_post_id_and_version_number ON public.post_versions USING btree (post_id, version_number);
+
+
+--
+-- Name: index_post_versions_on_superseded_by_processing_run_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_versions_on_superseded_by_processing_run_id ON public.post_versions USING btree (superseded_by_processing_run_id);
+
+
+--
 -- Name: index_posts_on_approved_by_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7416,6 +7496,14 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
+-- Name: post_versions fk_rails_5f7c4b6bbb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_versions
+    ADD CONSTRAINT fk_rails_5f7c4b6bbb FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: article_analyses fk_rails_60f02c6969; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7541,6 +7629,14 @@ ALTER TABLE ONLY public.stripe_payments
 
 ALTER TABLE ONLY public.memberships
     ADD CONSTRAINT fk_rails_84e8ff2dbd FOREIGN KEY (approved_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: post_versions fk_rails_87ac6a9aa0; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_versions
+    ADD CONSTRAINT fk_rails_87ac6a9aa0 FOREIGN KEY (superseded_by_processing_run_id) REFERENCES public.processing_runs(id);
 
 
 --
@@ -8070,6 +8166,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260224000001'),
 ('20260223193024'),
 ('20260223012917'),
 ('20260223010342'),

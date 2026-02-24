@@ -6,6 +6,8 @@ class ProcessingRun < ApplicationRecord
   belongs_to :content_bundle, optional: true
   belongs_to :user, optional: true
   has_many :outcomes, class_name: "ProcessingOutcome", dependent: :delete_all
+  has_many :superseded_versions, class_name: "PostVersion",
+           foreign_key: :superseded_by_processing_run_id, dependent: :nullify
 
   STATUSES = %w[running complete failed degraded timeout].freeze
 

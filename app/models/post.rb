@@ -36,6 +36,7 @@ class Post < ApplicationRecord
   has_many :post_bundle_associations, dependent: :destroy
   has_many :associated_bundles, through: :post_bundle_associations, source: :content_bundle
   has_many :processing_runs, dependent: :nullify
+  has_many :post_versions, dependent: :destroy
   has_many :story_posts, dependent: :destroy
   has_many :stories, through: :story_posts
   has_many :x_threads, dependent: :destroy
