@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.19.0] - 2026-02-24
+
+### Added
+- **Expanded PostReingestJob tests** — 14 new tests covering pipeline execution order (Mocha sequence verification), step-2 skip for non-tweet roots, processing_run kwarg passthrough, embed_from_post! call, multi-work-type parallel I/O, multiple URL processing, graceful shutdown (should_stop? behavior), timeout at different steps, degraded regeneration failure path, final_step tracking, ProcessingRun completeness, timeout status preservation, and full status progression through all 4 pipeline steps.
+
 ## [1.6.18.0] - 2026-02-23
 
 ### Fixed
