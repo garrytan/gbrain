@@ -110,4 +110,26 @@ class Admin::CandidaciesControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_election_path(@election)
     assert_match(/timed out/, flash[:alert])
   end
+
+  # ── Destroy ──
+
+  test "destroy removes candidacy with HTML response" do
+    name = @candidacy.person.name
+
+    assert_difference "Candidacy.count", -1 do
+      delete admin_election_candidacy_path(@election, @candidacy)
+    end
+
+    assert_redirected_to admin_election_path(@election)
+    assert_equal "Removed #{name}.", flash[:notice]
+  end
+
+  test "destroy removes candidacy with turbo_stream response" do
+    assert_difference "Candidacy.count", -1 do
+      delete admin_election_candidacy_path(@election, @candidacy), as: :turbo_stream
+    end
+
+    assert_response :success
+    assert_equal "text/vnd.turbo-stream.html; charset=utf-8", response.content_type
+  end
 end
