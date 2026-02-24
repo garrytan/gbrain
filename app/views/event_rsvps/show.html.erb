@@ -106,10 +106,6 @@
       <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
     <% end %>
 
-    <% if @event.location.present? %>
-      <p style="font-size: 15px; color: #64748b; margin-bottom: 16px;"><%= @event.location %></p>
-    <% end %>
-
     <% if @event.description.present? %>
       <p style="font-size: 15px; line-height: 1.6; margin-bottom: 32px;"><%= simple_format(@event.description, {}, wrapper_tag: "span") %></p>
     <% end %>
