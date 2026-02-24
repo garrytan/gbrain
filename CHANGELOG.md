@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.8.0.0] - 2026-02-23
+
+### Added
+- **Post versioning** — New `PostVersion` model with JSONB content snapshots. Automatically snapshots post content before regeneration or reingest overwrites it, preserving what would otherwise be lost forever.
+- **Manual edit versioning** — Admin form saves that change content fields create or update a "manual" PostVersion with timestamped edit_log entries tracking who changed what. Manual versions are sealed when the next AI regeneration occurs.
+- **Versions page with side-by-side diff** — `/admin/posts/:slug/post_versions` shows version timeline with trigger badges, field-by-field diff comparison (before/after columns), and highlighted changes.
+- **Version preview and restore** — Preview any past version rendered as a full post. Restore copies all snapshotted fields back to the post (with a pre-restore snapshot for undo safety).
+- **"Past Post Versions" link in admin bar** — Shows version count with link to versions page when versions exist.
+- **Drift guard** — Test asserts `PostVersion::SNAPSHOT_FIELDS` covers `PostRegenerationService::REGENERATION_FIELDS`, catching field additions that miss the snapshot.
+
 ## [1.7.0.0] - 2026-02-23
 
 ### Added
