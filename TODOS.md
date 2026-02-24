@@ -25,7 +25,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Rewrite examples scoped by admin** — `ResponsePromptBuilder#rewrite_examples_section` loads 5 most recent edited responses globally. Should scope to editing admin's own rewrites (`.where(edited_by: current_admin)` with fallback to global if <3 rewrites). **Depends on:** enough edits per admin.
 
 ### Admin UI
-- [ ] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no Sent tab. Client-side only — add tab definition + filter in `MembershipReviewer.tsx`. Matches Inbox and Digest reviewer UIs.
+- [x] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no Sent tab. Client-side only — add tab definition + filter in `MembershipReviewer.tsx`. Matches Inbox and Digest reviewer UIs.
 
 ### Testing
 - [ ] **Expand PostReingestJob tests** — Add tests for 4-step pipeline execution, graceful timeout handling, and status tracking.
@@ -98,7 +98,8 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Story-level OG tags** — Custom Open Graph meta tags for `/stories/:id` pages.
 - [ ] **React post renderer for live preview** — Replace iframe preview with client-side React component. Instant keystroke preview.
 - [ ] **Browse unknown failures** — Admin view for ProcessingOutcomes with outcome="unknown_failure".
-- [ ] **Realtime updates (replace polling)** — ActionCable/SSE for admin UIs. Cable.yml configured but no channels built.
+- [ ] **Realtime updates (replace polling)** — ActionCable/SSE for reviewer UIs (MembershipReviewer, InboxQueue, DigestReviewer). Currently polling detail endpoint for status transitions (generating→generated, sending→sent) + refetching counts after actions. Push-based updates would eliminate polling entirely. Cable.yml configured but no channels built. **Depends on:** Server-side filtering migration shipped and stable.
+- [ ] **Shared useServerList hook** — Extract common fetch-with-params pattern (filter/search/page state, debounced search, page reset on filter change) from MembershipReviewer, InboxQueue, DigestReviewer into a shared hook. Currently inlined ~15 lines per component. **Trigger:** A 4th reviewer-style UI is needed. **Files:** `app/javascript/react/shared/useServerList.ts`.
 - [ ] **Server-rendered inbox show view markdown** — Replace `pre-wrap` with `markdown()` helper in ERB fallback view.
 
 ### Chat & RAG
