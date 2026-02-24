@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.18.0] - 2026-02-23
+
+### Fixed
+- **Hero image squashed on portrait images** — Added `w-auto` to hero image CSS so width scales proportionally when `max-height: 80vh` constrains tall images. Without it, the HTML `width` attribute acted as a fixed CSS width, preventing the browser from rescaling.
+- **Event RSVP hides location until confirmed** — Landing page no longer shows venue address before the user RSVPs yes, preventing unconfirmed guests from seeing the location.
+
 ## [1.6.17.1] - 2026-02-24
 
 ### Fixed
