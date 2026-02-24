@@ -21,8 +21,7 @@ class ProcessUserReplyJob < ApplicationJob
     extracted = MemoryExtractionService.extract(
       text: reply.extracted_body || reply.raw_body,
       context: "email reply",
-      sender_name: reply.user.first_name || reply.from_email,
-      participants: reply.other_recipients
+      sender_name: reply.user.first_name || reply.from_email
     )
 
     reply.update!(
@@ -30,26 +29,12 @@ class ProcessUserReplyJob < ApplicationJob
       processing_status: "processed"
     )
 
-    # Build set of valid participant emails for hallucination guard
-    valid_participants = ((reply.to_addresses || []) + (reply.cc_addresses || []))
-      .map { |e| e.strip.downcase }.to_set
-
-    # Create UserMemory records from extracted facts
+    # Create UserMemory records — all memories attributed to the sender only
     extracted.each do |memory_data|
-      target_email = memory_data["for_email"]&.strip&.downcase
-      target_user = if target_email.present? &&
-                       target_email != reply.from_email&.strip&.downcase &&
-                       valid_participants.include?(target_email)
-        ContactDiscoveryService.find_or_discover(target_email, source: "inbox_cc")
-      else
-        reply.user
-      end
-      next unless target_user
-
       category = memory_data["category"]
       category = "personal" unless UserMemory::CATEGORIES.include?(category)
 
-      target_user.memories.create!(
+      reply.user.memories.create!(
         memory_type: "fact",
         category: category,
         content: memory_data["content"],

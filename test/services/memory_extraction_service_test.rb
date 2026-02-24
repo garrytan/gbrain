@@ -115,53 +115,6 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Participants (for email routing)
-  # ─────────────────────────────────────────────────────────
-
-  test "includes participant routing fields when participants provided" do
-    mock_response = {
-      content: '[{"content":"Alice works at City Hall","category":"civic","confidence":70,"for_email":"alice@example.com"}]'
-    }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
-
-    result = MemoryExtractionService.extract(
-      text: "Alice mentioned she works at City Hall now.",
-      context: "email reply",
-      sender_name: "Bob",
-      participants: ["alice@example.com"]
-    )
-
-    assert_equal 1, result.size
-    assert_equal "alice@example.com", result.first["for_email"]
-  end
-
-  test "passes participants to LLM prompt" do
-    AnthropicAdapter.any_instance.expects(:chat).with(
-      has_entries(
-        system: includes("alice@example.com")
-      )
-    ).returns(content: "[]")
-
-    MemoryExtractionService.extract(
-      text: "test",
-      context: "email reply",
-      participants: ["alice@example.com"]
-    )
-  end
-
-  test "omits participant note when no participants" do
-    AnthropicAdapter.any_instance.expects(:chat).with(
-      has_entries(
-        system: Not(includes("for_email"))
-      )
-    ).returns(content: "[]")
-
-    MemoryExtractionService.extract(
-      text: "test",
-      context: "comment"
-    )
-  end
-
   # ─────────────────────────────────────────────────────────
   # Context in prompt
   # ─────────────────────────────────────────────────────────
