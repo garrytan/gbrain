@@ -1,10 +1,13 @@
 # Solid Queue configuration
 #
-# process_alive_threshold: How long Solid Queue waits before considering a worker dead.
-# Our ProcessJob has OVERALL_TIMEOUT = 15 minutes, so we add 1 minute buffer = 16 minutes.
-# This matches JOB_TIMEOUT_THRESHOLD in lib/tasks/queue.rake.
+# process_alive_threshold: How long before Solid Queue considers a worker process dead.
+# This detects CRASHED processes (missing heartbeats), not slow jobs. Heartbeats run on
+# a separate thread and continue during long-running jobs. 20 minutes provides ample
+# buffer for detecting genuinely dead workers.
 #
-Rails.application.config.solid_queue.process_alive_threshold = 16.minutes
+# Job timeouts (15 min standard, 30 min Opus thinking) are independent — they use
+# Timeout.timeout which raises within the job, not at the process level.
+Rails.application.config.solid_queue.process_alive_threshold = 20.minutes
 
 # Watchdog: detects zombie workers (alive heartbeat, dead polling threads).
 # Runs a background thread in the supervisor process that checks whether jobs are

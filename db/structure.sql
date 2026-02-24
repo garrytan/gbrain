@@ -2534,7 +2534,8 @@ CREATE TABLE public.processing_runs (
     generation_response text,
     user_id bigint,
     phase_3_started_at timestamp(6) without time zone,
-    phase_3_completed_at timestamp(6) without time zone
+    phase_3_completed_at timestamp(6) without time zone,
+    metadata jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -8069,6 +8070,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260223193024'),
 ('20260223012917'),
 ('20260223010342'),
 ('20260222210645'),

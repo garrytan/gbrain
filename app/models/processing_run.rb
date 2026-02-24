@@ -19,7 +19,7 @@ class ProcessingRun < ApplicationRecord
   scope :successful, -> { where(status: "complete") }
 
   # Create a new run tracking record
-  def self.start!(job_id:, x_post: nil, post: nil, content_bundle: nil, user: nil, estimated_duration_ms: nil, job_type: "ProcessJob")
+  def self.start!(job_id:, x_post: nil, post: nil, content_bundle: nil, user: nil, estimated_duration_ms: nil, job_type: "ProcessJob", metadata: nil)
     create!(
       job_id: job_id,
       job_type: job_type,
@@ -29,7 +29,8 @@ class ProcessingRun < ApplicationRecord
       user: user,
       status: "running",
       started_at: Time.current,
-      estimated_duration_ms: estimated_duration_ms
+      estimated_duration_ms: estimated_duration_ms,
+      metadata: metadata || {}
     )
   end
 
