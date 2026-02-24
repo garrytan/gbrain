@@ -1,0 +1,68 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="mb-4">
+    <%= link_to "← Elections", admin_elections_path, style: "font-size: 13px; color: var(--earth-mid); text-decoration: none;" %>
+  </div>
+
+  <h1 class="text-xl font-semibold mb-4">Ballotpedia Import</h1>
+
+  <%# ── Import Form ── %>
+  <div class="card mb-6" style="padding: 16px;">
+    <%= form_tag admin_ballotpedia_imports_path, method: :post do %>
+      <label for="urls" class="block text-sm font-medium mb-2">Paste Ballotpedia URLs (one per line)</label>
+      <textarea name="urls" id="urls" rows="4"
+                placeholder="https://ballotpedia.org/City_elections_in_San_Francisco,_California_(2026)&#10;https://ballotpedia.org/California%27s_2nd_Congressional_District_election,_2026"
+                style="width: 100%; padding: 8px 10px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: monospace; background: var(--fog); resize: vertical;"></textarea>
+      <div style="margin-top: 10px;">
+        <button type="submit" class="btn btn-primary">
+          Import from Ballotpedia
+        </button>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ── Import History ── %>
+  <% if @imports.any? %>
+    <h2 class="text-lg font-semibold mb-3">Import History</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Admin</th>
+            <th>URLs</th>
+            <th>Races</th>
+            <th>Candidates</th>
+            <th>Measures</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @imports.each do |import| %>
+            <tr onclick="window.location='<%= admin_ballotpedia_import_path(import) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
+              <td class="text-light" style="font-size: 13px;"><%= import.created_at.strftime("%b %-d, %Y %l:%M %p") %></td>
+              <td><%= import.user.name || import.user.email_address %></td>
+              <td><span class="font-medium"><%= import.urls.size %></span></td>
+              <td><span class="font-medium"><%= import.races_created %></span></td>
+              <td><span class="font-medium"><%= import.candidates_created %></span></td>
+              <td><span class="font-medium"><%= import.measures_created %></span></td>
+              <td>
+                <% case import.status %>
+                <% when "complete" %>
+                  <span class="badge badge-success">Complete</span>
+                <% when "failed" %>
+                  <span class="badge badge-danger">Failed</span>
+                <% when "processing" %>
+                  <span class="badge badge-warning">Processing...</span>
+                <% else %>
+                  <span class="badge badge-neutral">Pending</span>
+                <% end %>
+              </td>
+              <td style="text-align: right; color: var(--earth-mid);">›</td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

@@ -1,25 +1,22 @@
 class ElectionImportService
   class << self
-    # Create or find an election for a given jurisdiction
+    # Create or find an election by date only — one election per date.
+    # Race-level type distinctions (special, primary) live on the Race.
+    # jurisdiction_code is accepted for caller convenience but not stored on election.
     def import_election(jurisdiction_code:, year:, month:, day:, name:, type: "general")
-      jurisdiction = Jurisdiction.find_by!(code: jurisdiction_code)
-
       election = Election.find_or_create_by!(
-        jurisdiction_record: jurisdiction,
-        date: Date.new(year, month, day),
-        election_type: type
+        date: Date.new(year, month, day)
       ) do |e|
         e.name = name
-        e.jurisdiction = jurisdiction.name  # Legacy field
       end
 
-      puts "  Created/found election: #{election.name}"
+      Rails.logger.info("[ElectionImportService] Created/found election: #{election.name}")
       election
     end
 
     # Import a race for an office
-    def import_race(election:, office_title:, jurisdiction_code: nil, district_number: nil, district_type: nil, status: "completed")
-      jurisdiction_code ||= election.jurisdiction_record&.code || "ca_sf"
+    def import_race(election:, office_title:, jurisdiction_code: nil, district_number: nil, district_type: nil, status: "completed", ballotpedia_url: nil)
+      jurisdiction_code ||= "ca_sf"
       jurisdiction = Jurisdiction.find_by!(code: jurisdiction_code)
 
       office = Office.find_by!(title: office_title, jurisdiction: jurisdiction)
@@ -31,26 +28,39 @@ class ElectionImportService
         district = District.find_by(jurisdiction: jurisdiction, district_type: dt, number: district_number)
       end
 
-      race = Race.find_or_create_by!(
-        election: election,
-        office: office,
-        district: district
-      ) do |r|
-        r.name = district ? "#{office_title} District #{district_number}" : office_title
-        r.jurisdiction = election.jurisdiction
-        r.district_type = district_type || (district ? district.district_type : "citywide")
+      # Include district_number in lookup when present, so D2 and D4
+      # don't collapse into one race when no District FK record exists.
+      find_attrs = { election: election, office: office, district: district }
+      find_attrs[:district_number] = district_number if district_number.present?
+
+      resolved_district_type = district_type || (district ? district.district_type : nil) || infer_district_type(office_title)
+
+      race = Race.find_or_create_by!(find_attrs) do |r|
+        r.name = district_number.present? ? "#{office_title} District #{district_number}" : office_title
+        r.jurisdiction = jurisdiction.name
+        r.district_type = resolved_district_type
         r.district_number = district_number
         r.status = status
+        r.ballotpedia_url = ballotpedia_url if r.respond_to?(:ballotpedia_url=)
       end
 
-      puts "    Created/found race: #{race.name}"
+      if ballotpedia_url.present? && race.respond_to?(:ballotpedia_url) && race.ballotpedia_url.blank?
+        race.update!(ballotpedia_url: ballotpedia_url)
+      end
+
+      Rails.logger.info("[ElectionImportService] Created/found race: #{race.name}")
       race
     end
 
     # Import a person and their candidacy
-    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {})
+    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {}, ballotpedia_url: nil)
       person = Person.find_or_create_by!(name: name) do |p|
         p.party = party
+        p.ballotpedia_url = ballotpedia_url if p.respond_to?(:ballotpedia_url=)
+      end
+
+      if ballotpedia_url.present? && person.respond_to?(:ballotpedia_url) && person.ballotpedia_url.blank?
+        person.update!(ballotpedia_url: ballotpedia_url)
       end
 
       candidacy = Candidacy.find_or_create_by!(race: race, person: person) do |c|
@@ -65,7 +75,7 @@ class ElectionImportService
         policy_positions: positions
       ) if votes.present?
 
-      puts "      Added candidate: #{person.name}"
+      Rails.logger.info("[ElectionImportService] Added candidate: #{person.name}")
       candidacy
     end
 
@@ -79,18 +89,18 @@ class ElectionImportService
         results: { "winner_id" => candidacy.id }
       )
 
-      puts "    Winner set: #{winner_name}"
+      Rails.logger.info("[ElectionImportService] Winner set: #{winner_name}")
       candidacy
     end
 
     # Import a ballot measure
-    def import_ballot_measure(election:, identifier:, title:, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil)
+    def import_ballot_measure(election:, identifier:, title:, jurisdiction_code: nil, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil, status: nil, ballotpedia_url: nil, scope_key: nil, scope_value: nil)
       measure = BallotMeasure.find_or_create_by!(
         election: election,
         identifier: identifier
       ) do |m|
         m.title = title
-        m.jurisdiction = election.jurisdiction_record
+        m.jurisdiction = Jurisdiction.find_by(code: jurisdiction_code || "ca_sf")
       end
 
       measure.update!(
@@ -101,10 +111,14 @@ class ElectionImportService
         yes_pct: yes_pct,
         no_pct: no_pct,
         measure_type: measure_type,
-        placed_by: placed_by
+        placed_by: placed_by,
+        status: status,
+        ballotpedia_url: ballotpedia_url,
+        scope_key: scope_key,
+        scope_value: scope_value
       )
 
-      puts "    Added ballot measure: #{identifier} - #{title}"
+      Rails.logger.info("[ElectionImportService] Added ballot measure: #{identifier} - #{title}")
       measure
     end
 
@@ -131,7 +145,7 @@ class ElectionImportService
         i.appointed = appointed
       end
 
-      puts "  Created incumbent: #{person_name} - #{office_title}"
+      Rails.logger.info("[ElectionImportService] Created incumbent: #{person_name} - #{office_title}")
       incumbent
     end
 
@@ -151,10 +165,10 @@ class ElectionImportService
           cand.policy_positions = c.positions || {}
         end
 
-        puts "  Migrated: #{c.name}"
+        Rails.logger.info("[ElectionImportService] Migrated: #{c.name}")
       end
 
-      puts "Legacy candidate migration complete"
+      Rails.logger.info("[ElectionImportService] Legacy candidate migration complete")
     end
 
     private

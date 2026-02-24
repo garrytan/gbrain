@@ -20,24 +20,28 @@
          primary_district_code: current_user.primary_district_code
        } : nil %>
 
-    <% unless has_districts %>
-      <div class="mb-6" data-controller="address-lookup">
-        <p class="text-sm text-hills mb-2">Enter your address to see your personalized ballot.</p>
-        <%= form_with url: elections_lookup_address_path, method: :post, data: { turbo_stream: true } do |f| %>
-          <div class="flex gap-2">
-            <%= f.text_field :address,
-              value: prefilled_address,
-              placeholder: "e.g. 123 Main St, San Francisco, CA",
-              class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
-              required: true,
-              data: { address_lookup_target: "input", action: "input->address-lookup#inputChanged" } %>
-            <%= f.submit "Look up",
-              class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
-              data: { address_lookup_target: "submit", turbo_submits_with: "Looking up..." } %>
-          </div>
+    <div class="mb-6" data-controller="address-lookup">
+      <p class="text-sm text-hills mb-2">
+        <% if has_districts %>
+          Your ballot is based on this address. Change it to see different races.
+        <% else %>
+          Enter your address to see your personalized ballot.
         <% end %>
-      </div>
-    <% end %>
+      </p>
+      <%= form_with url: elections_lookup_address_path, method: :post, data: { turbo_stream: true } do |f| %>
+        <div class="flex gap-2">
+          <%= f.text_field :address,
+            value: prefilled_address,
+            placeholder: "e.g. 123 Main St, San Francisco, CA",
+            class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
+            required: true,
+            data: { address_lookup_target: "input", action: "input->address-lookup#inputChanged" } %>
+          <%= f.submit "Look up",
+            class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
+            data: { address_lookup_target: "submit", turbo_submits_with: "Looking up..." } %>
+        </div>
+      <% end %>
+    </div>
 
     <div id="ballot-content">
       <%= render "elections/ballot_content", races: @races, measures: @all_measures, location: user_location, election: @election %>
@@ -57,7 +61,6 @@
         <% end %>
       </div>
 
-      <%= link_to "See all races →", offices_path, class: "inline-block mt-4 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
     </div>
   <% end %>
 
@@ -82,6 +85,14 @@
         <span class="font-medium text-earth-dark"><%= early_voting.strftime("%B %-d, %Y") %></span>
       </div>
     </div>
+  </div>
+
+  <%# ── All Races ── %>
+  <div class="mt-10">
+    <div class="border-t-[3px] border-hills/30 pt-2">
+      <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">All Races</h2>
+    </div>
+    <%= link_to "See all races →", elections_all_races_path, class: "inline-block bg-bridge text-white text-base px-6 py-3 rounded hover:bg-bridge-dark" %>
   </div>
 
 </div>

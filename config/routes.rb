@@ -36,6 +36,7 @@ Rails.application.routes.draw do
   # Elections (voter guide + personalized ballot + race detail)
   scope "/elections" do
     get "/", to: "elections#index", as: :elections
+    get "/all", to: "elections#all_races", as: :elections_all_races
     post "/lookup_address", to: "elections#lookup_address", as: :elections_lookup_address
     get "/races/:id", to: "elections#show_race", as: :election_race
     get "/ballot", to: redirect("/elections", status: 301)
@@ -368,9 +369,25 @@ Rails.application.routes.draw do
         post :batch_invite_above_threshold
       end
     end
-    resources :elections, only: [:index, :show] do
-      resources :candidacies, only: [:update]
-      resources :ballot_measures, only: [:update]
+    resources :elections, only: [:index, :show, :create] do
+      member do
+        post :generate_all_bios
+        post :generate_all_summaries
+      end
+      resources :races, only: [:create, :destroy]
+      resources :candidacies, only: [:create, :update, :destroy] do
+        member do
+          post :generate_bio
+        end
+      end
+      resources :ballot_measures, only: [:create, :update, :destroy] do
+        member do
+          post :generate_summary
+        end
+      end
+    end
+    resources :ballotpedia_imports, only: [:index, :show, :create] do
+      member { get :import_status }
     end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create, :destroy] do

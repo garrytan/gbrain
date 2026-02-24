@@ -1,4 +1,5 @@
-<tr id="candidacy_<%= candidacy.id %>">
+<tbody id="candidacy_<%= candidacy.id %>">
+<tr>
   <td>
     <span class="font-medium text-primary"><%= candidacy.person.name %></span>
     <% if candidacy.person.party.present? %>
@@ -9,6 +10,17 @@
     <% end %>
     <% if candidacy.withdrew %>
       <span class="badge badge-neutral ml-1">Withdrew</span>
+    <% end %>
+    <% unless candidacy.person.bio.present? %>
+      <% if local_assigns[:bio_result] && bio_result[:status] != :enriched %>
+        <p class="text-xs mt-1" style="color: #C62828;"><%= bio_result[:message] %></p>
+      <% end %>
+      <%= button_to "Generate Bio",
+            generate_bio_admin_election_candidacy_path(candidacy.race.election, candidacy),
+            method: :post,
+            class: "btn btn-primary",
+            style: "font-size: 11px; padding: 2px 8px; margin-top: 4px;",
+            data: { turbo_submits_with: "Generating..." } %>
     <% end %>
   </td>
   <td>
@@ -36,11 +48,27 @@
     </div>
     <div data-inline-edit-target="form" hidden>
       <%= form_with model: candidacy, url: admin_election_candidacy_path(candidacy.race.election, candidacy), method: :patch, style: "font-size: 12px;" do |f| %>
-        <textarea name="candidacy[gl_reasoning]" rows="3" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
+        <label style="font-size: 11px; font-weight: 500; color: var(--hills); display: block; margin-bottom: 2px;">Reasoning</label>
+        <textarea name="candidacy[gl_reasoning]" rows="2" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
+        <label style="font-size: 11px; font-weight: 500; color: var(--hills); display: block; margin-top: 8px; margin-bottom: 2px;">Bio</label>
+        <textarea name="candidacy[person_bio]" rows="3" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.person.bio %></textarea>
         <div style="margin-top: 4px; text-align: right;">
           <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
         </div>
       <% end %>
     </div>
   </td>
+  <td style="width: 40px; text-align: center;">
+    <%= button_to admin_election_candidacy_path(candidacy.race.election, candidacy), method: :delete, style: "background: none; border: none; cursor: pointer; color: #999; font-size: 13px; padding: 4px;", data: { turbo_confirm: "Remove #{candidacy.person.name}?" }, title: "Remove candidate" do %>
+      &times;
+    <% end %>
+  </td>
 </tr>
+<% if candidacy.person.bio.present? %>
+  <tr>
+    <td colspan="4" style="padding-top: 0; border-top: none;">
+      <p class="text-xs text-hills" style="padding-left: 4px;"><%= candidacy.person.bio %></p>
+    </td>
+  </tr>
+<% end %>
+</tbody>

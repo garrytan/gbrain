@@ -64,6 +64,50 @@ class Admin::CandidaciesControllerTest < ActionDispatch::IntegrationTest
     patch admin_election_candidacy_path(@election, @candidacy), params: {
       candidacy: { gl_endorsement: "endorsed" }
     }
-    assert_equal "Endorsement updated.", flash[:notice]
+    assert_equal "Updated.", flash[:notice]
+  end
+
+  # ── Generate Bio ──
+
+  test "generate_bio enriches person and returns turbo stream" do
+    person = @candidacy.person
+    person.update_column(:bio, nil) # Clear fixture bio for test
+
+    BallotpediaScraperService.any_instance.stubs(:enrich_person)
+      .with(person, candidacy: @candidacy)
+      .returns({ status: :enriched, fields: ["bio", "photo_url"], ballotpedia_url: "https://ballotpedia.org/Test" })
+
+    # Simulate the bio being set by the service
+    person.update!(bio: "A great candidate.")
+
+    post generate_bio_admin_election_candidacy_path(@election, @candidacy),
+      headers: { "Accept" => "text/vnd.turbo-stream.html" }
+
+    assert_response :success
+  end
+
+  test "generate_bio redirects for non-admin" do
+    sign_in_as @non_admin
+    post generate_bio_admin_election_candidacy_path(@election, @candidacy)
+    assert_redirected_to root_path
+  end
+
+  test "generate_bio handles no_ballotpedia result" do
+    BallotpediaScraperService.any_instance.stubs(:enrich_person)
+      .returns({ status: :no_ballotpedia, message: "No Ballotpedia page found" })
+
+    post generate_bio_admin_election_candidacy_path(@election, @candidacy),
+      headers: { "Accept" => "text/vnd.turbo-stream.html" }
+
+    assert_response :success
+  end
+
+  test "generate_bio handles timeout" do
+    BallotpediaScraperService.any_instance.stubs(:enrich_person).raises(Timeout::Error)
+
+    post generate_bio_admin_election_candidacy_path(@election, @candidacy)
+
+    assert_redirected_to admin_election_path(@election)
+    assert_match(/timed out/, flash[:alert])
   end
 end

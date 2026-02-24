@@ -10,5 +10,50 @@ class Admin::ElectionsController < Admin::BaseController
     @election = Election.find(params[:id])
     @races = @election.races.includes(candidacies: :person).order(:name)
     @ballot_measures = @election.ballot_measures.by_identifier
+    @offices = Office.includes(:jurisdiction).order("jurisdictions.name, offices.title")
+    @jurisdictions = Jurisdiction.order(:name)
+  end
+
+  def generate_all_bios
+    @election = Election.find(params[:id])
+    missing_count = @election.candidacies.includes(:person).count { |c| c.person.bio.blank? }
+
+    if missing_count > 0
+      ElectionEnrichmentJob.perform_later(@election.id, "bios")
+      flash[:notice] = "Bio generation started for #{missing_count} candidates. Refresh to see results."
+    else
+      flash[:notice] = "All candidates already have bios."
+    end
+
+    redirect_to admin_election_path(@election)
+  end
+
+  def generate_all_summaries
+    @election = Election.find(params[:id])
+    missing_count = @election.ballot_measures.count { |m| m.plain_english_summary.blank? }
+
+    if missing_count > 0
+      ElectionEnrichmentJob.perform_later(@election.id, "summaries")
+      flash[:notice] = "Summary generation started for #{missing_count} measures. Refresh to see results."
+    else
+      flash[:notice] = "All measures already have summaries."
+    end
+
+    redirect_to admin_election_path(@election)
+  end
+
+  def create
+    @election = Election.new(election_params)
+    if @election.save
+      redirect_to admin_election_path(@election), notice: "Election created."
+    else
+      redirect_to admin_elections_path, alert: "Failed to create election: #{@election.errors.full_messages.join(', ')}"
+    end
+  end
+
+  private
+
+  def election_params
+    params.require(:election).permit(:name, :date)
   end
 end

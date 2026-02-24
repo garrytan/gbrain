@@ -1,0 +1,14 @@
+<% content_for :title, "All Races — #{@election.name}" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+
+  <p class="text-sm mb-6">
+    <%= link_to "← Back to voter guide", elections_path, class: "text-bridge hover:text-bridge-dark hover:underline" %>
+  </p>
+
+  <h1 class="font-display text-2xl sm:text-3xl font-bold text-earth-dark mb-2"><%= @election.name %></h1>
+  <p class="text-sm text-hills mb-8">All races and ballot measures</p>
+
+  <%= render "elections/ballot_content", races: @all_races, measures: @all_measures, location: nil, election: @election %>
+
+</div>
