@@ -175,11 +175,11 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Location display ────────────────────────────────────
 
-  test "show displays location on landing page" do
+  test "show hides location on landing page until confirmed" do
     @event.update!(location: "The Pearl, 601 19th St, SF")
     get event_rsvp_path(token: @token)
     assert_response :success
-    assert_match "The Pearl", response.body
+    assert_no_match(/The Pearl/, response.body)
   end
 
   test "show displays location on confirmed page" do
