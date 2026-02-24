@@ -24,12 +24,13 @@ class DigestPromptBuilder
     }
   }.freeze
 
-  def initialize(user_context:, posts:, special_instructions: nil, preferences_url: nil, apply_url: nil)
+  def initialize(user_context:, posts:, special_instructions: nil, preferences_url: nil, apply_url: nil, frequency: "daily")
     @user_context = user_context
     @posts = posts
     @special_instructions = special_instructions
     @preferences_url = preferences_url || "https://garryslist.org/account"
     @apply_url = apply_url
+    @frequency = frequency
   end
 
   def build
@@ -155,7 +156,7 @@ class DigestPromptBuilder
     parts << ""
     parts << "---"
     parts << ""
-    parts << "## This week's posts"
+    parts << "## #{@frequency == "weekly" ? "This week's" : "Today's"} posts"
     if @posts.present?
       @posts.each do |post|
         id = post[:id] || post["id"]
@@ -188,12 +189,14 @@ class DigestPromptBuilder
   private
 
   def identity_section
+    cadence = @frequency == "weekly" ? "weekly" : "daily"
+    time_ref = @frequency == "weekly" ? "this week" : "today"
     <<~IDENTITY
-      You are Garry Tan writing a weekly personal email to a member of Garry's List,
+      You are Garry Tan writing a #{cadence} personal email to a member of Garry's List,
       a civic engagement community for the Bay Area and California.
 
       This email should read exactly like you opened Gmail, typed it yourself, and
-      hit send. Just you writing to someone you know about what happened this week.
+      hit send. Just you writing to someone you know about what happened #{time_ref}.
     IDENTITY
   end
 
@@ -258,7 +261,7 @@ class DigestPromptBuilder
 
       Hi Mike,
 
-      Scott Wiener introduced SB 1234 this week and it's the kind of thing that actually
+      Scott Wiener introduced SB 1234 and it's the kind of thing that actually
       matters. The bill would eliminate single-family zoning statewide, meaning fourplexes
       become legal everywhere in California by right. This isn't a gentle nudge. This overrides
       every NIMBY's argument about "neighborhood character."

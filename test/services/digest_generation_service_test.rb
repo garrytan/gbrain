@@ -4,7 +4,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
   setup do
     # Set email_frequency to weekly for verified_user
     @user = users(:verified_user)
-    @user.update_columns(email_frequency: "weekly")
+    @user.update_columns(email_frequency: "daily")
 
     stub_digest_writer_response(
       subject: "Test Subject",
@@ -16,11 +16,11 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     service = DigestGenerationService.new
 
     assert_difference "DigestRun.count", 1 do
-      service.generate!("weekly", "manual")
+      service.generate!("daily", "manual")
     end
 
     run = DigestRun.last
-    assert_equal "weekly", run.frequency
+    assert_equal "daily", run.frequency
     assert_equal "manual", run.triggered_by
     assert_equal "active", run.audience
     assert_not_nil run.generation_started_at
@@ -32,14 +32,14 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     post.update_columns(published_at: 1.day.ago)
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     assert run.post_catalog.is_a?(Array)
   end
 
   test "creates digest emails for eligible users" do
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     assert run.total_count > 0
     assert_equal run.total_count, run.digest_emails.count
@@ -50,7 +50,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
 
     UserEmailGenerationJob.expects(:perform_later).at_least_once
 
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     # Jobs were enqueued for each email
     assert run.digest_emails.count > 0
@@ -59,11 +59,11 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
   test "excludes rejected users" do
     # User with rejected membership
     rejected_user = users(:regular_user)
-    rejected_user.update_columns(email_frequency: "weekly")
+    rejected_user.update_columns(email_frequency: "daily")
     rejected_user.membership&.update_columns(status: "rejected")
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     user_ids = run.digest_emails.pluck(:user_id)
     refute_includes user_ids, rejected_user.id
@@ -77,7 +77,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     )
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     user_ids = run.digest_emails.pluck(:user_id)
     refute_includes user_ids, @user.id
@@ -87,7 +87,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     User.update_all(email_frequency: "off")
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     assert_equal 0, run.total_count
     assert_equal "ready_for_review", run.status
@@ -95,7 +95,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
 
   test "stores special instructions on run" do
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual", special_instructions: "Focus on housing")
+    run = service.generate!("daily", "manual", special_instructions: "Focus on housing")
 
     assert_equal "Focus on housing", run.special_instructions
   end
@@ -107,21 +107,40 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "off", discovered.email_frequency  # already off, but belt-and-suspenders
 
     # Even if someone set discovered user to weekly, .real scope should exclude
-    discovered.update_columns(email_frequency: "weekly")
+    discovered.update_columns(email_frequency: "daily")
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     user_ids = run.digest_emails.pluck(:user_id)
     refute_includes user_ids, discovered.id
   end
 
-  test "real users with weekly frequency are still included" do
+  test "real users with daily frequency are included" do
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     user_ids = run.digest_emails.pluck(:user_id)
     assert_includes user_ids, @user.id
+  end
+
+  # ─── Section 3c: Frequency filtering ────────────────
+
+  test "eligible_users filters by frequency" do
+    daily_user = users(:verified_user)
+    daily_user.update_columns(email_frequency: "daily")
+
+    # Create a second user set to "weekly" — use "all" audience to ensure
+    # membership status doesn't confound the frequency filtering test
+    weekly_user = users(:regular_user)
+    weekly_user.update_columns(email_frequency: "weekly")
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", audience: "all")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    assert_includes user_ids, daily_user.id
+    refute_includes user_ids, weekly_user.id
   end
 
   # ─── Section 4: Dev URLs ──────────────────────────────────
@@ -131,7 +150,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     post = posts(:published_post)
     post.update_columns(published_at: 1.day.ago)
 
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
     catalog = run.post_catalog
     skip "No posts in catalog" if catalog.empty?
 
@@ -146,21 +165,21 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
 
   test "sample audience limits to 20 users" do
     # Make many users eligible
-    User.update_all(email_frequency: "weekly")
+    User.update_all(email_frequency: "daily")
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual", audience: "sample")
+    run = service.generate!("daily", "manual", audience: "sample")
 
     assert run.total_count <= 20
   end
 
   test "sample audience includes all membership statuses" do
     # Ensure we have users with different statuses
-    users(:verified_user).update_columns(email_frequency: "weekly")
-    users(:regular_user).update_columns(email_frequency: "weekly")
+    users(:verified_user).update_columns(email_frequency: "daily")
+    users(:regular_user).update_columns(email_frequency: "daily")
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual", audience: "sample")
+    run = service.generate!("daily", "manual", audience: "sample")
 
     assert_equal "sample", run.audience
   end
@@ -169,39 +188,103 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
 
   test "stores period_start and period_end on run" do
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     assert_not_nil run.period_start
     assert_not_nil run.period_end
     assert run.period_start < run.period_end
   end
 
-  test "determine_period_start uses last sent run period_end" do
-    # Clear any existing sent runs from fixtures
-    DigestRun.where(status: "sent").destroy_all
+  test "determine_period_start uses last big run period_end" do
+    # Clear any existing runs that might interfere
+    DigestRun.where("sent_count >= 100").destroy_all
 
-    # Create a sent run with a known period_end
+    # Create a run with sent_count >= 100 (the new threshold)
     old_run = DigestRun.create!(
-      frequency: "weekly", status: "sent", triggered_by: "cron",
-      post_catalog: [], period_end: 3.days.ago
+      frequency: "daily", status: "sent", triggered_by: "cron",
+      post_catalog: [], period_end: 3.days.ago, sent_count: 200
     )
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     # period_start should match the old run's period_end
     assert_in_delta old_run.period_end.to_f, run.period_start.to_f, 1.0
   end
 
-  test "determine_period_start falls back to 7 days ago when no prior run" do
-    # Remove period_end from all sent runs
-    DigestRun.where(status: "sent").update_all(period_end: nil)
+  test "default_period_start ignores small runs (sent_count < 100)" do
+    DigestRun.where("sent_count >= 100").destroy_all
+
+    # Create a run with sent_count < 100 — should be ignored
+    DigestRun.create!(
+      frequency: "daily", status: "sent", triggered_by: "manual",
+      post_catalog: [], period_end: 3.days.ago, sent_count: 5
+    )
+
+    period_end = Time.current
+    result = DigestGenerationService.default_period_start(period_end, frequency: "daily")
+
+    # Should fall back to 1 day ago (daily fallback), not use the small run
+    expected = period_end - 1.day
+    assert_in_delta expected.to_f, result.to_f, 5.0
+  end
+
+  test "default_period_start uses cross-frequency fallback for weekly→daily transition" do
+    DigestRun.where("sent_count >= 100").destroy_all
+
+    # Only a weekly run exists (simulates post-migration state)
+    weekly_run = DigestRun.create!(
+      frequency: "weekly", status: "failed", triggered_by: "manual",
+      post_catalog: [], period_end: 3.days.ago, sent_count: 2000
+    )
+
+    result = DigestGenerationService.default_period_start(Time.current, frequency: "daily")
+
+    # Should fall back to weekly run's period_end
+    assert_in_delta weekly_run.period_end.to_f, result.to_f, 1.0
+  end
+
+  test "default_period_start prefers same-frequency over cross-frequency" do
+    DigestRun.where("sent_count >= 100").destroy_all
+
+    # Weekly run is older
+    DigestRun.create!(
+      frequency: "weekly", status: "sent", triggered_by: "cron",
+      post_catalog: [], period_end: 5.days.ago, sent_count: 2000
+    )
+    # Daily run is more recent
+    daily_run = DigestRun.create!(
+      frequency: "daily", status: "sent", triggered_by: "cron",
+      post_catalog: [], period_end: 1.day.ago, sent_count: 200
+    )
+
+    result = DigestGenerationService.default_period_start(Time.current, frequency: "daily")
+
+    # Should use the daily run, not the weekly one
+    assert_in_delta daily_run.period_end.to_f, result.to_f, 1.0
+  end
+
+  test "daily fallback is 1 day, weekly fallback is 7 days" do
+    DigestRun.where("sent_count >= 100").destroy_all
+
+    period_end = Time.current
+
+    daily_start = DigestGenerationService.default_period_start(period_end, frequency: "daily")
+    weekly_start = DigestGenerationService.default_period_start(period_end, frequency: "weekly")
+
+    assert_in_delta (period_end - 1.day).to_f, daily_start.to_f, 5.0
+    assert_in_delta (period_end - 7.days).to_f, weekly_start.to_f, 5.0
+  end
+
+  test "determine_period_start falls back to 1 day ago for daily when no prior run" do
+    # Remove period_end from all runs
+    DigestRun.where("sent_count >= 100").destroy_all
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
-    # period_start should be approximately 7 days before period_end
-    expected = run.period_end - 7.days
+    # period_start should be approximately 1 day before period_end
+    expected = run.period_end - 1.day
     assert_in_delta expected.to_f, run.period_start.to_f, 5.0
   end
 
@@ -210,7 +293,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     Post.published.update_all(published_at: 60.days.ago)
 
     service = DigestGenerationService.new
-    run = service.generate!("weekly", "manual")
+    run = service.generate!("daily", "manual")
 
     # Should still have posts in catalog (fallback to most recent)
     assert run.post_catalog.present?, "Post catalog should not be empty when fallback is used"

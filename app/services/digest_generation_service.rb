@@ -3,25 +3,42 @@ class DigestGenerationService
 
   # Compute the default period start for the next digest run.
   # Public so the admin UI can display it as a default.
-  def self.default_period_start(period_end = Time.current)
-    last_run = DigestRun.where(status: "sent").order(period_end: :desc).first
-    if last_run&.period_end
-      last_run.period_end
+  #
+  # Finds last run that actually reached people (sent_count >= 100),
+  # regardless of final status. A "failed" run that sent 2000 emails
+  # still delivered that content — we must not re-send the same posts.
+  #
+  # Hybrid lookup: same-frequency first, any-frequency fallback.
+  # The fallback handles the weekly→daily migration transition:
+  # after migration, users flip to "daily" but their last digest
+  # was a "weekly" run. Once the first daily run completes, the
+  # fallback is never hit again.
+  def self.default_period_start(period_end = Time.current, frequency: "daily")
+    big_run_scope = DigestRun.where("sent_count >= ?", 100)
+      .where.not(period_end: nil)
+      .order(period_end: :desc)
+
+    last_big_run = big_run_scope.where(frequency: frequency).first
+    last_big_run ||= big_run_scope.first  # cross-frequency fallback
+
+    if last_big_run&.period_end
+      last_big_run.period_end
     else
-      period_end - 7.days
+      fallback = frequency == "daily" ? 1.day : 7.days
+      period_end - fallback
     end
   end
 
-  def generate!(frequency = "weekly", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil)
+  def generate!(frequency = "daily", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil)
     log "[DigestGenerationService].generate! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
 
     # 1. Determine period (use overrides if provided)
     period_end ||= Time.current
-    period_start ||= self.class.default_period_start(period_end)
+    period_start ||= self.class.default_period_start(period_end, frequency: frequency)
     log "[DigestGenerationService].generate! - period: #{period_start.strftime('%b %d %H:%M')} to #{period_end.strftime('%b %d %H:%M')}"
 
     # 2. Precompute post catalog
-    post_catalog = build_post_catalog(period_start, period_end)
+    post_catalog = build_post_catalog(period_start, period_end, frequency)
     log "[DigestGenerationService].generate! - #{post_catalog.size} posts in catalog"
 
     # 3. Create DigestRun
@@ -37,7 +54,7 @@ class DigestGenerationService
       generation_started_at: Time.current
     )
 
-    # 3. Find eligible users
+    # 4. Find eligible users
     users = eligible_users(frequency, audience)
     run.update!(total_count: users.size)
     log "[DigestGenerationService].generate! - #{users.size} eligible users"
@@ -47,7 +64,7 @@ class DigestGenerationService
       return run
     end
 
-    # 4. Bulk insert UserEmail records (digest type)
+    # 5. Bulk insert UserEmail records (digest type)
     email_attrs = users.map do |user|
       {
         digest_run_id: run.id,
@@ -64,7 +81,7 @@ class DigestGenerationService
 
     UserEmail.insert_all(email_attrs)
 
-    # 5. Fan out generation jobs
+    # 6. Fan out generation jobs
     run.user_emails.where(status: "pending").find_each do |email|
       UserEmailGenerationJob.perform_later(email.id)
     end
@@ -75,17 +92,13 @@ class DigestGenerationService
 
   private
 
-  def determine_period_start(period_end)
-    self.class.default_period_start(period_end)
-  end
-
-  def build_post_catalog(period_start, period_end)
+  def build_post_catalog(period_start, period_end, frequency)
     # In development, anchor the window to the most recent post instead of now
     if Rails.env.development?
       latest = Post.published.maximum(:published_at)
       if latest
         period_end = latest
-        period_start = latest - 7.days
+        period_start = latest - (frequency == "daily" ? 1.day : 7.days)
       end
     end
 
@@ -119,8 +132,8 @@ class DigestGenerationService
     end
   end
 
-  def eligible_users(_frequency, audience)
-    scope = User.real.where(email_frequency: "weekly")
+  def eligible_users(frequency, audience)
+    scope = User.real.where(email_frequency: frequency)
       .where.not(email_address: [nil, ""])
 
     if audience == "sample"

@@ -34,7 +34,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     result = builder.build
 
     system = result[:system]
-    assert_includes system, "Garry Tan writing a weekly personal email"
+    assert_includes system, "Garry Tan writing a daily personal email"
     assert_includes system, "## Structure"
     assert_includes system, "## Example emails"
     assert_includes system, "## Voice"
@@ -317,5 +317,23 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
     assert_includes system, "Draft without TOS"
     assert_includes system, "started their"
+  end
+
+  # --- Section: Frequency-aware language ---
+
+  test "frequency: weekly produces weekly language" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts, frequency: "weekly")
+    result = builder.build
+
+    assert_includes result[:system], "weekly personal email"
+    assert_includes result[:user_message], "This week's posts"
+  end
+
+  test "frequency: daily produces daily language" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts, frequency: "daily")
+    result = builder.build
+
+    assert_includes result[:system], "daily personal email"
+    assert_includes result[:user_message], "Today's posts"
   end
 end
