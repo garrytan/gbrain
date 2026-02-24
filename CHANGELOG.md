@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.20.0] - 2026-02-24
+
+### Added
+- **Membership approval audit in admin UI** — Surface who approved each membership and when across all admin views: review queue (React ApplicantContextPanel + StatusPane), membership show page, application detail partial, and user show page overview tab.
+
+### Fixed
+- **Approve & Queue optimistic UI** — Clicking "Approve & Queue" in the membership review queue now immediately updates the membership status to "approved" in the UI. Previously only the welcome email status was updated optimistically, leaving the StatusPane showing "applied" until page reload.
+
 ## [1.6.19.0] - 2026-02-24
 
 ### Added
