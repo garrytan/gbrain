@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.0.0] - 2026-02-24
+
+### Added
+- **3-tier post generation** — Quick (Sonnet 4.6, no thinking, ~2-3 min), LFG (Opus 4.6 max thinking, ~10-20 min), MEGA ULTRA LFG (version synthesis + Opus max, ~15-25 min). Tier dropdown in AdminBar replaces Opus checkbox.
+- **PostVersionComparator** — Opus 4.6 adaptive thinking compares 2+ post versions, producing structured analysis with per-version strengths/weaknesses, best quoted excerpts, and synthesis instructions. Output stored as persistent `synthesis_context` JSONB on Post.
+- **Synthesis pipeline** — MEGA tier runs PostVersionComparator before regeneration. Synthesis context injected into Phase 1 (research structural guidance) and Phase 2 (writing instructions + excerpts). Future LFG runs on the same post automatically benefit from prior MEGA comparison.
+- **Synthesis analysis on versions page** — Full uncollapsed display of comparison results: overall assessment, per-version analysis with quoted excerpts, synthesis instructions, and gaps.
+- **`comparing_versions` generation status** — Indigo badge in AdminBar during version comparison phase.
+
+### Changed
+- **Standard mode stripped of thinking** — Sonnet (Quick tier) no longer sends thinking params. Forced tool_choice, reduced max_tokens (8192 research, 16384 writing). ~3-5x faster for triage posts.
+- **Timeouts reduced for standard mode** — 15 min → 10 min. Added 40 min synthesis timeout for MEGA.
+- **Controller uses `tier` param** — Replaces `use_opus_thinking` boolean with `tier` string (quick/lfg/mega) for both regenerate and reingest endpoints. MEGA validated to require >= 1 past version.
+
 ## [1.8.0.0] - 2026-02-23
 
 ### Added
