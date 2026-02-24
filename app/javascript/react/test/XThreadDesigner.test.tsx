@@ -69,6 +69,7 @@ const createMockThread = (overrides = {}) => ({
   last_error: null,
   error_count: 0,
   atoms: [],
+  avatar_url: null,
   created_at: '2026-02-22T00:00:00Z',
   updated_at: '2026-02-22T00:00:00Z',
   ...overrides,
@@ -1500,5 +1501,75 @@ describe('XThreadDesigner', () => {
 
     // No atom selector component
     expect(screen.queryByText(/content atoms/i)).not.toBeInTheDocument();
+  });
+
+  // ─── Drag-to-reorder ──────────────────────────────────────────
+
+  it('renders drag handles for draft tweets', async () => {
+    await renderDesigner();
+
+    expect(screen.getByTestId('drag-handle-0')).toBeInTheDocument();
+    expect(screen.getByTestId('drag-handle-1')).toBeInTheDocument();
+    expect(screen.getByTestId('drag-handle-2')).toBeInTheDocument();
+  });
+
+  it('does not render drag handles for posted tweets', async () => {
+    await renderDesigner({
+      tweets: [
+        {
+          position: 0,
+          text: 'Posted tweet',
+          media_content_media_ids: [],
+          media: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: '123456',
+          posted_at: '2026-02-22T00:00:00Z',
+        },
+        {
+          position: 1,
+          text: 'Draft tweet',
+          media_content_media_ids: [],
+          media: [],
+          quote_tweet_url: null,
+          card_url: null,
+          x_tweet_id: null,
+          posted_at: null,
+        },
+      ],
+      status: 'posting',
+    });
+
+    // Posted tweet should NOT have a drag handle
+    expect(screen.queryByTestId('drag-handle-0')).not.toBeInTheDocument();
+    // Draft tweet should have a drag handle
+    expect(screen.getByTestId('drag-handle-1')).toBeInTheDocument();
+  });
+
+  it('does not render drag handles during generation', async () => {
+    await renderDesigner({ generation_status: 'generating' });
+
+    expect(screen.queryByTestId('drag-handle-0')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('drag-handle-1')).not.toBeInTheDocument();
+  });
+
+  // ─── Avatar rendering ─────────────────────────────────────────
+
+  it('renders avatar image when avatar_url is provided', async () => {
+    await renderDesigner({ avatar_url: 'https://pbs.twimg.com/profile_images/garry.jpg' });
+
+    const avatars = screen.getAllByTestId('tweet-avatar-img');
+    expect(avatars.length).toBe(3);
+    expect(avatars[0]).toHaveAttribute('src', 'https://pbs.twimg.com/profile_images/garry.jpg');
+  });
+
+  it('falls back to position number when avatar_url is null', async () => {
+    await renderDesigner({ avatar_url: null });
+
+    expect(screen.queryByTestId('tweet-avatar-img')).not.toBeInTheDocument();
+    // Position numbers should be visible (1, 2, 3)
+    expect(screen.getByText('1')).toBeInTheDocument();
+    expect(screen.getByText('2')).toBeInTheDocument();
+    expect(screen.getByText('3')).toBeInTheDocument();
   });
 });

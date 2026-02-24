@@ -209,12 +209,18 @@ class XThread < ApplicationRecord
       last_error: last_error,
       error_count: error_count,
       atoms: atoms,
+      avatar_url: posting_avatar_url,
       created_at: created_at.iso8601,
       updated_at: updated_at.iso8601
     }
   end
 
   private
+
+  # Avatar from Garry's X social connection (for tweet composer preview)
+  def posting_avatar_url
+    User.garry_tan&.social_connections&.active&.x&.first&.profile_image_url
+  end
 
   # Valid forward transitions
   ALLOWED_TRANSITIONS = {

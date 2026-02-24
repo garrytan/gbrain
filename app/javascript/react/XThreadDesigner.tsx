@@ -4,6 +4,9 @@ import twitterText from 'twitter-text';
 const { parseTweet } = twitterText;
 import { useToast, Toast } from './shared/useToast';
 import { useDebounce } from './shared/useDebounce';
+import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 
 
 // ─── Types ─────────────────────────────────────────────────────
@@ -48,6 +51,7 @@ interface XThread {
   last_error: string | null;
   error_count: number;
   atoms: Record<string, unknown>[];
+  avatar_url: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -80,7 +84,8 @@ type ThreadAction =
   | { type: 'SET_DIRECTION'; direction: string }
   | { type: 'SET_STATUS'; status: ThreadStatus }
   | { type: 'SET_GENERATION_STATUS'; status: GenerationStatus }
-  | { type: 'SET_SCHEDULED_AT'; scheduledAt: string | null };
+  | { type: 'SET_SCHEDULED_AT'; scheduledAt: string | null }
+  | { type: 'MOVE_TWEET'; fromIndex: number; toIndex: number };
 
 function renumberTweets(tweets: Tweet[]): Tweet[] {
   return tweets.map((t, i) => ({ ...t, position: i }));
@@ -170,6 +175,15 @@ function threadReducer(state: XThread, action: ThreadAction): XThread {
     case 'SET_SCHEDULED_AT':
       return { ...state, scheduled_at: action.scheduledAt };
 
+    case 'MOVE_TWEET': {
+      const { fromIndex, toIndex } = action;
+      if (fromIndex === toIndex) return state;
+      const reordered = [...state.tweets];
+      const [moved] = reordered.splice(fromIndex, 1);
+      reordered.splice(toIndex, 0, moved);
+      return { ...state, tweets: renumberTweets(reordered) };
+    }
+
     default:
       return state;
   }
@@ -181,7 +195,7 @@ const EMPTY_THREAD: XThread = {
   generation_status: null, generation_response: null, generation_prompt: null,
   tool_call_log: null, generated_at: null,
   root_tweet_id: null, thread_url: null, last_error: null, error_count: 0,
-  atoms: [], created_at: '', updated_at: '',
+  atoms: [], avatar_url: null, created_at: '', updated_at: '',
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────
@@ -679,6 +693,24 @@ function MediaGrid({
 
 // ─── Tweet Card (X.com Composer Style) ────────────────────────
 //
+// ─── Sortable wrapper for drag-to-reorder ──────────────────────
+function SortableTweetCard({ id, disabled, children }: { id: string; disabled: boolean; children: React.ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled });
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+    position: 'relative' as const,
+  };
+  return (
+    <div ref={setNodeRef} style={style} {...attributes}>
+      {React.Children.map(children, child =>
+        React.isValidElement(child) ? React.cloneElement(child as React.ReactElement<{ dragListeners?: Record<string, unknown> }>, { dragListeners: disabled ? undefined : listeners }) : child
+      )}
+    </div>
+  );
+}
+
 // Visual structure:
 //   ┌─ Number circle ──── Thread connector line
 //   │   Borderless textarea (paste tweet URLs here → auto-detected)
@@ -690,7 +722,7 @@ function MediaGrid({
 function TweetCard({
   tweet, isGenerating, isLast, tweetActionLoading, onTextChange, onDelete, onAddAfter,
   onRegenerate, onRewriteToFit, onSplit, onPaste, onUpload, onRemoveMedia, onQuoteUrlChange,
-  quotePreviewData, quotePreviewLoading,
+  quotePreviewData, quotePreviewLoading, dragListeners, avatarUrl,
 }: {
   tweet: Tweet;
   isGenerating: boolean;
@@ -708,6 +740,8 @@ function TweetCard({
   onQuoteUrlChange: (position: number, url: string | null) => void;
   quotePreviewData: Map<string, QuoteTweetPreviewData>;
   quotePreviewLoading: Set<string>;
+  dragListeners?: Record<string, unknown>;
+  avatarUrl?: string | null;
 }) {
   const isPosted = !!tweet.x_tweet_id;
   const isLocked = isPosted || isGenerating;
@@ -742,6 +776,8 @@ function TweetCard({
         {/* Left column: avatar circle + connector line */}
         <div className="flex flex-col items-center" style={{ width: '40px', flexShrink: 0 }}>
           <div
+            {...(dragListeners || {})}
+            data-testid={dragListeners ? `drag-handle-${tweet.position}` : undefined}
             style={{
               width: '40px',
               height: '40px',
@@ -754,9 +790,18 @@ function TweetCard({
               fontSize: '15px',
               fontWeight: 700,
               fontFamily: X_FONT,
+              cursor: dragListeners ? 'grab' : 'default',
+              overflow: 'hidden',
             }}
           >
-            {isPosted ? '\u2713' : tweet.position + 1}
+            {isPosted ? '\u2713' : avatarUrl ? (
+              <img
+                src={avatarUrl}
+                alt="Avatar"
+                data-testid="tweet-avatar-img"
+                style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover' }}
+              />
+            ) : tweet.position + 1}
           </div>
           {/* Thread connector line */}
           {!isLast && (
@@ -991,6 +1036,22 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
   const isGenerating = thread.generation_status === 'generating';
   const isEditable = thread.status === 'draft' && !isGenerating;
+
+  // ─── Drag-to-reorder sensors ──────────────────────────────────
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor),
+  );
+
+  const handleDragEnd = useCallback((event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const fromIndex = thread.tweets.findIndex(t => `tweet-${t.position}` === active.id);
+    const toIndex = thread.tweets.findIndex(t => `tweet-${t.position}` === over.id);
+    if (fromIndex !== -1 && toIndex !== -1) {
+      dispatch({ type: 'MOVE_TWEET', fromIndex, toIndex });
+    }
+  }, [thread.tweets]);
 
   // ─── Quote tweet preview fetching ──────────────────────────────
 
@@ -1498,27 +1559,37 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       {/* Editor panel — X.com dark background */}
       <div className="flex-1 overflow-auto" style={{ background: X_BG, padding: '16px 24px' }}>
         <div style={{ maxWidth: '500px', margin: '0 auto' }}>
-          {thread.tweets.map((tweet, idx) => (
-            <TweetCard
-              key={`${tweet.position}-${thread.tweets.length}`}
-              tweet={tweet}
-              isGenerating={isGenerating}
-              isLast={idx === thread.tweets.length - 1}
-              tweetActionLoading={tweetActionLoading}
-              onTextChange={handleTextChange}
-              onDelete={handleDelete}
-              onAddAfter={handleAddAfter}
-              onRegenerate={handleRegenerate}
-              onRewriteToFit={handleRewriteToFit}
-              onSplit={handleSplit}
-              onPaste={handlePaste}
-              onUpload={handleUpload}
-              onRemoveMedia={handleRemoveMedia}
-              onQuoteUrlChange={handleQuoteUrlChange}
-              quotePreviewData={quotePreviewData}
-              quotePreviewLoading={quotePreviewLoading}
-            />
-          ))}
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+            <SortableContext items={thread.tweets.map(t => `tweet-${t.position}`)} strategy={verticalListSortingStrategy}>
+              {thread.tweets.map((tweet, idx) => (
+                <SortableTweetCard
+                  key={`${tweet.position}-${thread.tweets.length}`}
+                  id={`tweet-${tweet.position}`}
+                  disabled={!!tweet.x_tweet_id || isGenerating}
+                >
+                  <TweetCard
+                    tweet={tweet}
+                    isGenerating={isGenerating}
+                    isLast={idx === thread.tweets.length - 1}
+                    tweetActionLoading={tweetActionLoading}
+                    onTextChange={handleTextChange}
+                    onDelete={handleDelete}
+                    onAddAfter={handleAddAfter}
+                    onRegenerate={handleRegenerate}
+                    onRewriteToFit={handleRewriteToFit}
+                    onSplit={handleSplit}
+                    onPaste={handlePaste}
+                    onUpload={handleUpload}
+                    onRemoveMedia={handleRemoveMedia}
+                    onQuoteUrlChange={handleQuoteUrlChange}
+                    quotePreviewData={quotePreviewData}
+                    quotePreviewLoading={quotePreviewLoading}
+                    avatarUrl={thread.avatar_url}
+                  />
+                </SortableTweetCard>
+              ))}
+            </SortableContext>
+          </DndContext>
 
           {/* Add first tweet when empty */}
           {thread.tweets.length === 0 && !isGenerating && (
