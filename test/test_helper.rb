@@ -141,7 +141,7 @@ module ActiveSupport
           "data" => { "id" => "mock_tweet_id", "text" => "Stubbed tweet" }
         })
         XApiService.any_instance.stubs(:upload_media).returns({
-          "media_id" => 12345, "media_id_string" => "12345"
+          "data" => { "id" => "12345", "processing_info" => { "state" => "succeeded" } }
         })
 
         # Stub election data source services (no real HTTP calls)

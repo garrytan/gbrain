@@ -224,4 +224,99 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     # First and third should not
     assert_nil create_calls[0][:quote_tweet_id]
   end
+
+  # ─── Missing media errors (fail-fast, not silent skip) ────────
+
+  # ─── Rate limit retry ──────────────────────────────────────────
+
+  test "retries on rate limit and succeeds on second attempt" do
+    call_count = 0
+    mock_429_response = { "x-rate-limit-reset" => (Time.now.to_i + 5).to_s }
+
+    XApiService.any_instance.stubs(:create_tweet).with { |_| true }.returns(nil).tap do |stub|
+      stub.stubs(:call).with { |*_args|
+        call_count += 1
+        if call_count == 1
+          raise XApiService::RateLimitError.new("Rate limited", mock_429_response, retry_count: 0)
+        end
+        true
+      }
+    end
+
+    # Use a simpler approach: first call raises, second succeeds
+    call_count = 0
+    XApiService.any_instance.stubs(:create_tweet).with { |_|
+      call_count += 1
+      true
+    }.raises(
+      XApiService::RateLimitError.new("Rate limited", mock_429_response, retry_count: 0)
+    ).then.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:sleep) # Don't actually wait in tests
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+    # 4 calls: 1 rate-limited + 3 successful tweets
+    assert_equal 4, call_count
+  end
+
+  test "fails after max rate limit retries" do
+    mock_429_response = { "x-rate-limit-reset" => (Time.now.to_i + 5).to_s }
+
+    XApiService.any_instance.stubs(:create_tweet).raises(
+      XApiService::RateLimitError.new("Rate limited", mock_429_response, retry_count: 0)
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:sleep)
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "Rate limited"
+  end
+
+  # ─── Missing media errors (fail-fast, not silent skip) ────────
+
+  test "fails thread when ContentMedia not found for media_content_media_id" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [999_999_999]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "ContentMedia#999999999 not found"
+  end
+
+  test "fails thread when CDN media download fails" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns(nil)
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "Failed to download media"
+  end
 end
