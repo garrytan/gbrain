@@ -184,7 +184,8 @@ CREATE TABLE public.posts (
     median_time_on_page_7d double precision,
     median_time_on_page double precision,
     search_vector tsvector,
-    publish_at timestamp(6) without time zone
+    publish_at timestamp(6) without time zone,
+    synthesis_context jsonb
 );
 
 
@@ -8166,6 +8167,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260224052808'),
 ('20260224000001'),
 ('20260223193024'),
 ('20260223012917'),
