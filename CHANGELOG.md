@@ -4,15 +4,6 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.6.17.0] - 2026-02-23
-
-### Added
-- **DOB collection on RSVP** — Events collect date of birth during RSVP with client-side age verification (21+ gate). DOB saved to user record on first RSVP, displayed in admin event dashboard.
-
-### Fixed
-- **DOB not persisting on RSVP** — Replaced broken two-form + JS mirror pattern with a single form containing the DOB input directly, eliminating unreliable JS value syncing.
-- **Elections fixture** — Removed stale `jurisdiction` column reference from elections test fixture.
-
 ## [1.6.16.0] - 2026-02-23
 
 ### Added
