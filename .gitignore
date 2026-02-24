@@ -60,3 +60,6 @@ log/parallel_io/
 # Claude Code launch.json (generated per-worktree by bin/setup-workspace)
 .claude/launch.json
 
+# Eval serialized post artifacts (uploaded to S3, regenerated per eval run)
+/test/evals/serialized_posts/
+

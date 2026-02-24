@@ -55,6 +55,42 @@ class EvalResultStorage
     JSON.parse(resp.body.read)
   end
 
+  # Upload serialized post/version artifacts directory to S3.
+  # Called from Minitest.after_run after eval completes.
+  def self.upload_artifacts(label, dir_path)
+    return unless Dir.exist?(dir_path)
+
+    files = Dir.glob("#{dir_path}/*.json")
+    return if files.empty?
+
+    dir_name = File.basename(dir_path)
+    files.each do |file|
+      key = "#{PREFIX}/#{label}/serialized_posts/#{dir_name}/#{File.basename(file)}"
+      s3_client.put_object(
+        bucket: bucket,
+        key: key,
+        body: File.read(file),
+        content_type: "application/json"
+      )
+    end
+
+    puts "  [S3] Uploaded #{files.count} serialized artifacts to eval-results/#{label}/serialized_posts/#{dir_name}/"
+  end
+
+  # Aggregate judge scores across all results into per-criterion means.
+  # Input: parsed JSON results hash (with "all_results" key).
+  # Returns: { "pg_approval" => 0.62, "voice_fidelity" => 0.75, ... }
+  def self.aggregate_scores(results)
+    all_scores = {}
+    (val(results, :all_results) || []).each do |r|
+      (val(r, :judge_scores) || {}).each do |criterion, score|
+        next unless score.is_a?(Numeric)
+        (all_scores[criterion.to_s] ||= []) << score
+      end
+    end
+    all_scores.transform_values { |scores| scores.sum / scores.size.to_f }
+  end
+
   # Smart label detection:
   # 1. EVAL_LABEL env var (explicit override)
   # 2. Sanitized current git branch name
