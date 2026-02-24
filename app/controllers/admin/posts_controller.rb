@@ -307,6 +307,7 @@ class Admin::PostsController < Admin::BaseController
     end
 
     # Save revision instructions if provided
+    previous_status = @post.generation_status
     updates = {
       generation_status: :generating,
       async_job_type: "regenerating",
@@ -318,7 +319,12 @@ class Admin::PostsController < Admin::BaseController
 
     @post.update!(updates)
     thinking_mode = params[:use_opus_thinking].present? ? "max_thinking" : "standard"
-    PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode)
+    begin
+      PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode)
+    rescue => e
+      @post.update!(generation_status: previous_status, async_job_type: nil, async_job_started_at: nil)
+      raise
+    end
 
     respond_to do |format|
       format.json { render json: { post: post_json_full(@post) } }
@@ -337,6 +343,8 @@ class Admin::PostsController < Admin::BaseController
     end
 
     # Save revision instructions if provided
+    previous_status = @post.generation_status
+    previous_post_status = @post.status
     updates = {
       generation_status: :reingesting,
       status: :draft,
@@ -348,7 +356,12 @@ class Admin::PostsController < Admin::BaseController
 
     @post.update!(updates)
     thinking_mode = params[:use_opus_thinking].present? ? "max_thinking" : "standard"
-    PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode)
+    begin
+      PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode)
+    rescue => e
+      @post.update!(generation_status: previous_status, status: previous_post_status, async_job_type: nil, async_job_started_at: nil)
+      raise
+    end
 
     respond_to do |format|
       format.json { render json: { post: post_json_full(@post) } }
