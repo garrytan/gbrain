@@ -1973,4 +1973,67 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       generation_status: generation_status
     )
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Manual edit versioning
+  # ─────────────────────────────────────────────────────────
+
+  test "update with content changes creates manual PostVersion" do
+    @new_post.update!(generation_status: "generated")
+
+    assert_difference "PostVersion.count", 1 do
+      patch admin_post_path(@new_post), params: {
+        post: { title: "Changed Title" }
+      }
+    end
+
+    version = @new_post.post_versions.last
+    assert_equal "manual", version.snapshot_trigger
+    assert_includes version.edit_log.last["changed_fields"], "title"
+  end
+
+  test "update with content changes updates existing unsealed manual version" do
+    @new_post.update!(generation_status: "generated")
+
+    # First edit
+    patch admin_post_path(@new_post), params: {
+      post: { title: "Changed Title" }
+    }
+
+    # Second edit — should update same version, not create new
+    assert_no_difference "PostVersion.count" do
+      patch admin_post_path(@new_post), params: {
+        post: { subtitle: "Changed Subtitle" }
+      }
+    end
+
+    version = @new_post.post_versions.last
+    assert_equal 2, version.edit_log.size
+  end
+
+  test "update without content changes does not create version" do
+    @new_post.update!(generation_status: "generated")
+
+    assert_no_difference "PostVersion.count" do
+      # display_date is not in SNAPSHOT_FIELDS
+      patch admin_post_path(@new_post), params: {
+        post: { display_date: Time.current.to_s }
+      }
+    end
+  end
+
+  test "saved_changes timing: captures title change, not just generation_status" do
+    @new_post.update!(generation_status: "generated")
+
+    patch admin_post_path(@new_post), params: {
+      post: { title: "New Title For Timing Test" }
+    }
+
+    version = @new_post.post_versions.last
+    assert_not_nil version, "Should have created a version"
+
+    # The changed_fields should include "title", not just "generation_status"
+    changed = version.edit_log.last["changed_fields"]
+    assert_includes changed, "title", "Should capture title change in edit_log"
+  end
 end

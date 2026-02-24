@@ -149,6 +149,17 @@ class Admin::PostsController < Admin::BaseController
 
     if @post.update(update_params)
       sync_post_authors(ordered_author_ids) if ordered_author_ids.present?
+
+      # Record manual edit version BEFORE generation_status update resets saved_changes.
+      content_changes = @post.saved_changes.keys & PostVersion::SNAPSHOT_FIELDS
+      if content_changes.any?
+        PostVersion.record_manual_edit!(
+          @post,
+          changed_fields: content_changes,
+          user: current_user
+        )
+      end
+
       @post.update!(generation_status: "edited") if @post.generation_status_generated?
 
       # AJAX save from editor toolbar — stay on edit page
