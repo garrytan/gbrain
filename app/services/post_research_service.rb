@@ -15,11 +15,13 @@ class PostResearchService
     AppConstants.max_research_iterations || 5
   end
 
-  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [])
+  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil)
     @bundle = bundle
     @post = post
     @processing_run = processing_run
     @associated_bundles = associated_bundles || []
+    @thinking_mode = thinking_mode
+    @prior_insights = prior_insights
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @tool_log = []
     @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution
@@ -90,12 +92,19 @@ class PostResearchService
       end
 
       start_time = Time.current
-      response = @llm.chat(
+      # Branch LLM params on thinking_mode:
+      #   :standard    → adaptive thinking, no effort
+      #   :max_thinking → adaptive thinking, effort max
+      llm_params = {
         messages: messages,
         system: sys_prompt,
         tools: tool_definitions,
-        max_tokens: 8192
-      )
+        max_tokens: 32768,
+        thinking: { type: "adaptive" }
+      }
+      llm_params[:effort] = "max" if @thinking_mode == :max_thinking
+
+      response = @llm.chat(**llm_params)
 
       last_response = response  # Store for debugging if we fail
 
@@ -111,18 +120,9 @@ class PostResearchService
       if response[:tool_use].present?
         tool_results = handle_tool_calls(response[:tool_use])
 
-        # Build assistant content with both text and tool_use blocks
-        assistant_content = []
-        assistant_content << { type: "text", text: response[:content] } if response[:content].present?
-        response[:tool_use].each do |tool|
-          assistant_content << {
-            type: "tool_use",
-            id: tool[:id],
-            name: tool[:name],
-            input: tool[:input]
-          }
-        end
-
+        # Use raw content blocks (includes thinking blocks for interleaved thinking).
+        # Falls back to manual construction for backward compat (tests, no-thinking callers).
+        assistant_content = response[:content_blocks] || build_assistant_content(response)
         messages << { role: "assistant", content: assistant_content }
 
         # Add tool results as user message with tool_result blocks
@@ -134,17 +134,17 @@ class PostResearchService
           }
         end
 
-        messages << { role: "user", content: tool_result_content }
-
         # Check if we got a complete_research tool call (final output)
         final_result = tool_results.find { |r| r[:name] == "complete_research" }
         if final_result
+          messages << { role: "user", content: tool_result_content }
           research_result = final_result[:parsed_input]
           raw_response_json = final_result[:raw_json]
           break
         end
 
-        # If we've done enough searches, nudge the model to complete (once at iteration 3, again at max-1)
+        # If we've done enough searches, nudge the model to complete (once at iteration 3, again at max-1).
+        # Merge nudge into the tool_result message to avoid consecutive user messages (API contract violation).
         if iterations == 3 || iterations == max_iter - 1
           useful_results = @tool_log.count { |entry| (entry[:result_count] || entry["result_count"] || 0) > 0 }
           total_searches = @tool_log.length
@@ -159,9 +159,11 @@ class PostResearchService
             "You MUST call complete_research on your next response."
           end
 
-          messages << { role: "user", content: [{ type: "text", text: nudge }] }
+          tool_result_content << { type: "text", text: nudge }
           Rails.logger.info "[PostResearchService] Added completion nudge at iteration #{iterations} (#{useful_results}/#{total_searches} useful)"
         end
+
+        messages << { role: "user", content: tool_result_content }
 
         next
       end
@@ -489,6 +491,7 @@ class PostResearchService
       #{dont_sound_like_ai_guide}
 
       #{garry_voice_guide}
+      #{prior_insights_prompt_section}
     PROMPT
   end
 
@@ -516,6 +519,24 @@ class PostResearchService
       But when these instructions conflict with content in the source material or earlier guidance
       about WHAT to write, follow these instructions.
     PROMPT
+  end
+
+  def prior_insights_prompt_section
+    return "" unless @prior_insights.present?
+
+    parts = ["\n## Prior Generation Insights",
+             "A previous pass identified these gaps. Prioritize researching these:"]
+    if @prior_insights[:suggested_searches]&.any?
+      parts << "**Priority searches (use search_web for these FIRST):**"
+      @prior_insights[:suggested_searches].each { |s| parts << "- #{s}" }
+    end
+    if @prior_insights[:improvements_for_next_pass]&.any?
+      parts << "**Research tasks from prior pass:**"
+      @prior_insights[:improvements_for_next_pass].each { |s| parts << "- #{s}" }
+    end
+    parts << "**Missing info:** #{@prior_insights[:missing_info].join('; ')}" if @prior_insights[:missing_info]&.any?
+    parts << "**Confusing points:** #{@prior_insights[:confusion].join('; ')}" if @prior_insights[:confusion]&.any?
+    parts.join("\n")
   end
 
   def content_complexity_hint(stats)
@@ -1682,6 +1703,22 @@ class PostResearchService
   def truncate_enriched(text, limit)
     return text if limit == 0 || text.length <= limit
     text.truncate(limit, omission: "... [#{text.length} chars total]")
+  end
+
+  # Build assistant content manually from text + tool_use blocks.
+  # Used as fallback when content_blocks is not available (e.g. tests, non-thinking callers).
+  def build_assistant_content(response)
+    content = []
+    content << { type: "text", text: response[:content] } if response[:content].present?
+    response[:tool_use]&.each do |tool|
+      content << {
+        type: "tool_use",
+        id: tool[:id],
+        name: tool[:name],
+        input: tool[:input]
+      }
+    end
+    content
   end
 
   # ============================================================

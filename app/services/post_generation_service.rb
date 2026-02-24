@@ -1,9 +1,11 @@
 class PostGenerationService
   include PostGenerationCore
 
-  def initialize(content_bundle, llm: nil, processing_run: nil)
+  def initialize(content_bundle, llm: nil, processing_run: nil, thinking_mode: :standard)
     @bundle = content_bundle
-    @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+    @thinking_mode = thinking_mode
+    model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
+    @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
     @processing_run = processing_run
   end
 

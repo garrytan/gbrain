@@ -489,6 +489,8 @@ class PostPromptBuilder
       - **prompt_suggestions**: How could these instructions be better?
       - **confidence**: How good is this post? Be honest - "low" is fine if the source material was weak.
       - **confidence_reason**: Brief explanation of your confidence rating.
+      - **suggested_searches**: 2-3 specific search queries to find additional sources. Be concrete (e.g., "SF building permits 2024 vs 2023"). These feed into future research passes and news search APIs.
+      - **improvements_for_next_pass**: 2-4 specific research tasks for the next pass. Frame as Phase 1 search actions: "Use Exa search to find the actual vote count on SB 423", "Find what happened to [person] after [event]". These feed directly into the next regeneration's research phase as priority queries.
 
       #{dont_sound_like_ai_guide(article_type: @outline&.dig(:article_type))}
 

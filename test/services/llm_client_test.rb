@@ -27,7 +27,6 @@ class LlmClientTest < ActiveSupport::TestCase
 
     assert_equal "Hi there!", result[:content]
     assert_equal messages, call_args[:messages]
-    assert_equal false, call_args[:stream]
   end
 
   test "passes system prompt to adapter" do

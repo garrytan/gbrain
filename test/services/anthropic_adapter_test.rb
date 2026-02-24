@@ -3,7 +3,7 @@ require "test_helper"
 class AnthropicAdapterTest < ActiveSupport::TestCase
   test "defines model constants" do
     assert_equal "claude-sonnet-4-6", AnthropicAdapter::MODEL_SONNET
-    assert_equal "claude-opus-4-5-20251101", AnthropicAdapter::MODEL_OPUS
+    assert_equal "claude-opus-4-6", AnthropicAdapter::MODEL_OPUS
     assert_equal "claude-haiku-4-5-20251001", AnthropicAdapter::MODEL_HAIKU
   end
 
@@ -398,5 +398,143 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
 
     content = adapter.send(:extract_content, mock_response)
     assert_equal '{"concepts": ["a concept"]}', content
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # extract_raw_blocks
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_raw_blocks serializes thinking block" do
+    adapter = AnthropicAdapter.new
+    block = stub(type: "thinking", thinking: "Let me analyze this", signature: "sig123")
+    response = stub(content: [block])
+
+    result = adapter.send(:extract_raw_blocks, response)
+
+    assert_equal 1, result.length
+    assert_equal "thinking", result[0][:type]
+    assert_equal "Let me analyze this", result[0][:thinking]
+    assert_equal "sig123", result[0][:signature]
+  end
+
+  test "extract_raw_blocks serializes redacted_thinking block" do
+    adapter = AnthropicAdapter.new
+    block = stub(type: "redacted_thinking", data: "redacted_data_blob")
+    response = stub(content: [block])
+
+    result = adapter.send(:extract_raw_blocks, response)
+
+    assert_equal 1, result.length
+    assert_equal "redacted_thinking", result[0][:type]
+    assert_equal "redacted_data_blob", result[0][:data]
+  end
+
+  test "extract_raw_blocks serializes text block" do
+    adapter = AnthropicAdapter.new
+    block = stub(type: "text", text: "Hello world")
+    response = stub(content: [block])
+
+    result = adapter.send(:extract_raw_blocks, response)
+
+    assert_equal 1, result.length
+    assert_equal "text", result[0][:type]
+    assert_equal "Hello world", result[0][:text]
+  end
+
+  test "extract_raw_blocks serializes tool_use block" do
+    adapter = AnthropicAdapter.new
+    block = stub(type: "tool_use", id: "toolu_123", name: "search", input: { query: "test" })
+    response = stub(content: [block])
+
+    result = adapter.send(:extract_raw_blocks, response)
+
+    assert_equal 1, result.length
+    assert_equal "tool_use", result[0][:type]
+    assert_equal "toolu_123", result[0][:id]
+    assert_equal "search", result[0][:name]
+    assert_equal({ query: "test" }, result[0][:input])
+  end
+
+  test "extract_raw_blocks handles mixed response with thinking, text, and tool_use" do
+    adapter = AnthropicAdapter.new
+    thinking = stub(type: "thinking", thinking: "Analyzing", signature: "sig")
+    text = stub(type: "text", text: "Here's my analysis")
+    tool = stub(type: "tool_use", id: "toolu_456", name: "search_knowledge", input: { query: "housing" })
+    response = stub(content: [thinking, text, tool])
+
+    result = adapter.send(:extract_raw_blocks, response)
+
+    assert_equal 3, result.length
+    assert_equal "thinking", result[0][:type]
+    assert_equal "text", result[1][:type]
+    assert_equal "tool_use", result[2][:type]
+  end
+
+  test "extract_raw_blocks compacts unknown block types" do
+    adapter = AnthropicAdapter.new
+    known = stub(type: "text", text: "Known")
+    unknown = stub(type: "server_tool_use")
+    response = stub(content: [known, unknown])
+
+    result = adapter.send(:extract_raw_blocks, response)
+
+    assert_equal 1, result.length
+    assert_equal "text", result[0][:type]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # build_params with effort
+  # ─────────────────────────────────────────────────────────
+
+  test "build_params includes output_config with effort when provided" do
+    adapter = AnthropicAdapter.new
+    messages = [{ role: :user, content: "Hello" }]
+
+    params = adapter.send(:build_params,
+      messages: messages,
+      system: nil,
+      tools: nil,
+      tool_choice: nil,
+      max_tokens: nil,
+      effort: "max"
+    )
+
+    assert_equal({ effort: "max" }, params[:output_config])
+  end
+
+  test "build_params excludes output_config when effort is nil" do
+    adapter = AnthropicAdapter.new
+    messages = [{ role: :user, content: "Hello" }]
+
+    params = adapter.send(:build_params,
+      messages: messages,
+      system: nil,
+      tools: nil,
+      tool_choice: nil,
+      max_tokens: nil,
+      effort: nil
+    )
+
+    refute params.key?(:output_config)
+  end
+
+  test "build_params includes both thinking and effort when both provided" do
+    adapter = AnthropicAdapter.new
+    messages = [{ role: :user, content: "Hello" }]
+    thinking_config = { type: "adaptive" }
+
+    params = adapter.send(:build_params,
+      messages: messages,
+      system: nil,
+      tools: nil,
+      tool_choice: nil,
+      max_tokens: 32768,
+      thinking: thinking_config,
+      effort: "max"
+    )
+
+    assert_equal thinking_config, params[:thinking]
+    assert_equal({ effort: "max" }, params[:output_config])
+    assert_equal 32768, params[:max_tokens]
   end
 end

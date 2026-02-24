@@ -89,6 +89,20 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     mock_llm
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Model selection: thinking_mode → model
+  # ─────────────────────────────────────────────────────────
+
+  test "default thinking_mode creates LlmClient with MODEL_SONNET" do
+    AnthropicAdapter.expects(:new).with(has_entry(model: AnthropicAdapter::MODEL_SONNET)).returns(stub_everything)
+    PostRegenerationService.new(@post)
+  end
+
+  test "max_thinking creates LlmClient with MODEL_OPUS" do
+    AnthropicAdapter.expects(:new).with(has_entry(model: AnthropicAdapter::MODEL_OPUS)).returns(stub_everything)
+    PostRegenerationService.new(@post, thinking_mode: :max_thinking)
+  end
+
   test "regenerate! requires content_bundle" do
     post_without_bundle = Post.create!(
       author: User.garry_tan,

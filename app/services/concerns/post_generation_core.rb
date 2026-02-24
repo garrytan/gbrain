@@ -45,12 +45,20 @@ module PostGenerationCore
     @post&.update_column(:generation_status, "phase_1_research") # Don't trigger callbacks
     @processing_run&.start_phase_1!
 
+    # Multi-pass improvement: extract prior generation's self-critique for next pass
+    prior_insights = prior_generation_insights
+    if prior_insights
+      log_info "Multi-pass: injecting #{prior_insights.keys.length} insight categories from prior generation"
+    end
+
     research_service = PostResearchService.new(
       @bundle,
       llm: @llm,
       post: @post,
       processing_run: @processing_run,
-      associated_bundles: associated_bundles
+      associated_bundles: associated_bundles,
+      thinking_mode: @thinking_mode,
+      prior_insights: prior_insights
     )
     research = research_service.research!
 
@@ -120,6 +128,14 @@ module PostGenerationCore
       associated_bundles: associated_bundles,
       processing_run: @processing_run
     ).build
+
+    # Multi-pass: append prior generation insights to Phase 2 prompt
+    if prior_insights
+      insights_text = format_prior_insights_for_prompt(prior_insights)
+      generation_prompt = "#{generation_prompt}\n\n#{insights_text}"
+      log_info "Multi-pass: appended #{insights_text.length} chars of prior insights to Phase 2 prompt"
+    end
+
     log_info "Prompt built (#{generation_prompt.length} chars)"
 
     structured, raw_response = generate_with_tool_use(generation_prompt)
@@ -306,6 +322,60 @@ module PostGenerationCore
     Rails.logger.error "[#{self.class.name}] #{message}"
   end
 
+  # Multi-pass improvement: extract prior generation's self-critique for injection
+  # into the next regeneration's research and writing phases.
+  #
+  #   @post.structured_content["meta"]     @post.outline
+  #     ├── confusion                        ├── weakest_point
+  #     ├── missing_info                     └── source_density
+  #     ├── suggested_searches
+  #     ├── confidence/confidence_reason
+  #     └── improvements_for_next_pass
+  #               │                                │
+  #               ▼                                ▼
+  #   ┌─────────────────────────────────────────────────┐
+  #   │           prior_generation_insights              │
+  #   └──────────┬────────────────────────┬──────────────┘
+  #              │                        │
+  #              ▼                        ▼
+  #   Phase 1 (Research)         Phase 2 (Write)
+  #   suggested_searches →       full insights →
+  #   priority queries           prompt appendix
+  #
+  def prior_generation_insights
+    return nil unless @post&.structured_content&.dig("meta").present?
+
+    meta = @post.structured_content["meta"]
+    outline = @post.outline || {}
+    {
+      prior_title: @post.title,
+      confusion: meta["confusion"],
+      missing_info: meta["missing_info"],
+      suggested_searches: meta["suggested_searches"],
+      confidence: meta["confidence"],
+      confidence_reason: meta["confidence_reason"],
+      improvements_for_next_pass: meta["improvements_for_next_pass"],
+      weakest_point: outline["weakest_point"],
+      source_density: outline["source_density"]
+    }.compact
+  end
+
+  def format_prior_insights_for_prompt(insights)
+    return nil if insights.blank?
+
+    parts = ["## Prior Generation Insights",
+             "A previous pass generated this post. The model identified these issues:"]
+    parts << "**Prior title:** #{insights[:prior_title]}" if insights[:prior_title]
+    parts << "**Confidence:** #{insights[:confidence]} — #{insights[:confidence_reason]}" if insights[:confidence]
+    parts << "**Confusing points:** #{insights[:confusion].join('; ')}" if insights[:confusion]&.any?
+    parts << "**Missing information:** #{insights[:missing_info].join('; ')}" if insights[:missing_info]&.any?
+    parts << "**Improvements needed:** #{insights[:improvements_for_next_pass].join('; ')}" if insights[:improvements_for_next_pass]&.any?
+    parts << "**Weakest section:** #{insights[:weakest_point]}" if insights[:weakest_point]
+    parts << "**Source density:** #{insights[:source_density]}" if insights[:source_density]
+    parts << "\nAddress these issues in this pass. Fill gaps with research, strengthen weak sections."
+    parts.join("\n")
+  end
+
   # Build the research_context hash for storage
   def build_research_context(research)
     {
@@ -373,14 +443,40 @@ module PostGenerationCore
   end
 
   def generate_with_tool_use(generation_prompt)
-    response = @llm.chat(
+    # Branch LLM params on thinking_mode:
+    #   :standard    → adaptive thinking, no effort, max_tokens 32768
+    #   :max_thinking → adaptive thinking, effort max, max_tokens 65536
+    llm_params = {
       messages: [{ role: :user, content: generation_prompt }],
       tools: [generation_tool],
-      tool_choice: { type: "tool", name: "create_post" },
-      max_tokens: 16384
-    )
+      tool_choice: { type: "auto" },
+      thinking: { type: "adaptive" }
+    }
 
-    tool_use = response[:tool_use]&.first
+    if @thinking_mode == :max_thinking
+      llm_params[:max_tokens] = 65536
+      llm_params[:effort] = "max"
+    else
+      llm_params[:max_tokens] = 32768
+    end
+
+    response = @llm.chat(**llm_params)
+
+    tool_use = response[:tool_use]&.find { |t| t[:name] == "create_post" }
+
+    # Retry once without thinking if model didn't use the tool
+    unless tool_use
+      log_warn "Model did not call create_post tool, retrying with forced tool_choice (no thinking)"
+      Sentry.add_breadcrumb(Sentry::Breadcrumb.new(category: "post_generation", message: "create_post tool not called, retrying without thinking")) if defined?(Sentry)
+      response = @llm.chat(
+        messages: [{ role: :user, content: generation_prompt }],
+        tools: [generation_tool],
+        tool_choice: { type: "tool", name: "create_post" },
+        max_tokens: 16384
+      )
+      tool_use = response[:tool_use]&.first
+    end
+
     raise "No tool response from LLM" unless tool_use
 
     input = tool_use[:input]
@@ -471,7 +567,12 @@ module PostGenerationCore
               suggested_searches: {
                 type: "array",
                 items: { type: "string" },
-                description: "2-3 specific search queries to find additional sources that would strengthen this post. Be concrete — e.g., 'SF building permits 2024 vs 2023', 'Scott Wiener SB 423 opposition arguments'. These feed directly into a news search API."
+                description: "2-3 specific search queries to find additional sources that would strengthen this post. Be concrete — e.g., 'SF building permits 2024 vs 2023', 'Scott Wiener SB 423 opposition arguments'. These feed into both a news search API and the next regeneration's research phase as priority queries."
+              },
+              improvements_for_next_pass: {
+                type: "array",
+                items: { type: "string" },
+                description: "2-4 specific research tasks for a future pass's Phase 1. Frame as search actions: 'Search for the actual vote count on SB 423', 'Find what happened to [person] after [event]'. These feed directly into the next regeneration's research agent as priority queries."
               }
             }
           }
