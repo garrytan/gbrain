@@ -7,6 +7,12 @@
     <div>
       <h1 class="text-xl font-semibold"><%= @membership.user.name || @membership.user.email_address %></h1>
       <p class="text-muted"><%= @membership.user.email_address %></p>
+      <% if @membership.approved_at && @membership.approved_by %>
+        <p class="text-muted text-xs">
+          Approved by <%= @membership.approved_by.name || @membership.approved_by.email_address %>
+          on <%= @membership.approved_at.strftime("%b %d, %Y at %H:%M") %>
+        </p>
+      <% end %>
     </div>
     <div class="flex gap-2 flex-wrap">
       <% if @membership.applied? %>
