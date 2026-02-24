@@ -257,7 +257,7 @@ class SocialConnectionTest < ActiveSupport::TestCase
     assert_nil sc.token_expires_at
   end
 
-  test "fresh_access_token! handles network error during refresh gracefully" do
+  test "fresh_access_token! handles network error during refresh gracefully and preserves refresh_token" do
     sc = SocialConnection.create!(
       user: @user, provider: "x", uid: "fresh_7", verified_at: Time.current,
       access_token: "old_token", refresh_token: "refresh",
@@ -268,6 +268,31 @@ class SocialConnectionTest < ActiveSupport::TestCase
 
     result = sc.fresh_access_token!
     assert_nil result
+
+    sc.reload
+    assert_equal "refresh", sc.refresh_token, "refresh_token must survive network errors"
+  end
+
+  test "fresh_access_token! preserves refresh_token on transient API error" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_8", verified_at: Time.current,
+      access_token: "old_token", refresh_token: "good_refresh",
+      token_expires_at: 1.minute.ago
+    )
+
+    mock_response = mock("response")
+    mock_response.stubs(:is_a?).with(Net::HTTPSuccess).returns(false)
+    mock_response.stubs(:body).returns({ "error" => "temporarily_unavailable" }.to_json)
+
+    Net::HTTP.any_instance.stubs(:request).returns(mock_response)
+
+    result = sc.fresh_access_token!
+    assert_nil result
+
+    sc.reload
+    assert_nil sc.access_token, "access_token should be cleared on transient error"
+    assert_nil sc.token_expires_at, "token_expires_at should be cleared on transient error"
+    assert_equal "good_refresh", sc.refresh_token, "refresh_token must survive transient errors for retry"
   end
 
   # ─── Uniqueness with partial indexes ─────────────────────

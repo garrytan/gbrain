@@ -68,8 +68,18 @@ class SocialConnection < ApplicationRecord
       )
       body["access_token"]
     else
-      Rails.logger.warn("[SocialConnection] Token refresh failed for ##{id}: #{body['error']}")
-      update!(access_token: nil, refresh_token: nil, token_expires_at: nil)
+      error_desc = body["error_description"] || body["error"]
+      Rails.logger.warn("[SocialConnection] Token refresh failed for ##{id}: #{error_desc}")
+
+      if body["error"] == "invalid_grant"
+        # Refresh token confirmed revoked/expired — wipe everything, user must re-authorize
+        Rails.logger.warn("[SocialConnection] Refresh token invalid for ##{id}, wiping credentials")
+        update!(access_token: nil, refresh_token: nil, token_expires_at: nil)
+      else
+        # Transient error (server_error, temporarily_unavailable, etc.)
+        # Keep refresh_token so next attempt can retry
+        update!(access_token: nil, token_expires_at: nil)
+      end
       nil
     end
   rescue StandardError => e
