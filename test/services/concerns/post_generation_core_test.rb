@@ -489,7 +489,7 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     refute captured_params.key?(:effort), "Standard mode should not send effort param"
   end
 
-  test "generate_with_tool_use sends max_thinking params when thinking_mode is max_thinking" do
+  test "generate_with_tool_use sends effort max for writing phase (unlike research which uses high)" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
     harness.instance_variable_set(:@thinking_mode, :max_thinking)
@@ -502,7 +502,8 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
       metadata: { model: "claude-opus-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 5000 }
     }
 
-    # Verify max_thinking mode params: max_tokens 65536, thinking adaptive, effort max
+    # Writing phase gets effort max — this is where quality matters most.
+    # Research uses high (default) to avoid unbounded thinking on tool routing.
     mock_llm.expects(:chat).with(
       has_entries(
         max_tokens: 65536,

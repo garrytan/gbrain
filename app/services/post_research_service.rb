@@ -95,7 +95,10 @@ class PostResearchService
       start_time = Time.current
       # Branch LLM params on thinking_mode:
       #   :standard     → no thinking, max_tokens 8192 (fast triage)
-      #   :max_thinking → adaptive thinking + effort max, max_tokens 32768
+      #   :max_thinking → adaptive thinking + effort high (default), max_tokens 32768
+      #     Research uses high effort (not max) — tool-heavy agentic loop benefits
+      #     from thinking but doesn't need unbounded depth. Max effort is reserved
+      #     for the writing phase where quality matters most.
       llm_params = {
         messages: messages,
         system: sys_prompt,
@@ -104,7 +107,6 @@ class PostResearchService
       }
       if @thinking_mode == :max_thinking
         llm_params[:thinking] = { type: "adaptive" }
-        llm_params[:effort] = "max"
         llm_params[:max_tokens] = 32768
       end
 

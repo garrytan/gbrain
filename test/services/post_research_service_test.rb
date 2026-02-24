@@ -816,17 +816,15 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     refute captured_params.key?(:effort), "Standard mode should not send effort param"
   end
 
-  test "max_thinking mode sends adaptive thinking with effort max" do
+  test "max_thinking mode sends adaptive thinking with high effort (not max) for research" do
     mock_llm = mock("llm")
     service = PostResearchService.new(@bundle, llm: mock_llm, thinking_mode: :max_thinking)
 
-    mock_llm.expects(:chat).with(
-      has_entries(
-        thinking: { type: "adaptive" },
-        max_tokens: 32768,
-        effort: "max"
-      )
-    ).returns({
+    captured_params = nil
+    mock_llm.expects(:chat).with do |params|
+      captured_params = params
+      true
+    end.returns({
       content: "",
       tool_use: [{
         id: "t1", name: "complete_research",
@@ -837,6 +835,12 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     })
 
     service.research!
+
+    # Research uses adaptive thinking but NOT effort max — high (default) is sufficient
+    # for tool-heavy agentic loops. Max effort is reserved for the writing phase.
+    assert_equal({ type: "adaptive" }, captured_params[:thinking])
+    assert_equal 32768, captured_params[:max_tokens]
+    refute captured_params.key?(:effort), "Research should not send effort param (defaults to high)"
   end
 
   # ─────────────────────────────────────────────────────────
