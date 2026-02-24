@@ -27,9 +27,6 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ### Admin UI
 - [ ] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no Sent tab. Client-side only — add tab definition + filter in `MembershipReviewer.tsx`. Matches Inbox and Digest reviewer UIs.
 
-### Testing
-- [ ] **Expand PostReingestJob tests** — Add tests for 4-step pipeline execution, graceful timeout handling, and status tracking.
-
 ### Security
 - [ ] **Social auth OAuth state parameters (X, LinkedIn)** — Add CSRF state parameter validation to X and LinkedIn OAuth flows in `social_auth_controller.rb`. Same fix as Google OAuth (SecureRandom.hex(32) + secure_compare).
 
@@ -159,6 +156,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 Items moved here when done. Version-tagged for traceability.
 
+- [x] **Expand PostReingestJob tests** — DONE: 14 new tests covering pipeline execution order, multi-work-type processing, graceful shutdown, timeout edge cases, ProcessingRun completeness, and full status progression
 - [x] **ToolCallingLoop error resilience** — DONE: Per-tool rescue + is_error flag (this branch)
 - [x] **Tool failure resilience in ToolCallingLoop** — DONE: Per-tool rescue + is_error (this branch)
 - [x] **Admin chat analytics dashboard** — DONE: `/admin/chats` with 8 sections
