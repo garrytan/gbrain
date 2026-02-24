@@ -179,7 +179,7 @@ class PostReingestJob < ApplicationJob
     )
 
     log "Regenerating post content..."
-    PostRegenerationService.new(@post, processing_run: @processing_run, thinking_mode: @thinking_mode).regenerate!
+    PostRegenerationService.new(@post, processing_run: @processing_run, thinking_mode: @thinking_mode, snapshot_trigger: "reingest").regenerate!
     log "  Done"
   end
 

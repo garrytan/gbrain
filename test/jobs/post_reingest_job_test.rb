@@ -395,6 +395,21 @@ class PostReingestJobTest < ActiveJob::TestCase
     assert_equal "max_thinking", run.metadata["thinking_mode"]
   end
 
+  test "reingest passes snapshot_trigger 'reingest' to PostRegenerationService" do
+    received_trigger = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_trigger = kwargs[:snapshot_trigger]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert_equal "reingest", received_trigger
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # INTEGRATION: PostFromUrlsService → PostReingestJob
   # ═══════════════════════════════════════════════════════════════════════════
