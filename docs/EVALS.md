@@ -100,6 +100,35 @@ Every eval suite follows this pattern:
 | `EVAL_CACHE=0` | Disable eval cache (cache is ON by default) |
 | `EVAL_CACHE_CLEAR=1` | Clear all cached eval results before running |
 | `EVAL_JUDGE_CACHE=0` | Skip cached judge scores (rerun judges fresh) |
+| `EVAL_MODEL=opus_max` | Use Opus with max thinking for post generation evals (default: `sonnet`) |
+
+## Model A/B Comparison (Post Generation)
+
+Post generation evals support switching the Phase 2 writing model via `EVAL_MODEL`:
+
+```
+  EVAL_MODEL     thinking_mode    LLM model (Phase 2)     Phase 1
+  ──────────     ─────────────    ────────────────────     ───────
+  sonnet         :standard        claude-sonnet-4-6        Opus (always)
+  opus_max       :max_thinking    claude-opus-4-6          Opus (always)
+```
+
+**Cache isolation:** Each model gets its own cache subdirectory (`~/.garryslist_eval_cache/post_generation/sonnet/` vs `.../opus_max/`). Switching models never returns stale cached results.
+
+```bash
+# Run with Sonnet (default)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_sonnet.txt &
+
+# Run with Opus Max (can run in parallel in a second lane)
+EVAL_MODEL=opus_max EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_opus.txt &
+
+# Compare results
+bin/rails "eval:compare[garrytan_make-smarter,garrytan_make-smarter_opus_max]"
+```
+
+**S3 labels:** Sonnet runs keep the default branch label (e.g., `garrytan_make-smarter`). Opus runs append `_opus_max` (e.g., `garrytan_make-smarter_opus_max`). This is backwards compatible with existing baselines.
+
+**Note:** Only post generation evals support `EVAL_MODEL`. Other suites (chat, applicant_affinity, etc.) have fixed model assignments.
 
 ## Eval Caching
 
@@ -112,7 +141,7 @@ All runners use the shared `EvalCache` module for reads/writes:
 - **Atomic writes:** `tmp file + File.rename` (POSIX same-filesystem guarantee) — no more cache poisoning from parallel runs
 - **Versioned envelope:** `{ _cache_version, _cached_at, _suite, data: {...} }` — bump `CACHE_VERSION` to globally invalidate
 - **Validation blocks:** `EvalCache.read(suite, key) { |d| d[:title].present? }` — rejects garbage data on read
-- **Central location:** `~/.garryslist_eval_cache/<suite_name>/<key>.json` for all runners
+- **Central location:** `~/.garryslist_eval_cache/<suite_name>/<key>.json` for all runners (post generation uses `<suite_name>/<model>/<key>.json` for model isolation)
 
 ### Cache Invalidation via PROMPT_SOURCE_FILES
 

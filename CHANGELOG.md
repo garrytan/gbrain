@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.7.0.0] - 2026-02-23
+
+### Added
+- **Opus 4.6 max thinking mode** — New `thinking_mode` parameter across PostGenerationService, PostRegenerationService, PostResearchService. Supports `:standard` (Sonnet, adaptive thinking) and `:max_thinking` (Opus 4.6, effort max, 65k tokens).
+- **Admin "Opus 4.6 Max Thinking" checkbox** — AdminBar revise panel sends `use_opus_thinking` to regenerate/reingest endpoints. Wired through PostRegenerationJob and PostReingestJob with model-aware timeouts (15m standard, 30m max thinking).
+- **Multi-pass improvement insights** — Generation self-critique (`improvements_for_next_pass`, `suggested_searches`) feeds into next regeneration's Phase 1 research as priority queries and Phase 2 writing prompt as context.
+- **Anthropic adapter: effort param, content_blocks, extended timeouts** — `extract_raw_blocks()` preserves thinking blocks for interleaved thinking in agentic loops. 1200s timeout for thinking-enabled requests.
+- **LlmClient `**kwargs` passthrough** — Replaces explicit parameter list, enabling new params (thinking, effort) without LlmClient changes.
+- **Model-aware eval cache** — `EVAL_MODEL=opus_max` env var for A/B comparison. Cache keys include model, isolated subdirectories (`post_generation/sonnet/` vs `post_generation/opus_max/`). S3 labels suffixed for non-default model.
+- **ProcessingRun metadata column** — JSONB column for storing thinking_mode and other job context.
+- `bin/edit-creds` — Interactive Rails credentials editor (VS Code).
+- `docs/OPUS-4.6-THINKING.md` — Eval comparison: Sonnet vs Opus 4.6 max thinking (16/19 vs 17/19).
+
+### Changed
+- **Opus model upgraded** — `claude-opus-4-5-20251101` → `claude-opus-4-6` across adapter and constants.
+- **Phase 2 generation uses adaptive thinking** — `tool_choice: auto` with retry fallback (forced tool_choice without thinking if model doesn't call create_post).
+- **Phase 1 research uses adaptive thinking** — Thinking blocks preserved in agentic loop via `content_blocks`. Fixed consecutive user messages bug (nudge merged into tool_result message).
+- **Solid Queue process_alive_threshold** — 16m → 20m to accommodate 30m Opus thinking timeouts (heartbeats are independent of job timeouts).
+- **GeneratePostFromBundleJob** — Added 15m overall timeout wrapper with Sentry reporting.
+
 ## [1.6.13.0] - 2026-02-22
 
 ### Added

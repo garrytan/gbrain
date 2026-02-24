@@ -114,6 +114,27 @@ class PostGenerationEvalRunner
     "test/evals/judges/post_generation_judge.rb"
   ].freeze
 
+  # Model modes for eval runs. Default: sonnet (standard thinking).
+  # Override: EVAL_MODEL=opus_max → Opus with max thinking + 65k tokens
+  #
+  #   EVAL_MODEL     thinking_mode    LLM model (Phase 2)     Phase 1
+  #   ──────────     ─────────────    ────────────────────     ───────
+  #   sonnet         :standard        claude-sonnet-4-6        Opus (always)
+  #   opus_max       :max_thinking    claude-opus-4-6          Opus (always)
+  #
+  MODEL_MODES = { "sonnet" => :standard, "opus_max" => :max_thinking }.freeze
+  DEFAULT_MODEL_MODE = "sonnet"
+
+  def self.eval_model_key
+    ENV.fetch("EVAL_MODEL", DEFAULT_MODEL_MODE).tap do |key|
+      raise "Invalid EVAL_MODEL=#{key}. Valid: #{MODEL_MODES.keys.join(', ')}" unless MODEL_MODES.key?(key)
+    end
+  end
+
+  def self.eval_thinking_mode
+    MODEL_MODES[eval_model_key]
+  end
+
   def initialize(test_case, cache_enabled: false)
     @test_case = test_case
     @cache_enabled = cache_enabled
@@ -125,6 +146,7 @@ class PostGenerationEvalRunner
     # Initialize persistent file logging for this test
     EvalLogger.start_persistent_log(@test_case["name"]) if EvalLogger.enabled?
     EvalLogger.step("Fixture: #{@test_case['fixture_name'] || 'ephemeral'}")
+    EvalLogger.step("Model: #{self.class.eval_model_key}")
     EvalLogger.step("Cache: #{@cache_enabled ? 'enabled' : 'disabled'}")
 
     # Load or create bundle
@@ -321,7 +343,7 @@ class PostGenerationEvalRunner
   def generate_post(bundle)
     cache_key = generate_cache_key
 
-    if @cache_enabled && cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:title].present? && d[:structured_content].present? }
+    if @cache_enabled && cached = EvalCache.read(cache_suite, cache_key) { |d| d[:title].present? && d[:structured_content].present? }
       puts "    [RUNNER] Using cached result"
       return [build_post_from_cache(cached), bundle]
     end
@@ -374,10 +396,10 @@ class PostGenerationEvalRunner
     if @test_case["user_prompt"].present?
       post = generate_with_user_prompt(bundle)
     else
-      puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2)..."
-      EvalLogger.task_start("PostGenerationService (Phase 1 + 2)")
+      puts "    [RUNNER] Calling PostGenerationService (Phase 1 + 2) [model: #{self.class.eval_model_key}]..."
+      EvalLogger.task_start("PostGenerationService (Phase 1 + 2) [model: #{self.class.eval_model_key}]")
       $stdout.flush
-      post = PostGenerationService.new(bundle).generate!
+      post = PostGenerationService.new(bundle, thinking_mode: self.class.eval_thinking_mode).generate!
       puts "    [RUNNER] Generation complete: \"#{post.title}\""
       EvalLogger.step("Generation complete: \"#{post.title}\"")
 
@@ -395,10 +417,10 @@ class PostGenerationEvalRunner
 
     cache_data = extract_post_data(post)
     if @cache_enabled
-      EvalCache.write(SUITE_NAME, cache_key, cache_data)
+      EvalCache.write(cache_suite, cache_key, cache_data)
       traced = FileTracer.trace(%w[PostGenerationService PostResearchService PostPromptBuilder])
-      FileTracer.write_manifest(SUITE_NAME, traced)
-      FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
+      FileTracer.write_manifest(cache_suite, traced)
+      FileTracer.check_coverage(cache_suite, PROMPT_SOURCE_FILES, traced)
     end
 
     # Don't clean up yet - we need the bundle for source_context
@@ -420,9 +442,9 @@ class PostGenerationEvalRunner
     associated_fixtures = @test_case["associated_fixtures"] || []
 
     # First, generate the post normally
-    puts "    [RUNNER] Step 1: Initial generation..."
+    puts "    [RUNNER] Step 1: Initial generation [model: #{self.class.eval_model_key}]..."
     $stdout.flush
-    post = PostGenerationService.new(bundle).generate!
+    post = PostGenerationService.new(bundle, thinking_mode: self.class.eval_thinking_mode).generate!
     puts "    [RUNNER] Initial: \"#{post.title}\""
 
     # Store original content for comparison if needed
@@ -474,7 +496,7 @@ class PostGenerationEvalRunner
     post.reload
     puts "    [RUNNER] Step 3: Regenerating..."
     $stdout.flush
-    PostRegenerationService.new(post).regenerate!
+    PostRegenerationService.new(post, thinking_mode: self.class.eval_thinking_mode).regenerate!
     post.reload
     puts "    [RUNNER] Regenerated: \"#{post.title}\""
 
@@ -485,6 +507,10 @@ class PostGenerationEvalRunner
     post
   end
 
+  def cache_suite
+    "#{SUITE_NAME}/#{self.class.eval_model_key}"
+  end
+
   def generate_cache_key
     input = {
       name: @test_case["name"],
@@ -493,7 +519,8 @@ class PostGenerationEvalRunner
       user_prompt: @test_case["user_prompt"],
       prompt_sha: prompt_sha,
       # Auto-invalidates when CACHED_POST_FIELDS changes (add/remove a field → new key)
-      cache_fields_sha: Digest::SHA256.hexdigest(CACHED_POST_FIELDS.join("|"))[0..7]
+      cache_fields_sha: Digest::SHA256.hexdigest(CACHED_POST_FIELDS.join("|"))[0..7],
+      model: self.class.eval_model_key
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
   end

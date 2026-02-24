@@ -66,9 +66,12 @@ if ENV["PROMPT_EVAL"] == "1"
     git_sha = `git rev-parse --short HEAD 2>/dev/null`.strip
     pr_number = `gh pr view --json number -q .number 2>/dev/null`.strip
 
+    model_key = PostGenerationEvalRunner.eval_model_key
+
     summary = {
       timestamp: Time.current.iso8601,
       type: "post_generation",
+      model: model_key,
       prompt_sha: prompt_sha,
       duration_seconds: start_time ? (Time.current - start_time).round(2) : 0,
       total: all_results.count,
@@ -88,6 +91,7 @@ if ENV["PROMPT_EVAL"] == "1"
     results_dir = Rails.root.join("test/evals/results")
     FileUtils.mkdir_p(results_dir)
     label = EvalResultStorage.auto_label
+    label = "#{label}_#{model_key}" unless model_key == PostGenerationEvalRunner::DEFAULT_MODEL_MODE
     timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
     results_file = results_dir.join("post_generation_#{timestamp}_#{summary[:passed]}of#{summary[:total]}_#{label}.json")
     File.write(results_file, JSON.pretty_generate(summary))
@@ -95,6 +99,7 @@ if ENV["PROMPT_EVAL"] == "1"
     puts "\n" + "=" * 70
     puts "[POST GENERATION EVAL SUMMARY]"
     puts "=" * 70
+    puts "  Model: #{model_key}"
     puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
     puts "  Branch: #{git_branch} (#{git_sha})#{summary[:pr_number] ? " PR ##{summary[:pr_number]}" : ""}"
     puts "  Estimated LLM API calls: ~#{estimated_llm_calls} (Phase 1 + Phase 2 per test)"
@@ -198,6 +203,7 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       puts "[POST GEN EVAL] #{test_case['name']}"
       puts "=" * 70
       puts "  Bundle ID: #{test_case['bundle_id'] || 'ephemeral'}"
+      puts "  Model: #{PostGenerationEvalRunner.eval_model_key}"
       puts "  Cache: #{cache_enabled ? 'enabled' : 'disabled'}"
       puts "  LLM Calls: ~2-3 (Phase 1 + Phase 2 + optional judge)"
 
