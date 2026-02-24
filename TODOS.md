@@ -131,6 +131,10 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **GIN index on ContentSource.metadata** — Add when tweet_media_pending queries slow down.
 - [ ] **God class decomposition** — PostPromptBuilder (1,326 LOC), PostResearchService (1,235 LOC), ThreadIngestionService (1,076 LOC), ContentMediaProcessor (949 LOC).
 
+### Memory & Privacy
+- [ ] **User memory audit/deletion UI** — Users cannot see or delete memories stored about them. Grace had no way to know a memory existed until the chatbot surfaced it. Add a `/settings/memories` page showing all active memories with delete buttons. **Context:** Cross-user memory attribution bug (fixed in this branch) created a memory on Grace's profile from Forrest's email. Even with the fix, users should be able to review and remove any memory. **Files:** New view under settings, `UserMemory` model already has `active` scope and `supersede_with!`.
+- [ ] **Audit existing misattributed memories from email replies** — One-time scan of `UserMemory` records with `source_context: "user_reply:*"` to find cases where `user_reply.from_email` doesn't match `user_reply.user.email_address`. These are memories attributed to the wrong user before the sender attribution fix. **Context:** The bug was in `ResendWebhooksController` — third-party replies to a thread got `user_id` of the original recipient. Any `user_reply` where `from_email ≠ user.email_address` may have misattributed memories. **Start:** `UserReply.joins(:user).where("user_replies.from_email != users.email_address")` then check associated memories.
+
 ### Infrastructure
 - [ ] **Google OAuth setup** — Add production keys, test flow end-to-end.
 - [ ] **Soft delete infrastructure** — Add `deleted_at` to user-owned tables. Required for account deletion.
