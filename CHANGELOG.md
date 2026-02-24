@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Hero image squashed on portrait images** — Added `w-auto` to hero image CSS so width scales proportionally when `max-height: 80vh` constrains tall images. Without it, the HTML `width` attribute acted as a fixed CSS width, preventing the browser from rescaling.
 - **Event RSVP hides location until confirmed** — Landing page no longer shows venue address before the user RSVPs yes, preventing unconfirmed guests from seeing the location.
 
+## [1.6.17.1] - 2026-02-24
+
+### Fixed
+- **Cross-user memory attribution privacy bug** — When a third party replied to an email thread (e.g., Forrest replying to Grace's welcome email), the system attributed the reply and all extracted memories to the original recipient instead of the actual sender. Fixed sender resolution in `ResendWebhooksController` to detect sender mismatch and attribute to the real sender. Also removed the `for_email` cross-user memory attribution feature from `MemoryExtractionService` and `ProcessUserReplyJob` — all memories from email replies are now attributed to the sender only.
+
 ## [1.6.17.0] - 2026-02-23
 
 ### Fixed
