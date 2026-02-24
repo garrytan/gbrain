@@ -5,9 +5,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ## P0: Do Now
 
 ### X Thread Posting
-- [ ] **Upload media integration test** — Test with `fixture_file_upload('test/fixtures/files/test_image.jpg', 'image/jpeg')` that verifies file attachment, processing_status, and public_url. Current tests only check 422 guards. **Files:** `test/controllers/admin/x_threads_controller_test.rb`, fixture already exists.
-- [ ] **Drag-to-reorder tweets** — Add drag-and-drop reordering of tweet cards in XThreadDesigner. Would add `@dnd-kit` or similar. Needs `MOVE_TWEET` reducer action + position renumbering on drop.
-- [ ] **Real X.com avatar in tweet composer** — Replace numbered circle placeholders in TweetCard with Garry's actual X.com avatar. Store avatar URL on XAccount or as a constant.
+- [x] **Upload media integration test** — DONE (v1.7.0.0): Happy-path test with `fixture_file_upload` that creates ContentMedia.
+- [x] **Drag-to-reorder tweets** — DONE (v1.7.0.0): `@dnd-kit` + `MOVE_TWEET` reducer action + SortableTweetCard wrapper.
+- [x] **Real X.com avatar in tweet composer** — DONE (v1.7.0.0): Shows Garry's X profile image from SocialConnection, falls back to position number.
 
 ### Email System
 - [ ] **Daily digests** — Move from weekly to daily email digests. DigestRun already has `frequency` column, currently only `%w[weekly]`. Need to add "daily", adjust content selection, ensure admin approval workflow is fast enough.
@@ -33,7 +33,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ## P2: Important but Can Wait
 
 ### X Thread Posting
-- [ ] **Chunked media upload for videos >5MB** — Add INIT/APPEND/FINALIZE chunked upload flow to `XApiService#upload_media`. **Depends on:** video tweet demand.
+- [ ] **Chunked media upload for videos >5MB** — `XApiService#upload_media` now uses INIT/APPEND/FINALIZE for all uploads (v1.7.0.0), but only sends a single APPEND segment. For large videos, add multi-segment APPEND loop (5MB chunks). **Depends on:** video tweet demand.
 
 ### Email System
 - [ ] **Admin-specific voice profiles** — Per-admin voice profiles from edit diffs. Needs voice_profile on User, separate voice section in ResponsePromptBuilder. **Depends on:** 20+ edits per non-Garry admin.
@@ -159,6 +159,12 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 Items moved here when done. Version-tagged for traceability.
 
 - [x] **Expand PostReingestJob tests** — DONE: 14 new tests covering pipeline execution order, multi-work-type processing, graceful shutdown, timeout edge cases, ProcessingRun completeness, and full status progression
+- [x] **Upload media integration test** — DONE (v1.7.0.0)
+- [x] **Drag-to-reorder tweets** — DONE (v1.7.0.0)
+- [x] **Real X.com avatar in tweet composer** — DONE (v1.7.0.0)
+- [x] **V2 media upload migration** — DONE (v1.7.0.0): Migrated from sunset v1.1 to v2 INIT/APPEND/FINALIZE
+- [x] **Token refresh resilience** — DONE (v1.7.0.0): Preserve refresh_token on transient errors
+- [x] **Rate limit retry in posting pipeline** — DONE (v1.7.0.0): Up to 3 retries with API-provided delay
 - [x] **ToolCallingLoop error resilience** — DONE: Per-tool rescue + is_error flag (this branch)
 - [x] **Tool failure resilience in ToolCallingLoop** — DONE: Per-tool rescue + is_error (this branch)
 - [x] **Admin chat analytics dashboard** — DONE: `/admin/chats` with 8 sections
