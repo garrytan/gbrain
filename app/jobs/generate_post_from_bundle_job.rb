@@ -10,6 +10,7 @@ class GeneratePostFromBundleJob < ApplicationJob
 
   # Stability delay: wait for bundle to settle before generating
   STABILITY_DELAY = 2.minutes
+  OVERALL_TIMEOUT = 15.minutes
 
   def proctitle_description
     bundle_id = arguments.first
@@ -35,12 +36,23 @@ class GeneratePostFromBundleJob < ApplicationJob
     # Start tracking
     start_processing_run!(target: bundle)
 
-    post = with_outcome(:llm_call, service_name: "anthropic") do
-      PostGenerationService.new(bundle).generate!
+    Timeout.timeout(OVERALL_TIMEOUT) do
+      post = with_outcome(:llm_call, service_name: "anthropic") do
+        PostGenerationService.new(bundle).generate!
+      end
+
+      final_step = post ? "generated" : "generation_returned_nil"
+      complete_processing_run!(final_step: final_step)
     end
 
-    final_step = post ? "generated" : "generation_returned_nil"
-    complete_processing_run!(final_step: final_step)
+  rescue Timeout::Error => e
+    Rails.logger.error "[GeneratePostFromBundleJob] Timed out after #{OVERALL_TIMEOUT.to_i / 60} minutes for bundle #{content_bundle_id}"
+    Sentry.capture_message(
+      "GeneratePostFromBundleJob hit OVERALL_TIMEOUT",
+      level: :warning,
+      extra: { bundle_id: content_bundle_id }
+    )
+    timeout_processing_run!(final_step: "timeout")
 
   rescue ActiveRecord::RecordNotUnique
     # Race condition: another job already created a post for this bundle.

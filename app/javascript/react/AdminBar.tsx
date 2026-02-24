@@ -487,6 +487,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
+  const [useOpusThinking, setUseOpusThinking] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
@@ -614,7 +615,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions }),
+        body: JSON.stringify({ user_prompt: revisionInstructions, use_opus_thinking: useOpusThinking }),
       });
 
       if (!response.ok) throw new Error('Regenerate failed');
@@ -629,7 +630,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions]);
+  }, [post.id, csrfToken, revisionInstructions, useOpusThinking]);
 
   const handleReingest = useCallback(async () => {
     if (!window.confirm('Re-download all source content and regenerate? Full refresh.')) return;
@@ -645,7 +646,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions }),
+        body: JSON.stringify({ user_prompt: revisionInstructions, use_opus_thinking: useOpusThinking }),
       });
 
       if (!response.ok) throw new Error('Reingest failed');
@@ -660,7 +661,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions]);
+  }, [post.id, csrfToken, revisionInstructions, useOpusThinking]);
 
   const handleDesignThread = useCallback(async () => {
     setLoading('design_thread');
@@ -951,6 +952,18 @@ Make the tone more measured`}
                   rows={3}
                   disabled={isGenerating}
                 />
+
+                <label className="flex items-center gap-2 text-sm text-white/70 cursor-pointer select-none mt-2">
+                  <input
+                    type="checkbox"
+                    checked={useOpusThinking}
+                    onChange={(e) => setUseOpusThinking(e.target.checked)}
+                    disabled={isGenerating}
+                    className="rounded"
+                  />
+                  Opus 4.6 Max Thinking
+                  <span className="text-white/40 text-xs">(slower, higher quality)</span>
+                </label>
 
                 <div className="flex flex-wrap gap-3 mt-3">
                   <ActionButton

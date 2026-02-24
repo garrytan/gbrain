@@ -300,6 +300,75 @@ describe('AdminBar', () => {
       });
     });
 
+    it('Opus checkbox sends use_opus_thinking in Regenerate fetch body', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'generating' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open Revise section
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Regenerate'));
+
+      // Checkbox should exist and be unchecked by default
+      const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+      expect(checkbox.checked).toBe(false);
+
+      // Toggle it on
+      fireEvent.click(checkbox);
+      expect(checkbox.checked).toBe(true);
+
+      // Click Regenerate
+      fireEvent.click(screen.getByText('Regenerate'));
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const regenCall = calls.find(c => (c[0] as string).includes('/regenerate'));
+        expect(regenCall).toBeDefined();
+        const body = JSON.parse(regenCall![1]!.body as string);
+        expect(body.use_opus_thinking).toBe(true);
+      });
+    });
+
+    it('Opus checkbox sends use_opus_thinking in Reingest fetch body', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'reingesting' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open Revise section
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Reingest'));
+
+      // Toggle checkbox on
+      const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+      fireEvent.click(checkbox);
+      expect(checkbox.checked).toBe(true);
+
+      // Click Reingest
+      fireEvent.click(screen.getByText('Reingest'));
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const reingestCall = calls.find(c => (c[0] as string).includes('/reingest'));
+        expect(reingestCall).toBeDefined();
+        const body = JSON.parse(reingestCall![1]!.body as string);
+        expect(body.use_opus_thinking).toBe(true);
+      });
+    });
+
     it('shows regenerate buttons when can_regenerate is true', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ can_regenerate: true, generation_status: 'generated' });

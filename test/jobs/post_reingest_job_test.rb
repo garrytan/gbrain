@@ -351,6 +351,47 @@ class PostReingestJobTest < ActiveJob::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # THINKING MODE
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "default thinking_mode uses STANDARD_TIMEOUT and passes :standard to service" do
+    received_thinking_mode = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_thinking_mode = kwargs[:thinking_mode]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert_equal :standard, received_thinking_mode
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
+  test "max_thinking uses MAX_THINKING_TIMEOUT and passes thinking_mode to service" do
+    received_thinking_mode = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_thinking_mode = kwargs[:thinking_mode]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostReingestJob.perform_now(@post.id, thinking_mode: "max_thinking")
+
+    assert_equal :max_thinking, received_thinking_mode
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
+  test "thinking_mode stored in ProcessingRun metadata" do
+    PostReingestJob.perform_now(@post.id, thinking_mode: "max_thinking")
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "max_thinking", run.metadata["thinking_mode"]
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # INTEGRATION: PostFromUrlsService → PostReingestJob
   # ═══════════════════════════════════════════════════════════════════════════
 

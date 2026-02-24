@@ -317,7 +317,8 @@ class Admin::PostsController < Admin::BaseController
     updates[:display_date] = Time.current if @post.draft?
 
     @post.update!(updates)
-    PostRegenerationJob.perform_later(@post.id)
+    thinking_mode = params[:use_opus_thinking].present? ? "max_thinking" : "standard"
+    PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode)
 
     respond_to do |format|
       format.json { render json: { post: post_json_full(@post) } }
@@ -346,7 +347,8 @@ class Admin::PostsController < Admin::BaseController
     updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
 
     @post.update!(updates)
-    PostReingestJob.perform_later(@post.id)
+    thinking_mode = params[:use_opus_thinking].present? ? "max_thinking" : "standard"
+    PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode)
 
     respond_to do |format|
       format.json { render json: { post: post_json_full(@post) } }

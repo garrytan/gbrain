@@ -645,7 +645,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id]) do
+    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "standard" }]) do
       post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -687,7 +687,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "reingest enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id]) do
+    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "standard" }]) do
       post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -725,6 +725,36 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_enqueued_jobs(only: PostReingestJob) do
       post reingest_admin_post_path(@new_post)
     end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # thinking_mode (Opus checkbox)
+  # ─────────────────────────────────────────────────────────
+
+  test "regenerate with use_opus_thinking enqueues job with max_thinking" do
+    post_with_bundle = create_post_with_bundle("Regen Opus", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { use_opus_thinking: true },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+  end
+
+  test "reingest with use_opus_thinking enqueues job with max_thinking" do
+    post_with_bundle = create_post_with_bundle("Reingest Opus", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle),
+        params: { use_opus_thinking: true },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostReingestJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
   end
 
   # ─────────────────────────────────────────────────────────
