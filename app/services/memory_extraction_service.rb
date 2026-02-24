@@ -4,10 +4,8 @@
 #   - "content": the fact (one sentence)
 #   - "category": one of issue, politician, group, personal, behavior, voting, civic, influence, product
 #   - "confidence": 40-90
-#   - "for_email": (optional) participant attribution, only when participants provided
 #
 # Callers are responsible for creating UserMemory records from the returned hashes.
-# This keeps routing logic (e.g. email participant attribution) in the caller.
 #
 #   ┌──────────────┐     ┌──────────────────────┐     ┌──────────────┐
 #   │ Caller        │────▶│ MemoryExtractionService│────▶│ Haiku LLM    │
@@ -26,17 +24,15 @@ class MemoryExtractionService
   # @param text [String] the content to extract memories from
   # @param context [String] describes the source, e.g. "Comment on: Housing Crisis Article"
   # @param sender_name [String] name of the person who wrote the text
-  # @param participants [Array<String>] optional email addresses for multi-target attribution
   # @return [Array<Hash>] extracted memory hashes
-  def self.extract(text:, context:, sender_name: nil, participants: [])
-    new(text:, context:, sender_name:, participants:).extract
+  def self.extract(text:, context:, sender_name: nil)
+    new(text:, context:, sender_name:).extract
   end
 
-  def initialize(text:, context:, sender_name: nil, participants: [])
+  def initialize(text:, context:, sender_name: nil)
     @text = text
     @context = context
     @sender_name = sender_name
-    @participants = participants
   end
 
   def extract
@@ -58,20 +54,12 @@ class MemoryExtractionService
   private
 
   def build_system_prompt
-    participant_note = if @participants.any?
-      "\n\nOther participants in this conversation: #{@participants.join(", ")}\n" \
-      "If the sender mentions something about a participant, include a \"for_email\" field " \
-      "with that participant's email address. Only use emails from the list above."
-    else
-      ""
-    end
-
     <<~SYSTEM
       Extract facts, preferences, opinions, or personal context from this #{@context}.
       Return a JSON array of memory objects, each with:
       - "content": the fact or preference (one sentence)
       - "category": one of issue, politician, group, personal, behavior, voting, civic, influence, product
-      - "confidence": 40-90 (how confident you are this is a real preference)#{participant_note}
+      - "confidence": 40-90 (how confident you are this is a real preference)
 
       Only extract clear, specific facts. Skip generic pleasantries.
       If there's nothing substantial to extract, return an empty array [].

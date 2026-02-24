@@ -189,6 +189,94 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "<inbound-test-1@mail.example.com>", reply.message_id
   end
 
+  test "inbound email from third-party sender attributes reply to sender, not original recipient" do
+    sent_email = user_emails(:sent_email)
+    third_party = users(:regular_user) # different from sent_email.user (admin_user)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: third_party.email_address,
+        to: ["digest-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: This week on Garry's List",
+        text: "Jumping in on this thread!",
+        message_id: "<inbound-third-party-1@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+
+    reply = UserReply.find_by!(message_id: "<inbound-third-party-1@mail.example.com>")
+    # Reply should be attributed to the actual sender, not the original email's recipient
+    assert_equal third_party.id, reply.user_id
+    # But the thread link (user_email) should still point to the original email
+    assert_equal sent_email.id, reply.digest_email_id
+  end
+
+  test "inbound email from unknown third-party sender discovers sender" do
+    sent_email = user_emails(:sent_email)
+    unknown_email = "unknown-third-party-#{SecureRandom.hex(4)}@example.com"
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: unknown_email,
+        to: ["digest-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: This week on Garry's List",
+        text: "Found this interesting!",
+        message_id: "<inbound-third-party-2@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+
+    reply = UserReply.find_by!(message_id: "<inbound-third-party-2@mail.example.com>")
+    # Reply should NOT be attributed to the original email's recipient
+    assert_not_equal sent_email.user_id, reply.user_id
+    # Should have discovered a user for the unknown sender
+    discovered = User.find_by(email_address: unknown_email)
+    assert discovered.present?
+    assert_equal discovered.id, reply.user_id
+    assert_equal "inbox_sender", discovered.discovered_via
+  end
+
+  test "inbound email from undiscoverable third-party sender does not fall back to original recipient" do
+    sent_email = user_emails(:sent_email)
+    # garryslist.org emails are skipped by ContactDiscoveryService
+    internal_email = "staff-member@garryslist.org"
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: internal_email,
+        to: ["digest-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: This week on Garry's List",
+        text: "Internal reply to this thread",
+        message_id: "<inbound-third-party-3@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+
+    reply = UserReply.find_by!(message_id: "<inbound-third-party-3@mail.example.com>")
+    # Must NOT fall back to the original recipient — that's the privacy bug
+    assert_not_equal sent_email.user_id, reply.user_id
+    # user should be nil since sender can't be discovered
+    assert_nil reply.user_id
+  end
+
   test "inbound email strips quoted text for extracted_body" do
     sent_email = user_emails(:sent_email)
 

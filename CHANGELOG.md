@@ -4,7 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-<<<<<<< HEAD
+## [1.6.17.1] - 2026-02-24
+
+### Fixed
+- **Cross-user memory attribution privacy bug** — When a third party replied to an email thread (e.g., Forrest replying to Grace's welcome email), the system attributed the reply and all extracted memories to the original recipient instead of the actual sender. Fixed sender resolution in `ResendWebhooksController` to detect sender mismatch and attribute to the real sender. Also removed the `for_email` cross-user memory attribution feature from `MemoryExtractionService` and `ProcessUserReplyJob` — all memories from email replies are now attributed to the sender only.
+
 ## [1.6.17.0] - 2026-02-23
 
 ### Fixed
@@ -165,7 +169,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 - **Dead homepage chat widget** — Deleted 12 files of dead code from the old homepage chat widget experiment: `chat_controller.js`, `chat_modal_controller.js`, `home_chat_controller` (Ruby + JS), `sse_parser.test.js`, `chat_controller.test.js`, widget partial, `home_v1` view, `home_chat/` views, and associated routes (`/homepage2`, `/start-chat`, `/complete-signup`). The live `/chat` page (React-based `ChatApp.tsx`) is unaffected — zero shared code. Resolves the stale P0 TODO about the `marked` importmap pin, which was moot since the widget was unused.
->>>>>>> origin/main
 
 ## [1.6.8.0] - 2026-02-22
 
