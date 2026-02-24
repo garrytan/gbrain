@@ -13,9 +13,9 @@ class DigestGenerationJobTest < ActiveSupport::TestCase
     DigestGenerationJob.perform_now("weekly", "cron")
   end
 
-  test "defaults to weekly and manual" do
+  test "defaults to daily and manual" do
     service = mock("service")
-    service.expects(:generate!).with("weekly", "manual")
+    service.expects(:generate!).with("daily", "manual")
     DigestGenerationService.expects(:new).returns(service)
 
     DigestGenerationJob.perform_now
