@@ -4,7 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-<<<<<<< HEAD
+## [1.6.18.0] - 2026-02-23
+
+### Fixed
+- **Hero image squashed on portrait images** — Added `w-auto` to hero image CSS so width scales proportionally when `max-height: 80vh` constrains tall images. Without it, the HTML `width` attribute acted as a fixed CSS width, preventing the browser from rescaling.
+- **Event RSVP hides location until confirmed** — Landing page no longer shows venue address before the user RSVPs yes, preventing unconfirmed guests from seeing the location.
+
 ## [1.6.17.0] - 2026-02-23
 
 ### Fixed
@@ -165,7 +170,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 - **Dead homepage chat widget** — Deleted 12 files of dead code from the old homepage chat widget experiment: `chat_controller.js`, `chat_modal_controller.js`, `home_chat_controller` (Ruby + JS), `sse_parser.test.js`, `chat_controller.test.js`, widget partial, `home_v1` view, `home_chat/` views, and associated routes (`/homepage2`, `/start-chat`, `/complete-signup`). The live `/chat` page (React-based `ChatApp.tsx`) is unaffected — zero shared code. Resolves the stale P0 TODO about the `marked` importmap pin, which was moot since the widget was unused.
->>>>>>> origin/main
 
 ## [1.6.8.0] - 2026-02-22
 
