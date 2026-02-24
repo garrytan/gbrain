@@ -14,7 +14,7 @@ class Admin::XThreadsController < Admin::BaseController
   def show
     respond_to do |format|
       format.html
-      format.json { render json: { thread: @x_thread.as_json_for_editor } }
+      format.json { render_thread_json(@x_thread) }
     end
   end
 
@@ -34,7 +34,7 @@ class Admin::XThreadsController < Admin::BaseController
     XThreadAutoDesignJob.perform_later(x_thread.id, direction: params[:direction])
 
     respond_to do |format|
-      format.json { render json: { thread: x_thread.as_json_for_editor }, status: :created }
+      format.json { render_thread_json(x_thread, status: :created) }
       format.html { redirect_to admin_x_thread_path(x_thread), notice: "Generating thread..." }
     end
   end
@@ -44,7 +44,7 @@ class Admin::XThreadsController < Admin::BaseController
     @x_thread.update!(x_thread_params)
 
     respond_to do |format|
-      format.json { render json: { thread: @x_thread.as_json_for_editor } }
+      format.json { render_thread_json(@x_thread) }
     end
   end
 
@@ -65,7 +65,7 @@ class Admin::XThreadsController < Admin::BaseController
     )
     XThreadDesignJob.perform_later(@x_thread.id, direction: @x_thread.direction)
 
-    render json: { thread: @x_thread.reload.as_json_for_editor }
+    render_thread_json(@x_thread.reload)
   end
 
   # Single-tweet operations: regenerate, rewrite_to_fit, split
@@ -86,14 +86,16 @@ class Admin::XThreadsController < Admin::BaseController
       return render json: { error: "Unknown action: #{action}" }, status: :unprocessable_entity
     end
 
-    render json: { thread: @x_thread.reload.as_json_for_editor }
+    render_thread_json(@x_thread.reload)
   end
 
   # Poll endpoint for generation progress
   def generation_status
+    conn = current_user.social_connections.active.x.first
     render json: {
       generation_status: @x_thread.generation_status || "idle",
-      thread: @x_thread.as_json_for_editor
+      thread: @x_thread.as_json_for_editor,
+      x_connection: x_connection_status(conn)
     }
   end
 
@@ -129,20 +131,21 @@ class Admin::XThreadsController < Admin::BaseController
     return render json: { error: "Invalid time" }, status: :unprocessable_entity unless time
 
     @x_thread.schedule!(time)
-    render json: { thread: @x_thread.as_json_for_editor }
+    render_thread_json(@x_thread)
   rescue ArgumentError => e
     render json: { error: e.message }, status: :unprocessable_entity
   end
 
   def unschedule
     @x_thread.unschedule!
-    render json: { thread: @x_thread.as_json_for_editor }
+    render_thread_json(@x_thread)
   end
 
   def post_now
+    @x_thread.update!(posted_by: current_user)
     @x_thread.post_now!
     XThreadPostJob.perform_later(@x_thread.id)
-    render json: { thread: @x_thread.reload.as_json_for_editor }
+    render_thread_json(@x_thread.reload)
   end
 
   # Fetch quote tweet preview data for rich inline display
@@ -212,10 +215,30 @@ class Admin::XThreadsController < Admin::BaseController
     # Run assembly in background job
     XThreadAssembleJob.perform_later(@x_thread.id, atoms: atoms.map(&:to_unsafe_h))
 
-    render json: { thread: @x_thread.reload.as_json_for_editor }
+    render_thread_json(@x_thread.reload)
   end
 
   private
+
+  # Renders thread JSON with the current user's X connection status.
+  # All JSON endpoints that return thread data should use this helper
+  # so the React component always has fresh x_connection info.
+  def render_thread_json(x_thread, status: :ok)
+    conn = current_user.social_connections.active.x.first
+    render json: {
+      thread: x_thread.as_json_for_editor,
+      x_connection: x_connection_status(conn)
+    }, status: status
+  end
+
+  def x_connection_status(conn)
+    {
+      connected: conn.present?,
+      has_valid_token: conn.present? && (conn.access_token.present? || conn.refresh_token.present?),
+      avatar_url: conn&.profile_image_url,
+      account_url: "/account"
+    }
+  end
 
   def set_x_thread
     @x_thread = XThread.find(params[:id])

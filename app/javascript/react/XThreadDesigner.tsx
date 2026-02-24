@@ -56,6 +56,13 @@ interface XThread {
   updated_at: string;
 }
 
+interface XConnection {
+  connected: boolean;
+  has_valid_token: boolean;
+  avatar_url: string | null;
+  account_url: string;
+}
+
 interface ToolCallEntry {
   name: string;
   input: Record<string, unknown>;
@@ -1021,6 +1028,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   const [postNowLoading, setPostNowLoading] = useState(false);
   const [direction, setDirection] = useState('');
   const [scheduledAt, setScheduledAt] = useState('');
+  const [xConnection, setXConnection] = useState<XConnection | null>(null);
 
   const [elapsedTime, setElapsedTime] = useState(0);
   const { toast, showToast } = useToast();
@@ -1149,6 +1157,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       if (!response.ok) throw new Error('Failed to load thread');
       const data = await response.json();
       dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
       setDirection(data.thread.direction || '');
       if (data.thread.scheduled_at) {
         setScheduledAt(data.thread.scheduled_at.slice(0, 16));
@@ -1187,6 +1196,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
         if (data.generation_status !== 'generating') {
           dispatch({ type: 'SET_THREAD', thread: data.thread });
+          if (data.x_connection) setXConnection(data.x_connection);
           if (data.generation_status === 'failed') {
             showToast(data.thread.last_error || 'Generation failed');
           } else {
@@ -1284,6 +1294,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         action_type: actionType,
       });
       dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
       showToast(actionType === 'split' ? 'Tweet split' : actionType === 'rewrite_to_fit' ? 'Rewritten to fit' : 'Tweet regenerated');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Action failed');
@@ -1364,6 +1375,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         direction: direction || undefined,
       });
       dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Regeneration failed');
     } finally {
@@ -1382,6 +1394,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         scheduled_at: new Date(scheduledAt).toISOString(),
       });
       dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
       showToast('Scheduled');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Schedule failed');
@@ -1395,6 +1408,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     try {
       const data = await apiCall(threadActionUrl('unschedule'), 'POST');
       dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
       setScheduledAt('');
       showToast('Unscheduled');
     } catch (err) {
@@ -1410,6 +1424,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     try {
       const data = await apiCall(threadActionUrl('post_now'), 'POST');
       dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
       showToast('Posting started');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Post failed');
@@ -1584,7 +1599,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                     onQuoteUrlChange={handleQuoteUrlChange}
                     quotePreviewData={quotePreviewData}
                     quotePreviewLoading={quotePreviewLoading}
-                    avatarUrl={thread.avatar_url}
+                    avatarUrl={xConnection?.avatar_url || thread.avatar_url}
                   />
                 </SortableTweetCard>
               ))}
@@ -1680,7 +1695,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                 onClick={handlePostNow}
                 loading={postNowLoading}
                 loadingText="Posting..."
-                disabled={isGenerating || thread.tweets.length === 0}
+                disabled={isGenerating || thread.tweets.length === 0 || !xConnection?.connected || !xConnection?.has_valid_token}
                 className=""
               >
                 <span style={{
@@ -1692,11 +1707,16 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                   background: X_BLUE,
                   color: '#ffffff',
                   borderRadius: '9999px',
-                  opacity: (isGenerating || thread.tweets.length === 0) ? 0.5 : 1,
+                  opacity: (isGenerating || thread.tweets.length === 0 || !xConnection?.connected || !xConnection?.has_valid_token) ? 0.5 : 1,
                 }}>
                   Post all
                 </span>
               </ActionButton>
+              {xConnection && (!xConnection.connected || !xConnection.has_valid_token) && (
+                <span style={{ fontSize: '13px', fontFamily: X_FONT, color: '#d97706' }}>
+                  <a href={xConnection.account_url} style={{ textDecoration: 'underline' }}>Connect your X account</a> to enable posting.
+                </span>
+              )}
             </>
           )}
 
