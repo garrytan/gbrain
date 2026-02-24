@@ -148,6 +148,7 @@ Rails.application.routes.draw do
   # Admin panel
   namespace :admin do
     root "dashboard#index"
+    get "funnel", to: "dashboard#funnel", as: :funnel
     resources :audit_events, only: [:index]
     resources :organizations
     resources :users, only: %i[index show edit update] do
