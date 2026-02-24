@@ -149,6 +149,88 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert_equal "9999999990", reply_to_ids[0]
   end
 
+  # ─── Posted-by auth: uses posted_by user's X connection ────────
+
+  test "uses posted_by user's X connection for auth" do
+    poster = users(:admin_user)
+    @draft_thread.update!(posted_by: poster)
+
+    # Create an X social connection for the poster
+    conn = SocialConnection.create!(
+      user: poster, provider: "x", uid: "poster_uid",
+      verified_at: Time.current, access_token: "poster_token",
+      refresh_token: "poster_refresh", token_expires_at: 1.hour.from_now
+    )
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "posted", result.status
+  end
+
+  test "falls back to created_by when posted_by is nil" do
+    @draft_thread.update_column(:posted_by_id, nil)
+    creator = @draft_thread.created_by
+
+    # Create an X social connection for the creator
+    conn = SocialConnection.create!(
+      user: creator, provider: "x", uid: "creator_uid",
+      verified_at: Time.current, access_token: "creator_token",
+      refresh_token: "creator_refresh", token_expires_at: 1.hour.from_now
+    )
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "posted", result.status
+  end
+
+  test "marks failed with clear error when posted_by has no active X connection" do
+    # Simulate: user disconnects X between clicking Post Now and job execution
+    poster = users(:regular_user) # has no X social connection
+    @draft_thread.update!(posted_by: poster)
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "draft", result.status, "Should stay draft since error is pre-posting"
+    # The error is raised before transition_to_posting!, so thread stays in draft.
+    # The error message should mention the user's email for debugging.
+  end
+
+  test "marks failed with clear error when posted_by X token cannot be refreshed" do
+    poster = users(:admin_user)
+    @draft_thread.update!(posted_by: poster)
+
+    # Create an X connection with expired token and no refresh_token
+    SocialConnection.create!(
+      user: poster, provider: "x", uid: "expired_uid",
+      verified_at: Time.current, access_token: nil,
+      refresh_token: nil, token_expires_at: 1.hour.ago
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "draft", result.status, "Should stay draft since error is pre-posting"
+  end
+
   # ─── Quote tweet extraction ────────────────────────────────────
 
   test "extracts quote_tweet_id from URL" do

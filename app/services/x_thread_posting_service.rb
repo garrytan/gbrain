@@ -1,5 +1,8 @@
 # Posts an XThread to X/Twitter as a thread of tweets.
 #
+# Auth: uses posted_by user's X OAuth token (set by controller at post_now time).
+# Falls back to created_by if posted_by is nil (e.g. scheduled threads).
+#
 # ─── Posting Pipeline ─────────────────────────────────────────
 #
 #   For each tweet (in position order):
@@ -142,15 +145,17 @@ class XThreadPostingService
     end
   end
 
+  # Fetches an OAuth token from the posting user's X social connection.
+  # Uses posted_by (set by controller at post_now time), falls back to created_by.
   def fetch_oauth_token!
-    garry = User.garry_tan
-    raise "Garry Tan user not found" unless garry
+    poster = @x_thread.posted_by || @x_thread.created_by
+    raise "No posting user set on XThread##{@x_thread.id}" unless poster
 
-    connection = garry.social_connections.active.x.first
-    raise "No active X social connection found" unless connection
+    connection = poster.social_connections.active.x.first
+    raise "No active X social connection found for #{poster.email}" unless connection
 
     token = connection.fresh_access_token!
-    raise "Failed to get fresh access token (may need re-authorization at /auth/x)" unless token
+    raise "Failed to get fresh access token for #{poster.email} (re-authorize at /account)" unless token
 
     token
   end

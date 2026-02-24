@@ -232,7 +232,8 @@ class XThreadTest < ActiveSupport::TestCase
   end
 
   test "thread_url returns X URL when root_tweet_id present" do
-    assert_equal "https://x.com/garrytan/status/1234567890", @posted.thread_url
+    # Falls back to /i/ when poster has no X social connection
+    assert_equal "https://x.com/i/status/1234567890", @posted.thread_url
   end
 
   test "posted_tweets returns tweets with x_tweet_id" do
@@ -274,7 +275,7 @@ class XThreadTest < ActiveSupport::TestCase
 
   test "as_json_for_editor includes thread_url for posted thread" do
     json = @posted.as_json_for_editor
-    assert_equal "https://x.com/garrytan/status/1234567890", json[:thread_url]
+    assert_equal "https://x.com/i/status/1234567890", json[:thread_url]
   end
 
   # ─── Media Resolution ───────────────────────────────────────

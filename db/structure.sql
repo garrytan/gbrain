@@ -184,8 +184,7 @@ CREATE TABLE public.posts (
     median_time_on_page_7d double precision,
     median_time_on_page double precision,
     search_vector tsvector,
-    publish_at timestamp(6) without time zone,
-    synthesis_context jsonb
+    publish_at timestamp(6) without time zone
 );
 
 
@@ -1404,8 +1403,7 @@ CREATE TABLE public.digest_runs (
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     period_start timestamp(6) without time zone,
-    period_end timestamp(6) without time zone,
-    deleted_at timestamp(6) without time zone
+    period_end timestamp(6) without time zone
 );
 
 
@@ -2000,8 +1998,7 @@ CREATE TABLE public.memberships (
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
     skipped_at timestamp(6) without time zone,
-    approved_by_id bigint,
-    team_notes text
+    approved_by_id bigint
 );
 
 
@@ -2474,43 +2471,6 @@ ALTER SEQUENCE public.post_classifications_id_seq OWNED BY public.post_classific
 
 
 --
--- Name: post_versions; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.post_versions (
-    id bigint NOT NULL,
-    post_id bigint NOT NULL,
-    version_number integer NOT NULL,
-    content_snapshot jsonb DEFAULT '{}'::jsonb NOT NULL,
-    edit_log jsonb DEFAULT '[]'::jsonb NOT NULL,
-    superseded_by_processing_run_id bigint,
-    snapshot_trigger character varying NOT NULL,
-    generated_at timestamp(6) without time zone,
-    created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
-);
-
-
---
--- Name: post_versions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.post_versions_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: post_versions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.post_versions_id_seq OWNED BY public.post_versions.id;
-
-
---
 -- Name: posts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -2617,8 +2577,7 @@ CREATE TABLE public.processing_runs (
     generation_response text,
     user_id bigint,
     phase_3_started_at timestamp(6) without time zone,
-    phase_3_completed_at timestamp(6) without time zone,
-    metadata jsonb DEFAULT '{}'::jsonb
+    phase_3_completed_at timestamp(6) without time zone
 );
 
 
@@ -3356,7 +3315,7 @@ CREATE TABLE public.users (
     created_at timestamp(6) without time zone NOT NULL,
     districts jsonb DEFAULT '{}'::jsonb,
     email_address character varying NOT NULL,
-    email_frequency character varying DEFAULT 'daily'::character varying,
+    email_frequency character varying DEFAULT 'weekly'::character varying,
     instagram_handle character varying,
     latitude numeric(10,7),
     location_history jsonb DEFAULT '[]'::jsonb,
@@ -3565,7 +3524,8 @@ CREATE TABLE public.x_threads (
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     atoms jsonb DEFAULT '[]'::jsonb,
-    tool_call_log jsonb DEFAULT '{}'::jsonb
+    tool_call_log jsonb DEFAULT '{}'::jsonb,
+    posted_by_id bigint
 );
 
 
@@ -3992,13 +3952,6 @@ ALTER TABLE ONLY public.post_bundle_associations ALTER COLUMN id SET DEFAULT nex
 --
 
 ALTER TABLE ONLY public.post_classifications ALTER COLUMN id SET DEFAULT nextval('public.post_classifications_id_seq'::regclass);
-
-
---
--- Name: post_versions id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.post_versions ALTER COLUMN id SET DEFAULT nextval('public.post_versions_id_seq'::regclass);
 
 
 --
@@ -4646,14 +4599,6 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 ALTER TABLE ONLY public.post_classifications
     ADD CONSTRAINT post_classifications_pkey PRIMARY KEY (id);
-
-
---
--- Name: post_versions post_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.post_versions
-    ADD CONSTRAINT post_versions_pkey PRIMARY KEY (id);
 
 
 --
@@ -6328,34 +6273,6 @@ CREATE INDEX index_post_classifications_on_post_id ON public.post_classification
 
 
 --
--- Name: index_post_versions_on_post_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_post_versions_on_post_id ON public.post_versions USING btree (post_id);
-
-
---
--- Name: index_post_versions_on_post_id_and_snapshot_trigger; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_post_versions_on_post_id_and_snapshot_trigger ON public.post_versions USING btree (post_id, snapshot_trigger);
-
-
---
--- Name: index_post_versions_on_post_id_and_version_number; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_post_versions_on_post_id_and_version_number ON public.post_versions USING btree (post_id, version_number);
-
-
---
--- Name: index_post_versions_on_superseded_by_processing_run_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_post_versions_on_superseded_by_processing_run_id ON public.post_versions USING btree (superseded_by_processing_run_id);
-
-
---
 -- Name: index_posts_on_approved_by_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6923,13 +6840,6 @@ CREATE INDEX index_user_replies_on_conversation_id ON public.user_replies USING 
 
 
 --
--- Name: index_user_replies_on_inbox_status_and_conversation_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_user_replies_on_inbox_status_and_conversation_id ON public.user_replies USING btree (inbox_status, conversation_id);
-
-
---
 -- Name: index_user_replies_on_inbox_status_and_created_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7158,6 +7068,13 @@ CREATE INDEX index_x_threads_on_created_by_id ON public.x_threads USING btree (c
 --
 
 CREATE INDEX index_x_threads_on_post_id ON public.x_threads USING btree (post_id);
+
+
+--
+-- Name: index_x_threads_on_posted_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_posted_by_id ON public.x_threads USING btree (posted_by_id);
 
 
 --
@@ -7573,14 +7490,6 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
--- Name: post_versions fk_rails_5f7c4b6bbb; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.post_versions
-    ADD CONSTRAINT fk_rails_5f7c4b6bbb FOREIGN KEY (post_id) REFERENCES public.posts(id);
-
-
---
 -- Name: article_analyses fk_rails_60f02c6969; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7706,14 +7615,6 @@ ALTER TABLE ONLY public.stripe_payments
 
 ALTER TABLE ONLY public.memberships
     ADD CONSTRAINT fk_rails_84e8ff2dbd FOREIGN KEY (approved_by_id) REFERENCES public.users(id);
-
-
---
--- Name: post_versions fk_rails_87ac6a9aa0; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.post_versions
-    ADD CONSTRAINT fk_rails_87ac6a9aa0 FOREIGN KEY (superseded_by_processing_run_id) REFERENCES public.processing_runs(id);
 
 
 --
@@ -8141,6 +8042,14 @@ ALTER TABLE ONLY public.user_channel_preferences
 
 
 --
+-- Name: x_threads fk_rails_efcd289333; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_efcd289333 FOREIGN KEY (posted_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: x_posts fk_rails_f01835d19a; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8251,13 +8160,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
-('20260225051005'),
-('20260224194333'),
-('20260224082133'),
-('20260224081759'),
-('20260224052808'),
-('20260224000001'),
-('20260223193024'),
+('20260224164650'),
 ('20260223185559'),
 ('20260223033340'),
 ('20260223012917'),

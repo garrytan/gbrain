@@ -31,6 +31,7 @@
 class XThread < ApplicationRecord
   belongs_to :post
   belongs_to :created_by, class_name: "User"
+  belongs_to :posted_by, class_name: "User", optional: true
 
   STATUSES = %w[draft scheduled posting posted failed cancelled].freeze
   GENERATION_STATUSES = %w[generating generated failed].freeze
@@ -133,10 +134,12 @@ class XThread < ApplicationRecord
     tweets.length
   end
 
-  # URL of the posted thread on X (first tweet)
+  # URL of the posted thread on X (first tweet).
+  # Uses posted_by user's X uid for the URL; falls back to "i" (X's generic redirect).
   def thread_url
     return nil unless root_tweet_id.present?
-    "https://x.com/garrytan/status/#{root_tweet_id}"
+    x_username = (posted_by || created_by)&.social_connections&.active&.x&.first&.uid
+    "https://x.com/#{x_username || 'i'}/status/#{root_tweet_id}"
   end
 
   # Tweets that have been posted (have x_tweet_id)
@@ -217,9 +220,11 @@ class XThread < ApplicationRecord
 
   private
 
-  # Avatar from Garry's X social connection (for tweet composer preview)
+  # Avatar from the posting user's X social connection (for tweet composer preview).
+  # Falls back to created_by if posted_by hasn't been set yet (draft threads).
   def posting_avatar_url
-    User.garry_tan&.social_connections&.active&.x&.first&.profile_image_url
+    poster = posted_by || created_by
+    poster&.social_connections&.active&.x&.first&.profile_image_url
   end
 
   # Valid forward transitions
