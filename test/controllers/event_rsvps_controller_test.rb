@@ -78,21 +78,21 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
   # ─── POST /rsvp/:token (update) ────────────────────────
 
   test "update confirms RSVP" do
-    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    post event_rsvp_path(token: @token), params: { response: "confirm", date_of_birth: "1990-01-15" }
     assert_response :success
     assert_match "You're in!", response.body
     assert_equal "confirmed", @invitation.reload.status
   end
 
   test "update declines RSVP" do
-    post event_rsvp_path(token: @token), params: { response: "decline" }
+    post event_rsvp_path(token: @token), params: { response: "decline", date_of_birth: "1990-01-15" }
     assert_response :success
     assert_match "Got it", response.body
     assert_equal "declined", @invitation.reload.status
   end
 
   test "update creates session for unauthenticated user" do
-    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    post event_rsvp_path(token: @token), params: { response: "confirm", date_of_birth: "1990-01-15" }
     assert_response :success
     assert cookies[:session_id].present?
   end
@@ -111,7 +111,7 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
   test "update rejects at capacity" do
     @event.update!(capacity: 1)
     # admin_user_launch is already confirmed, so capacity is full
-    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    post event_rsvp_path(token: @token), params: { response: "confirm", date_of_birth: "1990-01-15" }
     assert_response :unprocessable_entity
     assert_match "capacity", response.body.downcase
     assert_equal "awaiting_reply", @invitation.reload.status
@@ -163,13 +163,13 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
 
   test "confirm queues confirmation email" do
     assert_enqueued_emails 1 do
-      post event_rsvp_path(token: @token), params: { response: "confirm" }
+      post event_rsvp_path(token: @token), params: { response: "confirm", date_of_birth: "1990-01-15" }
     end
   end
 
   test "decline does not queue confirmation email" do
     assert_no_enqueued_emails do
-      post event_rsvp_path(token: @token), params: { response: "decline" }
+      post event_rsvp_path(token: @token), params: { response: "decline", date_of_birth: "1990-01-15" }
     end
   end
 
@@ -190,11 +190,59 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
     assert_match "The Pearl", response.body
   end
 
-  # ─── 21+ affirmation ────────────────────────────────────
+  # ─── Date of birth ──────────────────────────────────────
 
-  test "landing page shows 21+ affirmation" do
+  test "landing page shows birthday field" do
     get event_rsvp_path(token: @token)
     assert_response :success
-    assert_match "21+", response.body
+    assert_match "date_of_birth", response.body
+    assert_match "Date of birth", response.body
+    assert_match "21 or older", response.body
+  end
+
+  test "confirm saves date_of_birth to user" do
+    assert_nil @user.date_of_birth
+    post event_rsvp_path(token: @token), params: { response: "confirm", date_of_birth: "1990-06-15" }
+    assert_response :success
+    assert_equal Date.new(1990, 6, 15), @user.reload.date_of_birth
+  end
+
+  test "decline saves date_of_birth to user" do
+    assert_nil @user.date_of_birth
+    post event_rsvp_path(token: @token), params: { response: "decline", date_of_birth: "1995-03-20" }
+    assert_response :success
+    assert_equal Date.new(1995, 3, 20), @user.reload.date_of_birth
+  end
+
+  test "change-mind confirm works without date_of_birth" do
+    @user.update!(date_of_birth: Date.new(1990, 1, 1))
+    @invitation.decline!
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+    assert_response :success
+    assert_equal "confirmed", @invitation.reload.status
+    assert_equal Date.new(1990, 1, 1), @user.reload.date_of_birth
+  end
+
+  test "change-mind decline works without date_of_birth" do
+    @user.update!(date_of_birth: Date.new(1990, 1, 1))
+    @invitation.confirm!
+    post event_rsvp_path(token: @token), params: { response: "decline" }
+    assert_response :success
+    assert_equal "declined", @invitation.reload.status
+    assert_equal Date.new(1990, 1, 1), @user.reload.date_of_birth
+  end
+
+  test "does not overwrite existing date_of_birth" do
+    @user.update!(date_of_birth: Date.new(1990, 1, 1))
+    post event_rsvp_path(token: @token), params: { response: "confirm", date_of_birth: "2000-12-25" }
+    assert_response :success
+    assert_equal Date.new(1990, 1, 1), @user.reload.date_of_birth
+  end
+
+  test "landing page pre-fills birthday if user has one" do
+    @user.update!(date_of_birth: Date.new(1990, 6, 15))
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "1990-06-15", response.body
   end
 end

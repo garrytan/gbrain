@@ -3343,7 +3343,8 @@ CREATE TABLE public.users (
     discovered_via character varying,
     discovered_at timestamp(6) without time zone,
     force_password_reset boolean DEFAULT false NOT NULL,
-    comment_notifications boolean DEFAULT true NOT NULL
+    comment_notifications boolean DEFAULT true NOT NULL,
+    date_of_birth date
 );
 
 
@@ -8143,6 +8144,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260223185559'),
 ('20260223033340'),
 ('20260223012917'),
 ('20260223010342'),
