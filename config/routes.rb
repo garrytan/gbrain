@@ -416,6 +416,7 @@ Rails.application.routes.draw do
     resources :inbox, only: [:index, :show], controller: "inbox" do
       collection do
         get :rewrites
+        get :conversation
         post :send_queued
         post :retry_failed
         post :skip_reply
