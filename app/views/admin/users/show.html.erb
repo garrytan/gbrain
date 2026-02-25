@@ -80,6 +80,12 @@
                     <% else %>
                       <span class="badge badge-neutral">None</span>
                     <% end %>
+                    <% if @user.membership&.approved_by %>
+                      <span class="text-xs text-muted">
+                        by <%= @user.membership.approved_by.name || @user.membership.approved_by.email_address %>
+                        <%= @user.membership.approved_at&.strftime("%b %d") %>
+                      </span>
+                    <% end %>
                   </span>
                 </div>
                 <div class="row">

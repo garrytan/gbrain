@@ -12,7 +12,7 @@ class Admin::MembershipsController < Admin::BaseController
   end
 
   def show
-    @membership = Membership.find(params[:id])
+    @membership = Membership.includes(:approved_by).find(params[:id])
     @block_list_matches = BlockListMatcher.check_user(@membership.user)
     @screening = @membership.user.applicant_screening
     @social_connections = @membership.user.social_connections.order(:provider, :created_at)
@@ -31,7 +31,7 @@ class Admin::MembershipsController < Admin::BaseController
       format.html # renders review.html.erb (React mount point)
       format.json do
         base = Membership.where(status: %w[applied approved])
-          .includes(user: :applicant_screening)
+          .includes(user: [:applicant_screening, :social_connections], approved_by: [])
           .order(created_at: :desc)
 
         # Batch preload welcome email statuses for filtering (lightweight)
@@ -539,6 +539,11 @@ class Admin::MembershipsController < Admin::BaseController
       status: membership.status,
       skipped_at: membership.skipped_at&.iso8601,
       applied_at: membership.applied_at&.iso8601,
+      approved_at: membership.approved_at&.iso8601,
+      approved_by: membership.approved_by ? {
+        id: membership.approved_by.id,
+        name: membership.approved_by.name || membership.approved_by.email_address
+      } : nil,
       lifetime: membership.lifetime?,
       screening: screening ? {
         affinity_score: screening.affinity_score,

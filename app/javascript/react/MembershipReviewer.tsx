@@ -76,6 +76,8 @@ interface MembershipData {
   skipped_at: string | null;
   user: ApplicantUser;
   applied_at: string | null;
+  approved_at: string | null;
+  approved_by: { id: number; name: string } | null;
   lifetime: boolean;
   screening: Screening | null;
   social_connections: SocialConnection[];
@@ -161,6 +163,16 @@ function ApplicantContextPanel({ membership }: { membership: MembershipData }) {
           {user.email}
           {membership.applied_at && <span> {'\u00B7'} Applied {timeAgo(membership.applied_at)}</span>}
         </div>
+        {membership.approved_by && (
+          <div className="flex items-center gap-1.5 mt-1.5 text-xs">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-emerald-50 text-emerald-700 font-medium">
+              {'\u2713'} Approved by {membership.approved_by.name}
+            </span>
+            {membership.approved_at && (
+              <span className="text-gray-400">{timeAgo(membership.approved_at)}</span>
+            )}
+          </div>
+        )}
       </div>
 
       {screening && (
@@ -307,7 +319,11 @@ function StatusPane({ welcomeEmail, membership }: { welcomeEmail: WelcomeEmail |
         <span className="text-gray-400">Membership</span>
         <span>
           {membership.status === 'approved'
-            ? <span className="text-emerald-600">{'\u2713'} Approved {welcomeEmail.approved_at ? formatTime(welcomeEmail.approved_at) : ''}</span>
+            ? <span className="text-emerald-600">
+                {'\u2713'} Approved
+                {membership.approved_by && <span className="text-gray-500"> by {membership.approved_by.name}</span>}
+                {membership.approved_at ? ' ' + formatTime(membership.approved_at) : ''}
+              </span>
             : <span className="text-gray-400">{membership.status}</span>}
         </span>
 
