@@ -1098,9 +1098,12 @@ function DigestReviewer({
         essays={detail.essays}
         socialConnections={detail.social_connections || []}
         memories={detail.memories || []}
-      />
+      >
+        <div className="px-3">
+          <ArticleSelectionPanel postData={detail.post_data} personalReferences={detail.personal_references} />
+        </div>
+      </UserContextPanel>
       <div className="px-3 pb-3">
-        <ArticleSelectionPanel postData={detail.post_data} personalReferences={detail.personal_references} />
         <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
         <DiffPanel diff={detail.diff} />
         <AiLogsPanel detail={detail} />

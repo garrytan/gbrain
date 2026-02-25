@@ -35,8 +35,8 @@ export function UserContextPanel({
   name, email, userId, affinityScore, adminSummary, membershipStatus,
   location, appliedAt, approvedAt, approvedBy, lifetime,
   recommendation, affinityReasoning, flags, essays,
-  socialConnections, memories,
-}: UserContextPanelProps) {
+  socialConnections, memories, children,
+}: UserContextPanelProps & { children?: React.ReactNode }) {
   const hasEssays = essays && Object.values(essays).some(v => v);
 
   return (
@@ -121,6 +121,8 @@ export function UserContextPanel({
           })}
         </div>
       )}
+
+      {children}
 
       {hasEssays && (
         <div className="border-t border-gray-200 pt-2">
