@@ -287,7 +287,12 @@
       <%# LinkedIn profile from CrustData or OAuth fallback %>
       <% if snapshot["linkedin"].present? && !snapshot.dig("linkedin", "error") %>
         <% li = snapshot["linkedin"] %>
-        <% li_photo = li["picture"] || li["profile_picture_url"] %>
+        <%# Prefer S3-backed avatar over expiring LinkedIn/CrustData CDN URLs %>
+        <% li_photo = if user.avatar.attached?
+             url_for(user.avatar.variant(resize_to_fill: [128, 128]))
+           else
+             li["picture"] || li["profile_picture_url"]
+           end %>
         <% li_conn = social_connections.select { |sc| sc.provider == "linkedin" }.sort_by { |sc| sc.active? ? 0 : 1 }.first %>
         <% li_url = li_conn&.profile_url %>
         <% li_summary = li["about"] || li["summary"] %>
