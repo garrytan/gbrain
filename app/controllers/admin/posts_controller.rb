@@ -9,22 +9,26 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def pending
-    @posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
+    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
+    @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def archived
-    @posts = Post.archived.newest_first.includes(:author, post_authors: :user)
+    posts = Post.archived.newest_first.includes(:author, post_authors: :user)
+    @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def rejected
-    @posts = Post.rejected.newest_first.includes(:author, :content_bundle, post_authors: :user)
+    posts = Post.rejected.newest_first.includes(:author, :content_bundle, post_authors: :user)
+    @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def generating_failed
-    @posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
+    posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
+    @pagy, @posts = pagy(posts, limit: 20)
 
     # Preload the latest failed ProcessingRun error for each post
-    @post_errors = ProcessingRun.where(post_id: @posts.select(:id))
+    @post_errors = ProcessingRun.where(post_id: @posts.map(&:id))
       .where(status: "failed")
       .order(created_at: :desc)
       .select(:id, :post_id, :error_class, :error_message, :created_at)
