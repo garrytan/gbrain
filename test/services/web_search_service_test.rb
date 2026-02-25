@@ -327,6 +327,101 @@ class WebSearchServiceTest < ActiveSupport::TestCase
     assert_equal 3, call_count
   end
 
+  # ─────────────────────────────────────────────────────────
+  # fetch_content
+  # ─────────────────────────────────────────────────────────
+
+  test "fetch_content returns content for valid URL" do
+    stub_exa_response(200, {
+      "results" => [
+        { "title" => "Ballotpedia Page", "url" => "https://ballotpedia.org/Test", "text" => "Full page content here." }
+      ]
+    })
+
+    result = WebSearchService.fetch_content("https://ballotpedia.org/Test")
+
+    assert_equal "Ballotpedia Page", result[:title]
+    assert_equal "https://ballotpedia.org/Test", result[:url]
+    assert_equal "Full page content here.", result[:content]
+  end
+
+  test "fetch_content raises Error for blank URL" do
+    error = assert_raises(WebSearchService::Error) do
+      WebSearchService.fetch_content("")
+    end
+
+    assert_includes error.message, "blank"
+  end
+
+  test "fetch_content raises Error for nil URL" do
+    error = assert_raises(WebSearchService::Error) do
+      WebSearchService.fetch_content(nil)
+    end
+
+    assert_includes error.message, "blank"
+  end
+
+  test "fetch_content raises Error when no API key configured" do
+    Rails.application.credentials.stubs(:dig).with(:exa, :api_key).returns(nil)
+    ENV.stubs(:[]).with("EXA_API_KEY").returns(nil)
+
+    error = assert_raises(WebSearchService::Error) do
+      WebSearchService.fetch_content("https://example.com")
+    end
+
+    assert_includes error.message, "not configured"
+  end
+
+  test "fetch_content raises ServerError on 500" do
+    stub_exa_response(500, {})
+
+    assert_raises(WebSearchService::ServerError) do
+      WebSearchService.fetch_content("https://example.com")
+    end
+  end
+
+  test "fetch_content raises ClientError on 400" do
+    stub_exa_response(400, { "error" => "Invalid URL format" })
+
+    error = assert_raises(WebSearchService::ClientError) do
+      WebSearchService.fetch_content("https://example.com")
+    end
+
+    assert_includes error.message, "Invalid URL format"
+  end
+
+  test "fetch_content raises RateLimitError on 429" do
+    stub_exa_response(429, { "error" => "Too many requests" }, headers: { "retry-after" => "45" })
+
+    error = assert_raises(WebSearchService::RateLimitError) do
+      WebSearchService.fetch_content("https://example.com")
+    end
+
+    assert_equal 45, error.retry_after
+  end
+
+  test "fetch_content raises Error when results are empty" do
+    stub_exa_response(200, { "results" => [] })
+
+    assert_raises(WebSearchService::Error) do
+      WebSearchService.fetch_content("https://example.com/nonexistent")
+    end
+  end
+
+  test "fetch_content retries on transient network errors" do
+    faraday_conn = mock("faraday_connection")
+    faraday_conn.stubs(:post).raises(Faraday::TimeoutError.new("timeout"))
+    WebSearchService.stubs(:connection).returns(faraday_conn)
+    WebSearchService.stubs(:sleep)
+
+    error = assert_raises(WebSearchService::ServerError) do
+      WebSearchService.fetch_content("https://example.com")
+    end
+
+    assert_includes error.message, "Network error"
+    assert_includes error.message, "#{WebSearchService::MAX_RETRIES} retries"
+  end
+
   private
 
   def stub_exa_response(status, body, headers: {})

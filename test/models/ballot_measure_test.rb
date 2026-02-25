@@ -104,4 +104,80 @@ class BallotMeasureTest < ActiveSupport::TestCase
     measures = BallotMeasure.for_user_ballot(@election, user)
     assert_includes measures, state_measure
   end
+
+  # ── display_identifier ──
+
+  test "display_identifier returns nil when identifier equals title" do
+    measure = BallotMeasure.new(election: @election, identifier: "Same Text", title: "Same Text")
+    assert_nil measure.display_identifier
+  end
+
+  test "display_identifier returns identifier when different from title" do
+    measure = BallotMeasure.new(election: @election, identifier: "Prop A", title: "Housing Bond")
+    assert_equal "Prop A", measure.display_identifier
+  end
+
+  # ── to_s ──
+
+  test "to_s includes identifier and title when different" do
+    measure = BallotMeasure.new(election: @election, identifier: "Prop A", title: "Housing Bond")
+    assert_equal "Prop A: Housing Bond", measure.to_s
+  end
+
+  test "to_s returns just title when identifier matches title" do
+    measure = BallotMeasure.new(election: @election, identifier: "Housing Bond", title: "Housing Bond")
+    assert_equal "Housing Bond", measure.to_s
+  end
+
+  # ── summary_for_chat ──
+
+  test "summary_for_chat includes GL position" do
+    measure = ballot_measures(:prop_a_2024)
+    summary = measure.summary_for_chat
+
+    assert_includes summary, "Garry's List Position: YES"
+  end
+
+  test "summary_for_chat includes plain english summary when present" do
+    measure = ballot_measures(:prop_a_2024)
+    summary = measure.summary_for_chat
+
+    assert_includes summary, "Plain English:"
+    assert_includes summary, measure.plain_english_summary
+  end
+
+  test "summary_for_chat includes reasoning when present" do
+    measure = ballot_measures(:prop_a_2024)
+    summary = measure.summary_for_chat
+
+    assert_includes summary, "Reasoning:"
+    assert_includes summary, measure.gl_reasoning
+  end
+
+  test "summary_for_chat omits reasoning when blank" do
+    measure = BallotMeasure.new(
+      election: @election, identifier: "Prop Z", title: "Test",
+      gl_position: "no_position", gl_reasoning: nil
+    )
+    summary = measure.summary_for_chat
+
+    refute_includes summary, "Reasoning:"
+  end
+
+  # ── gl_position_label ──
+
+  test "gl_position_label returns YES for yes position" do
+    measure = BallotMeasure.new(election: @election, identifier: "X", title: "X", gl_position: "yes")
+    assert_equal "YES", measure.gl_position_label
+  end
+
+  test "gl_position_label returns NO for no position" do
+    measure = BallotMeasure.new(election: @election, identifier: "X", title: "X", gl_position: "no")
+    assert_equal "NO", measure.gl_position_label
+  end
+
+  test "gl_position_label returns No Position for no_position" do
+    measure = BallotMeasure.new(election: @election, identifier: "X", title: "X", gl_position: "no_position")
+    assert_equal "No Position", measure.gl_position_label
+  end
 end

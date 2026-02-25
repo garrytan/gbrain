@@ -61,6 +61,12 @@
     <% if membership.approved_at %>
       <div><span class="text-muted">Approved:</span> <%= membership.approved_at.strftime("%b %d, %Y") %></div>
     <% end %>
+    <% if membership.approved_by %>
+      <div>
+        <span class="text-muted">Approved by:</span>
+        <%= link_to membership.approved_by.name || membership.approved_by.email_address, admin_user_path(membership.approved_by), class: "link" %>
+      </div>
+    <% end %>
     <% if membership.activated_at %>
       <div><span class="text-muted">Activated:</span> <%= membership.activated_at.strftime("%b %d, %Y") %></div>
     <% end %>

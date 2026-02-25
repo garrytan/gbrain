@@ -351,6 +351,221 @@ class PostReingestJobTest < ActiveJob::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # PIPELINE EXECUTION ORDER
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "executes all 4 steps in order" do
+    seq = sequence("pipeline_steps")
+
+    PostReingestJob.any_instance.expects(:step_1_process_pending).once.in_sequence(seq)
+    PostReingestJob.any_instance.expects(:step_2_discover).once.in_sequence(seq)
+    PostReingestJob.any_instance.expects(:step_3_parallel_io).once.in_sequence(seq)
+    PostReingestJob.any_instance.expects(:step_4_regenerate).once.in_sequence(seq)
+
+    PostReingestJob.perform_now(@post.id)
+  end
+
+  test "step_2 skips discovery when root source is not a tweet" do
+    @source.update!(source_type: "article")
+
+    ContentDiscoveryService.any_instance.expects(:discover!).never
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "generated", @post.generation_status,
+      "Job should complete even when discovery is skipped"
+  end
+
+  test "step_4 passes processing_run to PostRegenerationService" do
+    mock_service = mock("regen_service")
+    mock_service.stubs(:regenerate!).returns(true)
+
+    PostRegenerationService.expects(:new).with { |post, **kwargs|
+      post == @post && kwargs[:processing_run].is_a?(ProcessingRun)
+    }.returns(mock_service)
+
+    PostReingestJob.perform_now(@post.id)
+  end
+
+  test "calls embed_from_post! on bundle after success" do
+    ContentBundle.any_instance.expects(:embed_from_post!).once
+
+    PostReingestJob.perform_now(@post.id)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # PIPELINE WITH MULTIPLE WORK TYPES
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "step_3 processes multiple work types in parallel" do
+    # Override setup with a bundle containing all work types
+    setup_test_bundle_with_all_work_types
+    stub_all_services_success
+
+    PostReingestJob.perform_now(@post.id)
+
+    @article_source.reload
+    assert_not_equal "pending", @article_source.crawl_status,
+      "Article source should have been crawled"
+
+    @youtube_source.reload
+    assert_not_equal "pending", @youtube_source.crawl_status,
+      "YouTube source should have been processed"
+  end
+
+  test "step_1 processes multiple URLs from user_prompt" do
+    @post.update!(user_prompt: "Check these: https://example.com/article-one https://example.com/article-two")
+
+    PostReingestJob.perform_now(@post.id)
+
+    source_one = ContentSource.find_by(source_url: "https://example.com/article-one")
+    source_two = ContentSource.find_by(source_url: "https://example.com/article-two")
+    assert_not_nil source_one, "Should create ContentSource for first URL"
+    assert_not_nil source_two, "Should create ContentSource for second URL"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # GRACEFUL SHUTDOWN (should_stop? / kill file)
+  #
+  # When should_stop? is true, each step returns early (no-op).
+  # The outer flow still completes and marks generation_status: "generated".
+  # This is intentional: regenerate with whatever content exists.
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "should_stop? halts pipeline — steps 2-4 skipped" do
+    PostReingestJob.any_instance.stubs(:should_stop?).returns(true)
+
+    PostContentAdderService.any_instance.expects(:process_pending!).never
+    ContentDiscoveryService.any_instance.expects(:discover!).never
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.expects(:regenerate!).never
+
+    PostReingestJob.perform_now(@post.id)
+  end
+
+  test "should_stop? still marks generation_status as generated" do
+    # Documents current behavior: kill-filed job marks generated
+    # because outer flow completes (regenerate with whatever exists)
+    PostReingestJob.any_instance.stubs(:should_stop?).returns(true)
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "generated", @post.generation_status
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # TIMEOUT HANDLING (expanded)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "timeout during step_1 triggers graceful degradation" do
+    PostReingestJob.any_instance.stubs(:step_1_process_pending).raises(Timeout::Error, "execution expired")
+
+    regenerate_called = false
+    PostRegenerationService.any_instance.stubs(:regenerate!).with { regenerate_called = true; true }
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert regenerate_called, "Should attempt degraded regeneration after step 1 timeout"
+
+    @post.reload
+    assert_not_equal "reingesting", @post.generation_status,
+      "Should not be stuck at reingesting"
+  end
+
+  test "timeout with degraded regeneration also failing sets failed status" do
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
+
+    # Degraded regeneration also fails
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.stubs(:regenerate!).raises(StandardError, "LLM API error")
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "failed", @post.generation_status,
+      "Should be 'failed' when degraded regeneration also fails"
+
+    # ProcessingRun should still be 'timeout' (not 'failed')
+    # The run timed out; the regen failure is secondary
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "timeout", run.status,
+      "ProcessingRun status should be 'timeout' — regen failure is secondary"
+  end
+
+  test "timeout records final_step matching the step that was running" do
+    PostReingestJob.any_instance.stubs(:step_2_discover).raises(Timeout::Error, "execution expired")
+    PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
+
+    PostReingestJob.perform_now(@post.id)
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "discover", run.final_step,
+      "final_step should record which step was active when timeout hit"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # PROCESSING RUN COMPLETENESS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "successful run has status complete, final_step, timestamps, and duration" do
+    PostReingestJob.perform_now(@post.id)
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "complete", run.status
+    assert_equal "complete", run.final_step
+    assert_not_nil run.started_at, "Should record started_at"
+    assert_not_nil run.completed_at, "Should record completed_at"
+    assert_operator run.duration_ms, :>, 0, "Should record positive duration_ms"
+  end
+
+  test "timeout preserves original post status" do
+    @post.update!(status: "published")
+
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
+    PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "published", @post.status,
+      "Published status should be preserved even after timeout"
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STATUS PROGRESSION
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "full status progression through all steps" do
+    # Method-wrapping is the only way to observe generation_status mid-execution,
+    # since each status is set BEFORE its step method is called. Mocha expects
+    # can verify call order but can't capture DB state at call time.
+    statuses_seen = []
+    originals = {}
+
+    [:step_1_process_pending, :step_2_discover, :step_3_parallel_io, :step_4_regenerate].each do |method_name|
+      originals[method_name] = PostReingestJob.instance_method(method_name)
+      PostReingestJob.define_method(method_name) do
+        statuses_seen << @post.reload.generation_status
+        originals[method_name].bind(self).call
+      end
+    end
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert_equal %w[step_1_urls step_2_discovery step_3_parallel_io step_4_generation], statuses_seen,
+      "Should progress through all step statuses in order"
+
+    @post.reload
+    assert_equal "generated", @post.generation_status, "Should end at 'generated'"
+  ensure
+    originals&.each do |method_name, original|
+      PostReingestJob.define_method(method_name, original) if original
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # INTEGRATION: PostFromUrlsService → PostReingestJob
   # ═══════════════════════════════════════════════════════════════════════════
 

@@ -76,6 +76,8 @@ interface MembershipData {
   skipped_at: string | null;
   user: ApplicantUser;
   applied_at: string | null;
+  approved_at: string | null;
+  approved_by: { id: number; name: string } | null;
   lifetime: boolean;
   screening: Screening | null;
   social_connections: SocialConnection[];
@@ -142,6 +144,16 @@ function ApplicantContextPanel({ membership }: { membership: MembershipData }) {
           {user.email}
           {membership.applied_at && <span> {'\u00B7'} Applied {timeAgo(membership.applied_at)}</span>}
         </div>
+        {membership.approved_by && (
+          <div className="flex items-center gap-1.5 mt-1.5 text-xs">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-emerald-50 text-emerald-700 font-medium">
+              {'\u2713'} Approved by {membership.approved_by.name}
+            </span>
+            {membership.approved_at && (
+              <span className="text-gray-400">{timeAgo(membership.approved_at)}</span>
+            )}
+          </div>
+        )}
       </div>
 
       {screening && (
@@ -288,7 +300,11 @@ function StatusPane({ welcomeEmail, membership }: { welcomeEmail: WelcomeEmail |
         <span className="text-gray-400">Membership</span>
         <span>
           {membership.status === 'approved'
-            ? <span className="text-emerald-600">{'\u2713'} Approved {welcomeEmail.approved_at ? formatTime(welcomeEmail.approved_at) : ''}</span>
+            ? <span className="text-emerald-600">
+                {'\u2713'} Approved
+                {membership.approved_by && <span className="text-gray-500"> by {membership.approved_by.name}</span>}
+                {membership.approved_at ? ' ' + formatTime(membership.approved_at) : ''}
+              </span>
             : <span className="text-gray-400">{membership.status}</span>}
         </span>
 
@@ -749,10 +765,10 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
 
-    // Optimistic: mark email as approved, clear skip
+    // Optimistic: mark membership + email as approved, clear skip
     setMemberships(prev => prev.map(m =>
       m.id === id && m.welcome_email
-        ? { ...m, skipped_at: null, welcome_email: { ...m.welcome_email!, status: 'approved' } }
+        ? { ...m, status: 'approved', approved_at: new Date().toISOString(), skipped_at: null, welcome_email: { ...m.welcome_email!, status: 'approved' } }
         : m
     ));
     setLoadingAction('approve');
@@ -770,7 +786,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     } catch {
       setMemberships(prev => prev.map(m =>
         m.id === id && m.welcome_email
-          ? { ...m, welcome_email: { ...m.welcome_email!, status: 'generated' } }
+          ? { ...m, status: 'applied', approved_at: null, approved_by: null, welcome_email: { ...m.welcome_email!, status: 'generated' } }
           : m
       ));
       showToast('Error approving');
