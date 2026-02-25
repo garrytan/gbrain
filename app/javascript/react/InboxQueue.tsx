@@ -719,10 +719,25 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     editFields.bcc !== draftDefaults.bcc ||
     editFields.subject !== draftDefaults.subject;
 
-  // ─── Optimistic status update (list + detail) ──────────────
+  // ─── Optimistic status update (list + detail + counts) ──────
   const updateConvStatus = useCallback((convId: number, newStatus: string) => {
     setListItems(prev => prev.map(i => i.id === convId ? { ...i, status: newStatus } : i));
     setDetail(prev => prev && prev.conversation_id === convId ? { ...prev, status: newStatus } : prev);
+  }, []);
+
+  // Map display statuses to count keys (pending/generating/generated all map to needs_review)
+  const countKey = (status: string): string =>
+    ['pending', 'generating', 'generated'].includes(status) ? 'needs_review' : status;
+
+  const updateCounts = useCallback((from: string, to: string) => {
+    setCounts(prev => {
+      const next = { ...prev };
+      const fk = countKey(from);
+      const tk = countKey(to);
+      if (fk in next) next[fk] = Math.max(0, (next[fk] || 0) - 1);
+      if (tk in next) next[tk] = (next[tk] || 0) + 1;
+      return next;
+    });
   }, []);
 
   // ─── Refresh list helper for batch actions ──────────────────
@@ -730,6 +745,13 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     if (page === 1) setRefreshKey(k => k + 1);
     else setPage(1);
   }, [page]);
+
+  // Debounced refresh to self-heal counts after rapid actions (e.g. [a]-[a]-[a])
+  const debouncedRefreshRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const debouncedRefresh = useCallback(() => {
+    if (debouncedRefreshRef.current) clearTimeout(debouncedRefreshRef.current);
+    debouncedRefreshRef.current = setTimeout(() => refreshList(), 2000);
+  }, [refreshList]);
 
   // Find next conversation needing review
   const findNextToReview = useCallback(() => {
@@ -789,9 +811,11 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     const prevStatus = currentStatus || 'generated';
 
     updateConvStatus(convId, 'approved');
+    updateCounts(prevStatus, 'approved');
     showToast('Approved');
     const next = findNextToReview();
     if (next) setSelectedId(next);
+    debouncedRefresh();
 
     setLoadingAction('approve');
     try {
@@ -801,11 +825,12 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       });
     } catch {
       updateConvStatus(convId, prevStatus);
+      updateCounts('approved', prevStatus);
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
     }
-  }, [detail, loadingAction, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview]);
+  }, [detail, loadingAction, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
 
   const handleSendSingle = useCallback(async () => {
     if (!detail || loadingAction || !canSendSingle || !responseId) return;
@@ -813,7 +838,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     const prevStatus = currentStatus || 'generated';
 
     updateConvStatus(convId, 'sending');
+    updateCounts(prevStatus, 'sending');
     showToast('Approved & sending');
+    debouncedRefresh();
 
     setLoadingAction('send');
     try {
@@ -823,11 +850,12 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       });
     } catch {
       updateConvStatus(convId, prevStatus);
+      updateCounts('sending', prevStatus);
       showToast('Error sending');
     } finally {
       setLoadingAction(null);
     }
-  }, [detail, loadingAction, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken]);
+  }, [detail, loadingAction, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, updateCounts, debouncedRefresh]);
 
   const handleSkip = useCallback(async () => {
     if (!detail || loadingAction || !canSkip) return;
@@ -835,9 +863,11 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     const prevStatus = currentStatus || 'generated';
 
     updateConvStatus(convId, 'skipped');
+    updateCounts(prevStatus, 'skipped');
     showToast('Skipped');
     const next = findNextToReview();
     if (next) setSelectedId(next);
+    debouncedRefresh();
 
     setLoadingAction('skip');
     try {
@@ -850,19 +880,22 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       }
     } catch {
       updateConvStatus(convId, prevStatus);
+      updateCounts('skipped', prevStatus);
       setSelectedId(convId);
       showToast('Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  }, [detail, loadingAction, canSkip, responseId, replyId, currentStatus, csrfToken, findNextToReview]);
+  }, [detail, loadingAction, canSkip, responseId, replyId, currentStatus, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
 
   const handleUnskip = useCallback(async () => {
     if (!detail || loadingAction || !canUnskip) return;
     const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
+    updateCounts('skipped', 'generated');
     showToast('Unskipped');
+    debouncedRefresh();
 
     setLoadingAction('skip');
     try {
@@ -875,11 +908,12 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       }
     } catch {
       updateConvStatus(convId, 'skipped');
+      updateCounts('generated', 'skipped');
       showToast('Error unskipping');
     } finally {
       setLoadingAction(null);
     }
-  }, [detail, loadingAction, canUnskip, responseId, replyId, csrfToken]);
+  }, [detail, loadingAction, canUnskip, responseId, replyId, csrfToken, updateCounts, debouncedRefresh]);
 
   const handleSkipOrUnskip = useCallback(() => {
     if (currentStatus === 'skipped') {
@@ -894,18 +928,21 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
+    updateCounts('approved', 'generated');
     showToast('Unapproved');
+    debouncedRefresh();
 
     setLoadingAction('unapprove');
     try {
       await apiFetch(`/admin/inbox_responses/${responseId}/unapprove.json`, csrfToken, { method: 'POST' });
     } catch {
       updateConvStatus(convId, 'approved');
+      updateCounts('generated', 'approved');
       showToast('Error unapproving');
     } finally {
       setLoadingAction(null);
     }
-  }, [detail, loadingAction, canUnapprove, responseId, csrfToken]);
+  }, [detail, loadingAction, canUnapprove, responseId, csrfToken, updateCounts, debouncedRefresh]);
 
   const handleApproveOrUnapprove = useCallback(() => {
     if (canUnapprove) {
@@ -956,7 +993,17 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
 
     setLoadingAction('sendQueued');
     try {
-      await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+      const res = await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+      if (!res.ok) throw new Error(`Server error: ${res.status}`);
+      const data = await res.json();
+      if (data.failed > 0) {
+        showToast(`Sent ${data.sent}, ${data.failed} failed`);
+      } else {
+        showToast(`Sent ${data.sent} responses`);
+      }
+      refreshList();
+    } catch {
+      showToast('Error sending queued responses');
       refreshList();
     } finally {
       setLoadingAction(null);
@@ -969,8 +1016,12 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     showToast(`Retrying ${failedCount} failed responses...`);
     try {
       const res = await apiFetch(retryFailedUrl, csrfToken, { method: 'POST' });
+      if (!res.ok) throw new Error(`Server error: ${res.status}`);
       const data = await res.json();
       showToast(`Sent ${data.sent}${data.failed ? `, ${data.failed} failed` : ''}`);
+      refreshList();
+    } catch {
+      showToast('Error retrying failed responses');
       refreshList();
     } finally {
       setLoadingAction(null);

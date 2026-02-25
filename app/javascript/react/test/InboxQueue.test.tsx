@@ -1551,6 +1551,133 @@ describe('InboxQueue', () => {
     expect(dialog!.textContent).toContain('Sarah Martinez');
   });
 
+  // ─── T3: Approve updates counts optimistically ─────────────────
+
+  it('approve increments approved count and enables Send All Queued button', async () => {
+    mockMatchMedia(false);
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Before approve: counts show 0 queued, button is disabled
+    const sendBtns = screen.getAllByRole('button').filter(b => b.textContent?.includes('Send All Queued'));
+    expect(sendBtns[0].textContent).toContain('Send All Queued (0)');
+    expect(sendBtns[0]).toBeDisabled();
+
+    // Press 'a' to approve
+    fireEvent.keyDown(window, { key: 'a' });
+
+    await waitFor(() => {
+      const btns = screen.getAllByRole('button').filter(b => b.textContent?.includes('Send All Queued'));
+      expect(btns[0].textContent).toContain('Send All Queued (1)');
+      expect(btns[0]).not.toBeDisabled();
+    });
+  });
+
+  // ─── T4: Skip updates counts optimistically ──────────────────
+
+  it('skip increments skipped count and decrements needs_review', async () => {
+    mockMatchMedia(false);
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Press 'x' to skip
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      // Status bar should reflect the updated counts (1 skipped)
+      const statusTexts = screen.getAllByText(/skipped/i);
+      const statusBar = statusTexts.find(el => el.textContent?.includes('queued'));
+      expect(statusBar?.textContent).toContain('1 skipped');
+    });
+  });
+
+  // ─── T5: Send All Queued shows error toast on server failure ──
+
+  it('Send All Queued shows error toast on server failure', async () => {
+    mockMatchMedia(false);
+    // Create an approved conversation
+    const approvedConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'approved',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'inbound' ? { ...m, inbox_status: 'approved' } :
+        m.direction === 'draft' ? { ...m, status: 'approved' } : m
+      ),
+    }];
+
+    const failMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs[0]) });
+      }
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(buildListResponse(approvedConvs)) });
+      }
+      if (url.includes('/send_queued')) {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'Internal error' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', failMock);
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    const sendBtns = screen.getAllByRole('button').filter(b => b.textContent?.includes('Send All Queued'));
+    fireEvent.click(sendBtns[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Error sending queued responses')).toBeInTheDocument();
+    });
+  });
+
+  // ─── T6: Send All Queued shows sent/failed counts on success ──
+
+  it('Send All Queued shows sent/failed counts on success', async () => {
+    mockMatchMedia(false);
+    const approvedConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'approved',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'inbound' ? { ...m, inbox_status: 'approved' } :
+        m.direction === 'draft' ? { ...m, status: 'approved' } : m
+      ),
+    }];
+
+    const successMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs[0]) });
+      }
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(buildListResponse(approvedConvs)) });
+      }
+      if (url.includes('/send_queued')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ sent: 3, failed: 1, skipped: 0, errors: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', successMock);
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    const sendBtns = screen.getAllByRole('button').filter(b => b.textContent?.includes('Send All Queued'));
+    fireEvent.click(sendBtns[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Sent 3, 1 failed')).toBeInTheDocument();
+    });
+  });
+
   it('mobile: shows Preview button instead of inline preview pane', async () => {
     mockMatchMedia(true);
     HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
