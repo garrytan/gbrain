@@ -45,10 +45,8 @@ class DigestMailJobTest < ActiveSupport::TestCase
 
   test "does nothing for non-existent email" do
     DigestMailer.expects(:digest).never
-
-    assert_nothing_raised do
-      DigestMailJob.perform_now(999_999)
-    end
+    DigestMailJob.perform_now(999_999)
+    # If we get here, the job returned early without raising
   end
 
   test "does nothing for non-approved email" do
@@ -80,7 +78,7 @@ class DigestMailJobTest < ActiveSupport::TestCase
     end
 
     @digest_email.reload
-    refute_equal "failed", @digest_email.status
+    assert_equal "approved", @digest_email.status
   end
 
   test "captures sent_message_id from deliver_now response" do

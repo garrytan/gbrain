@@ -20,9 +20,10 @@ class ScheduledPostPublishJobTest < ActiveSupport::TestCase
 
   test "does nothing when no posts are ready" do
     # draft_post has no publish_at set, so not ready
-    assert_nothing_raised do
-      ScheduledPostPublishJob.perform_now
-    end
+    ScheduledPostPublishJob.perform_now
+
+    @post.reload
+    assert_equal "draft", @post.status
   end
 
   test "does not publish posts scheduled in the future" do
@@ -49,15 +50,18 @@ class ScheduledPostPublishJobTest < ActiveSupport::TestCase
       author: users(:admin_user)
     )
 
-    # Make post_a fail on publish!
-    Post.any_instance.stubs(:publish!).raises(StandardError, "DB error").then.returns(true)
+    # Yield our specific instances so instance-level stubs apply
+    fake_scope = [post_a, post_b]
+    fake_scope.define_singleton_method(:find_each) { |&blk| each(&blk) }
+    Post.stubs(:ready_to_publish).returns(fake_scope)
+    post_a.stubs(:publish!).raises(StandardError, "DB error")
 
     Sentry.expects(:capture_exception).once
 
     ScheduledPostPublishJob.perform_now
 
-    # Post B should still get published (the stub returns true on second call)
-    # The key behavior: the job doesn't abort on first failure
+    post_b.reload
+    assert_equal "published", post_b.status
   end
 
   test "captures exception in Sentry when post fails" do
@@ -69,9 +73,9 @@ class ScheduledPostPublishJobTest < ActiveSupport::TestCase
       extra: { post_id: @post.id }
     )
 
-    # Job should not raise — it catches per-post errors
-    assert_nothing_raised do
-      ScheduledPostPublishJob.perform_now
-    end
+    ScheduledPostPublishJob.perform_now
+
+    @post.reload
+    assert_equal "draft", @post.status, "Failed post should remain draft"
   end
 end

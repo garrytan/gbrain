@@ -29,8 +29,8 @@ async function waitForEmailPopup(page: import('@playwright/test').Page) {
     controller.showPopup();
   });
 
-  // Wait for transition to complete (300ms CSS transition)
-  await page.waitForTimeout(400);
+  // Wait for CSS transition to finish (popup becomes fully visible)
+  await popup.waitFor({ state: 'visible', timeout: 5000 });
 }
 
 // ═══════════════════════════════════════════════════════
