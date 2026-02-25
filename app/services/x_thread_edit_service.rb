@@ -33,8 +33,8 @@ class XThreadEditService
       messages: [{
         role: "user",
         content: <<~PROMPT
-          Rewrite this tweet to fit within 280 weighted characters. Preserve the meaning, voice, URLs, and any @mentions.
-          Keep it punchy — compress, don't dilute.
+          Rewrite this tweet to fit within 280 weighted characters. Preserve the meaning, voice, and URLs.
+          Do NOT include @mentions — refer to people by name. Keep it punchy — compress, don't dilute.
 
           #{VOICE_RULES}
 
@@ -114,7 +114,7 @@ class XThreadEditService
         content: <<~PROMPT
           Regenerate tweet #{position + 1} of this thread. Write a completely new version
           that serves the same purpose in the thread but with fresh phrasing and approach.
-          Must be ≤280 weighted characters.
+          Must be ≤280 weighted characters. Do NOT include @mentions — refer to people by name.
 
           #{VOICE_RULES}
 

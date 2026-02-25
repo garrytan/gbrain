@@ -121,7 +121,7 @@ class XThreadPostingService
 
       # Post the tweet
       response = @api.create_tweet(
-        text: tweet["text"],
+        text: strip_mentions(tweet["text"]),
         reply_to_tweet_id: previous_tweet_id,
         quote_tweet_id: quote_tweet_id,
         media_ids: media_ids,
@@ -228,6 +228,12 @@ class XThreadPostingService
 
     match = url.match(%r{x\.com/\w+/status/(\d+)})
     match ? match[1] : nil
+  end
+
+  # Strip @mentions to avoid X API 403 errors.
+  # Replaces @username with just username.
+  def strip_mentions(text)
+    text.gsub(/@(\w+)/, '\1')
   end
 
   def save_tweets!(tweets)

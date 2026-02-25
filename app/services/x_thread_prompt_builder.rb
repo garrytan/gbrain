@@ -206,6 +206,10 @@ class XThreadPromptBuilder
       - CJK characters count as 2 each
       - Attached media (images/video) count as 0 characters
       - Stay under 280 weighted characters per tweet
+
+      MENTIONS:
+      - NEVER use @mentions (e.g. @username) in tweet text. The X API rejects posts
+        with @mentions on most access tiers. Refer to people by name instead.
     RULES
   end
 

@@ -551,9 +551,9 @@ class XApiService
     http.use_ssl = true
     http.open_timeout = 10
     http.read_timeout = 60
-    http.start
-
     begin
+      http.start
+
       # Step 1: INIT
       media_id = media_init(http, media_type: media_type, total_bytes: total_bytes, token: token)
       log "[XApiService] media INIT → media_id=#{media_id}"
@@ -574,7 +574,7 @@ class XApiService
 
       result
     ensure
-      http.finish rescue nil
+      http.finish if http.started?
     end
   end
 

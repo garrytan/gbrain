@@ -682,6 +682,7 @@ class XApiServiceMediaUploadTest < ActiveSupport::TestCase
     mock_http.define_singleton_method(:open_timeout=) { |_| }
     mock_http.define_singleton_method(:read_timeout=) { |_| }
     mock_http.define_singleton_method(:start) { }
+    mock_http.define_singleton_method(:started?) { true }
     mock_http.define_singleton_method(:finish) { }
     mock_http.define_singleton_method(:request) do |req|
       requests_log&.push({
