@@ -188,10 +188,13 @@ class DigestPromptBuilder
         parts << "  Matches user channels: #{channel_match.any? ? channel_match.join(', ') : 'none'}"
         relevance = post[:relevance_score] || post["relevance_score"]
         if relevance
-          label = if relevance >= RELEVANCE_HIGH then "high"
-                  elsif relevance >= RELEVANCE_MEDIUM then "medium"
-                  else "low"
-                  end
+          label = if relevance >= RELEVANCE_HIGH
+                    "high"
+          elsif relevance >= RELEVANCE_MEDIUM
+                    "medium"
+          else
+                    "low"
+          end
           parts << "  Relevance: #{label}"
         end
       end
