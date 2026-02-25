@@ -29,7 +29,7 @@ class DigestGenerationService
     end
   end
 
-  def generate!(frequency = "daily", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil)
+  def generate!(frequency = "daily", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil, limit: nil)
     log "[DigestGenerationService].generate! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
 
     # 1. Determine period (use overrides if provided)
@@ -54,18 +54,42 @@ class DigestGenerationService
       generation_started_at: Time.current
     )
 
-    # 4. Find eligible users
+    # 4. Find eligible users (with optional limit for partial generation)
     users = eligible_users(frequency, audience)
-    run.update!(total_count: users.size)
-    log "[DigestGenerationService].generate! - #{users.size} eligible users"
+    if limit.present? && limit.to_i > 0
+      users = users.order(:id).limit(limit.to_i)
+    end
+    run.update!(total_count: users.count)
+    log "[DigestGenerationService].generate! - #{users.count} eligible users"
 
-    if users.empty?
+    if users.count == 0
       run.mark_ready_for_review!
       return run
     end
 
-    # 5. Bulk insert UserEmail records (digest type)
-    email_attrs = users.map do |user|
+    # 5. Bulk insert UserEmail records + fan out generation jobs
+    self.class.add_users_to_run!(run, users: users)
+
+    log "[DigestGenerationService].generate! - queued #{run.total_count} generation jobs"
+    run
+  end
+
+  # Find eligible users who are NOT already in a digest run.
+  # Used by the "generated_plus_n" regenerate scope to add more users incrementally.
+  def additional_eligible_users(digest_run, count:)
+    existing_user_ids = digest_run.user_emails.pluck(:user_id)
+    eligible_users(digest_run.frequency, digest_run.audience)
+      .where.not(id: existing_user_ids)
+      .order(:id)
+      .limit(count)
+  end
+
+  # Bulk insert UserEmail records for a set of users and queue generation jobs.
+  # Single source of truth for the insert schema (used by generate! and regenerate).
+  def self.add_users_to_run!(run, users:)
+    return 0 if users.respond_to?(:none?) ? users.none? : users.empty?
+
+    attrs = users.map do |user|
       {
         digest_run_id: run.id,
         user_id: user.id,
@@ -78,16 +102,16 @@ class DigestGenerationService
         updated_at: Time.current
       }
     end
+    UserEmail.insert_all(attrs)
 
-    UserEmail.insert_all(email_attrs)
+    new_count = users.respond_to?(:count) ? users.count : users.size
+    run.update!(total_count: run.total_count + new_count) unless run.total_count == new_count
 
-    # 6. Fan out generation jobs
-    run.user_emails.where(status: "pending").find_each do |email|
-      UserEmailGenerationJob.perform_later(email.id)
-    end
+    # Queue generation jobs for the new emails
+    run.user_emails.where(user_id: users.map(&:id), status: "pending")
+      .find_each { |e| UserEmailGenerationJob.perform_later(e.id) }
 
-    log "[DigestGenerationService].generate! - queued #{users.size} generation jobs"
-    run
+    new_count
   end
 
   private
