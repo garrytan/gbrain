@@ -425,6 +425,78 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil item, "Conversation with new reply should reappear in To Review"
   end
 
+  # ─── Multi-reply filtering (latest reply wins) ──────────────
+
+  test "conversation with old needs_review and newer skipped reply appears only in skipped filter" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 2.days.ago, sent_at: 2.days.ago
+    )
+    # Old reply: needs_review (never acted on)
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Question", from_email: "verified@example.com",
+      message_id: "<multi-old-nr@mail.example.com>", processing_status: "processed",
+      received_at: 2.hours.ago
+    )
+    # Newer reply: skipped (this is the LATEST)
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "skipped",
+      raw_body: "Nevermind", from_email: "verified@example.com",
+      message_id: "<multi-new-skip@mail.example.com>", processing_status: "processed",
+      received_at: 30.minutes.ago
+    )
+
+    # Should NOT appear in To Review (latest reply is skipped)
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    assert data["items"].none? { |i| i["id"] == email.conversation_id },
+      "Conversation with latest reply skipped should NOT appear in To Review"
+
+    # SHOULD appear in skipped filter
+    get admin_inbox_index_path(format: :json, filter: "skipped")
+    data = JSON.parse(response.body)
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Conversation should appear in skipped filter based on latest reply"
+  end
+
+  test "conversation with old responded and newer needs_review reply appears in To Review not Sent" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 2.days.ago, sent_at: 2.days.ago
+    )
+    # Old reply: responded (already handled)
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "responded",
+      raw_body: "Thanks!", from_email: "verified@example.com",
+      message_id: "<multi-old-resp@mail.example.com>", processing_status: "processed",
+      received_at: 2.hours.ago
+    )
+    # Newer reply: needs_review (new follow-up)
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Wait, one more question", from_email: "verified@example.com",
+      message_id: "<multi-new-nr@mail.example.com>", processing_status: "processed",
+      received_at: 30.minutes.ago
+    )
+
+    # Should appear in To Review (latest reply is needs_review)
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Should appear in To Review based on latest reply"
+
+    # Should NOT appear in sent
+    get admin_inbox_index_path(format: :json, filter: "sent")
+    data = JSON.parse(response.body)
+    assert data["items"].none? { |i| i["id"] == email.conversation_id },
+      "Should NOT appear in Sent when latest reply is needs_review"
+  end
+
   test "conversation endpoint sanitizes html_body" do
     user = users(:verified_user)
 
