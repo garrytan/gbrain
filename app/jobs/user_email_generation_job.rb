@@ -4,7 +4,7 @@ class UserEmailGenerationJob < ApplicationJob
   def perform(user_email_id)
     user_email = UserEmail.find_by(id: user_email_id)
     return unless user_email
-    return unless user_email.status == "pending"
+    return unless user_email.status.in?(%w[pending generating])
 
     user_email.update!(status: "generating")
 
@@ -26,6 +26,11 @@ class UserEmailGenerationJob < ApplicationJob
   rescue => e
     Rails.logger.error("[UserEmailGenerationJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
     user_email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
-    DigestRun.increment_counter(:skipped_count, user_email.digest_run_id) if user_email
+    if user_email
+      DigestRun.increment_counter(:skipped_count, user_email.digest_run_id)
+      run = user_email.digest_run
+      run.reload
+      run.mark_ready_for_review! if run.generation_complete?
+    end
   end
 end
