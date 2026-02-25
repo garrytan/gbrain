@@ -158,7 +158,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     email.update!(
       error_message: "old error",
       personal_references: { "essay_references" => ["old"] },
-      post_data: { "selection_notes" => "old notes" }
+      post_data: { "article_selections" => [{ "post_id" => 1, "reason" => "old reason" }] }
     )
 
     post regenerate_admin_digest_path(run), params: { scope: "generated" }, as: :json

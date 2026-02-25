@@ -295,10 +295,13 @@ function ArticleSelectionPanel({ postData, personalReferences }: {
   personalReferences: Record<string, unknown> | null;
 }) {
   const posts = (postData?.posts as Array<Record<string, unknown>>) || [];
-  const selectionNotes = (postData?.selection_notes as string) || '';
+  const articleSelections = (postData?.article_selections as Array<{ post_id: number; reason: string }>) || [];
   const refs = personalReferences || {};
 
-  const hasContent = selectionNotes || posts.length > 0 || Object.keys(refs).length > 0;
+  // Build a map of post_id -> reason from article_selections
+  const selectionReasons = new Map(articleSelections.map(s => [s.post_id, s.reason]));
+
+  const hasContent = articleSelections.length > 0 || posts.length > 0 || Object.keys(refs).length > 0;
   if (!hasContent) return null;
 
   const relevanceLabel = (score: number | null | undefined): string => {
@@ -324,9 +327,18 @@ function ArticleSelectionPanel({ postData, personalReferences }: {
   return (
     <CollapsibleSection title="Article Selection" defaultOpen>
       <div className="text-xs">
-        {selectionNotes && (
-          <div className="mb-2 p-2 bg-blue-50 rounded text-[12px] italic text-gray-700 leading-relaxed" data-testid="selection-notes">
-            {selectionNotes}
+        {articleSelections.length > 0 && (
+          <div className="mb-2" data-testid="article-selections">
+            <div className="font-semibold text-gray-500 mb-1">Top Picks</div>
+            {articleSelections.map((sel, i) => {
+              const matchedPost = posts.find(p => Number(p.id) === sel.post_id);
+              return (
+                <div key={sel.post_id} className="mb-1.5 pl-2 border-l-2 border-blue-400">
+                  <div className="text-gray-800 font-medium">{matchedPost ? String(matchedPost.title) : `Post #${sel.post_id}`}</div>
+                  <div className="text-gray-500 italic">{sel.reason}</div>
+                </div>
+              );
+            })}
           </div>
         )}
 

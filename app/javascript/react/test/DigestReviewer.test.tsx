@@ -53,7 +53,10 @@ const mockDetail: EmailDetail = {
   diff: null,
   user_context: { first_name: 'Jane', membership_status: 'active' },
   post_data: {
-    selection_notes: 'Led with housing bill because user cares about YIMBY.',
+    article_selections: [
+      { post_id: 1, reason: 'User cares about YIMBY and housing reform' },
+      { post_id: 2, reason: 'Safety is a secondary concern for SF residents' },
+    ],
     posts: [
       { id: 1, title: 'Housing Bill', channels: ['Housing'], relevance_score: 0.6, user_has_read: false, user_channel_match: ['Housing'] },
       { id: 2, title: 'Safety News', channels: ['Public Safety'], relevance_score: 0.3, user_has_read: false, user_channel_match: [] },
@@ -1112,16 +1115,16 @@ describe('DigestReviewer', () => {
 
   // ─── Article Selection Panel ──────────────────────────────
 
-  it('renders Article Selection panel with selection notes', async () => {
+  it('renders Article Selection panel with article picks', async () => {
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText(/Article Selection/)).toBeInTheDocument();
     });
 
-    // Click to expand (defaultOpen=true, but let's find it)
+    // Should show article selections with reasons
     await waitFor(() => {
-      expect(screen.getByTestId('selection-notes')).toBeInTheDocument();
-      expect(screen.getByTestId('selection-notes').textContent).toContain('Led with housing bill');
+      expect(screen.getByTestId('article-selections')).toBeInTheDocument();
+      expect(screen.getByText('User cares about YIMBY and housing reform')).toBeInTheDocument();
     });
   });
 
