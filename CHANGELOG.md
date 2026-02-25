@@ -4,6 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+<<<<<<< HEAD
 ## [1.9.7.0] - 2026-02-25
 
 ### Fixed
@@ -36,22 +37,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **Admin post list pagination** — all admin post tabs (pending, archived, rejected, generating/failed) now paginated at 20 per page using Pagy, matching index and published tabs. Each tab shows total count in subtitle.
 
-## [1.9.4.0] - 2026-02-25
-
-### Changed
-- **Personalized digest article selection** — LLM now matchmakes articles to each user based on their profile, essays, memories, reading history, and channel interests instead of showing the same popularity-ranked articles to everyone. Each email explains *why* each article matters to that person.
-- **Removed popularity signal** — `view_count_7d` removed from post catalog ordering and display; posts now ordered by `published_at` to eliminate primacy bias that caused identical lead stories.
-- **Channel subscriptions hidden from users** — channel data used as internal signal for article picks, never surfaced in email text.
-- **Digest prompt rewritten** — replaced LEAD STORY + MORE PICKS structure with TOP 3 PICKS matchmaking directive with examples. Removed formulaic "here's your daily update" opener.
-
-### Fixed
-- **"Activation" language removed** — approved members no longer told to "activate" (no such step exists); now says "Approved member" and "welcome to Garry's List!"
-- **Em dashes in subject lines** — auto-fixed in both production writer and eval runner; subject lines now also checked for banned AI phrases.
+## [1.9.8.0] - 2026-02-25
 
 ### Added
-- **`article_selections` structured output** — LLM returns post_id + reason for each pick, stored in `post_data` JSONB for debugging personalization quality.
-- **3 personalization eval cases** — housing user, education user, public safety user with deterministic post catalogs proving different users get different lead stories.
-- **`lead_story_url` eval expectation** — new eval check verifying the correct article appears as the lead story.
+- **Digest article selection panel** — Right sidebar in DigestReviewer now shows the LLM's editorial reasoning (`article_selections`): why it led with a story, which personal references it used (essays, memories, politicians, question), and articles sorted by relevance with channel match indicators.
+- **Partial digest generation** — "Generate the first N only" checkbox in the Generate New Digest modal. Generate a subset (default 50) to test quality before committing to the full audience. Backend `limit:` parameter on `DigestGenerationService#generate!`.
+- **Audience counts in generate modal** — Dropdown now shows approximate user counts: "Active members only (~342)".
+- **Bulk regenerate modal** — "Regenerate..." button in DigestReviewer top bar opens modal with scope options (All / Already generated / Generated and N more) and revision instructions textarea. Supports incremental generation via `additional_eligible_users` + `add_users_to_run!`.
+
+### Changed
+- **Regenerate scopes extended** — `regenerate` action now supports `generated` (includes failed) and `generated_plus_n` scopes in addition to existing `all` and `pending`. Stale fields (error_message, personal_references, post_data) cleared on reset.
+- **DRY bulk insert** — Extracted `DigestGenerationService.add_users_to_run!` class method as single source of truth for UserEmail insert schema, used by both `generate!` and `regenerate`.
+- **Anti-needy digest tone** — Removed reading history references from digest context (was causing needy tone). Applied/approved status mentions are now optional and confident, never prodding.
+
+### Fixed
+- **Queue sidebar items stuck after skip/send** — Skipped items now immediately removed from "To Review" / "Needs Review" sidebar in all three admin queues (MembershipReviewer, InboxQueue, DigestReviewer). Sent items removed by polling when confirmed sent. Extracted shared `removeItem` to `useListNavigation` hook for DRY removal + selection advance logic.
+- **Consistent user context panel** — All three admin review queues now show the same rich `UserContextPanel` with affinity score, screening flags, essays, recommendation, social connections, and memories.
 
 ## [1.9.3.0] - 2026-02-25
 
