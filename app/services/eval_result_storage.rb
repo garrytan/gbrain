@@ -77,12 +77,42 @@ class EvalResultStorage
     puts "  [S3] Uploaded #{files.count} serialized artifacts to eval-results/#{label}/serialized_posts/#{dir_name}/"
   end
 
+  # Deduplicate all_results: group by case name, keep entry with longest duration_ms
+  # (real run beats cache hit). Returns new results hash with corrected counts.
+  #
+  #   all_results (23 entries, dupes from re-runs)
+  #        │
+  #        ▼
+  #   group_by name → max_by duration_ms
+  #        │
+  #        ▼
+  #   deduped (19 unique cases, correct total/passed/failed)
+  #
+  def self.deduplicate_results(results)
+    all = val(results, :all_results) || []
+    return results if all.empty?
+
+    deduped = all
+      .group_by { |r| val(r, :name) }
+      .values
+      .map { |entries| entries.max_by { |r| val(r, :duration_ms).to_f } }
+
+    results.merge(
+      "all_results" => deduped,
+      "total" => deduped.size,
+      "passed" => deduped.count { |r| val(r, :passed) },
+      "failed" => deduped.count { |r| !val(r, :passed) }
+    )
+  end
+
   # Aggregate judge scores across all results into per-criterion means.
+  # Deduplicates first so re-run duplicates don't skew averages.
   # Input: parsed JSON results hash (with "all_results" key).
   # Returns: { "pg_approval" => 0.62, "voice_fidelity" => 0.75, ... }
   def self.aggregate_scores(results)
+    deduped = deduplicate_results(results)
     all_scores = {}
-    (val(results, :all_results) || []).each do |r|
+    (val(deduped, :all_results) || []).each do |r|
       (val(r, :judge_scores) || {}).each do |criterion, score|
         next unless score.is_a?(Numeric)
         (all_scores[criterion.to_s] ||= []) << score

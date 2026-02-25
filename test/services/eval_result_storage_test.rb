@@ -125,6 +125,96 @@ class EvalResultStorageTest < ActiveSupport::TestCase
     ENV["EVAL_LABEL"] = original if original
   end
 
+  # --- deduplicate_results tests ---
+
+  test "deduplicate_results keeps entry with longest duration per case" do
+    results = {
+      "total" => 3,
+      "passed" => 3,
+      "failed" => 0,
+      "all_results" => [
+        { "name" => "case_a", "duration_ms" => 200_000, "passed" => true, "judge_scores" => { "pg_approval" => 0.7 } },
+        { "name" => "case_a", "duration_ms" => 50, "passed" => true, "judge_scores" => { "pg_approval" => 0.65 } },
+        { "name" => "case_b", "duration_ms" => 150_000, "passed" => true, "judge_scores" => { "pg_approval" => 0.8 } }
+      ]
+    }
+
+    deduped = EvalResultStorage.deduplicate_results(results)
+
+    assert_equal 2, deduped["all_results"].size
+    assert_equal 2, deduped["total"]
+    assert_equal 2, deduped["passed"]
+    assert_equal 0, deduped["failed"]
+
+    names = deduped["all_results"].map { |r| r["name"] }
+    assert_includes names, "case_a"
+    assert_includes names, "case_b"
+
+    # Kept the real run (200s), not the cache hit (50ms)
+    case_a = deduped["all_results"].find { |r| r["name"] == "case_a" }
+    assert_equal 200_000, case_a["duration_ms"]
+    assert_equal 0.7, case_a["judge_scores"]["pg_approval"]
+  end
+
+  test "deduplicate_results corrects passed/failed counts" do
+    results = {
+      "total" => 4,
+      "passed" => 3,
+      "failed" => 1,
+      "all_results" => [
+        { "name" => "case_a", "duration_ms" => 100, "passed" => true },
+        { "name" => "case_a", "duration_ms" => 200_000, "passed" => false },
+        { "name" => "case_b", "duration_ms" => 150_000, "passed" => true },
+        { "name" => "case_b", "duration_ms" => 80, "passed" => true }
+      ]
+    }
+
+    deduped = EvalResultStorage.deduplicate_results(results)
+
+    assert_equal 2, deduped["total"]
+    # case_a kept 200s entry (failed), case_b kept 150s entry (passed)
+    assert_equal 1, deduped["passed"]
+    assert_equal 1, deduped["failed"]
+  end
+
+  test "deduplicate_results passes through when no duplicates" do
+    results = {
+      "total" => 2,
+      "passed" => 2,
+      "failed" => 0,
+      "all_results" => [
+        { "name" => "case_a", "duration_ms" => 200_000, "passed" => true },
+        { "name" => "case_b", "duration_ms" => 150_000, "passed" => true }
+      ]
+    }
+
+    deduped = EvalResultStorage.deduplicate_results(results)
+    assert_equal 2, deduped["all_results"].size
+    assert_equal 2, deduped["total"]
+  end
+
+  test "deduplicate_results handles empty all_results" do
+    results = { "total" => 0, "all_results" => [] }
+    deduped = EvalResultStorage.deduplicate_results(results)
+    assert_equal results, deduped
+  end
+
+  test "aggregate_scores deduplicates before averaging" do
+    results = {
+      "all_results" => [
+        { "name" => "case_a", "duration_ms" => 200_000, "judge_scores" => { "pg_approval" => 0.8 } },
+        { "name" => "case_a", "duration_ms" => 50, "judge_scores" => { "pg_approval" => 0.5 } },
+        { "name" => "case_b", "duration_ms" => 150_000, "judge_scores" => { "pg_approval" => 0.6 } }
+      ]
+    }
+
+    scores = EvalResultStorage.aggregate_scores(results)
+
+    # Should use case_a=0.8 (200s run) and case_b=0.6, mean = 0.7
+    # NOT (0.8 + 0.5 + 0.6) / 3 = 0.633
+    assert_in_delta 0.7, scores["pg_approval"], 0.001
+  end
+
   test "sanitize_branch strips special characters but keeps hyphens and underscores" do
     assert_equal "garry_fix-thing", EvalResultStorage.sanitize_branch("garry/fix-thing")
     assert_equal "main", EvalResultStorage.sanitize_branch("main")
