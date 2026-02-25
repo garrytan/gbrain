@@ -105,4 +105,58 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
     assert_equal "failed", @digest_email.status
     assert_includes @digest_email.error_message, "boom"
   end
+
+  # ─── Crash recovery (retry from "generating" status) ──────────
+
+  test "retries email stuck in generating status" do
+    @digest_email.update!(status: "generating")
+
+    UserEmailGenerationJob.perform_now(@digest_email.id)
+
+    @digest_email.reload
+    assert_equal "generated", @digest_email.status
+    assert_equal "Test Subject", @digest_email.generated_subject
+
+    @run.reload
+    assert_equal 1, @run.generated_count
+  end
+
+  test "does nothing for failed email" do
+    @digest_email.update!(status: "failed")
+
+    UserEmailGenerationJob.perform_now(@digest_email.id)
+
+    @digest_email.reload
+    assert_equal "failed", @digest_email.status
+
+    @run.reload
+    assert_equal 0, @run.generated_count
+    assert_equal 0, @run.skipped_count
+  end
+
+  test "does nothing for skipped email" do
+    @digest_email.update!(status: "skipped")
+
+    UserEmailGenerationJob.perform_now(@digest_email.id)
+
+    @digest_email.reload
+    assert_equal "skipped", @digest_email.status
+
+    @run.reload
+    assert_equal 0, @run.generated_count
+    assert_equal 0, @run.skipped_count
+  end
+
+  test "rescue block transitions run to ready_for_review when last email fails" do
+    DigestWriterService.any_instance.stubs(:generate!).raises(StandardError, "LLM timeout")
+
+    UserEmailGenerationJob.perform_now(@digest_email.id)
+
+    @digest_email.reload
+    assert_equal "failed", @digest_email.status
+
+    @run.reload
+    assert_equal 1, @run.skipped_count
+    assert_equal "ready_for_review", @run.status
+  end
 end

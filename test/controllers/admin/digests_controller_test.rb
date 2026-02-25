@@ -184,6 +184,30 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_digests_path
   end
 
+  test "destroy works when response emails reference digest emails via conversation_id" do
+    run = digest_runs(:ready_for_review_run)
+    digest_email = run.user_emails.first
+
+    # Create a response email whose conversation_id points to the digest email
+    response = UserEmail.create!(
+      user: digest_email.user,
+      email_type: "response",
+      status: "sent",
+      conversation_id: digest_email.id,
+      user_context: "{}",
+      post_data: "{}"
+    )
+
+    assert_difference "DigestRun.count", -1 do
+      delete admin_digest_path(run)
+    end
+    assert_redirected_to admin_digests_path
+
+    # Response email should survive with nullified conversation_id
+    response.reload
+    assert_nil response.conversation_id
+  end
+
   # ============================================
   # Archive / Restore
   # ============================================

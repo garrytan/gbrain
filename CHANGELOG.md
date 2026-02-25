@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.7.0] - 2026-02-25
+
+### Fixed
+- **Stuck digest generation recovery** — fixed bug where a single email generation job dying mid-execution (deploy, OOM, process kill) would permanently strand a digest run at "Generating emails... N-1/N". Root cause: idempotency guard in `UserEmailGenerationJob` rejected retries for emails already in "generating" status, and `StuckEmailDetector` only monitored "sending" phase. Now retries work for "generating" emails, the rescue block checks run completion, and the detector auto-recovers stuck generating emails (>15 min) and runs (>60 min).
+- **Digest delete FK violation** — fixed `ActiveRecord::InvalidForeignKey` when deleting old digest runs. The `conversation_id` self-referential FK on `user_emails` wasn't nullified before deletion, causing PG constraint violations when response emails referenced digest emails.
+
 ## [1.9.6.0] - 2026-02-25
 
 ### Added

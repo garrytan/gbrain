@@ -81,8 +81,11 @@ class Admin::DigestsController < Admin::BaseController
 
   def destroy
     email_ids = @digest_run.user_emails.pluck(:id)
-    # Break circular FK: user_emails.in_response_to_reply_id → user_replies → user_emails
+    # Break circular FKs before deleting:
+    # 1. user_emails.in_response_to_reply_id → user_replies → user_emails
     UserEmail.where(in_response_to_reply_id: UserReply.where(user_email_id: email_ids).select(:id)).update_all(in_response_to_reply_id: nil)
+    # 2. user_emails.conversation_id → user_emails (response emails referencing digest emails)
+    UserEmail.where(conversation_id: email_ids).where.not(id: email_ids).update_all(conversation_id: nil)
     UserReply.where(user_email_id: email_ids).delete_all
     @digest_run.user_emails.delete_all
     @digest_run.destroy!
