@@ -566,6 +566,12 @@ class XApiService
       result = media_finalize(http, media_id: media_id, token: token)
       log "[XApiService] media FINALIZE → #{result.inspect}"
 
+      # Step 4: Poll for async processing (videos/GIFs need server-side processing)
+      state = result.dig("data", "processing_info", "state")
+      if state && state != "succeeded"
+        result = poll_media_processing(http, media_id: media_id, token: token)
+      end
+
       result
     ensure
       http.finish rescue nil
@@ -730,7 +736,7 @@ class XApiService
     request.body = {
       media_type: media_type,
       total_bytes: total_bytes,
-      media_category: "tweet_image"
+      media_category: media_category_for(media_type)
     }.to_json
 
     response = http.request(request)
@@ -787,6 +793,48 @@ class XApiService
     end
 
     result
+  end
+
+  # Poll GET /2/media/upload?command=STATUS&media_id=... until processing completes.
+  # X API returns check_after_secs hint for how long to wait between polls.
+  def poll_media_processing(http, media_id:, token:, max_attempts: 30)
+    max_attempts.times do |i|
+      request = Net::HTTP::Get.new("#{MEDIA_UPLOAD_BASE}?command=STATUS&media_id=#{media_id}")
+      request["Authorization"] = "Bearer #{token}"
+
+      response = http.request(request)
+      handle_media_response!(response, "STATUS")
+
+      result = JSON.parse(response.body)
+      # STATUS response may use "processing_info" at top level (v1-style) or nested under "data"
+      info = result.dig("data", "processing_info") || result["processing_info"] || {}
+      state = info["state"]
+
+      log "[XApiService] media processing poll ##{i + 1}: state=#{state}"
+
+      case state
+      when "succeeded", nil
+        return result
+      when "failed"
+        error = info["error"]
+        raise ApiError.new("Media processing failed: #{error || result.inspect}")
+      else
+        # pending or in_progress — wait the suggested time (default 5s)
+        wait = (info["check_after_secs"] || 5).to_i.clamp(1, 30)
+        sleep(wait)
+      end
+    end
+
+    raise ApiError.new("Media processing timed out after #{max_attempts} polls for media_id=#{media_id}")
+  end
+
+  # Map MIME type to X API media_category
+  def media_category_for(media_type)
+    case media_type
+    when "image/gif" then "tweet_gif"
+    when %r{^video/} then "tweet_video"
+    else "tweet_image"
+    end
   end
 
   # Shared error handler for media upload steps

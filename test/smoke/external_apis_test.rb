@@ -141,94 +141,104 @@ class ExternalApisTest < ActiveSupport::TestCase
   # X API Thread Posting (full end-to-end)
   # ============================================
   #
-  # Posts a 3-tweet thread to @PosthavenTest, validates, then deletes.
-  #   Tweet 1: Text + image (tests media upload + attach)
+  # Posts a 4-tweet thread using the X account linked to admin@garryslist.org
+  # in the dev database. Tweets are NOT deleted — they serve as a visual log
+  # of successful smoke test runs and can be manually reviewed.
+  #
+  #   Tweet 1: Text + image (tests image upload + attach)
   #   Tweet 2: Reply that quotes tweet 1 (tests quote_tweet_id)
   #   Tweet 3: Reply with a garryslist article link (tests URL card expansion)
+  #   Tweet 4: Reply with video (tests video upload + async processing)
   #
-  # SAFETY: NEVER use @garrytan — always use @PosthavenTest (the test account).
-  # All tweets are deleted after validation. If the test crashes mid-run,
-  # leftover tweets on @PosthavenTest are harmless.
+  # Setup: Connect an X account to admin@garryslist.org at /account in dev mode.
+  # See docs/TESTING.md for details.
   #
   #   API_SMOKE=1 bin/test-lane test/smoke/external_apis_test.rb -n test_x_api_posts_full_thread
   #
-  SMOKE_X_ACCOUNT = "PosthavenTest".freeze
+  SMOKE_X_USER_EMAIL = "admin@garryslist.org".freeze
 
   test "x api posts full thread" do
     XApiService.any_instance.unstub(:upload_media)
     XApiService.any_instance.unstub(:create_tweet)
-    XApiService.any_instance.unstub(:delete_tweet)
 
-    token = fetch_dev_x_token(SMOKE_X_ACCOUNT)
-    skip "No fresh token for @#{SMOKE_X_ACCOUNT} in dev DB — re-authorize at /account" unless token
+    token, x_username = fetch_dev_x_token_for_user(SMOKE_X_USER_EMAIL)
+    skip "No X token for #{SMOKE_X_USER_EMAIL} in dev DB — connect an X account at /account" unless token
 
     service = XApiService.new
-    posted_tweet_ids = []
     run_tag = SecureRandom.hex(4)
+    timestamp = Time.current.strftime("%Y-%m-%d %H:%M")
+    puts "  [INFO] Using @#{x_username} (#{SMOKE_X_USER_EMAIL})"
 
-    begin
-      # ── Tweet 1: Text + image ──────────────────────────
-      # Generate a small but real test image (10x10 red PNG)
-      png = generate_test_png
+    # ── Tweet 1: Text + image ──────────────────────────
+    png = generate_test_png
 
-      upload = service.upload_media(file_data: png, media_type: "image/png", token: token)
-      media_id = upload.dig("data", "id")
-      assert media_id.present?, "Media upload failed: #{upload.inspect}"
-      puts "  [1/3] Media uploaded: media_id=#{media_id} (#{png.bytesize} bytes)"
+    upload = service.upload_media(file_data: png, media_type: "image/png", token: token)
+    media_id = upload.dig("data", "id")
+    assert media_id.present?, "Media upload failed: #{upload.inspect}"
+    puts "  [OK] Image uploaded: media_id=#{media_id} (#{png.bytesize} bytes)"
 
-      # Wait for X to finish processing the media
-      sleep 3
+    # Wait for X to finish processing the media
+    sleep 3
 
-      tweet1 = service.create_tweet(
-        text: "[smoke test #{run_tag}] 1/3 — Image attachment test",
-        media_ids: [media_id],
-        token: token
-      )
-      tweet1_id = tweet1.dig("data", "id")
-      assert tweet1_id.present?, "Tweet 1 failed: #{tweet1.inspect}"
-      posted_tweet_ids << tweet1_id
-      puts "  [2/3] Tweet 1 posted: id=#{tweet1_id} (text + image)"
+    tweet1 = service.create_tweet(
+      text: "Smoke test #{run_tag} (#{timestamp})\n1/4 Image attachment test",
+      media_ids: [media_id],
+      token: token
+    )
+    tweet1_id = tweet1.dig("data", "id")
+    assert tweet1_id.present?, "Tweet 1 failed: #{tweet1.inspect}"
+    puts "  [OK] Tweet 1 posted: id=#{tweet1_id} (text + image)"
 
-      # ── Tweet 2: Reply quoting tweet 1 ─────────────────
-      tweet2 = service.create_tweet(
-        text: "[smoke test #{run_tag}] 2/3 — Quote tweet test",
-        reply_to_tweet_id: tweet1_id,
-        quote_tweet_id: tweet1_id,
-        token: token
-      )
-      tweet2_id = tweet2.dig("data", "id")
-      assert tweet2_id.present?, "Tweet 2 failed: #{tweet2.inspect}"
-      posted_tweet_ids << tweet2_id
-      puts "  [3/3] Tweet 2 posted: id=#{tweet2_id} (reply + quote)"
+    # ── Tweet 2: Reply quoting tweet 1 ─────────────────
+    tweet2 = service.create_tweet(
+      text: "2/4 Quote tweet test",
+      reply_to_tweet_id: tweet1_id,
+      quote_tweet_id: tweet1_id,
+      token: token
+    )
+    tweet2_id = tweet2.dig("data", "id")
+    assert tweet2_id.present?, "Tweet 2 failed: #{tweet2.inspect}"
+    puts "  [OK] Tweet 2 posted: id=#{tweet2_id} (reply + quote)"
 
-      # ── Tweet 3: Reply with article link ───────────────
-      tweet3 = service.create_tweet(
-        text: "[smoke test #{run_tag}] 3/3 — Link card test\nhttps://garryslist.org",
-        reply_to_tweet_id: tweet2_id,
-        token: token
-      )
-      tweet3_id = tweet3.dig("data", "id")
-      assert tweet3_id.present?, "Tweet 3 failed: #{tweet3.inspect}"
-      posted_tweet_ids << tweet3_id
-      puts "  [OK] Tweet 3 posted: id=#{tweet3_id} (reply + link)"
+    # ── Tweet 3: Reply with article link ───────────────
+    tweet3 = service.create_tweet(
+      text: "3/4 Link card test\nhttps://garryslist.org",
+      reply_to_tweet_id: tweet2_id,
+      token: token
+    )
+    tweet3_id = tweet3.dig("data", "id")
+    assert tweet3_id.present?, "Tweet 3 failed: #{tweet3.inspect}"
+    puts "  [OK] Tweet 3 posted: id=#{tweet3_id} (reply + link)"
 
-      # ── Validate: fetch thread back ────────────────────
-      # Small delay for X API consistency
-      sleep 2
+    # ── Validate: fetch thread back ────────────────────
+    sleep 2
 
-      fetched = service.fetch_tweet(tweet1_id)
-      assert fetched.present?, "Could not fetch tweet 1 back"
-      assert_equal tweet1_id, fetched["id"]
-      puts "  [OK] Thread validated: fetched tweet 1 back"
+    fetched = service.fetch_tweet(tweet1_id)
+    assert fetched.present?, "Could not fetch tweet 1 back"
+    assert_equal tweet1_id, fetched["id"]
+    puts "  [OK] Thread validated: fetched tweet 1 back"
 
-      puts "  [PASS] Full thread posted and validated (#{posted_tweet_ids.length} tweets, account: @#{SMOKE_X_ACCOUNT})"
-    ensure
-      # ── Cleanup: delete all posted tweets ──────────────
-      posted_tweet_ids.reverse_each do |tid|
-        service.delete_tweet(tweet_id: tid, token: token) rescue nil
-        puts "  [CLEANUP] Deleted tweet #{tid}"
-      end
-    end
+    # ── Tweet 4: Reply with video ────────────────────
+    mp4 = generate_test_mp4
+    puts "  [VIDEO] Uploading #{mp4.bytesize} byte test video..."
+
+    video_upload = service.upload_media(file_data: mp4, media_type: "video/mp4", token: token)
+    video_media_id = video_upload.dig("data", "id")
+    assert video_media_id.present?, "Video upload failed: #{video_upload.inspect}"
+    puts "  [VIDEO] Uploaded: media_id=#{video_media_id}"
+
+    tweet4 = service.create_tweet(
+      text: "4/4 Video attachment test",
+      reply_to_tweet_id: tweet3_id,
+      media_ids: [video_media_id],
+      token: token
+    )
+    tweet4_id = tweet4.dig("data", "id")
+    assert tweet4_id.present?, "Tweet 4 (video) failed: #{tweet4.inspect}"
+    puts "  [OK] Tweet 4 posted: id=#{tweet4_id} (reply + video)"
+
+    thread_url = "https://x.com/#{x_username}/status/#{tweet1_id}"
+    puts "  [PASS] Full thread posted (4 tweets): #{thread_url}"
   end
 
   private
@@ -265,11 +275,29 @@ class ExternalApisTest < ActiveSupport::TestCase
     [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N")
   end
 
-  # Read an OAuth token from the development database.
+  # Generate a minimal valid MP4 video (1s, 320x240, solid color) using ffmpeg.
+  # Returns raw binary data. Skips if ffmpeg is not available.
+  def generate_test_mp4
+    path = Rails.root.join("tmp", "smoke_test_video.mp4").to_s
+    # lavfi testsrc2 generates a simple test pattern; 1 second at 1 fps keeps it tiny
+    system(
+      "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1:r=1",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+      path,
+      out: File::NULL, err: File::NULL
+    )
+    skip "ffmpeg not available — cannot generate test video" unless File.exist?(path) && File.size(path) > 0
+    data = File.binread(path)
+    File.delete(path) rescue nil
+    data
+  end
+
+  # Read an X OAuth token from the development database for a given user email.
   # Smoke tests run in RAILS_ENV=test, but real OAuth tokens only exist in dev.
   # Uses AR with a temporary connection so encrypted columns (access_token,
   # refresh_token) are decrypted automatically.
-  def fetch_dev_x_token(username)
+  # Returns [token, username] or [nil, nil].
+  def fetch_dev_x_token_for_user(email)
     # Build dev DB name: strip lane suffix (_a, _b) from INSTANCE if present
     base_instance = ENV["INSTANCE"]&.sub(/_[ab]\z/, "") || ""
     suffix = base_instance.empty? ? "" : "_#{base_instance}"
@@ -280,8 +308,11 @@ class ExternalApisTest < ActiveSupport::TestCase
     dev_config = original_config.merge(database: dev_db)
 
     ActiveRecord::Base.establish_connection(dev_config)
-    conn = SocialConnection.find_by(provider: "x", username: username, disconnected_at: nil)
-    return nil unless conn&.access_token
+    user = User.find_by(email_address: email)
+    return [ nil, nil ] unless user
+
+    conn = SocialConnection.find_by(user: user, provider: "x", disconnected_at: nil)
+    return [ nil, nil ] unless conn&.access_token
 
     token = conn.access_token
 
@@ -291,10 +322,10 @@ class ExternalApisTest < ActiveSupport::TestCase
       token = conn.reload.access_token
     end
 
-    token
+    [ token, conn.username ]
   rescue => e
     puts "  [SKIP] Could not read token from dev DB #{dev_db}: #{e.message}"
-    nil
+    [ nil, nil ]
   ensure
     # Restore test DB connection
     ActiveRecord::Base.establish_connection(original_config) if original_config
