@@ -478,4 +478,9 @@ Rails.application.routes.draw do
   # Health checks
   get "up" => "rails/health#show", as: :rails_health_check
   get "health" => "health#show", as: :health_check
+
+  # Playwright E2E test helpers (test env only)
+  if Rails.env.test?
+    get "test/magic_link_token", to: "test_support#magic_link_token"
+  end
 end

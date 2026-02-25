@@ -1,0 +1,23 @@
+import { Page, expect } from '@playwright/test';
+
+/**
+ * Sign in via the two-step login flow (email -> Continue -> password -> Sign in).
+ * Mirrors the Capybara helper in test/application_system_test_case.rb:8-19.
+ */
+export async function signIn(page: Page, email: string, password = 'password') {
+  await page.goto('/session/new');
+  await page.getByLabel('Email').fill(email);
+  await page.getByRole('button', { name: 'Continue' }).click();
+
+  // Wait for the password step (Stimulus controller does AJAX check_email)
+  await page.getByLabel('Password').waitFor({ timeout: 5000 });
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  // Wait for redirect away from sign-in page
+  await page.waitForURL((url) => !url.pathname.includes('/session'), { timeout: 5000 });
+}
+
+export async function signInAsAdmin(page: Page) {
+  await signIn(page, 'admin@garryslist.org');
+}

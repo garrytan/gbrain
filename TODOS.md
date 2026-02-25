@@ -142,7 +142,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Save Opus reasoning traces** — Capture extended thinking during post generation.
 
 ### Developer Experience
-- [ ] **Migrate E2E tests to Playwright** — Replace Capybara + Selenium for faster execution.
+- [ ] **Add Playwright E2E to CI** — Add `e2e` job to `.github/workflows/ci.yml` once local E2E is stable. Needs `npx playwright install chromium --with-deps`, separate test DB (`garryslist_e2e_test`), HTML report artifact upload. `playwright.config.ts` already has CI-aware settings (`retries`, `reuseExistingServer`). **Blocked by:** Playwright E2E setup shipped and stable locally for ~1 week.
+- [ ] **Expand E2E to admin approval + payment flows** — Next highest-value E2E flows: admin approves membership -> welcome email, admin approves post -> appears on homepage, Stripe checkout -> membership activates. Extend `TestSupportController` with `POST /test/session` for fast admin auth bypass. **Blocked by:** Playwright E2E setup shipped.
+- [x] **Migrate E2E tests to Playwright** — Playwright setup with signup, magic link, and full application flow tests.
 - [ ] **Hierarchical log indentation** — Thread-local depth counter for rake task logs.
 
 ### Post-Launch
