@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+
+# Auto-correct staged Ruby files with rubocop before commit
+FILES=$(git diff --cached --name-only --diff-filter=ACM -- '*.rb')
+if [ -n "$FILES" ]; then
+  echo "Running rubocop -a on staged .rb files..."
+  echo "$FILES" | xargs bundle exec rubocop -a
+  RESULT=$?
+  if [ $RESULT -ne 0 ]; then
+    echo "rubocop auto-correct failed. Please fix remaining issues and try again."
+    exit 1
+  fi
+  echo "$FILES" | xargs git add
+fi
