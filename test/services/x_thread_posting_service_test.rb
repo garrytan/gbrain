@@ -256,6 +256,32 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert_equal "t1", result.root_tweet_id
   end
 
+  # ─── @mention stripping ───────────────────────────────────────
+
+  test "strips @mentions from tweet text before posting" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["text"] = "Great take by @elonmusk on this @garrytan"
+    @draft_thread.update!(tweets: tweets)
+
+    posted_texts = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      posted_texts << kwargs[:text]
+      true
+    }.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    assert_equal "Great take by elonmusk on this garrytan", posted_texts[0]
+  end
+
   # ─── Quote tweet extraction ────────────────────────────────────
 
   test "extracts quote_tweet_id from URL" do
