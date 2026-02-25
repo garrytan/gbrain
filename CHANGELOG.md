@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.2.0] - 2026-02-24
+
+### Fixed
+- **Inbox "Send All Queued" button stuck at 0** — `handleApprove` and other action handlers updated list item dots but never updated `counts` state, leaving the send button permanently grayed out. Added `updateCounts` helper wired into all action handlers with debounced refresh for self-healing.
+- **"To Review" filter showing skipped conversations** — `filtered_conversation_ids` matched ANY reply in a conversation while `compute_inbox_counts` correctly used `DISTINCT ON` for latest reply. Extracted shared `latest_conversation_statuses` memoized helper used by both methods.
+- **Send queue silently swallowing errors** — `apiFetch` doesn't throw on 4xx/5xx, and `handleSendQueued`/`handleRetryFailed` had no error handling. Added `res.ok` checks and catch blocks with error toasts.
+
 ## [1.9.1.1] - 2026-02-25
 
 ### Fixed
