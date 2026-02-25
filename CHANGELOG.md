@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.5.0] - 2026-02-25
+
+### Added
+- **Comprehensive job test coverage** — 10 new test files covering critical path jobs (scheduled_post_publish, x_thread_post, scheduled_thread_post, send_response) and content pipeline/ops jobs (news_crawl, news_scan_channel, channel_summaries_dispatch, generate_caption, generate_response, story_regeneration). Tests cover error isolation, retry behavior, state transitions, and service delegation.
+- **Comprehensive model test coverage** — 11 new test files covering content pipeline models (crawl_run, article_crawl, news_scan_article, news_scan_cluster, processing_outcome, ingest_log) and election/event models (person, candidacy, incumbent, jurisdiction, event). Tests cover state machines, validations, scopes, and business logic methods.
+
+### Changed
+- **Deduplicated test classes** — moved `NewsScanArticleTest` and `NewsScanClusterTest` from `news_scan_test.rb` to dedicated files with expanded coverage. Moved `XThreadPostJobTest`, `ScheduledPostPublishJobTest`, and `ScheduledThreadPostJobTest` from `x_thread_jobs_test.rb` to dedicated files.
+
 ## [1.9.4.1] - 2026-02-25
 
 ### Changed
