@@ -104,6 +104,39 @@ function mockFetchResponse(data: unknown, status = 200) {
   };
 }
 
+// ─── matchMedia mock (jsdom doesn't implement it) ───────────
+function mockMatchMedia(matches = false) {
+  const listeners: ((e: MediaQueryListEvent) => void)[] = [];
+  const mql = {
+    matches,
+    addEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => listeners.push(fn),
+    removeEventListener: (_event: string, fn: (e: MediaQueryListEvent) => void) => {
+      const idx = listeners.indexOf(fn);
+      if (idx >= 0) listeners.splice(idx, 1);
+    },
+  };
+  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue(mql));
+  return { mql, listeners };
+}
+
+function mockMatchMediaMobile() {
+  // For mobile: (max-width: 767px) matches, (min-width: 768px)... doesn't
+  vi.stubGlobal('matchMedia', vi.fn().mockImplementation((query: string) => ({
+    matches: query === '(max-width: 767px)',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })));
+}
+
+function mockMatchMediaDesktop() {
+  // For desktop: neither mobile nor tablet matches
+  vi.stubGlobal('matchMedia', vi.fn().mockImplementation(() => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })));
+}
+
 describe('XThreadDesigner', () => {
   /*
    * Generation Status Lifecycle (React polling):
@@ -122,6 +155,7 @@ describe('XThreadDesigner', () => {
     vi.clearAllMocks();
     vi.mocked(fetch).mockReset();
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockMatchMediaDesktop();
   });
 
   afterEach(() => {
@@ -1679,5 +1713,74 @@ describe('XThreadDesigner', () => {
     }, mockXConnectionConnected);
 
     expect(screen.getByText('Tweet 1 exceeds 280 chars')).toBeInTheDocument();
+  });
+
+  // ─── Responsive layout tests ─────────────────────────────────
+  //
+  //   Mobile (<768px):     sidebar hidden, bottom action bar + overlay
+  //   Tablet (768-1023px): narrower sidebar (200px)
+  //   Desktop (≥1024px):   full sidebar (280px)
+
+  it('mobile: hides sidebar and shows action bar', async () => {
+    mockMatchMediaMobile();
+    await renderDesigner();
+
+    expect(screen.queryByTestId('posting-sidebar')).not.toBeInTheDocument();
+    expect(screen.getByTestId('mobile-action-bar')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-sidebar-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-post-now')).toBeInTheDocument();
+  });
+
+  it('mobile: settings button opens sidebar overlay', async () => {
+    mockMatchMediaMobile();
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    });
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+      this.dispatchEvent(new Event('close'));
+    });
+
+    await renderDesigner();
+
+    // Click settings to open overlay
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-sidebar-toggle'));
+    });
+
+    // Sidebar content now visible in overlay
+    await waitFor(() => {
+      expect(screen.getByText('X Account')).toBeInTheDocument();
+    });
+  });
+
+  it('mobile: Post button disabled when no X connection', async () => {
+    mockMatchMediaMobile();
+    await renderDesigner({}, mockXConnectionDisconnected);
+
+    const postButton = screen.getByTestId('mobile-post-now');
+    expect(postButton).toBeDisabled();
+  });
+
+  it('mobile: shows View on X link when posted', async () => {
+    mockMatchMediaMobile();
+    await renderDesigner({
+      status: 'posted',
+      thread_url: 'https://x.com/garrytan/status/123',
+      posted_at: '2026-02-22T12:00:00Z',
+    });
+
+    expect(screen.getByTestId('mobile-view-on-x')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-view-on-x')).toHaveAttribute('href', 'https://x.com/garrytan/status/123');
+    // Post button should not appear in posted state
+    expect(screen.queryByTestId('mobile-post-now')).not.toBeInTheDocument();
+  });
+
+  it('desktop: shows inline sidebar, no action bar', async () => {
+    mockMatchMediaDesktop();
+    await renderDesigner();
+
+    expect(screen.getByTestId('posting-sidebar')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-action-bar')).not.toBeInTheDocument();
   });
 });

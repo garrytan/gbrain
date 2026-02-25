@@ -19,9 +19,11 @@ interface MobileOverlayProps {
   title: string;
   mode: 'drawer' | 'fullscreen';
   children: React.ReactNode;
+  headerClassName?: string;
+  contentClassName?: string;
 }
 
-export function MobileOverlay({ open, onClose, title, mode, children }: MobileOverlayProps) {
+export function MobileOverlay({ open, onClose, title, mode, children, headerClassName, contentClassName }: MobileOverlayProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -61,13 +63,13 @@ export function MobileOverlay({ open, onClose, title, mode, children }: MobileOv
           : { inset: 0, width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%', margin: 0 }),
       }}
     >
-      <div className="flex flex-col h-full bg-white" style={isDrawer ? { boxShadow: '4px 0 12px rgba(0,0,0,0.15)' } : undefined}>
+      <div className={`flex flex-col h-full ${contentClassName || 'bg-white'}`} style={isDrawer ? { boxShadow: '4px 0 12px rgba(0,0,0,0.15)' } : undefined}>
         {/* Header */}
-        <div className="flex items-center justify-between px-3 py-2.5 border-b border-gray-200 bg-[#fafafa] shrink-0">
-          <span className="text-[13px] font-semibold text-gray-600 truncate">{title}</span>
+        <div className={`flex items-center justify-between px-3 py-2.5 border-b shrink-0 ${headerClassName || 'border-gray-200 bg-[#fafafa]'}`}>
+          <span className={`text-[13px] font-semibold truncate ${headerClassName ? '' : 'text-gray-600'}`}>{title}</span>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 text-xl leading-none bg-transparent border-0 cursor-pointer p-1 ml-2"
+            className={`text-xl leading-none bg-transparent border-0 cursor-pointer p-1 ml-2 ${headerClassName ? 'hover:opacity-70' : 'text-gray-400 hover:text-gray-600'}`}
             aria-label="Close"
           >
             &times;

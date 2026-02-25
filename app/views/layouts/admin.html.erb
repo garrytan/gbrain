@@ -2,7 +2,7 @@
 <html>
   <head>
     <title>Admin - <%= content_for(:title) || "Garry's List" %></title>
-    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>
 
@@ -212,7 +212,7 @@
         </div>
         <script>setTimeout(function(){ var el = document.getElementById('bearFlash'); if(el) el.style.opacity='0'; setTimeout(function(){ if(el) el.style.display='none'; }, 400); }, 4000);</script>
       <% end %>
-      <main class="admin-main flex-1" style="height: calc(100vh - 32px); overflow: hidden;">
+      <main class="admin-main flex-1" style="height: calc(100dvh - 32px); overflow: hidden;">
         <%= yield %>
       </main>
     <% else %>
