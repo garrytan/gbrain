@@ -110,6 +110,7 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 **All tests must pass before PR (MANDATORY):** Do NOT create a PR unless ALL of these pass:
 - `bin/test-lane` (Rails unit/integration tests)
 - `npm run test` (Vitest/React tests)
+- `bin/e2e` (Playwright E2E tests — signup, magic link, application flow)
 - `EVAL_VERBOSE=1 bin/test-lane --eval test/evals/<suite>.rb` (FULL run of all relevant eval suites — not a subset)
 - `API_SMOKE=1 bin/test-lane test/smoke/` (smoke tests, if applicable)
 
@@ -206,10 +207,11 @@ Quick ref: `bin/setup-workspace`, `bin/rails "db:backup:restore[latest,prod]"`, 
 | `bin/test-lane` | Rails tests in a claimed DB lane |
 | `bin/test-lane --eval test/evals/<suite>.rb` | Eval tests in a claimed DB lane |
 | `npm run test` | React/Vitest tests |
+| `bin/e2e` | Playwright E2E tests (browser-level flows) |
 | `API_SMOKE=1 bin/test-lane test/smoke/` | Smoke tests (real external API calls) |
 
 **Garry's shorthand:**
-- **"run regular"** = `bin/test-lane` + `npm run test`
+- **"run regular"** = `bin/test-lane` + `npm run test` + `bin/e2e`
 - **"run evals"** = `bin/test-lane --eval test/evals/<suite>.rb`
 - **"run smoke"** = `API_SMOKE=1 bin/test-lane test/smoke/`
 - **"run all"** = all of the above (use 2 lanes for rails + evals simultaneously)

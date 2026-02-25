@@ -151,6 +151,7 @@ Then appends `_a` or `_b` for the claimed lane.
 |---------|--------------|
 | `bin/test-lane` | Rails tests (mocked external APIs) |
 | `npm run test` | React/Vitest tests |
+| `bin/e2e` | Playwright E2E tests (builds assets, loads fixtures, starts Rails on :3001) |
 | `bin/test-lane --eval test/evals/<suite>.rb` | LLM evals (real API, costs money) |
 | `API_SMOKE=1 bin/test-lane test/smoke/` | Smoke tests (real external APIs) |
 
@@ -248,3 +249,34 @@ The test reads the OAuth token from the dev database (encrypted columns are hand
 | Video transcription | Groq Whisper | `groq.api_key` |
 | Districts | Cicero | `cicero.api_key` |
 | Web search | Exa | `exa.api_key` |
+
+## Playwright E2E Tests
+
+Browser-level tests that exercise full user flows against a real Rails test server. Located in `test/e2e/`.
+
+### Running
+
+```bash
+bin/e2e                                    # All E2E tests
+bin/e2e test/e2e/signup-and-apply.spec.ts  # Single spec
+bin/e2e --ui                               # Playwright visual debugger
+```
+
+`bin/e2e` handles: asset build → DB prepare → fixture load → start Rails on :3001 → run Playwright.
+
+### What's tested
+
+| Flow | What it covers |
+|------|---------------|
+| Homepage email signup | Popup appears, enter email, see "Check your email" confirmation |
+| Post show email signup | Same flow on a post detail page |
+| Magic link auth | Sign up → get token via test endpoint → visit magic link → redirected to /membership |
+| Full application | Step 0 (name/location/TOS) → Step 1 (civic issues) → Step 2 (4 essays) → Step 3 (social skip) → Step 4 (review) → Submit → "Under Review" |
+
+### Key details
+
+- **No API keys needed:** `MembershipApplicationEvaluator` fails open in test env (rescue → `{ pass: true }`)
+- **Fixtures:** `bin/e2e-load-fixtures.rb` loads a minimal subset (users, posts, permaslugs, etc.) with Rails 8.1 FK validation monkey-patched away
+- **Test-only endpoint:** `GET /test/magic_link_token?email=...` returns a token for magic link auth (guarded by `Rails.env.test?`)
+- **Config:** `playwright.config.ts` — webServer on :3001, chromium only, workers: 1, CI-aware retries
+- **Auth helper:** `test/e2e/helpers/auth.ts` provides `signIn()` and `signInAsAdmin()` for tests that need pre-authenticated sessions

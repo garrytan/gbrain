@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.6.0] - 2026-02-25
+
+### Added
+- **Playwright E2E test infrastructure** — `bin/e2e` runner, `playwright.config.ts`, fixture loader (`bin/e2e-load-fixtures.rb`), and test-only `TestSupportController` for magic link tokens. Tests 4 user flows: homepage email signup, post show email signup, magic link authentication, and full membership application (all 5 steps through submit).
+- **Auth helper for E2E tests** — `test/e2e/helpers/auth.ts` provides `signIn()` and `signInAsAdmin()` mirroring Capybara helpers.
+
+### Fixed
+- **Restored email popup controller** — `email_popup_controller.js` was accidentally deleted in v0.18 when the EmailSubscriber system was removed, breaking the signup popup on all pages for unauthenticated visitors. The popup HTML was kept but the Stimulus controller that shows it was gone.
+
+### Changed
+- **Updated test documentation** — CLAUDE.md and TESTING.md now include `bin/e2e` in test commands, "run regular" shorthand, and pre-PR checklist.
+
 ## [1.9.5.0] - 2026-02-25
 
 ### Added
