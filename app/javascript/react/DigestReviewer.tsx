@@ -5,7 +5,8 @@ import { apiFetch, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor 
 import type { EmbeddableMedia } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
-import { UserInfoPanel } from './shared/UserInfoPanel';
+import { UserContextPanel } from './shared/UserContextPanel';
+import type { ScreeningFlag } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
@@ -58,11 +59,20 @@ interface EmailDetail {
   diff: string | null;
   user_context: Record<string, unknown>;
   post_data: Record<string, unknown>;
+  personal_references: Record<string, unknown> | null;
   membership_status: string | null;
   affinity_score: number | null;
   admin_summary: string | null;
-  social_connections: { provider: string; username: string | null; profile_url: string | null }[];
+  social_connections: { provider: string; username: string | null; profile_url: string | null; verified?: boolean }[];
   memories: { category: string; content: string }[];
+  location?: string | null;
+  applied_at?: string | null;
+  approved_at?: string | null;
+  lifetime?: boolean;
+  recommendation?: string | null;
+  affinity_reasoning?: string | null;
+  flags?: ScreeningFlag[] | null;
+  essays?: Record<string, string | null> | null;
   llm_prompt: string | null;
   llm_response: string | null;
   llm_model: string | null;
@@ -118,7 +128,7 @@ function CollapsibleSection({ title, defaultOpen = false, children }: {
   );
 }
 
-function UserContextPanel({ context }: { context: Record<string, unknown> }) {
+function UserContextDebugPanel({ context }: { context: Record<string, unknown> }) {
   if (!context || Object.keys(context).length === 0) return null;
 
   const renderValue = (val: unknown): string => {
@@ -280,6 +290,195 @@ function EmbedsReference({ posts, media }: { posts: EmbeddablePost[]; media: Emb
   );
 }
 
+function ArticleSelectionPanel({ postData, personalReferences }: {
+  postData: Record<string, unknown>;
+  personalReferences: Record<string, unknown> | null;
+}) {
+  const posts = (postData?.posts as Array<Record<string, unknown>>) || [];
+  const selectionNotes = (postData?.selection_notes as string) || '';
+  const refs = personalReferences || {};
+
+  const hasContent = selectionNotes || posts.length > 0 || Object.keys(refs).length > 0;
+  if (!hasContent) return null;
+
+  const relevanceLabel = (score: number | null | undefined): string => {
+    if (score == null) return '';
+    if (score >= 0.5) return 'high';
+    if (score >= 0.2) return 'medium';
+    return 'low';
+  };
+
+  const relevanceColor = (label: string): string => {
+    if (label === 'high') return '#059669';
+    if (label === 'medium') return '#d97706';
+    return '#9ca3af';
+  };
+
+  const essayRefs = (refs.essay_references as string[]) || [];
+  const memoryRefs = (refs.memory_references as string[]) || [];
+  const politicianRefs = (refs.politician_references as string[]) || [];
+  const personalQuestion = (refs.personal_question as string) || '';
+
+  const hasRefs = essayRefs.length > 0 || memoryRefs.length > 0 || politicianRefs.length > 0 || personalQuestion;
+
+  return (
+    <CollapsibleSection title="Article Selection" defaultOpen>
+      <div className="text-xs">
+        {selectionNotes && (
+          <div className="mb-2 p-2 bg-blue-50 rounded text-[12px] italic text-gray-700 leading-relaxed" data-testid="selection-notes">
+            {selectionNotes}
+          </div>
+        )}
+
+        {hasRefs && (
+          <div className="mb-2">
+            <div className="font-semibold text-gray-500 mb-1">Personal References Used</div>
+            {essayRefs.length > 0 && (
+              <div className="mb-0.5"><span className="text-gray-400">Essays:</span> {essayRefs.join(', ')}</div>
+            )}
+            {memoryRefs.length > 0 && (
+              <div className="mb-0.5"><span className="text-gray-400">Memories:</span> {memoryRefs.join(', ')}</div>
+            )}
+            {politicianRefs.length > 0 && (
+              <div className="mb-0.5"><span className="text-gray-400">Politicians:</span> {politicianRefs.join(', ')}</div>
+            )}
+            {personalQuestion && (
+              <div className="mb-0.5"><span className="text-gray-400">Question:</span> {personalQuestion}</div>
+            )}
+          </div>
+        )}
+
+        {posts.length > 0 && (
+          <div>
+            <div className="font-semibold text-gray-500 mb-1">Articles by Relevance</div>
+            {[...posts]
+              .sort((a, b) => ((b.relevance_score as number) || 0) - ((a.relevance_score as number) || 0))
+              .map((post) => {
+                const label = relevanceLabel(post.relevance_score as number);
+                const channels = (post.channels as string[]) || [];
+                const channelMatch = (post.user_channel_match as string[]) || [];
+                const hasRead = post.user_has_read as boolean;
+                return (
+                  <div key={String(post.id)} className="mb-1.5 pl-2 border-l-2" style={{ borderColor: relevanceColor(label) }}>
+                    <div className="text-gray-800 font-medium">{String(post.title || 'Untitled')}</div>
+                    <div className="text-gray-400">
+                      {label && <span style={{ color: relevanceColor(label) }}>{label} relevance</span>}
+                      {channels.length > 0 && <span>{label ? ' · ' : ''}Channels: {channels.join(', ')}</span>}
+                      {channelMatch.length > 0 && <span className="text-green-600"> (match)</span>}
+                      {hasRead && <span className="text-amber-600"> · Already seen</span>}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </div>
+    </CollapsibleSection>
+  );
+}
+
+function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSuccess }: {
+  open: boolean;
+  onClose: () => void;
+  regenerateUrl: string;
+  csrfToken: string;
+  onSuccess: () => void;
+}) {
+  const [scope, setScope] = useState<'all' | 'generated' | 'generated_plus_n'>('generated');
+  const [additionalCount, setAdditionalCount] = useState(50);
+  const [instructions, setInstructions] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (open && textareaRef.current) autosize(textareaRef.current);
+    return () => { if (textareaRef.current) autosize.destroy(textareaRef.current); };
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleSubmit = async () => {
+    setSubmitting(true);
+    try {
+      const body: Record<string, string | number> = { scope };
+      if (instructions.trim()) body.special_instructions = instructions;
+      if (scope === 'generated_plus_n') body.additional_count = additionalCount;
+      await apiFetch(regenerateUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
+      onSuccess();
+      onClose();
+    } catch {
+      // Error handling — modal stays open
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50" onClick={onClose}>
+      <div
+        className="bg-white rounded-lg shadow-xl w-[460px] max-w-[90vw] p-5"
+        onClick={e => e.stopPropagation()}
+        data-testid="bulk-regenerate-modal"
+      >
+        <div className="text-base font-semibold mb-4">Regenerate Digest</div>
+
+        <div className="mb-4">
+          <div className="text-sm font-medium mb-2">Scope</div>
+          <label className="flex items-center gap-2 mb-1.5 text-[13px] cursor-pointer">
+            <input type="radio" name="regen-scope" checked={scope === 'all'} onChange={() => setScope('all')} />
+            All — regenerate every email
+          </label>
+          <label className="flex items-center gap-2 mb-1.5 text-[13px] cursor-pointer">
+            <input type="radio" name="regen-scope" checked={scope === 'generated'} onChange={() => setScope('generated')} />
+            Already generated — only generated/approved/skipped/failed
+          </label>
+          <label className="flex items-center gap-2 text-[13px] cursor-pointer">
+            <input type="radio" name="regen-scope" checked={scope === 'generated_plus_n'} onChange={() => setScope('generated_plus_n')} />
+            Generated and
+            <input
+              type="number"
+              value={additionalCount}
+              onChange={e => setAdditionalCount(parseInt(e.target.value) || 0)}
+              min={1}
+              max={9999}
+              disabled={scope !== 'generated_plus_n'}
+              className="w-16 px-1.5 py-0.5 border border-gray-300 rounded text-center text-[13px]"
+              style={{ opacity: scope !== 'generated_plus_n' ? 0.4 : 1 }}
+              data-testid="additional-count-input"
+            />
+            more
+          </label>
+        </div>
+
+        <div className="mb-4">
+          <div className="text-sm font-medium mb-1">Revision Instructions</div>
+          <textarea
+            ref={textareaRef}
+            value={instructions}
+            onChange={e => setInstructions(e.target.value)}
+            placeholder="Focus more on housing, less on climate. Make subject lines punchier."
+            className="w-full p-2 border border-gray-300 rounded text-[13px] resize-none min-h-[60px] box-border"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <button onClick={onClose} className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white cursor-pointer">
+            Cancel
+          </button>
+          <button
+            onClick={handleSubmit}
+            disabled={submitting}
+            className="px-3 py-1.5 text-[13px] border-0 rounded bg-blue-600 text-white cursor-pointer"
+            style={{ opacity: submitting ? 0.6 : 1 }}
+          >
+            {submitting ? 'Regenerating...' : 'Regenerate'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   run: DigestRun;
   statusUrl: string;
@@ -340,6 +539,7 @@ function DigestReviewer({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<EmailDetail | null>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editSubject, setEditSubject] = useState('');
   const [editBody, setEditBody] = useState('');
@@ -348,9 +548,12 @@ function DigestReviewer({
   const [simulateReplyText, setSimulateReplyText] = useState('');
   const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
   const [digestFilter, setDigestFilter] = useState<string>('to_review');
+  const digestFilterRef = useRef(digestFilter);
+  digestFilterRef.current = digestFilter;
   const [digestSearch, setDigestSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [counts, setCounts] = useState<Record<string, number>>({ to_review: 0, skipped: 0, sent: 0, all: 0 });
+  const [regenModalOpen, setRegenModalOpen] = useState(false);
   const { toast: actionToast, showToast: showActionToast } = useToast();
 
   // Debounced search (300ms) — triggers server re-fetch
@@ -402,7 +605,7 @@ function DigestReviewer({
         setSelectedId(prev => prev ?? items[0].id);
       }
     });
-  }, [listUrl, run.status]);
+  }, [listUrl, run.status, refreshKey]);
 
   // Load detail when selection or run status changes
   useEffect(() => {
@@ -460,6 +663,8 @@ function DigestReviewer({
   const currentIndex = emails.findIndex(e => e.id === selectedId);
   const currentStatus = currentIndex >= 0 ? emails[currentIndex].status : null;
   const isSent = currentStatus === 'sent' || currentStatus === 'sending';
+
+  const { navigateNext, navigatePrev, removeItem } = useListNavigation(emails, selectedId, setSelectedId);
 
   // ─── State Machine ──────────────────────────────────────────
   //
@@ -551,10 +756,15 @@ function DigestReviewer({
       showActionToast('Unskipped');
     } else {
       // Skip: generated/approved → skipped (advance to next)
-      updateEmailStatus(skipId, 'skipped', undefined, prevSt);
+      if (digestFilter === 'to_review') {
+        removeItem(skipId, setEmails);
+        refetchCounts();
+      } else {
+        updateEmailStatus(skipId, 'skipped', undefined, prevSt);
+        const next = findNextPending();
+        if (next) setSelectedId(next);
+      }
       showActionToast('Skipped');
-      const next = findNextPending();
-      if (next) setSelectedId(next);
     }
 
     setLoadingAction('skip');
@@ -564,12 +774,16 @@ function DigestReviewer({
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
     } catch {
       // Rollback on failure
-      updateEmailStatus(skipId, prevSt);
+      if (!isUnskip && digestFilter === 'to_review') {
+        setRefreshKey(k => k + 1); // Trigger refetch to restore
+      } else {
+        updateEmailStatus(skipId, prevSt);
+      }
       showActionToast(isUnskip ? 'Error unskipping' : 'Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  }, [selectedId, loadingAction, isActionable, currentStatus, emails, csrfToken, emailsUrl]);
+  }, [selectedId, loadingAction, isActionable, currentStatus, digestFilter, removeItem, emails, csrfToken, emailsUrl]);
 
   const handleSendSingle = async () => {
     if (!selectedId || !detail || loadingAction || !isActionable || currentStatus !== 'generated') return;
@@ -764,10 +978,6 @@ function DigestReviewer({
     return () => window.removeEventListener('keydown', handler);
   }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
 
-  // Server-side filtering: emails are already filtered by the server.
-  // j/k navigation walks the server-filtered list.
-  const { navigateNext, navigatePrev } = useListNavigation(emails, selectedId, setSelectedId);
-
   // Derive local counts for status-specific UI elements (approved queue, sending spinner)
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
@@ -783,13 +993,36 @@ function DigestReviewer({
         const data: EmailSummary[] = resp.items || resp;
         if (resp.counts) setCounts(resp.counts);
         // Selective merge: only update sending → sent transitions
-        setEmails(prev => prev.map(local => {
-          const remote = data.find(d => d.id === local.id);
-          if (remote && (local.status === 'sending' || local.status === 'approved') && remote.status === 'sent') {
-            return { ...local, status: 'sent' };
-          }
-          return local;
-        }));
+        if (digestFilterRef.current === 'to_review') {
+          // Remove sent items from to_review filter
+          setEmails(prev => {
+            const toRemove = new Set<number>();
+            prev.forEach(local => {
+              const remote = data.find((d: EmailSummary) => d.id === local.id);
+              if (remote && (local.status === 'sending' || local.status === 'approved') && remote.status === 'sent') {
+                toRemove.add(local.id);
+              }
+            });
+            if (toRemove.size > 0) {
+              const filtered = prev.filter(e => !toRemove.has(e.id));
+              if (filtered.length === 0) {
+                setSelectedId(null);
+              } else if (toRemove.has(selectedId!)) {
+                setSelectedId(filtered[0].id);
+              }
+              return filtered;
+            }
+            return prev;
+          });
+        } else {
+          setEmails(prev => prev.map(local => {
+            const remote = data.find((d: EmailSummary) => d.id === local.id);
+            if (remote && (local.status === 'sending' || local.status === 'approved') && remote.status === 'sent') {
+              return { ...local, status: 'sent' };
+            }
+            return local;
+          }));
+        }
         // If selected email just transitioned to sent, refetch detail
         const selectedRemote = data.find(d => d.id === selectedId);
         if (selectedRemote && selectedRemote.status === 'sent') {
@@ -848,21 +1081,30 @@ function DigestReviewer({
 
   const contextContent = detail ? (
     <div className="flex-1 overflow-y-auto">
-      <UserInfoPanel
+      <UserContextPanel
         name={detail.user_name}
         email={detail.user_email}
+        userId={detail.user_id}
         affinityScore={detail.affinity_score}
         adminSummary={detail.admin_summary}
         membershipStatus={detail.membership_status}
+        location={detail.location}
+        appliedAt={detail.applied_at}
+        approvedAt={detail.approved_at}
+        lifetime={detail.lifetime}
+        recommendation={detail.recommendation}
+        affinityReasoning={detail.affinity_reasoning}
+        flags={detail.flags}
+        essays={detail.essays}
         socialConnections={detail.social_connections || []}
         memories={detail.memories || []}
-        userId={detail.user_id}
       />
       <div className="px-3 pb-3">
+        <ArticleSelectionPanel postData={detail.post_data} personalReferences={detail.personal_references} />
         <EmbedsReference posts={embeddablePosts} media={embeddableMedia} />
         <DiffPanel diff={detail.diff} />
         <AiLogsPanel detail={detail} />
-        <UserContextPanel context={detail.user_context} />
+        <UserContextDebugPanel context={detail.user_context} />
       </div>
     </div>
   ) : (
@@ -872,6 +1114,16 @@ function DigestReviewer({
   return (
     <div className="flex flex-col h-full font-sans relative">
       <Toast message={actionToast} />
+      <BulkRegenerateModal
+        open={regenModalOpen}
+        onClose={() => setRegenModalOpen(false)}
+        regenerateUrl={regenerateUrl}
+        csrfToken={csrfToken}
+        onSuccess={() => {
+          setRun(prev => ({ ...prev, status: 'generating' }));
+          setRefreshKey(k => k + 1);
+        }}
+      />
 
       {/* Mobile header bar */}
       {isMobile && (
@@ -909,6 +1161,13 @@ function DigestReviewer({
                   {loadingAction === 'approveAll' ? 'Queueing...' : `Queue All (${generatedCount})`}
                 </button>
               )}
+              <button
+                onClick={() => setRegenModalOpen(true)}
+                className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border border-gray-300 bg-white text-gray-700 cursor-pointer`}
+                data-testid="bulk-regenerate-btn"
+              >
+                Regenerate...
+              </button>
               <button
                 onClick={handleSendQueued}
                 disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
