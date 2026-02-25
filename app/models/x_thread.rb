@@ -17,10 +17,11 @@
 #                          success│       │error
 #                          ┌──────▼──┐ ┌──▼─────┐
 #                          │ posted  │ │ failed  │
-#                          └─────────┘ └────┬────┘
-#                                      retry!│
-#                                      (resumes from first un-posted tweet)
-#                                           └──► posting
+#                          └──────┬──┘ └────┬────┘
+#                       reset_to │    retry!│
+#                       _draft!  │    (resumes from first un-posted tweet)
+#                                │          └──► posting
+#                                └──► draft (debug: clears x_tweet_ids)
 #
 # ─── Posting Recovery ────────────────────────────────────────────
 #
@@ -128,6 +129,22 @@ class XThread < ApplicationRecord
     update!(status: "cancelled")
   end
 
+  # Debug: reset a posted or failed thread back to draft.
+  # Clears all posting metadata so the thread can be re-posted.
+  def reset_to_draft!
+    raise_invalid_transition!("draft") unless posted? || failed?
+    tweets_cleaned = tweets.map { |t| t.merge("x_tweet_id" => nil, "posted_at" => nil) }
+    update!(
+      status: "draft",
+      tweets: tweets_cleaned,
+      root_tweet_id: nil,
+      posted_at: nil,
+      last_error: nil,
+      error_count: 0,
+      posted_by: nil
+    )
+  end
+
   # ─── Tweet Helpers ───────────────────────────────────────────
 
   def tweet_count
@@ -232,8 +249,8 @@ class XThread < ApplicationRecord
     "draft" => %w[scheduled posting cancelled],
     "scheduled" => %w[draft posting cancelled],
     "posting" => %w[posted failed],
-    "posted" => [],
-    "failed" => %w[posting],
+    "posted" => %w[draft],
+    "failed" => %w[posting draft],
     "cancelled" => %w[draft]
   }.freeze
 

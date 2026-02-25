@@ -349,6 +349,7 @@ Rails.application.routes.draw do
         post :post_now
         post :mine_atoms
         post :assemble
+        post :reset_to_draft
       end
     end
     resources :processing_runs, only: [:index, :show] do

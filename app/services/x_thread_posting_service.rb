@@ -3,7 +3,24 @@
 # Auth: uses posted_by user's X OAuth token (set by controller at post_now time).
 # Falls back to created_by if posted_by is nil (e.g. scheduled threads).
 #
-# ─── Posting Pipeline ─────────────────────────────────────────
+# ─── Entry Points ───────────────────────────────────────────
+#
+#   Controller (post_now)           Controller (retry_post)
+#   ├─ set posted_by                ├─ set posted_by
+#   ├─ x_thread.post_now!          └─ enqueue XThreadPostJob
+#   │  (draft/scheduled → posting)     (thread stays failed)
+#   └─ enqueue XThreadPostJob
+#                 │                          │
+#                 ▼                          ▼
+#   XThreadPostJob#perform ─► XThreadPostingService#post!
+#                              ├─ fetch_oauth_token!
+#                              ├─ transition_to_posting!
+#                              │  ├─ posting? → noop (already transitioned)
+#                              │  ├─ draft/scheduled? → post_now!
+#                              │  └─ failed? → retry!
+#                              └─ post tweets...
+#
+# ─── Per-Tweet Pipeline ─────────────────────────────────────
 #
 #   For each tweet (in position order):
 #
@@ -136,7 +153,10 @@ class XThreadPostingService
   end
 
   def transition_to_posting!
-    if @x_thread.draft? || @x_thread.scheduled?
+    if @x_thread.posting?
+      # Already transitioned by controller — nothing to do
+      return
+    elsif @x_thread.draft? || @x_thread.scheduled?
       @x_thread.post_now!
     elsif @x_thread.failed?
       @x_thread.retry!
