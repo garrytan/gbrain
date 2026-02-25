@@ -314,6 +314,8 @@ module PostGenerationCore
   rescue JSON::ParserError
     # LLM sometimes leaks extra trailing } from parent object — trim and retry
     trimmed = str.rstrip
+    # 3 iterations handles the common case: LLM wraps tool output in 1-3 extra braces
+    # from the surrounding JSON structure. More than 3 indicates a deeper parse issue.
     3.times do
       break unless trimmed.end_with?("}")
       trimmed = trimmed[0..-2].rstrip
@@ -572,6 +574,7 @@ module PostGenerationCore
           messages: [{ role: :user, content: generation_prompt }],
           tools: [generation_tool],
           tool_choice: { type: "tool", name: "create_post" },
+          effort: "max",
           max_tokens: 16384
         )
         tool_use = response[:tool_use]&.first
@@ -802,7 +805,7 @@ module PostGenerationCore
     body.gsub(/\n{3,}/, "\n\n")
   end
 
-  # Replace em dashes (—) with periods. Em dashes are an instant AI tell.
+  # Replace em dashes (—) with commas. Em dashes are an instant AI tell.
   # Handles both spaced (" — ") and unspaced ("word—word") forms.
   # Capitalizes the word after the replacement period.
   def strip_em_dashes(body)
@@ -821,7 +824,7 @@ module PostGenerationCore
     # Clean up double commas that might result
     result = result.gsub(/,,/, ",")
 
-    log_info "Replaced #{count} em dash(es) with periods"
+    log_info "Replaced #{count} em dash(es) with commas"
     result
   end
 

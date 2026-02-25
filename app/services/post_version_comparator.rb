@@ -12,7 +12,7 @@
 #                            │
 #                            ▼
 #              ┌──────────────────────────┐
-#              │ Opus 4.6 adaptive thinking│
+#              │ Opus 4.6 thinking+effort:high│
 #              │ compare_versions tool     │
 #              │ ~3-5 min                  │
 #              └────────────┬─────────────┘
@@ -176,6 +176,7 @@ class PostVersionComparator
       tools: [comparison_tool],
       tool_choice: { type: "auto" },
       thinking: { type: "adaptive" },
+      effort: "high",
       max_tokens: 16384
     )
 
@@ -188,6 +189,7 @@ class PostVersionComparator
         messages: [{ role: :user, content: prompt }],
         tools: [comparison_tool],
         tool_choice: { type: "tool", name: "compare_versions" },
+        effort: "high",
         max_tokens: 16384
       )
       tool_use = response[:tool_use]&.first

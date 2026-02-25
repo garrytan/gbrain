@@ -127,18 +127,16 @@ class Admin::InboxController < Admin::BaseController
   private
 
   def filtered_conversation_ids(filter)
+    statuses = latest_conversation_statuses
     case filter
     when "all"
-      UserReply.distinct.pluck(:conversation_id).compact
+      statuses.keys
     when "sent"
-      UserReply.where(inbox_status: "responded")
-               .distinct.pluck(:conversation_id).compact
+      statuses.select { |_, s| s == "sent" }.keys
     when "skipped"
-      UserReply.where(inbox_status: "skipped")
-               .distinct.pluck(:conversation_id).compact
-    else # needs_review — actionable conversations only
-      UserReply.where(inbox_status: %w[needs_review approved])
-               .distinct.pluck(:conversation_id).compact
+      statuses.select { |_, s| s == "skipped" }.keys
+    else # needs_review — actionable conversations
+      statuses.select { |_, s| %w[pending generating generated approved failed].include?(s) }.keys
     end
   end
 
@@ -152,27 +150,9 @@ class Admin::InboxController < Admin::BaseController
   end
 
   def compute_inbox_counts
-    # Latest reply per conversation via DISTINCT ON
-    latest_replies = UserReply.select(
-      "DISTINCT ON (conversation_id) conversation_id, inbox_status"
-    ).where.not(conversation_id: nil)
-     .order(Arel.sql("conversation_id, COALESCE(received_at, created_at) DESC"))
-
-    # Latest response draft per conversation
-    latest_drafts = UserEmail.select(
-      "DISTINCT ON (conversation_id) conversation_id, status"
-    ).where(email_type: "response")
-     .where.not(conversation_id: nil)
-     .order(Arel.sql("conversation_id, created_at DESC"))
-
-    draft_map = latest_drafts.index_by(&:conversation_id)
-
     counts = { needs_review: 0, approved: 0, skipped: 0, sending: 0, sent: 0, failed: 0, all: 0 }
-
-    latest_replies.each do |r|
+    latest_conversation_statuses.each_value do |display|
       counts[:all] += 1
-      display = derive_display_status(r.inbox_status, draft_map[r.conversation_id]&.status)
-
       case display
       when "approved" then counts[:approved] += 1
       when "skipped" then counts[:skipped] += 1
@@ -182,7 +162,6 @@ class Admin::InboxController < Admin::BaseController
       else counts[:needs_review] += 1 # pending, generated, generating
       end
     end
-
     counts
   end
 
@@ -236,6 +215,32 @@ class Admin::InboxController < Admin::BaseController
         latest_at: latest_at&.iso8601
       }
     end.sort_by { |c| c[:latest_at] || "" }.reverse
+  end
+
+  # Latest display status per conversation, memoized per request.
+  # Used by both filtered_conversation_ids and compute_inbox_counts
+  # to ensure filtering and counting are always consistent.
+  def latest_conversation_statuses
+    @latest_conversation_statuses ||= begin
+      # Latest reply per conversation via DISTINCT ON
+      latest_replies = UserReply.select(
+        "DISTINCT ON (conversation_id) conversation_id, inbox_status"
+      ).where.not(conversation_id: nil)
+       .order(Arel.sql("conversation_id, COALESCE(received_at, created_at) DESC"))
+
+      # Latest response draft per conversation
+      latest_drafts = UserEmail.select(
+        "DISTINCT ON (conversation_id) conversation_id, status"
+      ).where(email_type: "response")
+       .where.not(conversation_id: nil)
+       .order(Arel.sql("conversation_id, created_at DESC"))
+
+      draft_map = latest_drafts.index_by(&:conversation_id)
+
+      latest_replies.each_with_object({}) do |r, map|
+        map[r.conversation_id] = derive_display_status(r.inbox_status, draft_map[r.conversation_id]&.status)
+      end
+    end
   end
 
   # Replicate frontend deriveStatus logic
