@@ -40,7 +40,7 @@ module EvalPostSerializer
   # Without it, deserialized posts would skip the snapshot, losing the prior tier's content.
   SERIALIZED_POST_FIELDS = %i[
     title subtitle structured_content outline image_caption
-    featured_content_media_id research_context generation_prompt
+    research_context generation_prompt
     user_prompt synthesis_context generation_status generated_at
   ].freeze
 
@@ -87,6 +87,8 @@ module EvalPostSerializer
       val = data[f.to_s]
       post.send("#{f}=", val.is_a?(Hash) ? val.deep_stringify_keys : val)
     end
+    # Skip featured_content_media_id — FK to content_media that doesn't exist across tier runs
+    post.featured_content_media_id = nil
     post.content_bundle = bundle
     post.author = User.garry_tan
     post.status = :draft
