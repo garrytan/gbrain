@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.1.2] - 2026-02-25
+
+### Fixed
+- **Broken LinkedIn profile images in admin view** — LinkedIn/CrustData CDN URLs expire after hours/days. Admin membership detail now prefers the S3-backed avatar (downloaded at OAuth time) over the expiring snapshot URL.
+- **Avatar scraping moved to background job** — `AvatarScrapeJob` replaces synchronous `AvatarScraperService` call in OAuth callbacks, making LinkedIn/X connect faster.
+
 ## [1.9.1.1] - 2026-02-25
 
 ### Fixed
