@@ -148,6 +148,12 @@ fi
 export INSTANCE=$WORKSPACE_NAME
 echo ""
 
+# ─── Step 2b: Git hooks ──────────────────────────────────────
+echo "▶ Step 2b: Configuring git hooks"
+git config core.hooksPath .githooks
+echo "  Set core.hooksPath to .githooks"
+echo ""
+
 # ─── Step 3: npm install ───────────────────────────────────────
 echo "▶ Step 3: Installing node dependencies"
 npm install --silent
