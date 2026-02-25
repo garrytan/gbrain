@@ -143,6 +143,9 @@ module ActiveSupport
         XApiService.any_instance.stubs(:upload_media).returns({
           "data" => { "id" => "12345", "processing_info" => { "state" => "succeeded" } }
         })
+        XApiService.any_instance.stubs(:delete_tweet).returns({
+          "data" => { "deleted" => true }
+        })
 
         # Stub election data source services (no real HTTP calls)
         VoteSmartService.any_instance.stubs(:http_get).returns({})

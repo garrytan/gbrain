@@ -517,19 +517,27 @@ class XApiService
     make_authenticated_request(uri, body: body, token: token)
   end
 
-  # Upload media via X API v2 chunked upload (INIT → APPEND → FINALIZE).
+  # Delete a tweet. Requires OAuth 2.0 user token with tweet.write scope.
+  def delete_tweet(tweet_id:, token:)
+    uri = URI("https://api.x.com/2/tweets/#{tweet_id}")
+    log "[XApiService] DELETE /2/tweets/#{tweet_id}"
+    make_authenticated_delete(uri, token: token)
+  end
+
+  # Upload media via X API v2 dedicated upload endpoints (INIT → APPEND → FINALIZE).
   # Uses OAuth 2.0 user token with media.write scope.
   #
-  # ┌────────────────────────────────────────────────────────────┐
-  # │  INIT    → POST /2/media/upload  command=INIT             │
-  # │            returns { data: { id: "MEDIA_ID" } }           │
-  # │  APPEND  → POST /2/media/upload  command=APPEND           │
-  # │            multipart: media_id, segment_index=0, media    │
-  # │            returns 2xx (empty body or minimal JSON)        │
-  # │  FINALIZE → POST /2/media/upload  command=FINALIZE        │
-  # │            returns { data: { id, processing_info } }      │
-  # │            raise if processing_info.state == "failed"     │
-  # └────────────────────────────────────────────────────────────┘
+  # ┌─────────────────────────────────────────────────────────────────┐
+  # │  INIT     → POST /2/media/upload/initialize                    │
+  # │             JSON body: { media_type, total_bytes, media_category }
+  # │             returns { id: "MEDIA_ID" }                          │
+  # │  APPEND   → POST /2/media/upload/:id/append                    │
+  # │             multipart: segment_index=0, media (binary)          │
+  # │             returns 2xx (empty body or minimal JSON)             │
+  # │  FINALIZE → POST /2/media/upload/:id/finalize                  │
+  # │             empty POST, returns { id, processing_info }         │
+  # │             raise if processing_info.state == "failed"          │
+  # └─────────────────────────────────────────────────────────────────┘
   #
   # @param file_data [String] Raw binary media data
   # @param media_type [String] MIME type (e.g., "image/jpeg")
@@ -682,44 +690,64 @@ class XApiService
     end
   end
 
-  # ─── v2 Media Upload helpers ──────────────────────────────────
+  # DELETE with OAuth 2.0 user token
+  def make_authenticated_delete(uri, token:)
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 30
 
-  MEDIA_UPLOAD_URI = "/2/media/upload".freeze
-
-  # INIT: create upload session, returns media_id string
-  def media_init(http, media_type:, total_bytes:, token:)
-    request = Net::HTTP::Post.new(MEDIA_UPLOAD_URI)
+    request = Net::HTTP::Delete.new(uri)
     request["Authorization"] = "Bearer #{token}"
-    request["Content-Type"] = "application/x-www-form-urlencoded"
-    request.set_form_data(
-      "command" => "INIT",
-      "media_type" => media_type,
-      "total_bytes" => total_bytes.to_s,
-      "media_category" => "tweet_image"
-    )
+
+    response = http.request(request)
+
+    case response
+    when Net::HTTPSuccess, Net::HTTPNoContent
+      response.body.present? ? JSON.parse(response.body) : { "data" => { "deleted" => true } }
+    when Net::HTTPTooManyRequests
+      raise RateLimitError.new("Rate limited", response, retry_count: @rate_limit_retry_count)
+    else
+      error_body = begin
+        JSON.parse(response.body)
+      rescue StandardError
+        { "error" => response.body }
+      end
+      raise ApiError.new("API error: #{response.code} - #{error_body}", response)
+    end
+  end
+
+  # ─── v2 Media Upload helpers (dedicated endpoints) ───────────
+
+  MEDIA_UPLOAD_BASE = "/2/media/upload".freeze
+
+  # INIT: create upload session via POST /2/media/upload/initialize
+  # JSON body, returns media_id string
+  def media_init(http, media_type:, total_bytes:, token:)
+    request = Net::HTTP::Post.new("#{MEDIA_UPLOAD_BASE}/initialize")
+    request["Authorization"] = "Bearer #{token}"
+    request["Content-Type"] = "application/json"
+    request.body = {
+      media_type: media_type,
+      total_bytes: total_bytes,
+      media_category: "tweet_image"
+    }.to_json
 
     response = http.request(request)
     handle_media_response!(response, "INIT")
 
     result = JSON.parse(response.body)
-    media_id = result.dig("data", "id")
+    media_id = result.dig("data", "id") || result["id"]
     raise ApiError.new("No media_id in INIT response: #{result.inspect}") unless media_id
     media_id
   end
 
-  # APPEND: upload file data as a single segment
+  # APPEND: upload file data via POST /2/media/upload/:id/append
+  # Multipart body with segment_index and media binary
   def media_append(http, media_id:, file_data:, token:)
     boundary = "----XUpload#{SecureRandom.hex(16)}"
 
     body = "".b
-    # command field
-    body << "--#{boundary}\r\n"
-    body << "Content-Disposition: form-data; name=\"command\"\r\n\r\n"
-    body << "APPEND\r\n"
-    # media_id field
-    body << "--#{boundary}\r\n"
-    body << "Content-Disposition: form-data; name=\"media_id\"\r\n\r\n"
-    body << "#{media_id}\r\n"
     # segment_index field
     body << "--#{boundary}\r\n"
     body << "Content-Disposition: form-data; name=\"segment_index\"\r\n\r\n"
@@ -732,7 +760,7 @@ class XApiService
     body << "\r\n"
     body << "--#{boundary}--\r\n"
 
-    request = Net::HTTP::Post.new(MEDIA_UPLOAD_URI)
+    request = Net::HTTP::Post.new("#{MEDIA_UPLOAD_BASE}/#{media_id}/append")
     request["Authorization"] = "Bearer #{token}"
     request["Content-Type"] = "multipart/form-data; boundary=#{boundary}"
     request.body = body
@@ -741,15 +769,11 @@ class XApiService
     handle_media_response!(response, "APPEND")
   end
 
-  # FINALIZE: complete the upload, returns parsed response with media_id
+  # FINALIZE: complete the upload via POST /2/media/upload/:id/finalize
+  # Empty POST, returns parsed response with media_id and processing_info
   def media_finalize(http, media_id:, token:)
-    request = Net::HTTP::Post.new(MEDIA_UPLOAD_URI)
+    request = Net::HTTP::Post.new("#{MEDIA_UPLOAD_BASE}/#{media_id}/finalize")
     request["Authorization"] = "Bearer #{token}"
-    request["Content-Type"] = "application/x-www-form-urlencoded"
-    request.set_form_data(
-      "command" => "FINALIZE",
-      "media_id" => media_id
-    )
 
     response = http.request(request)
     handle_media_response!(response, "FINALIZE")

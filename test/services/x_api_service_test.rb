@@ -570,22 +570,22 @@ class XApiServiceMediaUploadTest < ActiveSupport::TestCase
     # Verify 3 requests were made
     assert_equal 3, requests_log.length
 
-    # INIT: form-encoded
-    assert_match %r{application/x-www-form-urlencoded}, requests_log[0][:content_type]
-    assert_match(/command=INIT/, requests_log[0][:body])
+    # INIT: JSON to /2/media/upload/initialize
+    assert_match %r{application/json}, requests_log[0][:content_type]
+    assert_equal "/2/media/upload/initialize", requests_log[0][:path]
 
-    # APPEND: multipart
+    # APPEND: multipart to /2/media/upload/:id/append
     assert_match %r{multipart/form-data}, requests_log[1][:content_type]
+    assert_match %r{/2/media/upload/\d+/append}, requests_log[1][:path]
 
-    # FINALIZE: form-encoded
-    assert_match %r{application/x-www-form-urlencoded}, requests_log[2][:content_type]
-    assert_match(/command=FINALIZE/, requests_log[2][:body])
+    # FINALIZE: empty POST to /2/media/upload/:id/finalize
+    assert_match %r{/2/media/upload/\d+/finalize}, requests_log[2][:path]
 
     # Returns finalize response with media_id
     assert_equal "1234567890", result.dig("data", "id")
   end
 
-  test "upload_media INIT sends correct form fields" do
+  test "upload_media INIT sends correct JSON fields" do
     requests_log = []
     responses = [
       stub_response(200, { "data" => { "id" => "999" } }.to_json),
@@ -596,11 +596,10 @@ class XApiServiceMediaUploadTest < ActiveSupport::TestCase
     stub_media_http_with_sequence(responses, requests_log)
     @service.upload_media(file_data: @file_data, media_type: "image/png", token: @token)
 
-    init_body = requests_log[0][:body]
-    assert_match(/command=INIT/, init_body)
-    assert_match(/media_type=image%2Fpng/, init_body)
-    assert_match(/total_bytes=#{@file_data.bytesize}/, init_body)
-    assert_match(/media_category=tweet_image/, init_body)
+    init_body = JSON.parse(requests_log[0][:body])
+    assert_equal "image/png", init_body["media_type"]
+    assert_equal @file_data.bytesize, init_body["total_bytes"]
+    assert_equal "tweet_image", init_body["media_category"]
   end
 
   test "upload_media APPEND sends binary file data in multipart body" do
@@ -616,9 +615,9 @@ class XApiServiceMediaUploadTest < ActiveSupport::TestCase
 
     append_body = requests_log[1][:body]
     assert_includes append_body, @file_data
-    assert_includes append_body, "APPEND"
-    assert_includes append_body, "media_id"
     assert_includes append_body, "segment_index"
+    # media_id is in the URL path, not the body
+    assert_match %r{/2/media/upload/999/append}, requests_log[1][:path]
   end
 
   test "upload_media uses Bearer token auth on all requests" do
