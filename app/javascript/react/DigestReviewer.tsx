@@ -349,7 +349,15 @@ function DigestReviewer({
   const [simulateReplyStatus, setSimulateReplyStatus] = useState<string | null>(null);
   const [digestFilter, setDigestFilter] = useState<string>('to_review');
   const [digestSearch, setDigestSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [counts, setCounts] = useState<Record<string, number>>({ to_review: 0, skipped: 0, sent: 0, all: 0 });
   const { toast: actionToast, showToast: showActionToast } = useToast();
+
+  // Debounced search (300ms) — triggers server re-fetch
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(digestSearch), 300);
+    return () => clearTimeout(timer);
+  }, [digestSearch]);
 
   // Debounced preview body
   const [debouncedBody, setDebouncedBody] = useState(editBody);
@@ -366,16 +374,35 @@ function DigestReviewer({
   // Sync selected email ↔ URL hash (e.g. #email-42)
   useHashSelection('email', selectedId, setSelectedId);
 
-  // Load email list (refetch when run status changes, e.g. generation completes)
+  // Build list URL with server-side filter/search params
+  const listUrl = useMemo(() => {
+    const url = new URL(emailsUrl, window.location.origin);
+    url.searchParams.set('filter', digestFilter);
+    if (debouncedSearch) url.searchParams.set('q', debouncedSearch);
+    return url.pathname + url.search;
+  }, [emailsUrl, digestFilter, debouncedSearch]);
+
+  // Refetch counts from server (called after actions)
+  const refetchCounts = useCallback(() => {
+    const url = new URL(emailsUrl, window.location.origin);
+    url.searchParams.set('filter', 'all');
+    apiFetch(url.pathname + url.search, csrfToken).then(r => r.json()).then(data => {
+      if (data.counts) setCounts(data.counts);
+    }).catch(() => {});
+  }, [emailsUrl, csrfToken]);
+
+  // Load email list with server-side filtering (refetch on filter/search/run status change)
   useEffect(() => {
-    apiFetch(emailsUrl, csrfToken).then(r => r.json()).then(data => {
-      setEmails(data);
-      if (data.length > 0) {
+    apiFetch(listUrl, csrfToken).then(r => r.json()).then(data => {
+      const items = data.items || data;
+      setEmails(items);
+      if (data.counts) setCounts(data.counts);
+      if (items.length > 0) {
         // Only auto-select first email if no hash-based selection
-        setSelectedId(prev => prev ?? data[0].id);
+        setSelectedId(prev => prev ?? items[0].id);
       }
     });
-  }, [emailsUrl, run.status]);
+  }, [listUrl, run.status]);
 
   // Load detail when selection or run status changes
   useEffect(() => {
@@ -482,6 +509,8 @@ function DigestReviewer({
     } else if (prevStatus === 'approved' && status !== 'approved') {
       setRun(prev => ({ ...prev, approved_count: Math.max(0, prev.approved_count - 1) }));
     }
+    // Refetch server-side counts after status change
+    refetchCounts();
   };
 
   const handleApprove = useCallback(async () => {
@@ -735,38 +764,24 @@ function DigestReviewer({
     return () => window.removeEventListener('keydown', handler);
   }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
 
-  // Client-side filtering for sidebar (status + search)
-  const filteredEmails = emails.filter(e => {
-    if (digestFilter === 'to_review') {
-      if (!['pending', 'generating', 'generated', 'approved', 'sending'].includes(e.status)) return false;
-    } else if (digestFilter === 'skipped') {
-      if (e.status !== 'skipped') return false;
-    } else if (digestFilter === 'sent') {
-      if (e.status !== 'sent') return false;
-    }
-    if (digestSearch) {
-      const q = digestSearch.toLowerCase();
-      if (!e.user_name.toLowerCase().includes(q) && !e.user_email.toLowerCase().includes(q)) return false;
-    }
-    return true;
-  });
+  // Server-side filtering: emails are already filtered by the server.
+  // j/k navigation walks the server-filtered list.
+  const { navigateNext, navigatePrev } = useListNavigation(emails, selectedId, setSelectedId);
 
-  // j/k navigation walks the filtered list, not the full list
-  const { navigateNext, navigatePrev } = useListNavigation(filteredEmails, selectedId, setSelectedId);
-
+  // Derive local counts for status-specific UI elements (approved queue, sending spinner)
   const approvedCount = emails.filter(e => e.status === 'approved').length;
   const pendingCount = emails.filter(e => ['pending', 'generated'].includes(e.status)).length;
   const generatedCount = emails.filter(e => e.status === 'generated').length;
-  const skippedCount = emails.filter(e => e.status === 'skipped').length;
   const sendingCount = emails.filter(e => e.status === 'sending').length;
-  const sentCount = emails.filter(e => e.status === 'sent').length;
   const failedCount = emails.filter(e => e.status === 'failed').length;
 
   // Poll email list while any are sending (to update left panel status dots)
   useEffect(() => {
     if (sendingCount === 0) return;
     const interval = setInterval(() => {
-      apiFetch(emailsUrl, csrfToken).then(r => r.json()).then((data: EmailSummary[]) => {
+      apiFetch(listUrl, csrfToken).then(r => r.json()).then((resp) => {
+        const data: EmailSummary[] = resp.items || resp;
+        if (resp.counts) setCounts(resp.counts);
         // Selective merge: only update sending → sent transitions
         setEmails(prev => prev.map(local => {
           const remote = data.find(d => d.id === local.id);
@@ -784,7 +799,7 @@ function DigestReviewer({
       });
     }, 3000);
     return () => clearInterval(interval);
-  }, [sendingCount, selectedId, emailsUrl, csrfToken]);
+  }, [sendingCount, selectedId, listUrl, csrfToken]);
 
   // Mobile layout state
   const isMobile = useIsMobile();
@@ -819,12 +834,12 @@ function DigestReviewer({
           ]}
         />
         <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-          {run.total_count} users | {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+          {run.total_count} users | {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}
         </div>
         <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
       </div>
       <ItemList
-        items={filteredEmails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
+        items={emails.map(e => ({ id: e.id, label: e.user_name, subLabel: e.user_email, status: e.status }))}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
       />
@@ -881,7 +896,7 @@ function DigestReviewer({
           {/* Top bar */}
           <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
             <div className={`${isMobile ? 'text-[11px]' : 'text-[13px]'} text-gray-500`}>
-              {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
+              {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}
             </div>
             <div className={`flex ${isMobile ? 'gap-1.5' : 'gap-2'}`}>
               {generatedCount > 0 && (

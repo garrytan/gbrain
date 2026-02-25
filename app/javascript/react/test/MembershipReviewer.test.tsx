@@ -5,6 +5,24 @@ import '@testing-library/jest-dom';
 import { MembershipReviewer } from '../MembershipReviewer';
 import type { MembershipReviewerProps, MembershipData } from '../MembershipReviewer';
 
+// ─── Types for test helpers ─────────────────────────────────────
+
+interface ListItem {
+  id: number;
+  label: string;
+  sub_label: string;
+  status: string;
+  score: number | null;
+}
+
+interface ListResponse {
+  items: ListItem[];
+  counts: Record<string, number>;
+  page: number;
+  pages: number;
+  has_more: boolean;
+}
+
 // ─── Mock Data ──────────────────────────────────────────────────
 
 const mockMemberships: MembershipData[] = [
@@ -86,6 +104,7 @@ const mockMemberships: MembershipData[] = [
 
 const defaultProps: MembershipReviewerProps = {
   reviewUrl: '/admin/memberships/review.json',
+  detailUrl: '/admin/memberships/:id/review_detail.json',
   csrfToken: 'test-csrf-token',
 };
 
@@ -105,13 +124,123 @@ function mockMatchMedia(matches = false) {
   return { mql, listeners };
 }
 
-// ─── Fetch Mock ──────────────────────────────────────────────────
+// ─── Helpers for list+detail mock ────────────────────────────────
 
-function createFetchMock() {
-  return vi.fn().mockImplementation((url: string, options?: RequestInit) => {
+/** Mirror of the component's getDisplayStatus for test-side computation */
+function testGetDisplayStatus(m: MembershipData): string {
+  if (m.status === 'rejected') return 'rejected';
+  if (m.skipped_at) return 'skipped';
+  if (m.welcome_email?.status === 'bounced') return 'bounced';
+  if (!m.welcome_email) return 'pending';
+  return m.welcome_email.status;
+}
+
+/** Convert MembershipData[] to a ListItem[] + counts, applying server-side filter logic */
+function buildListResponse(memberships: MembershipData[], filter = 'to_review', searchQ = '', pageNum = 1): ListResponse {
+  // Compute display status for each
+  const withStatus = memberships.map(m => ({ m, status: testGetDisplayStatus(m) }));
+
+  // Compute counts from ALL data (before filtering)
+  const toReviewItems = withStatus.filter(({ status }) => !['sent', 'sending', 'bounced', 'skipped', 'rejected'].includes(status));
+  const skippedItems = withStatus.filter(({ status }) => ['skipped', 'rejected', 'bounced'].includes(status));
+  const sentItems = withStatus.filter(({ status }) => ['sent', 'sending'].includes(status));
+
+  const counts: Record<string, number> = {
+    to_review: toReviewItems.length,
+    skipped: skippedItems.length,
+    sent: sentItems.length,
+    all: memberships.length,
+    queued: withStatus.filter(({ status }) => status === 'approved').length,
+    skipped_only: withStatus.filter(({ m }) => m.skipped_at != null && m.status !== 'rejected').length,
+    bounced: withStatus.filter(({ status }) => status === 'bounced').length,
+    sending: withStatus.filter(({ status }) => status === 'sending').length,
+    failed: withStatus.filter(({ status }) => status === 'failed').length,
+    ungenerated: withStatus.filter(({ m }) => !m.welcome_email).length,
+  };
+
+  // Apply filter
+  let filtered: typeof withStatus;
+  switch (filter) {
+    case 'to_review':
+      filtered = toReviewItems;
+      break;
+    case 'skipped':
+      filtered = skippedItems;
+      break;
+    case 'sent':
+      filtered = sentItems;
+      break;
+    case 'all':
+    default:
+      filtered = withStatus;
+      break;
+  }
+
+  // Apply search (by name or email, case-insensitive)
+  if (searchQ) {
+    const q = searchQ.toLowerCase();
+    filtered = filtered.filter(({ m }) =>
+      (m.user.name || '').toLowerCase().includes(q) || m.user.email.toLowerCase().includes(q)
+    );
+  }
+
+  const items: ListItem[] = filtered.map(({ m, status }) => ({
+    id: m.id,
+    label: m.user.name || m.user.email,
+    sub_label: m.user.email,
+    status,
+    score: m.screening?.affinity_score ?? null,
+  }));
+
+  return { items, counts, page: pageNum, pages: 1, has_more: false };
+}
+
+/**
+ * Creates a vi.fn() mock for fetch that handles:
+ * 1. List endpoint: /review.json → returns ListResponse via buildListResponse
+ * 2. Detail endpoint: /review_detail.json → returns full MembershipData
+ * 3. Action endpoints: /approve, /reject, /unreject, /skip, /unskip, /regenerate, /send_queued, etc.
+ *
+ * Options:
+ * - memberships: the source data (default: mockMemberships)
+ * - detailOverride: if provided, called with (id, callIndex) to return custom MembershipData for detail endpoint
+ *   (useful for polling tests where detail data changes over time)
+ */
+function createServerMock(
+  memberships: MembershipData[] = mockMemberships,
+  options?: {
+    detailOverride?: (id: number, callIndex: number) => MembershipData;
+  }
+): ReturnType<typeof vi.fn> {
+  let detailCallCount = 0;
+
+  return vi.fn().mockImplementation((url: string, _options?: RequestInit) => {
+    // List endpoint
     if (url.includes('/review.json')) {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(mockMemberships) });
+      const urlObj = new URL(url, 'http://localhost');
+      const filter = urlObj.searchParams.get('filter') || 'to_review';
+      const q = urlObj.searchParams.get('q') || '';
+      const page = Number(urlObj.searchParams.get('page') || '1');
+      const response = buildListResponse(memberships, filter, q, page);
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(response) });
     }
+
+    // Detail endpoint
+    if (url.includes('/review_detail.json')) {
+      detailCallCount++;
+      const idMatch = url.match(/\/memberships\/(\d+)\//);
+      const id = idMatch ? Number(idMatch[1]) : 0;
+
+      if (options?.detailOverride) {
+        const data = options.detailOverride(id, detailCallCount);
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
+      }
+
+      const membership = memberships.find(m => m.id === id) || memberships[0];
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(membership) });
+    }
+
+    // Action endpoints
     if (url.includes('/approve')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
     }
@@ -124,6 +253,15 @@ function createFetchMock() {
     if (url.includes('/regenerate_welcome')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'regenerating' }) });
     }
+    if (url.includes('/send_queued_welcomes')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ sent: 1 }) });
+    }
+    if (url.includes('/unskip')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'unskipped' }) });
+    }
+    if (url.includes('/skip')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'skipped' }) });
+    }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   });
 }
@@ -135,7 +273,7 @@ describe('MembershipReviewer', () => {
 
   beforeEach(() => {
     mockMatchMedia(false); // desktop by default
-    fetchMock = createFetchMock();
+    fetchMock = createServerMock();
     vi.stubGlobal('fetch', fetchMock);
     // Clear URL hash so tests don't bleed state into each other
     window.location.hash = '';
@@ -234,9 +372,7 @@ describe('MembershipReviewer', () => {
   });
 
   it('renders Generate button when no welcome email', async () => {
-    const noWelcomeMock = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve([mockMemberships[1]]) })
-    );
+    const noWelcomeMock = createServerMock([mockMemberships[1]]);
     vi.stubGlobal('fetch', noWelcomeMock);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -246,13 +382,11 @@ describe('MembershipReviewer', () => {
   });
 
   it('renders generating spinner when welcome email is generating', async () => {
-    const generating = [{
+    const generating: MembershipData[] = [{
       ...mockMemberships[0],
       welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
     }];
-    const genMock = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
-    );
+    const genMock = createServerMock(generating);
     vi.stubGlobal('fetch', genMock);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -341,9 +475,7 @@ describe('MembershipReviewer', () => {
   });
 
   it('empty state when no applications', async () => {
-    const emptyMock = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
-    );
+    const emptyMock = createServerMock([]);
     vi.stubGlobal('fetch', emptyMock);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -382,9 +514,7 @@ describe('MembershipReviewer', () => {
   });
 
   it('handles nil screening gracefully', async () => {
-    const noScreeningMock = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve([mockMemberships[1]]) })
-    );
+    const noScreeningMock = createServerMock([mockMemberships[1]]);
     vi.stubGlobal('fetch', noScreeningMock);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -505,15 +635,7 @@ describe('MembershipReviewer', () => {
       },
     ];
 
-    const twoFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(twoWithEmails) });
-      }
-      if (url.includes('/approve')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const twoFetch = createServerMock(twoWithEmails);
     vi.stubGlobal('fetch', twoFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -561,9 +683,7 @@ describe('MembershipReviewer', () => {
       ...mockMemberships[0],
       welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
     }];
-    const genFetch = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
-    );
+    const genFetch = createServerMock(generating);
     vi.stubGlobal('fetch', genFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -579,9 +699,7 @@ describe('MembershipReviewer', () => {
       ...mockMemberships[0],
       welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
     }];
-    const genFetch = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve(generating) })
-    );
+    const genFetch = createServerMock(generating);
     vi.stubGlobal('fetch', genFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -618,15 +736,7 @@ describe('MembershipReviewer', () => {
         welcome_email: { id: 201, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
       },
     ];
-    const mixedFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(mixed) });
-      }
-      if (url.includes('/approve')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const mixedFetch = createServerMock(mixed);
     vi.stubGlobal('fetch', mixedFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -657,11 +767,11 @@ describe('MembershipReviewer', () => {
 
   it('button re-enables when email generation completes via polling', async () => {
     // Start with generating email; polling every 3s will pick up the change.
-    const generating: MembershipData[] = [{
+    const generatingMembership: MembershipData = {
       ...mockMemberships[0],
       welcome_email: { id: 101, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
-    }];
-    const completedData: MembershipData[] = [{
+    };
+    const completedMembership: MembershipData = {
       ...mockMemberships[0],
       welcome_email: {
         id: 101, status: 'generated',
@@ -672,20 +782,15 @@ describe('MembershipReviewer', () => {
         final_subject: null, final_body: null, edited: false, diff: null,
         generated_at: '2026-02-17T10:00:00Z', approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [],
       },
-    }];
+    };
 
-    let callCount = 0;
-    const pollingFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        callCount++;
-        // First call returns generating, subsequent calls return generated
-        const data = callCount <= 1 ? generating : completedData;
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
-      }
-      if (url.includes('/approve')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    let detailCallCount = 0;
+    const pollingFetch = createServerMock([generatingMembership], {
+      detailOverride: (_id: number, _callIndex: number) => {
+        detailCallCount++;
+        // First detail call returns generating, subsequent calls return generated
+        return detailCallCount <= 1 ? generatingMembership : completedMembership;
+      },
     });
     vi.stubGlobal('fetch', pollingFetch);
 
@@ -771,15 +876,7 @@ describe('MembershipReviewer', () => {
       },
     ];
 
-    const twoFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(twoWithEmails) });
-      }
-      if (url.includes('/approve')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const twoFetch = createServerMock(twoWithEmails);
     vi.stubGlobal('fetch', twoFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -828,12 +925,7 @@ describe('MembershipReviewer', () => {
       },
     ];
 
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(withApproved) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    }));
+    vi.stubGlobal('fetch', createServerMock(withApproved));
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -849,15 +941,7 @@ describe('MembershipReviewer', () => {
       welcome_email: { ...mockMemberships[0].welcome_email!, status: 'approved' },
     }];
 
-    const batchFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(withApproved) });
-      }
-      if (url.includes('/send_queued_welcomes')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ sent: 1 }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const batchFetch = createServerMock(withApproved);
     vi.stubGlobal('fetch', batchFetch);
 
     // Mock window.confirm to auto-accept
@@ -880,33 +964,33 @@ describe('MembershipReviewer', () => {
   });
 
   it('sending poll updates sending to sent status', async () => {
-    const sendingData: MembershipData[] = [{
+    const sendingMembership: MembershipData = {
       ...mockMemberships[0],
       welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sending' },
-    }];
-    const sentData: MembershipData[] = [{
+    };
+    const sentMembership: MembershipData = {
       ...mockMemberships[0],
       welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sent' },
-    }];
+    };
 
-    let callCount = 0;
-    const pollingFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        callCount++;
-        const data = callCount <= 1 ? sendingData : sentData;
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    // Include a to_review item so the component renders the full UI with filter tabs
+    let detailCallCount = 0;
+    const pollingFetch = createServerMock([sendingMembership, mockMemberships[1]], {
+      detailOverride: (id: number, _callIndex: number) => {
+        if (id === mockMemberships[1].id) return mockMemberships[1];
+        detailCallCount++;
+        return detailCallCount <= 1 ? sendingMembership : sentMembership;
+      },
     });
     vi.stubGlobal('fetch', pollingFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
 
-    // Switch to "All" filter so sending/sent items are visible
+    // Switch to "Sent" filter so sending items are visible (sending is in the 'sent' filter)
     await waitFor(() => {
-      expect(screen.getByText('All')).toBeInTheDocument();
+      expect(screen.getByText('Sent')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('All'));
+    fireEvent.click(screen.getByText('Sent'));
 
     // Initially shows sending status
     await waitFor(() => {
@@ -914,11 +998,16 @@ describe('MembershipReviewer', () => {
       expect(sidebar!.textContent).toContain('Jane Chen');
     });
 
+    // Select Jane
+    const sidebar = document.querySelector('.w-60');
+    const entries = sidebar!.querySelectorAll('.overflow-y-auto > div');
+    fireEvent.click(entries[0]);
+
     // Wait for polling to update sending → sent
     await waitFor(() => {
-      // Should eventually show sent count
+      // Should eventually have polled the detail endpoint multiple times
       const fetchCalls = pollingFetch.mock.calls.filter((c: any[]) =>
-        c[0]?.includes('/review.json')
+        c[0]?.includes('/review_detail.json')
       );
       expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
     }, { timeout: 8000 });
@@ -936,7 +1025,7 @@ describe('MembershipReviewer', () => {
     fireEvent.keyDown(window, { key: 'x' });
 
     await waitFor(() => {
-      // Should advance to Tom (no welcome email)
+      // After skip, advances to Tom (no welcome email)
       expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
       // Should have called skip API
       const skipCalls = fetchMock.mock.calls.filter((c: any[]) =>
@@ -952,12 +1041,7 @@ describe('MembershipReviewer', () => {
       { ...mockMemberships[0], skipped_at: '2026-02-17T10:00:00Z' },
       { ...mockMemberships[1] },
     ];
-    const skippedFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSkipped) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const skippedFetch = createServerMock(withSkipped);
     vi.stubGlobal('fetch', skippedFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -984,15 +1068,7 @@ describe('MembershipReviewer', () => {
       { ...mockMemberships[0], skipped_at: '2026-02-17T10:00:00Z' },
       { ...mockMemberships[1] },
     ];
-    const unskipFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSkipped) });
-      }
-      if (url.includes('/unskip')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'unskipped' }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const unskipFetch = createServerMock(withSkipped);
     vi.stubGlobal('fetch', unskipFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1075,12 +1151,7 @@ describe('MembershipReviewer', () => {
       },
       { ...mockMemberships[1] }, // Tom, id:2, applied
     ];
-    const mixedFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(mixed) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const mixedFetch = createServerMock(mixed);
     vi.stubGlobal('fetch', mixedFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1111,7 +1182,7 @@ describe('MembershipReviewer', () => {
   });
 
   it('j/k only navigates search-filtered items', async () => {
-    // Three applicants; search for "Jane" should only show Jane
+    // Three applicants; search for "Carol" should only show Carol
     const three: MembershipData[] = [
       { ...mockMemberships[0] }, // Jane
       { ...mockMemberships[1] }, // Tom
@@ -1127,12 +1198,7 @@ describe('MembershipReviewer', () => {
         welcome_email: null,
       },
     ];
-    const threeFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(three) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const threeFetch = createServerMock(three);
     vi.stubGlobal('fetch', threeFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1357,12 +1423,7 @@ describe('MembershipReviewer', () => {
         welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sent' },
       },
     ];
-    const sentFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSent) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const sentFetch = createServerMock(withSent);
     vi.stubGlobal('fetch', sentFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1389,12 +1450,7 @@ describe('MembershipReviewer', () => {
         welcome_email: { ...mockMemberships[0].welcome_email!, status: 'sent' },
       },
     ];
-    const sentFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(withSent) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const sentFetch = createServerMock(withSent);
     vi.stubGlobal('fetch', sentFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1426,12 +1482,7 @@ describe('MembershipReviewer', () => {
         welcome_email: { ...mockMemberships[0].welcome_email!, status: 'approved' },
       },
     ];
-    const approvedFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(withApproved) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    const approvedFetch = createServerMock(withApproved);
     vi.stubGlobal('fetch', approvedFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1452,9 +1503,7 @@ describe('MembershipReviewer', () => {
   });
 
   it('status pane hidden when no welcome email', async () => {
-    const noEmailFetch = vi.fn().mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve([mockMemberships[1]]) })
-    );
+    const noEmailFetch = createServerMock([mockMemberships[1]]);
     vi.stubGlobal('fetch', noEmailFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1475,12 +1524,7 @@ describe('MembershipReviewer', () => {
         retry_count: 5,
       },
     }];
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(failedData) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    }));
+    vi.stubGlobal('fetch', createServerMock(failedData));
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -1492,7 +1536,9 @@ describe('MembershipReviewer', () => {
   });
 
   it('status pane shows delivery timeline', async () => {
-    const sentData: MembershipData[] = [{
+    // Include a to_review item so the component renders the full UI with filter tabs,
+    // plus the sent item we want to inspect.
+    const sentJane: MembershipData = {
       ...mockMemberships[0],
       status: 'approved',
       welcome_email: {
@@ -1506,15 +1552,29 @@ describe('MembershipReviewer', () => {
           { event_type: 'opened', at: '2026-02-17T15:15:00Z' },
         ],
       },
-    }];
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(sentData) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    }));
+    };
+    const sentData: MembershipData[] = [sentJane, mockMemberships[1]];
+    vi.stubGlobal('fetch', createServerMock(sentData));
 
     render(<MembershipReviewer {...defaultProps} />);
+    // Wait for component to load with Tom in "To Review"
+    await waitFor(() => {
+      expect(screen.getByText('Sent')).toBeInTheDocument();
+    });
+
+    // Switch to "Sent" tab to see the sent Jane
+    fireEvent.click(screen.getByText('Sent'));
+
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Chen');
+    });
+
+    // Select Jane
+    const sidebar = document.querySelector('.w-60');
+    const entries = sidebar!.querySelectorAll('.overflow-y-auto > div');
+    fireEvent.click(entries[0]);
+
     await waitFor(() => {
       // Collapsed summary should show delivery status
       const collapsed = screen.getByTestId('status-pane-collapsed');
@@ -1557,19 +1617,12 @@ describe('MembershipReviewer', () => {
   });
 
   it('rejected membership shows Unreject button instead of approve/reject', async () => {
-    const rejectedData: MembershipData[] = [{
-      ...mockMemberships[0],
-      status: 'rejected',
-    }];
-    const rejectedFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(rejectedData) });
-      }
-      if (url.includes('/unreject')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    // Include a to_review item so the component renders the full UI with filter tabs
+    const rejectedData: MembershipData[] = [
+      { ...mockMemberships[0], status: 'rejected' },
+      mockMemberships[1], // Tom — in "to_review" so UI renders
+    ];
+    const rejectedFetch = createServerMock(rejectedData);
     vi.stubGlobal('fetch', rejectedFetch);
 
     render(<MembershipReviewer {...defaultProps} />);
@@ -1599,19 +1652,12 @@ describe('MembershipReviewer', () => {
   });
 
   it('unreject calls API and updates membership status optimistically', async () => {
-    const rejectedData: MembershipData[] = [{
-      ...mockMemberships[0],
-      status: 'rejected',
-    }];
-    const unrejectFetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/review.json')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(rejectedData) });
-      }
-      if (url.includes('/unreject')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'applied' }) });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-    });
+    // Include a to_review item so the component renders the full UI with filter tabs
+    const rejectedData: MembershipData[] = [
+      { ...mockMemberships[0], status: 'rejected' },
+      mockMemberships[1], // Tom — in "to_review" so UI renders
+    ];
+    const unrejectFetch = createServerMock(rejectedData);
     vi.stubGlobal('fetch', unrejectFetch);
 
     render(<MembershipReviewer {...defaultProps} />);

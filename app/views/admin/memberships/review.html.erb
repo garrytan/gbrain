@@ -3,6 +3,7 @@
 <div id="membership-reviewer"
      data-react-component="MembershipReviewer"
      data-review-url="<%= review_admin_memberships_path(format: :json) %>"
+     data-detail-url="<%= review_detail_admin_membership_path(':id', format: :json) %>"
      data-csrf-token="<%= form_authenticity_token %>"
      style="height: 100%;">
 </div>

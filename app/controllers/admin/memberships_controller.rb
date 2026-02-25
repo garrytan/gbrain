@@ -18,40 +18,96 @@ class Admin::MembershipsController < Admin::BaseController
     @social_connections = @membership.user.social_connections.order(:provider, :created_at)
   end
 
+  # GET /admin/memberships/review
+  # HTML: renders React mount point
+  # JSON: lightweight sidebar list with server-side filtering/search/pagination
+  #
+  # Params:
+  #   filter: to_review | skipped | sent | all (default: all)
+  #   q:      search by user name or email (ILIKE)
+  #   page:   page number for pagination (default: 1)
   def review
     respond_to do |format|
       format.html # renders review.html.erb (React mount point)
       format.json do
-        memberships = Membership.where(status: %w[ applied approved ])
+        base = Membership.where(status: %w[applied approved])
           .includes(user: [:applicant_screening, :social_connections], approved_by: [])
           .order(created_at: :desc)
 
-        user_ids = memberships.map(&:user_id)
-        welcome_emails = UserEmail.welcomes.where(user_id: user_ids).index_by(&:user_id)
+        # Batch preload welcome email statuses for filtering (lightweight)
+        all_user_ids = base.pluck(:user_id)
+        welcome_statuses = UserEmail.welcomes.where(user_id: all_user_ids)
+          .order(created_at: :desc)
+          .pluck(:user_id, :status)
+          .uniq(&:first)
+          .to_h
 
-        # Batch preload delivery events (1 query, not N+1)
-        sent_message_ids = welcome_emails.values.compact.filter_map(&:sent_message_id)
-        delivery_events = if sent_message_ids.any?
-          EmailEvent.where(resend_email_id: sent_message_ids)
-            .order(:created_at)
-            .group_by(&:resend_email_id)
-        else
-          {}
+        # Compute counts from full set before filtering
+        counts = compute_review_counts(base, welcome_statuses)
+
+        # Apply filter
+        scope = apply_review_filter(base, params[:filter], welcome_statuses)
+
+        # Search by user name or email
+        if params[:q].present?
+          q = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q])}%"
+          scope = scope.joins(:user).where("users.name ILIKE ? OR users.email_address ILIKE ?", q, q)
         end
 
-        # Batch 2: address-level bounces for all users (1 query)
-        addresses = memberships.map { |m| m.user.email_address&.strip&.downcase }.compact
-        address_bounces = if addresses.any?
-          EmailEvent.where(email_address: addresses, event_type: %w[bounced complained])
-            .order(:created_at)
-            .group_by { |e| e.email_address.strip.downcase }
-        else
-          {}
-        end
+        # Paginate
+        @pagy, memberships = pagy(scope, limit: 25)
 
-        render json: memberships.map { |m| serialize_for_review(m, welcome_emails[m.user_id], delivery_events, address_bounces) }
+        # Lightweight serialization for sidebar
+        items = memberships.map { |m|
+          email_status = welcome_statuses[m.user_id]
+          {
+            id: m.id,
+            label: m.user.display_name,
+            sub_label: m.user.email_address,
+            status: derive_review_status(m, email_status),
+            score: m.user.applicant_screening&.affinity_score
+          }
+        }
+
+        render json: {
+          items: items,
+          counts: counts,
+          page: @pagy.page,
+          pages: @pagy.pages,
+          has_more: @pagy.page < @pagy.pages
+        }
       end
     end
+  end
+
+  # GET /admin/memberships/:id/review_detail.json
+  # Full detail for selected membership (essays, screening, welcome email bodies)
+  def review_detail
+    membership = Membership.includes(user: [:applicant_screening, :social_connections])
+      .find(params[:id])
+
+    welcome_email = UserEmail.welcomes.where(user_id: membership.user_id).order(created_at: :desc).first
+
+    # Batch preload delivery events (1 query)
+    delivery_events = if welcome_email&.sent_message_id.present?
+      EmailEvent.where(resend_email_id: welcome_email.sent_message_id)
+        .order(:created_at)
+        .group_by(&:resend_email_id)
+    else
+      {}
+    end
+
+    # Address-level bounces (1 query)
+    addr = membership.user.email_address&.strip&.downcase
+    address_bounces = if addr.present?
+      EmailEvent.where(email_address: addr, event_type: %w[bounced complained])
+        .order(:created_at)
+        .group_by { |e| e.email_address.strip.downcase }
+    else
+      {}
+    end
+
+    render json: serialize_for_review(membership, welcome_email, delivery_events, address_bounces)
   end
 
   def approve
@@ -370,6 +426,97 @@ class Admin::MembershipsController < Admin::BaseController
   end
 
   private
+
+  # Derive a single display status for a membership, matching the client-side getDisplayStatus logic.
+  #
+  #   rejected  → 'rejected'
+  #   skipped   → 'skipped'
+  #   bounced   → 'bounced'
+  #   no email  → 'pending'
+  #   otherwise → welcome_email.status
+  def derive_review_status(membership, email_status)
+    return "rejected" if membership.status == "rejected"
+    return "skipped" if membership.skipped_at.present?
+    return "bounced" if email_status == "bounced"
+    return "pending" unless email_status
+    email_status
+  end
+
+  def apply_review_filter(base, filter, welcome_statuses)
+    case filter
+    when "to_review"
+      # Exclude sent, sending, bounced, skipped, rejected
+      sent_user_ids = welcome_statuses.select { |_, s| %w[sent sending bounced].include?(s) }.keys
+      scope = base.where(skipped_at: nil).where.not(status: "rejected")
+      scope = scope.where.not(user_id: sent_user_ids) if sent_user_ids.any?
+      scope
+    when "skipped"
+      # Skipped, rejected, or bounced
+      bounced_user_ids = welcome_statuses.select { |_, s| s == "bounced" }.keys
+      scope = base.where.not(skipped_at: nil)
+        .or(base.where(status: "rejected"))
+      scope = scope.or(base.where(user_id: bounced_user_ids)) if bounced_user_ids.any?
+      scope
+    when "sent"
+      sent_user_ids = welcome_statuses.select { |_, s| %w[sent sending].include?(s) }.keys
+      return base.none if sent_user_ids.empty?
+      base.where(user_id: sent_user_ids)
+    else # "all"
+      base
+    end
+  end
+
+  def compute_review_counts(base, welcome_statuses)
+    # Count memberships per review tab + detailed counts for batch action buttons
+    #
+    # Tab counts: to_review, skipped, sent, all
+    # Detail counts: queued, skipped_only, bounced, sending, failed, ungenerated
+    tab_to_review = 0
+    tab_skipped = 0
+    tab_sent = 0
+    queued = 0       # email approved, ready to send
+    skipped_only = 0 # skipped_at set (not rejected/bounced)
+    bounced = 0
+    sending = 0
+    failed = 0
+    ungenerated = 0  # no welcome email exists
+
+    base.each do |m|
+      status = derive_review_status(m, welcome_statuses[m.user_id])
+      case status
+      when "sent"
+        tab_sent += 1
+      when "sending"
+        tab_sent += 1
+        sending += 1
+      when "skipped"
+        tab_skipped += 1
+        skipped_only += 1
+      when "rejected"
+        tab_skipped += 1
+      when "bounced"
+        tab_skipped += 1
+        bounced += 1
+      when "approved"
+        tab_to_review += 1
+        queued += 1
+      when "failed"
+        tab_to_review += 1
+        failed += 1
+      when "pending"
+        tab_to_review += 1
+        ungenerated += 1
+      else # generating, generated
+        tab_to_review += 1
+      end
+    end
+
+    {
+      to_review: tab_to_review, skipped: tab_skipped, sent: tab_sent, all: base.size,
+      queued: queued, skipped_only: skipped_only, bounced: bounced,
+      sending: sending, failed: failed, ungenerated: ungenerated
+    }
+  end
 
   def serialize_for_review(membership, welcome_email, delivery_events_hash = {}, address_bounces_hash = {})
     user = membership.user

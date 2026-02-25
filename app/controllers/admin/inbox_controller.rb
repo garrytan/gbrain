@@ -2,23 +2,50 @@ class Admin::InboxController < Admin::BaseController
   def index
     @filter = params[:filter] || "needs_review"
 
-    conv_ids = case @filter
-    when "all"
-      UserReply.distinct.pluck(:conversation_id).compact
-    when "sent"
-      UserReply.where(inbox_status: "responded")
-               .distinct.pluck(:conversation_id).compact
-    when "skipped"
-      UserReply.where(inbox_status: "skipped")
-               .distinct.pluck(:conversation_id).compact
-    else # needs_review — actionable conversations only
-      UserReply.where(inbox_status: %w[needs_review approved])
-               .distinct.pluck(:conversation_id).compact
-    end
-
     respond_to do |format|
       format.html
-      format.json { render json: build_conversations(conv_ids) }
+      format.json do
+        conv_ids = filtered_conversation_ids(@filter)
+
+        # Search by user name/email or reply from_email
+        if params[:q].present?
+          conv_ids = search_conversation_ids(conv_ids, params[:q])
+        end
+
+        # Counts (before pagination, across all conversations)
+        counts = compute_inbox_counts
+
+        # Paginate
+        per_page = 25
+        page = (params[:page] || 1).to_i
+        total_pages = [(conv_ids.length.to_f / per_page).ceil, 1].max
+        paginated_ids = conv_ids.slice((page - 1) * per_page, per_page) || []
+
+        items = build_conversation_summaries(paginated_ids)
+
+        render json: {
+          items: items,
+          counts: counts,
+          page: page,
+          pages: total_pages,
+          has_more: page < total_pages
+        }
+      end
+    end
+  end
+
+  # GET /admin/inbox/conversation?id=123
+  # Full detail for a single conversation (messages, user context, attachments)
+  def conversation
+    conv_id = params[:id].to_i
+    conversations = build_conversations([conv_id])
+
+    conv = conversations.first
+    if conv && conv[:messages].any?
+      conv[:status] = derive_server_status(conv)
+      render json: conv
+    else
+      render json: { error: "Not found" }, status: :not_found
     end
   end
 
@@ -98,6 +125,160 @@ class Admin::InboxController < Admin::BaseController
   end
 
   private
+
+  def filtered_conversation_ids(filter)
+    case filter
+    when "all"
+      UserReply.distinct.pluck(:conversation_id).compact
+    when "sent"
+      UserReply.where(inbox_status: "responded")
+               .distinct.pluck(:conversation_id).compact
+    when "skipped"
+      UserReply.where(inbox_status: "skipped")
+               .distinct.pluck(:conversation_id).compact
+    else # needs_review — actionable conversations only
+      UserReply.where(inbox_status: %w[needs_review approved])
+               .distinct.pluck(:conversation_id).compact
+    end
+  end
+
+  def search_conversation_ids(conv_ids, query)
+    return conv_ids if conv_ids.empty?
+    q = "%#{ActiveRecord::Base.sanitize_sql_like(query)}%"
+    matching_user_ids = User.where("name ILIKE ? OR email_address ILIKE ?", q, q).pluck(:id)
+    UserReply.where(conversation_id: conv_ids)
+      .where("user_id IN (?) OR from_email ILIKE ?", matching_user_ids, q)
+      .distinct.pluck(:conversation_id)
+  end
+
+  def compute_inbox_counts
+    # Latest reply per conversation via DISTINCT ON
+    latest_replies = UserReply.select(
+      "DISTINCT ON (conversation_id) conversation_id, inbox_status"
+    ).where.not(conversation_id: nil)
+     .order(Arel.sql("conversation_id, COALESCE(received_at, created_at) DESC"))
+
+    # Latest response draft per conversation
+    latest_drafts = UserEmail.select(
+      "DISTINCT ON (conversation_id) conversation_id, status"
+    ).where(email_type: "response")
+     .where.not(conversation_id: nil)
+     .order(Arel.sql("conversation_id, created_at DESC"))
+
+    draft_map = latest_drafts.index_by(&:conversation_id)
+
+    counts = { needs_review: 0, approved: 0, skipped: 0, sending: 0, sent: 0, failed: 0, all: 0 }
+
+    latest_replies.each do |r|
+      counts[:all] += 1
+      display = derive_display_status(r.inbox_status, draft_map[r.conversation_id]&.status)
+
+      case display
+      when "approved" then counts[:approved] += 1
+      when "skipped" then counts[:skipped] += 1
+      when "sending" then counts[:sending] += 1
+      when "sent" then counts[:sent] += 1
+      when "failed" then counts[:failed] += 1
+      else counts[:needs_review] += 1 # pending, generated, generating
+      end
+    end
+
+    counts
+  end
+
+  def build_conversation_summaries(conv_ids)
+    return [] if conv_ids.empty?
+
+    # Latest reply per conversation (for status + display info)
+    latest_replies = UserReply.select(
+      "DISTINCT ON (conversation_id) id, conversation_id, user_id, from_email, inbox_status, subject, received_at, created_at"
+    ).where(conversation_id: conv_ids)
+     .order(Arel.sql("conversation_id, COALESCE(received_at, created_at) DESC"))
+
+    # Latest response draft per conversation (for status derivation)
+    latest_drafts = UserEmail.select(
+      "DISTINCT ON (conversation_id) conversation_id, status"
+    ).where(conversation_id: conv_ids, email_type: "response")
+     .order(Arel.sql("conversation_id, created_at DESC"))
+    draft_map = latest_drafts.index_by(&:conversation_id)
+
+    # First outbound email per conversation (for user context)
+    first_emails = UserEmail.select(
+      "DISTINCT ON (conversation_id) conversation_id, user_id"
+    ).where(conversation_id: conv_ids)
+     .where.not(email_type: "response")
+     .order(Arel.sql("conversation_id, created_at ASC"))
+    first_email_map = first_emails.index_by(&:conversation_id)
+
+    # Batch load users
+    user_ids = (latest_replies.map(&:user_id) + first_emails.map(&:user_id)).compact.uniq
+    users_by_id = User.where(id: user_ids).select(:id, :name, :email_address).index_by(&:id)
+
+    replies_by_conv = latest_replies.index_by(&:conversation_id)
+
+    conv_ids.filter_map do |conv_id|
+      reply = replies_by_conv[conv_id]
+      next unless reply
+
+      # Prefer user from first outbound email, fall back to reply user
+      first_email = first_email_map[conv_id]
+      user = first_email ? users_by_id[first_email.user_id] : users_by_id[reply.user_id]
+      cold_from = reply.from_email
+
+      status = derive_display_status(reply.inbox_status, draft_map[conv_id]&.status)
+      latest_at = (reply.received_at || reply.created_at)
+
+      {
+        id: conv_id,
+        label: user&.name || user&.email_address || cold_from || "Unknown sender",
+        sub_label: user&.email_address || cold_from || "",
+        status: status,
+        latest_at: latest_at&.iso8601
+      }
+    end.sort_by { |c| c[:latest_at] || "" }.reverse
+  end
+
+  # Replicate frontend deriveStatus logic
+  def derive_display_status(inbox_status, draft_status)
+    case inbox_status
+    when "skipped" then "skipped"
+    when "approved" then "approved"
+    when "responded" then "sent"
+    else
+      case draft_status
+      when "generating" then "generating"
+      when "approved" then "approved"
+      when "sending" then "sending"
+      when "sent" then "sent"
+      when "failed" then "failed"
+      when nil then "pending"
+      else "generated"
+      end
+    end
+  end
+
+  # Derive status from a full conversation hash (for detail endpoint)
+  def derive_server_status(conv)
+    inbound = conv[:messages].select { |m| m[:direction] == "inbound" }
+    last_reply = inbound.last
+
+    return "skipped" if last_reply&.dig(:inbox_status) == "skipped"
+    return "approved" if last_reply&.dig(:inbox_status) == "approved"
+    return "sent" if last_reply&.dig(:inbox_status) == "responded"
+
+    drafts = conv[:messages].select { |m| m[:direction] == "draft" }
+    last_draft = drafts.last
+    return "pending" unless last_draft
+
+    case last_draft[:status]
+    when "generating" then "generating"
+    when "approved" then "approved"
+    when "sending" then "sending"
+    when "sent" then "sent"
+    when "failed" then "failed"
+    else "generated"
+    end
+  end
 
   def build_conversations(conv_ids)
     return [] if conv_ids.empty?
