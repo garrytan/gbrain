@@ -55,7 +55,7 @@
       <%# ── Step 1: Civic Issues ── %>
       <div data-membership-form-target="step" data-evaluatable-step="civic_issues" class="hidden">
         <h3 class="font-display text-2xl text-earth-dark mb-2">What civic issues matter most to you?</h3>
-        <p class="text-sm text-hills mb-2"><%= FeatureFlag.enabled?(:show_political_ai) ? "We'll personalize your weekly emails and AI to focus on what matters to you." : "We'll personalize your weekly emails to focus on what matters to you." %></p>
+        <p class="text-sm text-hills mb-2"><%= FeatureFlag.enabled?(:show_political_ai) ? "We'll personalize your emails and AI to focus on what matters to you." : "We'll personalize your emails to focus on what matters to you." %></p>
         <p class="text-base text-hills mb-4">Select all that apply, and feel free to add your own</p>
         <%
           civic_issues = {

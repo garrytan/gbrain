@@ -1,7 +1,7 @@
 class User < ApplicationRecord
   GARRY_TAN_EMAIL = "garry@garryslist.org".freeze
-  EMAIL_FREQUENCIES = %w[off weekly].freeze
-  DEFAULT_EMAIL_FREQUENCY = "weekly".freeze
+  EMAIL_FREQUENCIES = %w[off daily weekly].freeze
+  DEFAULT_EMAIL_FREQUENCY = "daily".freeze
 
   has_secure_password validations: false
   has_one_attached :avatar

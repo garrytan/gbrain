@@ -3315,7 +3315,7 @@ CREATE TABLE public.users (
     created_at timestamp(6) without time zone NOT NULL,
     districts jsonb DEFAULT '{}'::jsonb,
     email_address character varying NOT NULL,
-    email_frequency character varying DEFAULT 'weekly'::character varying,
+    email_frequency character varying DEFAULT 'daily'::character varying,
     instagram_handle character varying,
     latitude numeric(10,7),
     location_history jsonb DEFAULT '[]'::jsonb,
@@ -8152,6 +8152,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260224082133'),
+('20260224081759'),
 ('20260223185559'),
 ('20260223033340'),
 ('20260223012917'),

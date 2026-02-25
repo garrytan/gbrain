@@ -238,6 +238,24 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert_equal false, result[:user_context][:is_first_digest]
   end
 
+  test "includes digest_count of sent emails" do
+    # No sent emails yet
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_equal 0, result[:user_context][:digest_count]
+
+    # Create some sent digest emails (each needs its own run due to unique constraint)
+    run1 = DigestRun.create!(frequency: "daily", status: "sent", period_start: 3.days.ago, period_end: 2.days.ago)
+    run2 = DigestRun.create!(frequency: "daily", status: "sent", period_start: 2.days.ago, period_end: 1.day.ago)
+    run3 = DigestRun.create!(frequency: "daily", status: "sent", period_start: 1.day.ago, period_end: Time.current)
+    UserEmail.create!(user: @user, digest_run: run1, email_type: "digest", status: "sent", sent_at: 2.days.ago)
+    UserEmail.create!(user: @user, digest_run: run2, email_type: "digest", status: "sent", sent_at: 1.day.ago)
+    # Non-sent email should not count
+    UserEmail.create!(user: @user, digest_run: run3, email_type: "digest", status: "generated")
+
+    result = DigestContextBuilder.build(@user.reload, @post_catalog)
+    assert_equal 2, result[:user_context][:digest_count]
+  end
+
   test "does not modify original post catalog" do
     original_first = @post_catalog.first.dup
     DigestContextBuilder.build(@user, @post_catalog)

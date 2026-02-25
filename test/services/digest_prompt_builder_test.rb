@@ -11,6 +11,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
       days_since_signup: 45,
       is_first_digest: false,
       last_digest_sent_at: "Feb 06, 2026",
+      digest_count: 12,
       political_origin_story: "Got into politics after ADU fight",
       issue_positions: [{ "issue" => "housing", "stance" => "support", "reasoning" => "YIMBY" }],
       admired_politicians: [{ "name" => "Scott Wiener", "reasons" => "housing bills" }],
@@ -34,7 +35,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     result = builder.build
 
     system = result[:system]
-    assert_includes system, "Garry Tan writing a weekly personal email"
+    assert_includes system, "Garry Tan writing a daily personal email"
     assert_includes system, "## Structure"
     assert_includes system, "## Example emails"
     assert_includes system, "## Voice"
@@ -42,16 +43,30 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "## Format"
   end
 
-  test "system prompt includes structure guidelines" do
+  test "system prompt includes new structure guidelines" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
-    result = builder.build
+    system = builder.build[:system]
 
-    system = result[:system]
-    assert_includes system, "Hi {first_name}"
-    assert_includes system, "TOP 3 STORIES"
-    assert_includes system, "THE QUESTION"
+    assert_includes system, "LEAD STORY"
+    assert_includes system, "MUST appear as a link"
+    assert_includes system, "QUESTION (optional)"
+    assert_includes system, "RELEVANCE SCORES"
     assert_includes system, "-Garry"
     assert_includes system, "garryslist.org/account"
+  end
+
+  test "system prompt bans chatty openers instead of suggesting them" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    # Old opener menu patterns should be gone
+    refute_includes system, "New signup:"
+    refute_includes system, "Subscriber with no membership"
+    refute_includes system, "Draft without TOS"
+    # Ban list should be present
+    assert_includes system, "Do NOT use"
+    assert_includes system, "glad you're here"  # in the ban list
+    assert_includes system, "welcome aboard"    # in the ban list
   end
 
   test "system prompt includes special instructions when provided" do
@@ -68,14 +83,14 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
   test "user message includes user context" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
-    result = builder.build
+    msg = builder.build[:user_message]
 
-    msg = result[:user_message]
     assert_includes msg, "Mike (Mike Chen)"
     assert_includes msg, "Active member since Jan 2026"
     assert_includes msg, "Days since signup: 45"
     assert_includes msg, "First digest: no"
     assert_includes msg, "Last digest: Feb 06, 2026"
+    assert_includes msg, "Digests sent so far: 12"
   end
 
   test "user message includes issue positions" do
@@ -161,7 +176,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result[:user_message], "First digest: yes"
   end
 
-  # --- Section 2: Voice ban list ---
+  # --- Voice ban list ---
 
   test "voice section bans AI tells" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
@@ -187,7 +202,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result[:system], "https://custom.example.com/prefs"
   end
 
-  # --- Section 1: Link requirement ---
+  # --- Link and image requirements ---
 
   test "top stories require links" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
@@ -195,15 +210,11 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "MUST include a **[Title](url)**"
   end
 
-  # --- Section 6: Tech deprioritization ---
-
   test "tech deprioritization instruction" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
     assert_includes system, "Do NOT prioritize tech"
   end
-
-  # --- Section 7: Proper names correction ---
 
   test "proper names correction instruction" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
@@ -212,15 +223,11 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "CORRECT spelling"
   end
 
-  # --- Section 9: Require at least 1 image ---
-
   test "requires at least one image" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
     assert_includes system, "MUST include at least one {{media:ID}}"
   end
-
-  # --- Section 10: Formatting polish ---
 
   test "bold link titles instruction" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
@@ -234,17 +241,6 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "NOT end with colons"
   end
 
-  # --- Section 11: Casual notes after links ---
-
-  test "allows casual notes after links" do
-    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
-    system = builder.build[:system]
-    refute_includes system, "NO descriptions after the links"
-    assert_includes system, "short casual note"
-  end
-
-  # --- Section 12: No hallucinations ---
-
   test "no self-corrections instruction" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
@@ -257,7 +253,15 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "verify it against the actual user context"
   end
 
-  # --- Section 13: Subscriber pitch ---
+  # --- Word count ---
+
+  test "format section specifies 150-400 word count" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+    assert_includes system, "150-400 words total"
+  end
+
+  # --- Subscriber pitch ---
 
   test "includes membership pitch for no_membership users with apply_url" do
     no_membership_context = @user_context.merge(membership_status: "no_membership")
@@ -269,8 +273,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     system = builder.build[:system]
 
     assert_includes system, "MEMBERSHIP PITCH"
-    assert_includes system, "political AI chatbot"
-    assert_includes system, "introducing-garry-s-list"
+    assert_includes system, "Introducing Garry's List"
     assert_includes system, "garryslist.org/membership"
     refute_includes system, "FINISH APPLICATION"
   end
@@ -284,9 +287,8 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     )
     system = builder.build[:system]
 
-    assert_includes system, "FINISH APPLICATION PITCH"
-    assert_includes system, "finish your application"
-    assert_includes system, "better emails"
+    assert_includes system, "FINISH APPLICATION"
+    assert_includes system, "personalize"
     assert_includes system, "garryslist.org/membership"
     refute_includes system, "MEMBERSHIP PITCH"
   end
@@ -303,19 +305,68 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     refute_includes system, "FINISH APPLICATION"
   end
 
-  test "subscriber opener in structure for no-membership users" do
-    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
-    system = builder.build[:system]
+  # --- Frequency ---
 
-    assert_includes system, "Subscriber with no membership"
-    assert_includes system, "Introducing Garry's List"
+  test "frequency: weekly produces weekly language" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts, frequency: "weekly")
+    result = builder.build
+
+    assert_includes result[:system], "weekly personal email"
+    assert_includes result[:user_message], "This week's posts"
+    assert_includes result[:system], "here's your weekly update"
   end
 
-  test "draft opener in structure mentions started application" do
-    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
-    system = builder.build[:system]
+  test "frequency: daily produces daily language" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts, frequency: "daily")
+    result = builder.build
 
-    assert_includes system, "Draft without TOS"
-    assert_includes system, "started their"
+    assert_includes result[:system], "daily personal email"
+    assert_includes result[:user_message], "Today's posts"
+    assert_includes result[:system], "here's your daily update"
+  end
+
+  # --- Relevance scores ---
+
+  test "relevance label appears in user message for posts with relevance_score" do
+    posts_with_relevance = [
+      @posts.first.merge(relevance_score: 0.6),
+      { id: 2, title: "Other Post", url: "https://garryslist.org/posts/2",
+        channels: [], user_has_read: false, user_channel_match: [],
+        relevance_score: 0.3 },
+      { id: 3, title: "Low Post", url: "https://garryslist.org/posts/3",
+        channels: [], user_has_read: false, user_channel_match: [],
+        relevance_score: 0.1 }
+    ]
+
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: posts_with_relevance)
+    msg = builder.build[:user_message]
+
+    assert_includes msg, "Relevance: high"
+    assert_includes msg, "Relevance: medium"
+    assert_includes msg, "Relevance: low"
+  end
+
+  test "relevance label is absent when no relevance_score on post" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    msg = builder.build[:user_message]
+
+    refute_includes msg, "Relevance:"
+  end
+
+  # --- Digest count ---
+
+  test "digest_count appears in user message when present" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    msg = builder.build[:user_message]
+
+    assert_includes msg, "Digests sent so far: 12"
+  end
+
+  test "digest_count is omitted when not in context" do
+    ctx_without_count = @user_context.except(:digest_count)
+    builder = DigestPromptBuilder.new(user_context: ctx_without_count, posts: @posts)
+    msg = builder.build[:user_message]
+
+    refute_includes msg, "Digests sent so far"
   end
 end

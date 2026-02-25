@@ -77,7 +77,10 @@ class DigestContextBuilder
       follow_ups: build_follow_ups,
 
       # Personalization history (what personal touches we already used)
-      personalization_history: build_personalization_history
+      personalization_history: build_personalization_history,
+
+      # How many digests this user has received (helps LLM calibrate tone)
+      digest_count: sent_digest_count
     }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
@@ -224,6 +227,10 @@ class DigestContextBuilder
   rescue => e
     Rails.logger.warn("[DigestContextBuilder] Relevance scoring failed: #{e.message}")
     {}
+  end
+
+  def sent_digest_count
+    @user.digest_emails.where(status: "sent").count
   end
 
   def has_interest_signals?

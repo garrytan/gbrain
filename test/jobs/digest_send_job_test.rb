@@ -91,4 +91,20 @@ class DigestSendJobTest < ActiveSupport::TestCase
       DigestSendJob.perform_now(999_999)
     end
   end
+
+  # ─── Frequency-scoped cron ─────────────────────────────────────
+
+  test "cron with frequency scopes to that frequency" do
+    # The fixture ready_for_review_run is weekly — create a daily one too
+    daily_run = DigestRun.create!(
+      frequency: "daily", status: "ready_for_review", audience: "active",
+      total_count: 1, generated_count: 1, approved_count: 0, sent_count: 0, skipped_count: 0,
+      triggered_by: "cron", post_catalog: []
+    )
+
+    # Call with frequency: "daily" — should only find the daily run
+    DigestSendService.any_instance.expects(:send_approved!).with(daily_run).once
+
+    DigestSendJob.perform_now(nil, "daily")
+  end
 end

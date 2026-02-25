@@ -28,8 +28,18 @@
       progress_text = ->(run) {
         if run.status == "generating"
           "#{run.generation_progress}%"
-        elsif run.status.in?(%w[ready_for_review sending sent])
-          "#{run.approved_count} approved, #{run.sent_count} sent"
+        elsif run.status == "ready_for_review"
+          parts = []
+          parts << "#{run.generated_count} generated"
+          parts << "#{run.skipped_count} skipped" if run.skipped_count > 0
+          parts.join(", ")
+        elsif run.status.in?(%w[sending sent failed])
+          errored = [run.total_count - run.sent_count - run.skipped_count - run.approved_count, 0].max
+          parts = []
+          parts << "#{run.sent_count} sent" if run.sent_count > 0
+          parts << "#{errored} errored" if errored > 0
+          parts << "#{run.skipped_count} skipped" if run.skipped_count > 0
+          parts.join(", ")
         else
           ""
         end
@@ -42,6 +52,7 @@
         <thead>
           <tr>
             <th>Created</th>
+            <th>Freq</th>
             <th>Post Period</th>
             <th>Status</th>
             <th>Users</th>
@@ -53,10 +64,11 @@
         <tbody>
           <% @digest_runs.each do |run| %>
             <tr>
-              <td><%= run.created_at.strftime("%b %d, %Y %l:%M%P") %></td>
+              <td><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %></td>
+              <td><%= run.frequency.capitalize %></td>
               <td class="admin-text-muted">
                 <% if run.period_start && run.period_end %>
-                  <%= run.period_start.strftime("%b %d") %> – <%= run.period_end.strftime("%b %d") %>
+                  <%= local_time(run.period_start, format: "%b %d") %> – <%= local_time(run.period_end, format: "%b %d") %>
                 <% else %>
                   —
                 <% end %>
@@ -82,16 +94,16 @@
           <div class="flex items-center justify-between gap-2 mb-1">
             <div class="flex items-center gap-2">
               <%= status_badge.call(run.status) %>
-              <span class="admin-text-muted" style="font-size: 12px;"><%= run.triggered_by %></span>
+              <span class="admin-text-muted" style="font-size: 12px;"><%= run.frequency.capitalize %> · <%= run.triggered_by %></span>
             </div>
             <%= link_to "Review →", admin_digest_path(run), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
           </div>
           <div class="flex items-center justify-between gap-2">
             <div>
-              <div style="font-size: 13px;"><%= run.created_at.strftime("%b %d, %Y %l:%M%P") %></div>
+              <div style="font-size: 13px;"><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %></div>
               <div class="admin-text-muted" style="font-size: 12px;">
                 <% if run.period_start && run.period_end %>
-                  Posts: <%= run.period_start.strftime("%b %d") %> – <%= run.period_end.strftime("%b %d") %>
+                  Posts: <%= local_time(run.period_start, format: "%b %d") %> – <%= local_time(run.period_end, format: "%b %d") %>
                 <% end %>
               </div>
             </div>
@@ -118,14 +130,26 @@
   <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
     <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Generate New Digest</h2>
     <%= form_with url: admin_digests_path, method: :post, local: true, html: { onsubmit: "var btn=this.querySelector('[data-generate-btn]'); btn.disabled=true; btn.querySelector('.btn-label').style.display='none'; btn.querySelector('.btn-spinner').style.display='inline-block';" } do |f| %>
-      <input type="hidden" name="frequency" value="weekly">
+      <div style="margin-bottom: 12px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Frequency</label>
+        <select name="frequency" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
+          <option value="daily" <%= "selected" if @default_frequency == "daily" %>>Daily</option>
+          <option value="weekly" <%= "selected" if @default_frequency == "weekly" %>>Weekly</option>
+        </select>
+      </div>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Post period</label>
         <p style="font-size: 12px; color: var(--color-hills); margin: 0 0 6px 0;">Which posts to include in this digest. Defaults pick up where the last sent digest left off.</p>
         <div class="flex flex-col sm:flex-row gap-2 sm:items-center">
-          <input type="datetime-local" name="period_start" value="<%= @default_period_start.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
+          <input type="datetime-local" name="period_start"
+                 data-controller="local-datetime"
+                 data-local-datetime-utc-value="<%= @default_period_start.iso8601 %>"
+                 style="flex: 1; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
           <span style="font-size: 13px; color: var(--color-hills); text-align: center;">to</span>
-          <input type="datetime-local" name="period_end" value="<%= @default_period_end.strftime('%Y-%m-%dT%H:%M') %>" style="flex: 1; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
+          <input type="datetime-local" name="period_end"
+                 data-controller="local-datetime"
+                 data-local-datetime-utc-value="<%= @default_period_end.iso8601 %>"
+                 style="flex: 1; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
         </div>
       </div>
       <div style="margin-bottom: 12px;">

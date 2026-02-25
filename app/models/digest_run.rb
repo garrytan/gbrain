@@ -9,7 +9,7 @@
 #
 class DigestRun < ApplicationRecord
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
-  FREQUENCIES = %w[weekly].freeze
+  FREQUENCIES = %w[daily weekly].freeze
   AUDIENCES = %w[active all sample].freeze
 
   has_many :user_emails, -> { where(email_type: "digest") }, dependent: :destroy
