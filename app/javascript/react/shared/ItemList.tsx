@@ -97,3 +97,22 @@ export function ItemList({ items, selectedId, onSelect, emptyMessage }: {
     </div>
   );
 }
+
+export function LoadMoreButton({ hasMore, loading, onClick }: {
+  hasMore: boolean;
+  loading: boolean;
+  onClick: () => void;
+}) {
+  if (!hasMore) return null;
+  return (
+    <div className="p-2 text-center shrink-0 border-t border-[var(--fog-light,#e5e7eb)]">
+      <button
+        onClick={onClick}
+        disabled={loading}
+        className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer hover:underline disabled:text-gray-400 disabled:cursor-default"
+      >
+        {loading ? 'Loading...' : 'Load more'}
+      </button>
+    </div>
+  );
+}

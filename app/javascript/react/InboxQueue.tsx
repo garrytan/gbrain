@@ -2,10 +2,9 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { createRoot } from 'react-dom/client';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { apiFetch, timeAgo, statusIcon, statusColor } from './shared/helpers';
+import { apiFetch } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
-import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
-import type { ListItem } from './shared/ItemList';
+import { ItemList, FilterTabs, SidebarSearch, LoadMoreButton } from './shared/ItemList';
 import { UserInfoPanel } from './shared/UserInfoPanel';
 import type { SocialConnection, Memory } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
@@ -78,8 +77,17 @@ interface Conversation {
   status: string; // derived from messages on load, updated optimistically
 }
 
+interface ListItemData {
+  id: number;
+  label: string;
+  sub_label: string;
+  status: string;
+  latest_at: string | null;
+}
+
 interface InboxQueueProps {
   inboxUrl: string;
+  detailUrl: string;
   sendQueuedUrl: string;
   retryFailedUrl: string;
   csrfToken: string;
@@ -568,14 +576,23 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 //
 // Keys: j/k nav · a approve/unapprove · x skip · r regen · ⌘⏎ approve
 
-function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
+  // ─── List + detail state ────────────────────────────────────
+  const [listItems, setListItems] = useState<ListItemData[]>([]);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [detail, setDetail] = useState<Conversation | null>(null);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editFields, setEditFields] = useState<EditFields>(emptyEditFields);
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter || 'needs_review');
   const [searchText, setSearchText] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const { toast: actionToast, showToast } = useToast();
   const editMapRef = useRef<Map<number, EditFields>>(new Map());
   const handleFieldChange = useCallback((patch: Partial<EditFields>) => {
@@ -598,74 +615,91 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   // Sync selected conversation ↔ URL hash (e.g. #conv-100)
   const hashConvId = useHashSelection('conv', selectedId, setSelectedId);
 
-  /** Build fetch URL with current filter */
-  const buildInboxUrl = useCallback((filterValue: string) => {
+  // ─── URL builder ────────────────────────────────────────────
+  const buildInboxUrl = useCallback((filterValue: string, searchValue: string, pageValue: number) => {
     const url = new URL(inboxUrl, window.location.origin);
     url.searchParams.set('filter', filterValue);
+    if (searchValue) url.searchParams.set('q', searchValue);
+    url.searchParams.set('page', String(pageValue));
     return url.pathname + url.search;
   }, [inboxUrl]);
 
-  const currentInboxUrl = useMemo(() => buildInboxUrl(activeFilter), [buildInboxUrl, activeFilter]);
-
-  // Load conversations
+  // ─── Debounce search ───────────────────────────────────────
   useEffect(() => {
-    setLoading(true);
-    apiFetch(currentInboxUrl, csrfToken)
+    const t = setTimeout(() => setDebouncedSearch(searchText), 300);
+    return () => clearTimeout(t);
+  }, [searchText]);
+
+  // Reset page on filter/search change
+  useEffect(() => {
+    setPage(1);
+  }, [activeFilter, debouncedSearch]);
+
+  // ─── Fetch list ─────────────────────────────────────────────
+  const initialLoadDone = useRef(false);
+  useEffect(() => {
+    const isLoadMore = page > 1;
+    if (isLoadMore) setLoadingMore(true);
+    // Only show full-screen loading spinner on initial mount
+    else if (!initialLoadDone.current) setLoading(true);
+
+    const url = buildInboxUrl(activeFilter, debouncedSearch, page);
+    apiFetch(url, csrfToken)
       .then(r => r.json())
-      .then((data: Conversation[]) => {
-        const withStatus = data.map(c => ({ ...c, status: deriveStatus(c) }));
-        setConversations(withStatus);
-        // Prefer hash-specified conversation, then current selection, then first item
-        const preferredId = hashConvId ?? selectedId;
-        if (withStatus.length > 0 && !withStatus.find(c => c.conversation_id === preferredId)) {
-          setSelectedId(withStatus[0].conversation_id);
-        } else if (preferredId !== null && preferredId !== selectedId) {
-          setSelectedId(preferredId);
+      .then((data: { items: ListItemData[]; counts: Record<string, number>; page: number; pages: number; has_more: boolean }) => {
+        if (isLoadMore) {
+          setListItems(prev => [...prev, ...data.items]);
+        } else {
+          setListItems(data.items);
         }
+        setCounts(data.counts);
+        setHasMore(data.has_more);
+
+        // Auto-select: only on initial load or if nothing is selected
+        if (!isLoadMore && selectedId === null) {
+          const preferredId = hashConvId ?? null;
+          if (preferredId !== null && data.items.find(i => i.id === preferredId)) {
+            setSelectedId(preferredId);
+          } else if (data.items.length > 0) {
+            setSelectedId(data.items[0].id);
+          }
+        }
+      })
+      .finally(() => {
+        initialLoadDone.current = true;
         setLoading(false);
+        setLoadingMore(false);
       });
-  }, [currentInboxUrl]);
+  }, [activeFilter, debouncedSearch, page, refreshKey]);
 
-  // Counters
-  const approvedCount = conversations.filter(c => c.status === 'approved').length;
-  const pendingCount = conversations.filter(c => ['pending', 'generated'].includes(c.status)).length;
-  const skippedCount = conversations.filter(c => c.status === 'skipped').length;
-  const sendingCount = conversations.filter(c => c.status === 'sending').length;
-  const sentCount = conversations.filter(c => c.status === 'sent').length;
-  const failedCount = conversations.filter(c => c.status === 'failed').length;
-
-  // Client-side filtering for sidebar (status + search)
-  const filteredConversations = conversations.filter(c => {
-    // Status filter — handles optimistic transitions (e.g. sent item still in memory)
-    if (activeFilter === 'needs_review') {
-      if (['sent', 'skipped'].includes(c.status)) return false;
-    } else if (activeFilter === 'skipped') {
-      if (c.status !== 'skipped') return false;
-    } else if (activeFilter === 'sent') {
-      if (c.status !== 'sent') return false;
-    }
-    // Search filter
-    if (!searchText) return true;
-    const q = searchText.toLowerCase();
-    return c.user.name.toLowerCase().includes(q) || c.user.email.toLowerCase().includes(q);
-  });
-
-  // Select from filtered list so center pane clears when filter empties
-  const selected = filteredConversations.find(c => c.conversation_id === selectedId) || null;
-  const currentStatus = selected?.status || null;
-  const activeDraft = selected ? getActiveDraft(selected) : null;
-  const responseId = selected ? getActiveResponseId(selected) : null;
-  const replyId = selected ? getActiveReplyId(selected) : null;
-
-  // Auto-select first item when current selection leaves filtered list
+  // ─── Fetch detail ───────────────────────────────────────────
   useEffect(() => {
-    if (filteredConversations.length > 0 && !filteredConversations.find(c => c.conversation_id === selectedId)) {
-      setSelectedId(filteredConversations[0].conversation_id);
-    }
-  }, [filteredConversations.length, activeFilter, searchText]);
+    if (selectedId === null) { setDetail(null); return; }
+    const url = `${detailUrl}${detailUrl.includes('?') ? '&' : '?'}id=${selectedId}`;
+    apiFetch(url, csrfToken)
+      .then(r => r.json())
+      .then((conv: Conversation) => {
+        setDetail({ ...conv, status: conv.status || deriveStatus(conv) });
+      })
+      .catch(() => setDetail(null));
+  }, [selectedId, detailUrl, csrfToken]);
+
+  // ─── Server-side counts ─────────────────────────────────────
+  const approvedCount = counts.approved || 0;
+  const pendingCount = counts.needs_review || 0;
+  const skippedCount = counts.skipped || 0;
+  const sendingCount = counts.sending || 0;
+  const sentCount = counts.sent || 0;
+  const failedCount = counts.failed || 0;
+
+  // ─── Derived from detail ────────────────────────────────────
+  const currentStatus = detail?.status || null;
+  const activeDraft = detail ? getActiveDraft(detail) : null;
+  const responseId = detail ? getActiveResponseId(detail) : null;
+  const replyId = detail ? getActiveReplyId(detail) : null;
 
   const { navigateNext, navigatePrev } = useListNavigation(
-    filteredConversations, selectedId, setSelectedId, c => c.conversation_id
+    listItems, selectedId, setSelectedId, i => i.id
   );
 
   // Button availability per state machine
@@ -685,69 +719,73 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     editFields.bcc !== draftDefaults.bcc ||
     editFields.subject !== draftDefaults.subject;
 
-  // Optimistic status update
+  // ─── Optimistic status update (list + detail) ──────────────
   const updateConvStatus = useCallback((convId: number, newStatus: string) => {
-    setConversations(prev => prev.map(c =>
-      c.conversation_id === convId ? { ...c, status: newStatus } : c
-    ));
+    setListItems(prev => prev.map(i => i.id === convId ? { ...i, status: newStatus } : i));
+    setDetail(prev => prev && prev.conversation_id === convId ? { ...prev, status: newStatus } : prev);
   }, []);
+
+  // ─── Refresh list helper for batch actions ──────────────────
+  const refreshList = useCallback(() => {
+    if (page === 1) setRefreshKey(k => k + 1);
+    else setPage(1);
+  }, [page]);
 
   // Find next conversation needing review
   const findNextToReview = useCallback(() => {
-    const currentIdx = conversations.findIndex(c => c.conversation_id === selectedId);
-    for (let i = currentIdx + 1; i < conversations.length; i++) {
-      if (['pending', 'generated'].includes(conversations[i].status)) return conversations[i].conversation_id;
+    const currentIdx = listItems.findIndex(i => i.id === selectedId);
+    for (let i = currentIdx + 1; i < listItems.length; i++) {
+      if (['pending', 'generated'].includes(listItems[i].status)) return listItems[i].id;
     }
     for (let i = 0; i < currentIdx; i++) {
-      if (['pending', 'generated'].includes(conversations[i].status)) return conversations[i].conversation_id;
+      if (['pending', 'generated'].includes(listItems[i].status)) return listItems[i].id;
     }
     return null;
-  }, [conversations, selectedId]);
+  }, [listItems, selectedId]);
 
   // When selected changes (or a new draft arrives after regen), load editor content
   // from map (or fall back to draft defaults). activeDraft?.response_id changes when
   // the old response is destroyed and a new one is generated.
   useEffect(() => {
-    if (selected) {
-      const stored = editMapRef.current.get(selected.conversation_id);
+    if (detail) {
+      const stored = editMapRef.current.get(detail.conversation_id);
       if (stored) {
         setEditFields(stored);
       } else {
-        const draft = getActiveDraft(selected);
+        const draft = getActiveDraft(detail);
         setEditFields(buildEditFields(draft));
       }
     }
   }, [selectedId, activeDraft?.response_id]);
 
-  // Poll for sending → sent transitions
+  // ─── Poll detail for generating/sending transitions ─────────
+  const needsPoll = detail && (detail.status === 'generating' || detail.status === 'sending');
   useEffect(() => {
-    if (sendingCount === 0) return;
+    if (!needsPoll || !selectedId) return;
     const interval = setInterval(() => {
-      apiFetch(currentInboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
-        const remoteByConv = new Map(data.map((c: Conversation) => [c.conversation_id, c]));
-        setConversations(prev => prev.map(local => {
-          const remote = remoteByConv.get(local.conversation_id);
-          if (local.status === 'sending') {
-            if (remote) {
-              const remoteStatus = deriveStatus(remote);
-              if (remoteStatus === 'sent') return { ...remote, status: 'sent' };
-            } else {
-              // Conversation left the current filter (e.g. moved to "responded") — treat as sent
-              return { ...local, status: 'sent' };
+      const url = `${detailUrl}${detailUrl.includes('?') ? '&' : '?'}id=${selectedId}`;
+      apiFetch(url, csrfToken)
+        .then(r => r.json())
+        .then((conv: Conversation) => {
+          const newStatus = conv.status || deriveStatus(conv);
+          if (newStatus !== detail?.status) {
+            setDetail({ ...conv, status: newStatus });
+            setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: newStatus } : i));
+            // Refetch counts if status changed significantly
+            if (['sent', 'generated'].includes(newStatus)) {
+              refreshList();
             }
           }
-          return local;
-        }));
-      });
+        });
     }, 3000);
     return () => clearInterval(interval);
-  }, [sendingCount, currentInboxUrl, csrfToken]);
+  }, [needsPoll, selectedId, detailUrl, csrfToken, detail?.status, refreshList]);
 
   // ─── Actions ────────────────────────────────────────────────
 
   const handleApprove = useCallback(async () => {
-    if (!selected || loadingAction || !canApprove || !responseId) return;
-    const convId = selected.conversation_id;
+    if (!detail || loadingAction || !canApprove || !responseId) return;
+    const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
     updateConvStatus(convId, 'approved');
@@ -767,11 +805,11 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview]);
+  }, [detail, loadingAction, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview]);
 
   const handleSendSingle = useCallback(async () => {
-    if (!selected || loadingAction || !canSendSingle || !responseId) return;
-    const convId = selected.conversation_id;
+    if (!detail || loadingAction || !canSendSingle || !responseId) return;
+    const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
     updateConvStatus(convId, 'sending');
@@ -789,11 +827,11 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken]);
+  }, [detail, loadingAction, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken]);
 
   const handleSkip = useCallback(async () => {
-    if (!selected || loadingAction || !canSkip) return;
-    const convId = selected.conversation_id;
+    if (!detail || loadingAction || !canSkip) return;
+    const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
     updateConvStatus(convId, 'skipped');
@@ -817,11 +855,11 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canSkip, responseId, replyId, currentStatus, csrfToken, findNextToReview]);
+  }, [detail, loadingAction, canSkip, responseId, replyId, currentStatus, csrfToken, findNextToReview]);
 
   const handleUnskip = useCallback(async () => {
-    if (!selected || loadingAction || !canUnskip) return;
-    const convId = selected.conversation_id;
+    if (!detail || loadingAction || !canUnskip) return;
+    const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
     showToast('Unskipped');
@@ -841,7 +879,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canUnskip, responseId, replyId, csrfToken]);
+  }, [detail, loadingAction, canUnskip, responseId, replyId, csrfToken]);
 
   const handleSkipOrUnskip = useCallback(() => {
     if (currentStatus === 'skipped') {
@@ -852,8 +890,8 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   }, [currentStatus, handleSkip, handleUnskip]);
 
   const handleUnapprove = useCallback(async () => {
-    if (!selected || loadingAction || !canUnapprove || !responseId) return;
-    const convId = selected.conversation_id;
+    if (!detail || loadingAction || !canUnapprove || !responseId) return;
+    const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
     showToast('Unapproved');
@@ -867,7 +905,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canUnapprove, responseId, csrfToken]);
+  }, [detail, loadingAction, canUnapprove, responseId, csrfToken]);
 
   const handleApproveOrUnapprove = useCallback(() => {
     if (canUnapprove) {
@@ -878,47 +916,52 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
   }, [canUnapprove, handleUnapprove, handleApprove]);
 
   const handleRegenerate = useCallback(async () => {
-    if (!selected || loadingAction || !canRegen || !responseId) return;
+    if (!detail || loadingAction || !canRegen || !responseId) return;
     setLoadingAction('regenerate');
 
     try {
       await apiFetch(`/admin/inbox_responses/${responseId}/regenerate.json`, csrfToken, { method: 'POST' });
-      setConversations(prev => prev.map(c => {
-        if (c.conversation_id !== selected.conversation_id) return c;
+      // Optimistically update detail to show generating state
+      setDetail(prev => {
+        if (!prev || prev.conversation_id !== detail.conversation_id) return prev;
         return {
-          ...c,
+          ...prev,
           status: 'generating',
-          messages: c.messages.map(m =>
+          messages: prev.messages.map(m =>
             m.direction === 'draft' ? { ...m, status: 'generating', body: null, generated_body: null, final_body: null } : m
           ),
         };
-      }));
+      });
+      setListItems(prev => prev.map(i =>
+        i.id === detail.conversation_id ? { ...i, status: 'generating' } : i
+      ));
       setEditFields(emptyEditFields);
-      editMapRef.current.delete(selected.conversation_id);
+      editMapRef.current.delete(detail.conversation_id);
       showToast('Regenerating...');
     } catch {
       showToast('Error regenerating');
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, canRegen, responseId, csrfToken]);
+  }, [detail, loadingAction, canRegen, responseId, csrfToken]);
 
   const handleSendQueued = useCallback(async () => {
     const count = approvedCount;
     if (!count || !confirm(`Send ${count} queued responses?`)) return;
 
-    setConversations(prev => prev.map(c =>
-      c.status === 'approved' ? { ...c, status: 'sending' } : c
+    setListItems(prev => prev.map(i =>
+      i.status === 'approved' ? { ...i, status: 'sending' } : i
     ));
     showToast(`Sending ${count} responses...`);
 
     setLoadingAction('sendQueued');
     try {
       await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+      refreshList();
     } finally {
       setLoadingAction(null);
     }
-  }, [approvedCount, sendQueuedUrl, csrfToken]);
+  }, [approvedCount, sendQueuedUrl, csrfToken, refreshList]);
 
   const handleRetryFailed = useCallback(async () => {
     if (!failedCount || !confirm(`Retry ${failedCount} failed responses?`)) return;
@@ -928,18 +971,19 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
       const res = await apiFetch(retryFailedUrl, csrfToken, { method: 'POST' });
       const data = await res.json();
       showToast(`Sent ${data.sent}${data.failed ? `, ${data.failed} failed` : ''}`);
+      refreshList();
     } finally {
       setLoadingAction(null);
     }
-  }, [failedCount, retryFailedUrl, csrfToken]);
+  }, [failedCount, retryFailedUrl, csrfToken, refreshList]);
 
   const handleGenerate = useCallback(async () => {
-    if (!selected || loadingAction || !replyId) return;
+    if (!detail || loadingAction || !replyId) return;
     // Don't generate if draft already exists (but allow follow-ups when sent)
     if (activeDraft && currentStatus !== 'sent') return;
 
     setLoadingAction('generate');
-    updateConvStatus(selected.conversation_id, 'generating');
+    updateConvStatus(detail.conversation_id, 'generating');
     showToast(currentStatus === 'sent' ? 'Generating reply...' : 'Generating AI reply...');
 
     try {
@@ -947,35 +991,12 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
         method: 'POST', body: JSON.stringify({ reply_id: replyId }),
       });
     } catch {
-      updateConvStatus(selected.conversation_id, currentStatus === 'sent' ? 'sent' : 'pending');
+      updateConvStatus(detail.conversation_id, currentStatus === 'sent' ? 'sent' : 'pending');
       showToast('Error generating');
     } finally {
       setLoadingAction(null);
     }
-  }, [selected, loadingAction, replyId, activeDraft, currentStatus, csrfToken]);
-
-  // Poll for generating → generated transitions
-  const generatingCount = conversations.filter(c => c.status === 'generating').length;
-  useEffect(() => {
-    if (generatingCount === 0) return;
-    const interval = setInterval(() => {
-      apiFetch(currentInboxUrl, csrfToken).then(r => r.json()).then((data: Conversation[]) => {
-        const remoteByConv = new Map(data.map((c: Conversation) => [c.conversation_id, c]));
-        setConversations(prev => prev.map(local => {
-          const remote = remoteByConv.get(local.conversation_id);
-          if (remote && local.status === 'generating') {
-            const remoteStatus = deriveStatus(remote);
-            if (remoteStatus === 'generated') {
-              return { ...remote, status: 'generated' };
-            }
-            // Remote is 'pending' (no draft yet) — keep local as 'generating' to continue polling
-          }
-          return local;
-        }));
-      });
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [generatingCount, currentInboxUrl, csrfToken]);
+  }, [detail, loadingAction, replyId, activeDraft, currentStatus, csrfToken, updateConvStatus]);
 
   // Auto-save edits to server (debounced 1500ms)
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1044,7 +1065,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNext, navigatePrev, loadingAction, selected, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
+  }, [navigateNext, navigatePrev, loadingAction, detail, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
   // Must be before early returns to satisfy React hooks rules
   const handleSidebarSelect = useCallback((id: number) => {
@@ -1065,7 +1086,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
   // Full-screen empty state only when "all" filter is truly empty (no conversations at all).
   // For other filters, fall through to normal layout so user can switch filters.
-  if (conversations.length === 0 && activeFilter === 'all') {
+  if (listItems.length === 0 && !loading && activeFilter === 'all') {
     return (
       <div className="flex flex-col h-full font-sans items-center justify-center">
         <div className="text-base text-gray-500 mb-2">Inbox zero!</div>
@@ -1097,25 +1118,26 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
         <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
       </div>
       <ItemList
-        items={filteredConversations.map(c => ({ id: c.conversation_id, label: c.user.name, subLabel: c.user.email, status: c.status }))}
+        items={listItems.map(i => ({ id: i.id, label: i.label, subLabel: i.sub_label, status: i.status }))}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
         emptyMessage="Inbox zero!"
       />
+      <LoadMoreButton hasMore={hasMore} loading={loadingMore} onClick={() => setPage(p => p + 1)} />
     </div>
   );
 
-  const contextContent = selected ? (
+  const contextContent = detail ? (
     <div className="flex-1 overflow-y-auto">
       <UserInfoPanel
-        name={selected.user.name}
-        email={selected.user.email}
-        affinityScore={selected.user.affinity_score}
-        adminSummary={selected.user.admin_summary}
-        membershipStatus={selected.user.membership_status}
-        socialConnections={selected.user.social_connections}
-        memories={selected.user.memories}
-        userId={selected.user.id}
+        name={detail.user.name}
+        email={detail.user.email}
+        affinityScore={detail.user.affinity_score}
+        adminSummary={detail.user.admin_summary}
+        membershipStatus={detail.user.membership_status}
+        socialConnections={detail.user.social_connections}
+        memories={detail.user.memories}
+        userId={detail.user.id}
       />
     </div>
   ) : (
@@ -1131,7 +1153,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
       {/* Mobile header bar */}
       {isMobile && (
         <MobileHeaderBar
-          title={selected ? conversationSender(selected) : 'Inbox'}
+          title={detail ? conversationSender(detail) : 'Inbox'}
           onOpenSidebar={() => setSidebarOpen(true)}
           onOpenInfo={() => setInfoOpen(true)}
         />
@@ -1147,7 +1169,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
 
         {/* Center: Thread + editor/preview + action bar */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-          {selected ? (
+          {detail ? (
             <>
               {/* Top bar with counters + Send All Queued */}
               <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
@@ -1188,7 +1210,7 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
                   <div ref={splitContainerRef} className="flex-1 flex flex-col overflow-hidden relative">
                     {/* Thread messages (scrollable) */}
                     <div style={showSplitter ? { height: `${splitPct}%` } : { flex: 1 }} className="overflow-hidden flex flex-col">
-                      <ThreadMessages conv={selected} />
+                      <ThreadMessages conv={detail} />
                     </div>
 
                     {/* Draggable splitter handle — desktop only */}
@@ -1333,10 +1355,10 @@ function InboxQueue({ inboxUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-6">
               <div className="text-base text-gray-500 mb-2">
-                {conversations.length === 0 && activeFilter === 'needs_review' ? 'Inbox zero!' : searchText ? 'No matches' : 'Nothing here'}
+                {listItems.length === 0 ? 'Inbox zero!' : searchText ? 'No matches' : 'Nothing here'}
               </div>
               <div className="text-[13px] text-gray-400">
-                {searchText ? 'No matches for this search.' : conversations.length === 0 && activeFilter === 'needs_review' ? 'No replies need review.' : `No ${activeFilter === 'skipped' ? 'skipped' : activeFilter === 'sent' ? 'sent' : ''} conversations in this view.`}
+                {searchText ? 'No matches for this search.' : listItems.length === 0 ? 'No replies need review.' : `No ${activeFilter === 'skipped' ? 'skipped' : activeFilter === 'sent' ? 'sent' : ''} conversations in this view.`}
               </div>
               {!searchText && activeFilter !== 'all' && (
                 <button onClick={() => setActiveFilter('all')} className="mt-3 text-[13px] text-blue-600 underline cursor-pointer">
@@ -1399,6 +1421,7 @@ function mountInboxQueue(el: Element) {
   const htmlEl = el as HTMLElement;
   const props: InboxQueueProps = {
     inboxUrl: htmlEl.dataset.inboxUrl || '',
+    detailUrl: htmlEl.dataset.detailUrl || '',
     sendQueuedUrl: htmlEl.dataset.sendQueuedUrl || '',
     retryFailedUrl: htmlEl.dataset.retryFailedUrl || '',
     csrfToken: document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',

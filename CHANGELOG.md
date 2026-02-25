@@ -4,14 +4,40 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.22.0] - 2026-02-24
+
+### Changed
+- **plan-exit-review skill v2.0** — Major upgrade based on audit of 165 transcripts across 5 workspaces. Adds diagram-first test review (new UX/data flow/codepath inventory before checking test coverage), hard STOP gates between review sections to prevent skipping, opinionated recommendation format ("Do B. Here's why:"), failure modes checklist for production risk, completion summary, retrospective learning from git history, eval-awareness for LLM/prompt changes, unresolved decisions tracker, and priority hierarchy for graceful degradation.
+
+## [1.6.21.0] - 2026-02-24
+
+### Added
+- **Server-side filtering, search, and pagination for all reviewer UIs** — DigestReviewer, MembershipReviewer, and InboxQueue now fetch lightweight list items from the server with filter/search/page params, plus a separate detail endpoint for the full payload. Eliminates loading all records client-side.
+- **MembershipReviewer "Sent" tab** — New filter tab showing memberships whose welcome email has been sent.
+- **Tab badge counts** — All reviewer filter tabs show server-computed counts from a single GROUP BY query.
+- **Load More pagination** — Sidebar lists paginate 25 items at a time with a Load More button.
+- **Composite index on user_replies(inbox_status, conversation_id)** — Speeds up inbox count queries.
+
+### Changed
+- **Stable search in InboxQueue** — Search narrows the sidebar list without resetting the selected conversation or detail panel. Full-screen loading spinner only appears on initial mount.
+
+## [1.6.20.1] - 2026-02-24
+
+### Added
+- **Conductor workspace config** — Add `conductor.json` for workspace tracking.
+
+## [1.6.20.0] - 2026-02-24
+
+### Added
+- **Membership approval audit in admin UI** — Surface who approved each membership and when across all admin views: review queue (React ApplicantContextPanel + StatusPane), membership show page, application detail partial, and user show page overview tab.
+
+### Fixed
+- **Approve & Queue optimistic UI** — Clicking "Approve & Queue" in the membership review queue now immediately updates the membership status to "approved" in the UI. Previously only the welcome email status was updated optimistically, leaving the StatusPane showing "applied" until page reload.
+
 ## [1.6.19.0] - 2026-02-24
 
 ### Added
-- **Daily email digests** — Users can now receive daily digests in addition to weekly. Daily is the new default for all users (existing weekly users migrated). Separate cron jobs for daily (6am generate, 10am send) and weekly (Sunday 8am generate, Tuesday 11am send).
-- **Smart period detection** — `default_period_start` now uses `sent_count >= 100` threshold instead of `status: "sent"` to detect the last meaningful run. Fixes a bug where a "failed" run that delivered to 2000+ users was invisible to the next cron, causing content overlap. Hybrid lookup: same-frequency first, any-frequency fallback for the weekly→daily transition.
-- **Frequency-aware digest language** — Prompt builder, writer fallbacks, and cron schedules all respect daily vs weekly frequency for correct time references ("today" vs "this week").
-- **Admin digest improvements** — Frequency dropdown in generate modal, frequency column in table, errored count subtracts approved_count for accuracy during sending, `failedCount` shown in DigestReviewer stats line.
-- **Browser-local timezone** — Added `local_time` gem (Basecamp) for automatic UTC→local time rendering on admin digest index. Stimulus controller for datetime-local pickers converts UTC↔local on load/submit.
+- **Expanded PostReingestJob tests** — 14 new tests covering pipeline execution order (Mocha sequence verification), step-2 skip for non-tweet roots, processing_run kwarg passthrough, embed_from_post! call, multi-work-type parallel I/O, multiple URL processing, graceful shutdown (should_stop? behavior), timeout at different steps, degraded regeneration failure path, final_step tracking, ProcessingRun completeness, timeout status preservation, and full status progression through all 4 pipeline steps.
 
 ## [1.6.18.0] - 2026-02-23
 

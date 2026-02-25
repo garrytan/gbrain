@@ -6839,6 +6839,13 @@ CREATE INDEX index_user_replies_on_conversation_id ON public.user_replies USING 
 
 
 --
+-- Name: index_user_replies_on_inbox_status_and_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_replies_on_inbox_status_and_conversation_id ON public.user_replies USING btree (inbox_status, conversation_id);
+
+
+--
 -- Name: index_user_replies_on_inbox_status_and_created_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8144,6 +8151,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260224082133'),
 ('20260224081759'),
 ('20260223185559'),
 ('20260223033340'),

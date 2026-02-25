@@ -22,15 +22,50 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_select ".admin-sidebar", false, "Sidebar should not render in fullscreen mode"
   end
 
-  test "index returns JSON with conversation data" do
+  test "index returns JSON with paginated item list" do
     get admin_inbox_index_path(format: :json)
     assert_response :success
 
     data = JSON.parse(response.body)
-    assert_kind_of Array, data
+    assert_kind_of Array, data["items"]
+    assert_kind_of Hash, data["counts"]
+    assert_kind_of Integer, data["page"]
+    assert_kind_of Integer, data["pages"]
+    assert_includes [true, false], data["has_more"]
   end
 
-  test "index JSON returns conversations grouped by conversation_id" do
+  test "index JSON items have correct shape" do
+    user = users(:verified_user)
+
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Thanks Garry!", extracted_body: "Thanks Garry!",
+      from_email: "verified@example.com", subject: "Re: Welcome!",
+      to_addresses: ["email-#{email.id}@reply.garryslist.org"],
+      cc_addresses: ["cc@example.com"],
+      html_body: "<p>Thanks <b>Garry</b>!</p>",
+      message_id: "<item-shape@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Conversation should appear in items list"
+
+    assert_kind_of String, item["label"]
+    assert_kind_of String, item["sub_label"]
+    assert_kind_of String, item["status"]
+    assert_kind_of String, item["latest_at"]
+  end
+
+  test "conversation detail returns full conversation data" do
     user = users(:verified_user)
 
     user.create_applicant_screening!(
@@ -67,17 +102,17 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       in_response_to_reply: reply, conversation_id: email.id
     )
 
-    get admin_inbox_index_path(format: :json)
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
     assert_response :success
 
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
-    assert_not_nil conv, "Conversation should appear in inbox"
+    conv = JSON.parse(response.body)
 
     # Conversation-level fields
+    assert_equal email.conversation_id, conv["conversation_id"]
     assert_not_nil conv["latest_at"]
     assert_equal "Re: Welcome!", conv["subject"]
     assert_equal true, conv["has_needs_review"]
+    assert_kind_of String, conv["status"]
 
     # User context
     u = conv["user"]
@@ -145,9 +180,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       conversation_id: email.id
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
     draft = conv["messages"].find { |m| m["direction"] == "draft" }
 
     assert_equal ["sender@example.com"], draft["default_to"]
@@ -178,9 +212,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       conversation_id: email.id
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
     draft = conv["messages"].find { |m| m["direction"] == "draft" }
 
     cc = draft["default_cc"]
@@ -208,9 +241,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       conversation_id: email.id
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
     draft = conv["messages"].find { |m| m["direction"] == "draft" }
 
     assert_equal [], draft["default_cc"]
@@ -225,7 +257,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       user: user, email_type: "welcome", status: "sent",
       generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
     )
-    reply = UserReply.create!(
+    UserReply.create!(
       user_email: email, user: user, inbox_status: "responded",
       raw_body: "Old reply", from_email: "verified@example.com",
       message_id: "<all-filter@mail.example.com>", processing_status: "processed",
@@ -235,14 +267,14 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     # With default filter (needs_review), responded reply shouldn't appear
     get admin_inbox_index_path(format: :json)
     data = JSON.parse(response.body)
-    assert data.none? { |c| c["conversation_id"] == email.conversation_id },
+    assert data["items"].none? { |i| i["id"] == email.conversation_id },
       "Responded reply should not appear in needs_review filter"
 
     # With filter=all, it should appear
     get admin_inbox_index_path(format: :json, filter: "all")
     data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
-    assert_not_nil conv, "Responded reply should appear in all filter"
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Responded reply should appear in all filter"
   end
 
   test "index filter=sent returns responded conversations" do
@@ -261,8 +293,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
     get admin_inbox_index_path(format: :json, filter: "sent")
     data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
-    assert_not_nil conv, "Responded conversation should appear in sent filter"
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Responded conversation should appear in sent filter"
   end
 
   test "index filter=skipped returns skipped conversations" do
@@ -281,14 +313,58 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
     get admin_inbox_index_path(format: :json, filter: "skipped")
     data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
-    assert_not_nil conv, "Skipped conversation should appear in skipped filter"
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Skipped conversation should appear in skipped filter"
 
     # Should NOT appear in needs_review (skipped now excluded)
     get admin_inbox_index_path(format: :json)
     data = JSON.parse(response.body)
-    assert data.none? { |c| c["conversation_id"] == email.conversation_id },
+    assert data["items"].none? { |i| i["id"] == email.conversation_id },
       "Skipped conversation should not appear in needs_review filter"
+  end
+
+  # ─── Counts ──────────────────────────────────────────────────
+
+  test "index JSON includes counts with correct keys" do
+    user = users(:verified_user)
+
+    # Create a needs_review conversation
+    email = UserEmail.create!(
+      user: user, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi", generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: user, inbox_status: "needs_review",
+      raw_body: "Hello!", from_email: "verified@example.com",
+      message_id: "<counts-test@mail.example.com>", processing_status: "processed",
+      received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+
+    counts = data["counts"]
+    assert_not_nil counts, "Response should include counts"
+    %w[needs_review approved skipped sending sent failed all].each do |key|
+      assert counts.key?(key), "Counts should include '#{key}'"
+      assert_kind_of Integer, counts[key]
+    end
+
+    assert counts["all"] >= 1, "All count should be at least 1"
+    assert counts["needs_review"] >= 1, "needs_review count should be at least 1"
+  end
+
+  # ─── Pagination ──────────────────────────────────────────────
+
+  test "index JSON includes pagination metadata" do
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+
+    assert_kind_of Integer, data["page"]
+    assert_kind_of Integer, data["pages"]
+    assert_includes [true, false], data["has_more"]
+    assert_equal 1, data["page"]
+    assert data["pages"] >= 1
   end
 
   # ─── Skip re-entry tests ────────────────────────────────
@@ -317,8 +393,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
     get admin_inbox_index_path(format: :json)
     data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
-    assert_not_nil conv, "Conversation with new needs_review reply should appear in To Review"
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Conversation with new needs_review reply should appear in To Review"
   end
 
   test "new reply after responded conversation reappears in needs_review" do
@@ -345,11 +421,11 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
     get admin_inbox_index_path(format: :json)
     data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
-    assert_not_nil conv, "Conversation with new reply should reappear in To Review"
+    item = data["items"].find { |i| i["id"] == email.conversation_id }
+    assert_not_nil item, "Conversation with new reply should reappear in To Review"
   end
 
-  test "index JSON sanitizes html_body" do
+  test "conversation endpoint sanitizes html_body" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -364,9 +440,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       received_at: 1.hour.ago
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
     inbound = conv["messages"].find { |m| m["direction"] == "inbound" }
 
     assert_includes inbound["html_body"], "<p>Safe</p>"
@@ -376,7 +451,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Apple Mail HTML body promotion ──────────────────────
 
-  test "index JSON promotes HTML-in-body to html_body for old records" do
+  test "conversation endpoint promotes HTML-in-body to html_body for old records" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -394,9 +469,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       received_at: 1.hour.ago
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
     inbound = conv["messages"].find { |m| m["direction"] == "inbound" }
 
     # html_body should be promoted from body since it looks like HTML
@@ -405,7 +479,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_includes inbound["html_body"], "Hello from Apple Mail!"
   end
 
-  test "index JSON does not promote plain text to html_body" do
+  test "conversation endpoint does not promote plain text to html_body" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -422,15 +496,14 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       received_at: 1.hour.ago
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
     inbound = conv["messages"].find { |m| m["direction"] == "inbound" }
 
     assert_nil inbound["html_body"]
   end
 
-  test "index JSON handles nil screening and nil response gracefully" do
+  test "conversation endpoint handles nil screening and nil response gracefully" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -444,9 +517,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       received_at: 1.hour.ago
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
 
     assert_nil conv["user"]["affinity_score"]
     assert_nil conv["user"]["admin_summary"]
@@ -460,7 +532,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
   # ─── delivery_events ────────────────────────────────────────────
 
-  test "index JSON includes delivery_events for sent outbound emails" do
+  test "conversation endpoint includes delivery_events for sent outbound emails" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -480,9 +552,8 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     EmailEvent.create!(resend_email_id: "re_inbox_delivery_test", event_type: "delivered", email_address: user.email_address, created_at: 23.hours.ago)
     EmailEvent.create!(resend_email_id: "re_inbox_delivery_test", event_type: "opened", email_address: user.email_address, created_at: 22.hours.ago)
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
 
     outbound = conv["messages"].find { |m| m["direction"] == "outbound" }
     assert_not_nil outbound["delivery_events"], "Outbound message should include delivery_events"
@@ -491,7 +562,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal "opened", outbound["delivery_events"][1]["event_type"]
   end
 
-  test "index JSON omits delivery_events for emails without sent_message_id" do
+  test "conversation endpoint omits delivery_events for emails without sent_message_id" do
     user = users(:verified_user)
 
     email = UserEmail.create!(
@@ -507,13 +578,22 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
       received_at: 1.hour.ago
     )
 
-    get admin_inbox_index_path(format: :json)
-    data = JSON.parse(response.body)
-    conv = data.find { |c| c["conversation_id"] == email.conversation_id }
+    get conversation_admin_inbox_index_path(format: :json, id: email.conversation_id)
+    conv = JSON.parse(response.body)
 
     outbound = conv["messages"].find { |m| m["direction"] == "outbound" }
     # Should not have delivery_events key when no sent_message_id
     assert_nil outbound["delivery_events"]
+  end
+
+  # ─── conversation endpoint 404 ───────────────────────────────
+
+  test "conversation endpoint returns 404 for unknown conversation" do
+    get conversation_admin_inbox_index_path(format: :json, id: 999999)
+    assert_response :not_found
+
+    data = JSON.parse(response.body)
+    assert_equal "Not found", data["error"]
   end
 
   # ─── send_queued ─────────────────────────────────────────────────

@@ -102,11 +102,40 @@ function mockMatchMedia(matches = false) {
   return { mql, listeners };
 }
 
+const mockCounts = { to_review: 2, skipped: 0, sent: 0, all: 3 };
+
+// Simulate server-side filtering for the list endpoint
+function filteredListResponse(url: string) {
+  const urlObj = new URL(url, 'http://localhost');
+  const q = urlObj.searchParams.get('q')?.toLowerCase();
+  const filter = urlObj.searchParams.get('filter') || 'all';
+
+  let items = mockEmails;
+
+  // Server-side filter
+  if (filter === 'to_review') {
+    items = items.filter(e => ['pending', 'generating', 'generated', 'approved', 'sending'].includes(e.status));
+  } else if (filter === 'skipped') {
+    items = items.filter(e => e.status === 'skipped');
+  } else if (filter === 'sent') {
+    items = items.filter(e => e.status === 'sent');
+  }
+
+  // Server-side search
+  if (q) {
+    items = items.filter(e =>
+      e.user_name.toLowerCase().includes(q) || e.user_email.toLowerCase().includes(q)
+    );
+  }
+
+  return { items, counts: mockCounts };
+}
+
 // Default apiFetch mock implementation
 function applyDefaultApiFetchMock() {
   apiFetchMock.mockImplementation((url: string) => {
     if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(mockEmails) });
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(filteredListResponse(url)) });
     }
     if (url.includes('/approve_all')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ approved: 2 }) });
@@ -250,7 +279,7 @@ describe('DigestReviewer', () => {
 
   it('shows empty state when no emails', async () => {
     fetchMock.mockImplementation(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+      Promise.resolve({ ok: true, json: () => Promise.resolve({ items: [], counts: { to_review: 0, skipped: 0, sent: 0, all: 0 } }) })
     );
 
     render(<DigestReviewer {...defaultProps} />);
@@ -263,7 +292,7 @@ describe('DigestReviewer', () => {
     const errorDetail = { ...mockDetail, error_message: 'LLM call failed' };
     fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(mockEmails) });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(filteredListResponse(url)) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(errorDetail) });
     });
@@ -828,7 +857,7 @@ describe('DigestReviewer', () => {
   it('rollback on approve failure shows error toast', async () => {
     fetchMock.mockImplementation((url: string) => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(mockEmails) });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(filteredListResponse(url)) });
       }
       if (url.includes('/approve')) {
         return Promise.reject(new Error('Network error'));

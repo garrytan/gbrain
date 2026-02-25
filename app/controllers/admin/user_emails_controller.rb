@@ -4,11 +4,42 @@ class Admin::UserEmailsController < Admin::BaseController
   before_action :set_digest_email_with_context, only: [:show]
 
   # GET /admin/digests/:digest_id/emails.json
-  # Lightweight summary for left pane
+  # Lightweight summary for left pane with server-side filtering/search
+  #
+  # Params:
+  #   filter: to_review | skipped | sent | all (default: all)
+  #   q:      search by user name or email (ILIKE)
   def index
-    emails = @digest_run.digest_emails.includes(:user).order(:id)
+    base = @digest_run.digest_emails.includes(:user)
 
-    render json: emails.map { |e|
+    # Counts from full set (one GROUP BY query)
+    status_counts = base.group(:status).count
+    counts = {
+      to_review: %w[pending generating generated approved sending].sum { |s| status_counts[s] || 0 },
+      skipped: status_counts["skipped"] || 0,
+      sent: status_counts["sent"] || 0,
+      all: status_counts.values.sum
+    }
+
+    # Filter by tab
+    scope = case params[:filter]
+    when "to_review"
+      base.where(status: %w[pending generating generated approved sending])
+    when "skipped"
+      base.where(status: "skipped")
+    when "sent"
+      base.where(status: "sent")
+    else
+      base
+    end
+
+    # Search by user name or email
+    if params[:q].present?
+      q = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q])}%"
+      scope = scope.joins(:user).where("users.name ILIKE ? OR users.email_address ILIKE ?", q, q)
+    end
+
+    items = scope.order(:id).map { |e|
       {
         id: e.id,
         user_id: e.user_id,
@@ -18,6 +49,8 @@ class Admin::UserEmailsController < Admin::BaseController
         subject: e.subject
       }
     }
+
+    render json: { items: items, counts: counts }
   end
 
   # GET /admin/digests/:digest_id/emails/:id.json

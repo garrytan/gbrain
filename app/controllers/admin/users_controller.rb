@@ -137,7 +137,7 @@ class Admin::UsersController < Admin::BaseController
       .includes(:target_user).order(created_at: :desc).limit(20)
 
     # Membership application tab data
-    @membership = @user.membership
+    @membership = Membership.includes(:approved_by).find_by(user_id: @user.id)
     if @membership
       @screening = @user.applicant_screening
       @social_connections = @user.social_connections.order(:provider, :created_at)

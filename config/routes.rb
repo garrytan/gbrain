@@ -225,6 +225,7 @@ Rails.application.routes.draw do
         post :retry_stuck_sending
       end
       member do
+        get :review_detail
         post :approve
         post :reject
         post :unreject
@@ -415,6 +416,7 @@ Rails.application.routes.draw do
     resources :inbox, only: [:index, :show], controller: "inbox" do
       collection do
         get :rewrites
+        get :conversation
         post :send_queued
         post :retry_failed
         post :skip_reply

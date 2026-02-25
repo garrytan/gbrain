@@ -259,4 +259,139 @@ describe("PollScanController", () => {
     expect(html).not.toContain("<img")
     expect(html).toContain("&lt;script&gt;")
   })
+
+  // ── renderFinalStatus with failed status ──
+
+  it("shows Failed badge when import fails", async () => {
+    global.fetch = mockFetchResponse({
+      status: "failed",
+      results: [],
+      error_message: "Import crashed"
+    })
+
+    await mount({ active: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(statusBadge().innerHTML).toContain("Failed")
+    expect(statusBadge().innerHTML).toContain("badge-danger")
+  })
+
+  it("shows error message on failed status", async () => {
+    global.fetch = mockFetchResponse({
+      status: "failed",
+      results: [],
+      error_message: "Something went wrong during import"
+    })
+
+    await mount({ active: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const errorMessage = document.querySelector('[data-poll-scan-target="errorMessage"]')
+    expect(errorMessage.innerHTML).toContain("Something went wrong during import")
+    expect(errorMessage.innerHTML).toContain("Error:")
+  })
+
+  it("failed status without error_message does not render error card", async () => {
+    global.fetch = mockFetchResponse({
+      status: "failed",
+      results: []
+    })
+
+    await mount({ active: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(statusBadge().innerHTML).toContain("Failed")
+    const errorMessage = document.querySelector('[data-poll-scan-target="errorMessage"]')
+    expect(errorMessage.innerHTML).toBe("")
+  })
+
+  // ── renderMeasureHtml via renderPassedResult ──
+
+  it("renders measure with identifier and title", async () => {
+    global.fetch = mockFetchResponse({
+      status: "processing",
+      results: [
+        {
+          url: "http://example.com/measures",
+          page_title: "SF Ballot Measures",
+          status: "passed",
+          races: [],
+          ballot_measures: [
+            {
+              identifier: "Prop K",
+              title: "Housing Density Bonus",
+              status: "on_ballot",
+              import_status: "created"
+            }
+          ]
+        }
+      ]
+    })
+
+    await mount({ active: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const html = passedContainer().innerHTML
+    expect(html).toContain("Prop K")
+    expect(html).toContain("Housing Density Bonus")
+  })
+
+  it("renders measure import status badge", async () => {
+    global.fetch = mockFetchResponse({
+      status: "processing",
+      results: [
+        {
+          url: "http://example.com/measures",
+          page_title: "Measures",
+          status: "passed",
+          races: [],
+          ballot_measures: [
+            {
+              identifier: "Prop K",
+              title: "Test",
+              status: "on_ballot",
+              import_status: "created"
+            }
+          ]
+        }
+      ]
+    })
+
+    await mount({ active: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const html = passedContainer().innerHTML
+    expect(html).toContain("New")
+    expect(html).toContain("badge-success")
+  })
+
+  // ── humanize via rendered output ──
+
+  it("humanize converts snake_case status to Title Case in measure", async () => {
+    global.fetch = mockFetchResponse({
+      status: "processing",
+      results: [
+        {
+          url: "http://example.com/measures",
+          page_title: "Measures",
+          status: "passed",
+          races: [],
+          ballot_measures: [
+            {
+              identifier: "Prop K",
+              title: "Test",
+              status: "on_ballot",
+              import_status: "unchanged"
+            }
+          ]
+        }
+      ]
+    })
+
+    await mount({ active: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const html = passedContainer().innerHTML
+    expect(html).toContain("On ballot")
+  })
 })
