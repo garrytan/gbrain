@@ -249,8 +249,8 @@ describe('InboxQueue', () => {
   it('renders user context panel with score and summary', async () => {
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Score: 62/)).toBeInTheDocument();
-      expect(screen.getByText('YIMBY founder, pro-housing, admires Wiener. Oakland parent.')).toBeInTheDocument();
+      expect(screen.getByText(/62 - Strong/)).toBeInTheDocument();
+      expect(screen.getByText(/YIMBY founder, pro-housing, admires Wiener/)).toBeInTheDocument();
     });
   });
 
@@ -1697,4 +1697,86 @@ describe('InboxQueue', () => {
     // Preview button should exist instead of inline preview pane
     expect(screen.getByTestId('mobile-preview-btn')).toBeInTheDocument();
   });
+
+  // ─── Item removal from sidebar ──────────────────────────────
+
+  it('skip removes item from needs_review sidebar and advances selection', async () => {
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Sarah is selected (first item). Skip her.
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      // Sarah should be removed from sidebar on needs_review filter
+      const sidebarItems = document.querySelectorAll('[class*="cursor-pointer"]');
+      const sidebarText = Array.from(sidebarItems).map(el => el.textContent).join('');
+      expect(sidebarText).not.toContain('Sarah Martinez');
+      // Mike should still be there
+      expect(sidebarText).toContain('Mike Torres');
+    });
+  });
+
+  it('skip on all filter keeps item in sidebar with updated status', async () => {
+    // Start with filter=all
+    render(<InboxQueue {...defaultProps} filter="all" />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Skip Sarah
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      // Sarah should STAY in sidebar (we're on 'all' filter, not needs_review)
+      const sidebarItems = document.querySelectorAll('[class*="cursor-pointer"]');
+      const sidebarText = Array.from(sidebarItems).map(el => el.textContent).join('');
+      expect(sidebarText).toContain('Sarah Martinez');
+    });
+  });
+
+  it('polling removes sent items from needs_review sidebar', async () => {
+    // Create a sending conversation that will transition to sent
+    const sendingConvs: Conversation[] = [
+      { ...mockConversations[0], status: 'sending' },
+      { ...mockConversations[1] },
+    ];
+
+    let detailCallCount = 0;
+    const mock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
+        detailCallCount++;
+        const match = url.match(/[?&]id=(\d+)/);
+        const id = match ? parseInt(match[1]) : null;
+        if (id === 100 && detailCallCount >= 2) {
+          // After second poll, return as sent
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...sendingConvs[0], status: 'sent' }) });
+        }
+        const conv = sendingConvs.find(c => c.conversation_id === id) || sendingConvs[0];
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(conv) });
+      }
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(buildListResponse(sendingConvs)) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', mock);
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      const sidebarItems = document.querySelectorAll('[class*="cursor-pointer"]');
+      const sidebarText = Array.from(sidebarItems).map(el => el.textContent).join('');
+      expect(sidebarText).toContain('Sarah Martinez');
+    });
+
+    // Wait for polling to detect sent → remove from needs_review
+    await waitFor(() => {
+      const sidebarItems = document.querySelectorAll('[class*="cursor-pointer"]');
+      const sidebarText = Array.from(sidebarItems).map(el => el.textContent).join('');
+      expect(sidebarText).not.toContain('Sarah Martinez');
+    }, { timeout: 10000 });
+  }, 15000);
 });

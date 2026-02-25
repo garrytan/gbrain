@@ -1,28 +1,17 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
-import { apiFetch, scoreColor, scoreBadge, timeAgo } from './shared/helpers';
+import { apiFetch } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch, LoadMoreButton } from './shared/ItemList';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
+import { UserContextPanel } from './shared/UserContextPanel';
 import DeliveryTimeline from './shared/DeliveryTimeline';
+import type { SocialConnection, ScreeningFlag } from './shared/types';
 
 // ─── Types ──────────────────────────────────────────────────────
-
-interface SocialConnection {
-  provider: string;
-  username: string | null;
-  profile_url: string | null;
-  verified: boolean;
-}
-
-interface ScreeningFlag {
-  category: string;
-  severity: string;
-  detail: string;
-}
 
 interface Screening {
   affinity_score: number | null;
@@ -145,108 +134,6 @@ function getDisplayStatus(m: MembershipData): string {
 
 // ─── Sub-Components ─────────────────────────────────────────────
 
-function ApplicantContextPanel({ membership }: { membership: MembershipData }) {
-  const { user, screening, social_connections } = membership;
-  const score = screening?.affinity_score;
-
-  return (
-    <div className="flex-1 overflow-y-auto p-3">
-      <div className="mb-2.5 overflow-hidden">
-        <div className="flex items-center gap-2">
-          <a href={`/admin/users/${user.id}`} className="text-sm font-semibold truncate text-inherit no-underline hover:underline" target="_blank" rel="noopener noreferrer">{user.name || user.email}</a>
-          {membership.lifetime && (
-            <span className="text-xs bg-amber-400 text-amber-900 px-1.5 py-px rounded font-semibold">Lifetime</span>
-          )}
-        </div>
-        <div className="text-xs text-gray-500 truncate">
-          {user.location && <span>{user.location} {'\u00B7'} </span>}
-          {user.email}
-          {membership.applied_at && <span> {'\u00B7'} Applied {timeAgo(membership.applied_at)}</span>}
-        </div>
-        {membership.approved_by && (
-          <div className="flex items-center gap-1.5 mt-1.5 text-xs">
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-emerald-50 text-emerald-700 font-medium">
-              {'\u2713'} Approved by {membership.approved_by.name}
-            </span>
-            {membership.approved_at && (
-              <span className="text-gray-400">{timeAgo(membership.approved_at)}</span>
-            )}
-          </div>
-        )}
-      </div>
-
-      {screening && (
-        <div className="flex gap-1.5 mb-2.5 flex-wrap">
-          <span className="text-xs px-2 py-0.5 rounded-sm font-semibold" style={{
-            background: scoreColor(score) + '18', color: scoreColor(score),
-          }}>
-            {score ?? '?'} - {scoreBadge(score)}
-          </span>
-          {screening.recommendation && (
-            <span className="text-xs text-gray-500">{screening.recommendation}</span>
-          )}
-        </div>
-      )}
-
-      {social_connections.length > 0 && (
-        <div className="flex gap-1.5 mb-2.5 flex-wrap">
-          {social_connections.map((sc, i) => (
-            <a key={i} href={sc.profile_url || '#'} target="_blank" rel="noopener noreferrer"
-              className="text-xs text-blue-600 no-underline">
-              {sc.provider === 'x' ? `@${sc.username}` : sc.provider}
-              {sc.verified && ' \u2713'}
-            </a>
-          ))}
-        </div>
-      )}
-
-      {screening?.admin_summary && (
-        <div className="text-xs text-gray-700 italic mb-2.5 p-2 bg-gray-50 rounded">
-          "{screening.admin_summary}"
-        </div>
-      )}
-
-      {screening?.flags && screening.flags.length > 0 && (
-        <div className="mb-2.5 flex gap-1 flex-wrap">
-          {screening.flags.map((flag, i) => {
-            const isPositive = flag.severity === 'positive';
-            const bg = isPositive ? '#f0fdf4' : flag.severity === 'high' ? '#fef2f2' : '#fffbeb';
-            const color = isPositive ? '#059669' : flag.severity === 'high' ? '#dc2626' : '#d97706';
-            return (
-              <span key={i} className="inline-block text-xs px-1.5 py-0.5 rounded mr-1 mb-0.5" style={{ background: bg, color }}>
-                {flag.detail || flag.category}
-              </span>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="border-t border-gray-200 pt-2">
-        <div className="text-[11px] font-semibold text-gray-400 mb-1 uppercase tracking-wide">Essays</div>
-        {[
-          ['Why join', user.why_join],
-          ['Civic issues', user.civic_issues],
-          ['Most broken', user.most_broken],
-          ['Influential leader', user.influential_leader],
-          ['Grew up', user.grew_up],
-          ['Civic anger story', user.civic_anger_story],
-        ].filter(([, val]) => val).map(([label, val]) => (
-          <div key={label as string} className="mb-2">
-            <div className="text-[10px] font-semibold text-gray-400 uppercase mb-0.5">{label}</div>
-            <div className="text-xs text-gray-700 leading-snug">{val}</div>
-          </div>
-        ))}
-      </div>
-
-      {screening?.affinity_reasoning && (
-        <div className="border-t border-gray-200 pt-2 mt-2">
-          <div className="text-[11px] font-semibold text-gray-400 mb-1 uppercase tracking-wide">Screening Reasoning</div>
-          <div className="text-xs text-gray-700 leading-snug">{screening.affinity_reasoning}</div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 function StatusPane({ welcomeEmail, membership }: { welcomeEmail: WelcomeEmail | null; membership: MembershipData }) {
   const [expanded, setExpanded] = useState(false);
@@ -556,6 +443,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const [editBody, setEditBody] = useState('');
   const pollingRef = useRef<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<string>('to_review');
+  const activeFilterRef = useRef(activeFilter);
+  activeFilterRef.current = activeFilter;
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -675,7 +564,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
   // Server-side filtering: listItems are already filtered by the server.
   // j/k navigation walks the server-filtered list.
-  const { navigateNext, navigatePrev } = useListNavigation(listItems, selectedId, setSelectedId);
+  const { navigateNext, navigatePrev, removeItem } = useListNavigation(listItems, selectedId, setSelectedId);
 
   // Button availability
   const emailReady = emailStatus === 'generated';
@@ -773,7 +662,14 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         .then((data: MembershipData) => {
           if (data.welcome_email && !['generating', 'pending', 'sending'].includes(data.welcome_email.status)) {
             setDetail(data);
-            updateListItemStatus(data.id, getDisplayStatus(data));
+            const newStatus = getDisplayStatus(data);
+            // Remove sent items from to_review filter; keep in other filters
+            if (newStatus === 'sent' && activeFilterRef.current === 'to_review') {
+              removeItem(data.id, setListItems);
+              refetchCounts();
+            } else {
+              updateListItemStatus(data.id, newStatus);
+            }
             if (pollingRef.current) clearInterval(pollingRef.current);
           }
         });
@@ -789,16 +685,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   }, [current]);
 
   const removeAndAdvance = useCallback((membershipId: number) => {
-    setListItems(prev => {
-      const idx = prev.findIndex(i => i.id === membershipId);
-      const next = prev.filter(i => i.id !== membershipId);
-      if (next.length === 0) { setSelectedId(null); return next; }
-      const newIdx = Math.min(idx, next.length - 1);
-      setSelectedId(next[newIdx].id);
-      return next;
-    });
+    removeItem(membershipId, setListItems);
     refetchCounts();
-  }, [refetchCounts]);
+  }, [removeItem, refetchCounts]);
 
   // Find next applicant needing review (wraps around)
   const findNextToReview = useCallback(() => {
@@ -926,21 +815,29 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     if (!current || !canSkip) return;
     const id = current.id;
     // Optimistic update
-    updateListItemStatus(id, 'skipped');
+    if (activeFilter === 'to_review') {
+      removeAndAdvance(id);
+    } else {
+      updateListItemStatus(id, 'skipped');
+      const next = findNextToReview();
+      if (next) setSelectedId(next);
+    }
     setDetail(prev => prev ? { ...prev, skipped_at: new Date().toISOString() } : prev);
     showToast('Skipped');
-    const next = findNextToReview();
-    if (next) setSelectedId(next);
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/skip.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
     } catch {
-      // Revert on failure
-      updateListItemStatus(id, 'pending');
+      // Revert on failure — if removed, refetch to restore
+      if (activeFilter === 'to_review') {
+        setPage(1); // Trigger refetch
+      } else {
+        updateListItemStatus(id, 'pending');
+      }
       setDetail(prev => prev ? { ...prev, skipped_at: null } : prev);
       showToast('Error skipping');
     }
-  }, [current, canSkip, findNextToReview, reviewUrl, csrfToken]);
+  }, [current, canSkip, activeFilter, removeAndAdvance, findNextToReview, reviewUrl, csrfToken]);
 
   const handleUnskip = useCallback(async () => {
     if (!current || !canUnskip) return;
@@ -1180,7 +1077,31 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   );
 
   const contextContent = current ? (
-    <ApplicantContextPanel membership={current} />
+    <UserContextPanel
+      name={current.user.name || current.user.email}
+      email={current.user.email}
+      userId={current.user.id}
+      affinityScore={current.screening?.affinity_score ?? null}
+      adminSummary={current.screening?.admin_summary ?? null}
+      location={current.user.location}
+      appliedAt={current.applied_at}
+      approvedAt={current.approved_at}
+      approvedBy={current.approved_by}
+      lifetime={current.lifetime}
+      recommendation={current.screening?.recommendation}
+      affinityReasoning={current.screening?.affinity_reasoning}
+      flags={current.screening?.flags}
+      essays={{
+        why_join: current.user.why_join,
+        civic_issues: current.user.civic_issues,
+        most_broken: current.user.most_broken,
+        influential_leader: current.user.influential_leader,
+        grew_up: current.user.grew_up,
+        civic_anger_story: current.user.civic_anger_story,
+      }}
+      socialConnections={current.social_connections}
+      memories={[]}
+    />
   ) : (
     <div className="p-6 text-gray-400 text-[13px] text-center">Select an applicant</div>
   );
