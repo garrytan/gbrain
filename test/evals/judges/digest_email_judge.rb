@@ -11,7 +11,7 @@ class DigestEmailJudge
       weight: 0.20
     },
     personalization_depth: {
-      description: "Does the email reference SPECIFIC things about this user - their application essays, chat memories, issue positions, reading history, location, profession? Generic greetings fail. References to actual user data pass.",
+      description: "Does the email reference SPECIFIC things about this user - their application essays, chat memories, issue positions, location, profession? Generic greetings fail. References to actual user data pass. Must NOT reference user's reading history or what they've read/clicked.",
       weight: 0.20
     },
     article_relevance: {
@@ -120,7 +120,6 @@ class DigestEmailJudge
     memories = (user_context["memories"] || []).first(5).join("\n")
     essays = (user_context["essays"] || {}).map { |k, v| "#{k}: #{v}" }.join("\n")
     channels = (user_context["supported_channels"] || []).join(", ")
-    recent_reads = (user_context["recent_reads"] || []).map { |r| r["title"] }.join(", ")
     recent_replies = (user_context["recent_replies"] || []).map { |r| r["body"] }.first(2).join("\n")
 
     # Post catalog summary
@@ -141,7 +140,6 @@ class DigestEmailJudge
       Admired politicians: #{admired.presence || "(none)"}
       Disliked politicians: #{disliked.presence || "(none)"}
       Supported channels: #{channels.presence || "(none)"}
-      Recent reads: #{recent_reads.presence || "(none)"}
 
       Memories from chat:
       #{memories.presence || "(none)"}
@@ -168,7 +166,7 @@ class DigestEmailJudge
       - 0.0: Obviously a newsletter or AI-generated email. Corporate greeting, formatted sections.
 
       **2. personalization_depth** (0.0-1.0):
-      - 1.0: References 3+ specific things from user data (essays, memories, positions, reading history)
+      - 1.0: References 3+ specific things from user data (essays, memories, positions, location, channels)
       - 0.7: References 2 specific things from user data
       - 0.4: References 1 specific thing or makes generic references
       - 0.0: No personalization. Could be sent to anyone.

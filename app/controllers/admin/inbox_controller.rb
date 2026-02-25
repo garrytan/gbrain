@@ -418,19 +418,35 @@ class Admin::InboxController < Admin::BaseController
       cold_from = conv_replies.first&.from_email
 
       user_data = if user
+        membership = user.membership
         {
           id: user.id,
           name: user.name || user.email_address,
           email: user.email_address,
           affinity_score: screening&.affinity_score,
           admin_summary: screening&.admin_summary,
-          membership_status: user.membership&.status,
+          membership_status: membership&.status,
           social_connections: user.social_connections.map { |sc|
-            { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
+            { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified_at.present? }
           },
           memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
             { category: m.category, content: m.content }
-          }
+          },
+          location: membership&.location,
+          applied_at: membership&.applied_at&.iso8601,
+          approved_at: membership&.approved_at&.iso8601,
+          lifetime: membership&.lifetime?,
+          recommendation: screening&.recommendation,
+          affinity_reasoning: screening&.affinity_reasoning,
+          flags: screening&.flags,
+          essays: membership ? {
+            why_join: membership.why_join,
+            civic_issues: membership.civic_issues,
+            most_broken: membership.most_broken,
+            influential_leader: membership.influential_leader,
+            grew_up: membership.grew_up,
+            civic_anger_story: membership.civic_anger_story
+          } : nil
         }
       else
         {

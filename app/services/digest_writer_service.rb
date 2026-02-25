@@ -31,9 +31,10 @@ class DigestWriterService
       frequency: @user_email.digest_run.frequency
     ).build
 
-    # Store user context snapshot
+    # Store user context snapshot + enriched post data
     @user_email.update!(
       user_context: context[:user_context],
+      post_data: { posts: context[:posts] },
       membership_status: context[:user_context][:membership_status]
     )
 
@@ -62,12 +63,16 @@ class DigestWriterService
   end
 
   def store_result(result, prompt)
+    # Merge LLM's article_selections into the post_data saved earlier (which has enriched posts)
+    existing_post_data = @user_email.post_data || {}
+    merged_post_data = existing_post_data.merge("article_selections" => result["article_selections"] || [])
+
     @user_email.update!(
       status: "generated",
       generated_subject: result["subject"],
       generated_body: result["body"],
       personal_references: result["personal_references"] || {},
-      post_data: { article_selections: result["article_selections"] || [] },
+      post_data: merged_post_data,
       llm_prompt: result["llm_prompt"],
       llm_response: result["llm_response"],
       llm_model: result["llm_model"],

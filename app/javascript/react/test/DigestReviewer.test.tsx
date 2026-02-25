@@ -52,7 +52,23 @@ const mockDetail: EmailDetail = {
   edited: false,
   diff: null,
   user_context: { first_name: 'Jane', membership_status: 'active' },
-  post_data: {},
+  post_data: {
+    article_selections: [
+      { post_id: 1, reason: 'User cares about YIMBY and housing reform' },
+      { post_id: 2, reason: 'Safety is a secondary concern for SF residents' },
+    ],
+    posts: [
+      { id: 1, title: 'Housing Bill', channels: ['Housing'], relevance_score: 0.6, user_has_read: false, user_channel_match: ['Housing'] },
+      { id: 2, title: 'Safety News', channels: ['Public Safety'], relevance_score: 0.3, user_has_read: false, user_channel_match: [] },
+      { id: 3, title: 'Census Data', channels: ['Demographics'], relevance_score: 0.1, user_has_read: true, user_channel_match: [] },
+    ],
+  },
+  personal_references: {
+    essay_references: ['why_join', 'civic_anger_story'],
+    memory_references: ['Works as architect in SF'],
+    politician_references: ['Scott Wiener'],
+    personal_question: 'What pushback on the ADU?',
+  },
   membership_status: 'active',
   affinity_score: 72,
   admin_summary: 'YIMBY founder, pro-housing',
@@ -249,7 +265,10 @@ describe('DigestReviewer', () => {
     await waitFor(() => {
       expect(screen.getByText('Sent')).toBeInTheDocument();
     });
-    expect(screen.queryByText(/Regenerate/)).not.toBeInTheDocument();
+    // Per-email "↻ Regenerate" should be hidden for sent emails,
+    // but bulk "Regenerate..." button remains in top bar
+    expect(screen.queryByText('\u21BB Regenerate')).not.toBeInTheDocument();
+    expect(screen.getByTestId('bulk-regenerate-btn')).toBeInTheDocument();
   });
 
   it('renders send all queued button', async () => {
@@ -368,7 +387,8 @@ describe('DigestReviewer', () => {
 
     fireEvent.click(screen.getByText(/Embeds Reference/));
     await waitFor(() => {
-      expect(screen.getByText('Housing Bill')).toBeInTheDocument();
+      // "Housing Bill" may appear in both ArticleSelectionPanel and EmbedsReference
+      expect(screen.getAllByText('Housing Bill').length).toBeGreaterThanOrEqual(1);
     });
   });
 
@@ -377,7 +397,7 @@ describe('DigestReviewer', () => {
     await waitFor(() => {
       // User context panel in right panel shows user info directly
       // Score badge should appear
-      expect(screen.getByText(/Score: 72/)).toBeInTheDocument();
+      expect(screen.getByText(/72 - Strong/)).toBeInTheDocument();
       expect(screen.getByText(/YIMBY founder/)).toBeInTheDocument();
       expect(screen.getByText(/@janesmith/)).toBeInTheDocument();
     });
@@ -883,13 +903,14 @@ describe('DigestReviewer', () => {
 
   // ─── Regenerate button click ───────────────────────────────
 
-  it('regenerate button calls API', async () => {
+  it('per-email regenerate button calls API', async () => {
     render(<DigestReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/Regenerate/)).toBeInTheDocument();
+      // Find the per-email "↻ Regenerate" button (not the bulk "Regenerate..." button)
+      expect(screen.getByText('\u21BB Regenerate')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText(/Regenerate/));
+    fireEvent.click(screen.getByText('\u21BB Regenerate'));
 
     await waitFor(() => {
       const regenCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate'));
@@ -994,6 +1015,83 @@ describe('DigestReviewer', () => {
     });
   });
 
+  // ─── Skip/polling removal on to_review filter ─────────────
+
+  it('skip removes item from to_review sidebar and advances selection', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Jane Smith').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Mike Chen').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Jane is selected (first item). Skip her with [x] key.
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      // Jane should be removed from sidebar on to_review filter
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Jane Smith');
+      // Mike should still be there and become selected
+      expect(sidebar!.textContent).toContain('Mike Chen');
+    });
+  });
+
+  it('send single keeps item as sending in sidebar', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Send$/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Send$/));
+
+    await waitFor(() => {
+      // Jane should still be in sidebar (sending stays visible in to_review)
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Smith');
+    });
+  });
+
+  it('polling removes sent items from to_review sidebar', async () => {
+    // Start with one sending email and one generated email
+    const sendingEmails: EmailSummary[] = [
+      { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sending', subject: 'Housing update' },
+      { id: 2, user_id: 20, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'generated', subject: null },
+    ];
+    const sendingDetail: EmailDetail = { ...mockDetail, status: 'sending' };
+    const sentCounts = { to_review: 1, skipped: 0, sent: 1, all: 3 };
+
+    let pollCount = 0;
+    apiFetchMock.mockImplementation((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        pollCount++;
+        if (pollCount >= 3) {
+          // After a few polls, return Jane as sent (she'll be filtered out by server)
+          const items = [
+            { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
+            { id: 2, user_id: 20, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'generated', subject: null },
+          ];
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ items, counts: sentCounts }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ items: sendingEmails, counts: mockCounts }) });
+      }
+      // Detail endpoint
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(sendingDetail) });
+    });
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).toContain('Jane Smith');
+    });
+
+    // Wait for polling to detect sent → remove from to_review
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60');
+      expect(sidebar!.textContent).not.toContain('Jane Smith');
+      expect(sidebar!.textContent).toContain('Mike Chen');
+    }, { timeout: 15000 });
+  }, 20000);
+
   // ─── Mobile rendering ─────────────────────────────────────
 
   it('mobile: shows hamburger + info buttons, sidebar not inline', async () => {
@@ -1013,5 +1111,132 @@ describe('DigestReviewer', () => {
     await waitFor(() => {
       expect(screen.getByTestId('mobile-preview-btn')).toBeInTheDocument();
     });
+  });
+
+  // ─── Article Selection Panel ──────────────────────────────
+
+  it('renders Article Selection panel with article picks', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Article Selection/)).toBeInTheDocument();
+    });
+
+    // Should show article selections with reasons
+    await waitFor(() => {
+      expect(screen.getByTestId('article-selections')).toBeInTheDocument();
+      expect(screen.getByText('User cares about YIMBY and housing reform')).toBeInTheDocument();
+    });
+  });
+
+  it('renders relevance labels and personal references in Article Selection', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      // Relevance labels
+      expect(screen.getByText(/high relevance/)).toBeInTheDocument();
+      expect(screen.getByText(/medium relevance/)).toBeInTheDocument();
+      expect(screen.getByText(/low relevance/)).toBeInTheDocument();
+      // Personal references
+      expect(screen.getByText(/why_join/)).toBeInTheDocument();
+      expect(screen.getByText(/Scott Wiener/)).toBeInTheDocument();
+      expect(screen.getByText(/What pushback on the ADU/)).toBeInTheDocument();
+    });
+  });
+
+  it('handles empty post_data gracefully for Article Selection', async () => {
+    const emptyPostDataDetail = { ...mockDetail, post_data: {}, personal_references: null };
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(filteredListResponse(url)) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyPostDataDetail) });
+    });
+
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Jane Smith')).toBeInTheDocument();
+    });
+    // Article Selection should not render when no data
+    expect(screen.queryByText(/Article Selection/)).not.toBeInTheDocument();
+  });
+
+  // ─── Bulk Regenerate Modal ────────────────────────────────
+
+  it('Regenerate button appears in top bar', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-regenerate-btn')).toBeInTheDocument();
+    });
+  });
+
+  it('Regenerate button opens modal', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-regenerate-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('bulk-regenerate-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-regenerate-modal')).toBeInTheDocument();
+      expect(screen.getByText('Regenerate Digest')).toBeInTheDocument();
+    });
+  });
+
+  it('Regenerate modal submits with correct scope params', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-regenerate-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('bulk-regenerate-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-regenerate-modal')).toBeInTheDocument();
+    });
+
+    // Select "Generated and N more" scope
+    const plusNRadio = screen.getByLabelText(/Generated and/);
+    fireEvent.click(plusNRadio);
+
+    // Change additional count
+    const countInput = screen.getByTestId('additional-count-input');
+    fireEvent.change(countInput, { target: { value: '25' } });
+
+    // Submit
+    const submitBtn = screen.getAllByText('Regenerate').find(b => b.closest('[data-testid="bulk-regenerate-modal"]'));
+    if (submitBtn) fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      const regenCalls = fetchMock.mock.calls.filter((c: string[]) => c[0]?.includes('/regenerate'));
+      expect(regenCalls.length).toBe(1);
+      // Check the body contains correct params
+      const body = JSON.parse(regenCalls[0][2]?.body);
+      expect(body.scope).toBe('generated_plus_n');
+      expect(body.additional_count).toBe(25);
+    });
+  });
+
+  it('additional count input only enabled when Generated+N scope selected', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-regenerate-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('bulk-regenerate-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bulk-regenerate-modal')).toBeInTheDocument();
+    });
+
+    // Default scope is "generated" — count input should be disabled
+    const countInput = screen.getByTestId('additional-count-input') as HTMLInputElement;
+    expect(countInput.disabled).toBe(true);
+
+    // Select "Generated and N more"
+    const plusNRadio = screen.getByLabelText(/Generated and/);
+    fireEvent.click(plusNRadio);
+    expect(countInput.disabled).toBe(false);
+
+    // Switch back to "All"
+    const allRadio = screen.getByLabelText(/All — regenerate every/);
+    fireEvent.click(allRadio);
+    expect(countInput.disabled).toBe(true);
   });
 });

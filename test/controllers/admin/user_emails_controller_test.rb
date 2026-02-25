@@ -116,6 +116,19 @@ class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, data["delivery_events"].length
   end
 
+  test "show returns personal_references in JSON response" do
+    email = user_emails(:generated_email)
+    email.update!(personal_references: { "essay_references" => ["why_join"], "memory_references" => ["Works in tech"] })
+
+    get admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+
+    assert data.key?("personal_references"), "Expected personal_references in show response"
+    assert_equal ["why_join"], data["personal_references"]["essay_references"]
+    assert_equal ["Works in tech"], data["personal_references"]["memory_references"]
+  end
+
   test "show returns nil scores and empty arrays when user has no context data" do
     email = user_emails(:generated_email)
     get admin_digest_email_path(@run, email), as: :json

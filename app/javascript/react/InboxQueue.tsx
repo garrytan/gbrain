@@ -5,8 +5,8 @@ import DOMPurify from 'dompurify';
 import { apiFetch } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch, LoadMoreButton } from './shared/ItemList';
-import { UserInfoPanel } from './shared/UserInfoPanel';
-import type { SocialConnection, Memory } from './shared/types';
+import { UserContextPanel } from './shared/UserContextPanel';
+import type { SocialConnection, Memory, ScreeningFlag } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
@@ -25,6 +25,14 @@ interface UserContext {
   membership_status: string | null;
   social_connections: SocialConnection[];
   memories: Memory[];
+  location?: string | null;
+  applied_at?: string | null;
+  approved_at?: string | null;
+  lifetime?: boolean;
+  recommendation?: string | null;
+  affinity_reasoning?: string | null;
+  flags?: ScreeningFlag[] | null;
+  essays?: Record<string, string | null> | null;
 }
 
 interface EmailAttachment {
@@ -591,6 +599,8 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editFields, setEditFields] = useState<EditFields>(emptyEditFields);
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter || 'needs_review');
+  const activeFilterRef = useRef(activeFilter);
+  activeFilterRef.current = activeFilter;
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const { toast: actionToast, showToast } = useToast();
@@ -698,7 +708,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   const responseId = detail ? getActiveResponseId(detail) : null;
   const replyId = detail ? getActiveReplyId(detail) : null;
 
-  const { navigateNext, navigatePrev } = useListNavigation(
+  const { navigateNext, navigatePrev, removeItem } = useListNavigation(
     listItems, selectedId, setSelectedId, i => i.id
   );
 
@@ -792,7 +802,12 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
           const newStatus = conv.status || deriveStatus(conv);
           if (newStatus !== detail?.status) {
             setDetail({ ...conv, status: newStatus });
-            setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: newStatus } : i));
+            // Remove sent items from needs_review filter; keep in other filters
+            if (newStatus === 'sent' && activeFilterRef.current === 'needs_review') {
+              removeItem(selectedId!, setListItems);
+            } else {
+              setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: newStatus } : i));
+            }
             // Refetch counts if status changed significantly
             if (['sent', 'generated'].includes(newStatus)) {
               refreshList();
@@ -862,11 +877,16 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
-    updateConvStatus(convId, 'skipped');
-    updateCounts(prevStatus, 'skipped');
+    if (activeFilter === 'needs_review') {
+      removeItem(convId, setListItems);
+      updateCounts(prevStatus, 'skipped');
+    } else {
+      updateConvStatus(convId, 'skipped');
+      updateCounts(prevStatus, 'skipped');
+      const next = findNextToReview();
+      if (next) setSelectedId(next);
+    }
     showToast('Skipped');
-    const next = findNextToReview();
-    if (next) setSelectedId(next);
     debouncedRefresh();
 
     setLoadingAction('skip');
@@ -879,14 +899,18 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
         });
       }
     } catch {
-      updateConvStatus(convId, prevStatus);
+      if (activeFilter === 'needs_review') {
+        setRefreshKey(k => k + 1); // Trigger refetch to restore
+      } else {
+        updateConvStatus(convId, prevStatus);
+        setSelectedId(convId);
+      }
       updateCounts('skipped', prevStatus);
-      setSelectedId(convId);
       showToast('Error skipping');
     } finally {
       setLoadingAction(null);
     }
-  }, [detail, loadingAction, canSkip, responseId, replyId, currentStatus, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
+  }, [detail, loadingAction, canSkip, activeFilter, removeItem, responseId, replyId, currentStatus, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
 
   const handleUnskip = useCallback(async () => {
     if (!detail || loadingAction || !canUnskip) return;
@@ -1179,18 +1203,24 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   );
 
   const contextContent = detail ? (
-    <div className="flex-1 overflow-y-auto">
-      <UserInfoPanel
-        name={detail.user.name}
-        email={detail.user.email}
-        affinityScore={detail.user.affinity_score}
-        adminSummary={detail.user.admin_summary}
-        membershipStatus={detail.user.membership_status}
-        socialConnections={detail.user.social_connections}
-        memories={detail.user.memories}
-        userId={detail.user.id}
-      />
-    </div>
+    <UserContextPanel
+      name={detail.user.name}
+      email={detail.user.email}
+      userId={detail.user.id}
+      affinityScore={detail.user.affinity_score}
+      adminSummary={detail.user.admin_summary}
+      membershipStatus={detail.user.membership_status}
+      location={detail.user.location}
+      appliedAt={detail.user.applied_at}
+      approvedAt={detail.user.approved_at}
+      lifetime={detail.user.lifetime}
+      recommendation={detail.user.recommendation}
+      affinityReasoning={detail.user.affinity_reasoning}
+      flags={detail.user.flags}
+      essays={detail.user.essays}
+      socialConnections={detail.user.social_connections}
+      memories={detail.user.memories}
+    />
   ) : (
     <div className="p-6 text-gray-400 text-[13px] text-center">
       Select a conversation

@@ -280,31 +280,35 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_nil url
   end
 
-  test "stores article_selections in post_data" do
+  # ─── Section 5: post_data + article_selections persistence ────────
+
+  test "persists enriched post_data with posts and article_selections" do
     selections = [
       { "post_id" => 1, "reason" => "Matches their housing interest" },
       { "post_id" => 2, "reason" => "Education is their top issue" }
     ]
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
-      tool_use: [{
-        name: "write_digest_email",
-        input: {
-          subject: "Test subject",
-          body: "Hi there\n\n-Garry\nFounder, garryslist.org",
-          personal_references: {},
-          article_selections: selections
-        }
-      }],
-      usage: { input_tokens: 3500, output_tokens: 500 }
-    })
+    stub_digest_writer_response(
+      subject: "Housing bill drops",
+      body: "Hi Verified.\n\n-Garry\nFounder, garryslist.org",
+      article_selections: selections,
+      personal_references: { "essay_references" => ["why_join"], "memory_references" => [] }
+    )
 
     service = DigestWriterService.new(@digest_email)
     service.generate!
 
     @digest_email.reload
     assert_equal "generated", @digest_email.status
-    assert_equal selections, @digest_email.post_data["article_selections"]
+
+    # post_data should have both enriched posts (from context) and article_selections (from LLM)
+    post_data = @digest_email.post_data
+    assert post_data.key?("posts") || post_data.key?(:posts), "post_data should contain 'posts' key"
+    assert_equal selections, post_data["article_selections"]
+
+    # personal_references should be persisted
+    refs = @digest_email.personal_references
+    assert_includes refs["essay_references"], "why_join"
   end
 
   test "stores empty article_selections when LLM omits field" do
@@ -317,11 +321,11 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
 
   private
 
-  def stub_digest_writer_response(subject:, body:)
+  def stub_digest_writer_response(subject:, body:, article_selections: [], personal_references: {})
     AnthropicAdapter.any_instance.stubs(:chat).returns({
       tool_use: [{
         name: "write_digest_email",
-        input: { subject: subject, body: body }
+        input: { subject: subject, body: body, personal_references: personal_references, article_selections: article_selections }
       }],
       usage: { input_tokens: 3500, output_tokens: 500 }
     })

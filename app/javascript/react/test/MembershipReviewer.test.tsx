@@ -1724,4 +1724,85 @@ describe('MembershipReviewer', () => {
     expect(dialog).not.toBeNull();
     expect(dialog!.textContent).toContain('Jane Chen');
   });
+
+  // ─── Item removal from sidebar ──────────────────────────────
+
+  it('skip removes item from to_review sidebar and advances selection', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
+    });
+
+    // Both items visible in sidebar
+    const sidebar = document.querySelector('.w-60') || document.querySelector('[class*="overflow-y-auto"]')!;
+    expect(sidebar.textContent).toContain('Jane Chen');
+    expect(sidebar.textContent).toContain('Tom Park');
+
+    // Skip Jane (currently selected, first item)
+    fireEvent.keyDown(window, { key: 'x' });
+
+    await waitFor(() => {
+      // Jane should be removed from sidebar on to_review filter
+      const sidebarAfter = document.querySelector('.w-60') || document.querySelector('[class*="overflow-y-auto"]')!;
+      expect(sidebarAfter.textContent).not.toContain('Jane Chen');
+      // Tom should still be there and selected
+      expect(sidebarAfter.textContent).toContain('Tom Park');
+    });
+  });
+
+  it('polling removes sent items from to_review sidebar', async () => {
+    // Jane: approved, welcome email approved (stays in to_review because status = 'approved')
+    // Then simulate: user clicks Send All → local status becomes 'sending' → poll detects 'sent'
+    const approvedData: MembershipData[] = [
+      {
+        ...mockMemberships[0],
+        status: 'approved',
+        welcome_email: {
+          ...mockMemberships[0].welcome_email!,
+          status: 'approved',
+          approved_at: '2026-02-17T10:05:00Z',
+        },
+      },
+      { ...mockMemberships[1] },
+    ];
+
+    let detailPollCount = 0;
+    const mock = createServerMock(approvedData, {
+      detailOverride: (id) => {
+        if (id === 1) {
+          detailPollCount++;
+          // After Send All is clicked, the component polls for status.
+          // Return 'sending' first, then 'sent' on subsequent polls.
+          if (detailPollCount >= 2) {
+            return {
+              ...approvedData[0],
+              welcome_email: { ...approvedData[0].welcome_email!, status: 'sent', sent_at: '2026-02-17T10:06:00Z' },
+            };
+          }
+          return {
+            ...approvedData[0],
+            welcome_email: { ...approvedData[0].welcome_email!, status: 'sending' },
+          };
+        }
+        return approvedData.find(m => m.id === id) || approvedData[0];
+      },
+    });
+    vi.stubGlobal('fetch', mock);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60') || document.querySelector('[class*="overflow-y-auto"]')!;
+      expect(sidebar.textContent).toContain('Jane Chen');
+    });
+
+    // Click "Send All Queued" to trigger sending → polling
+    const sendAllBtns = screen.getAllByRole('button', { name: /send.*queued/i });
+    fireEvent.click(sendAllBtns[0]);
+
+    // Wait for polling to detect sent → remove from to_review
+    await waitFor(() => {
+      const sidebar = document.querySelector('.w-60') || document.querySelector('[class*="overflow-y-auto"]')!;
+      expect(sidebar.textContent).not.toContain('Jane Chen');
+    }, { timeout: 10000 });
+  }, 15000);
 });

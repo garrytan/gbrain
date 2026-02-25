@@ -84,15 +84,31 @@ class Admin::UserEmailsController < Admin::BaseController
       diff: @digest_email.diff,
       user_context: @digest_email.user_context,
       post_data: @digest_email.post_data,
+      personal_references: @digest_email.personal_references,
       membership_status: @digest_email.membership_status,
       affinity_score: screening&.affinity_score,
       admin_summary: screening&.admin_summary,
       social_connections: user.social_connections.map { |sc|
-        { provider: sc.provider, username: sc.username, profile_url: sc.profile_url }
+        { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified_at.present? }
       },
       memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
         { category: m.category, content: m.content }
       },
+      location: user.membership&.location,
+      applied_at: user.membership&.applied_at&.iso8601,
+      approved_at: user.membership&.approved_at&.iso8601,
+      lifetime: user.membership&.lifetime?,
+      recommendation: screening&.recommendation,
+      affinity_reasoning: screening&.affinity_reasoning,
+      flags: screening&.flags,
+      essays: user.membership ? {
+        why_join: user.membership.why_join,
+        civic_issues: user.membership.civic_issues,
+        most_broken: user.membership.most_broken,
+        influential_leader: user.membership.influential_leader,
+        grew_up: user.membership.grew_up,
+        civic_anger_story: user.membership.civic_anger_story
+      } : nil,
       llm_prompt: @digest_email.llm_prompt,
       llm_response: @digest_email.llm_response,
       llm_model: @digest_email.llm_model,

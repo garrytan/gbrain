@@ -312,6 +312,79 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # ─── Section 7: Limit parameter ──────────────────────────
+
+  test "generate with limit creates only N user emails" do
+    # First generate without limit to see how many eligible
+    service = DigestGenerationService.new
+    full_run = service.generate!("daily", "manual")
+    full_count = full_run.total_count
+    assert full_count > 1, "Precondition: need more than 1 eligible user"
+
+    # Clean up and re-generate with limit 1
+    full_run.user_emails.delete_all
+    full_run.destroy!
+
+    run = service.generate!("daily", "manual", limit: 1)
+
+    assert_equal 1, run.total_count
+    assert_equal 1, run.digest_emails.count
+  end
+
+  test "generate with limit nil creates all eligible user emails" do
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", limit: nil)
+
+    assert run.total_count > 0
+    assert_equal run.total_count, run.digest_emails.count
+  end
+
+  # ─── Section 8: additional_eligible_users ─────────────────
+
+  test "additional_eligible_users returns users not in the run" do
+    # Generate with limit to leave some users out
+    User.real.where.not(email_address: [nil, ""]).update_all(email_frequency: "daily")
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", limit: 2)
+
+    existing_ids = run.digest_emails.pluck(:user_id)
+    additional = service.additional_eligible_users(run, count: 5)
+
+    # Should not include any users already in the run
+    additional.each do |user|
+      refute_includes existing_ids, user.id, "additional_eligible_users should exclude users already in run"
+    end
+  end
+
+  test "additional_eligible_users returns empty when all users already in run" do
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual")  # all users
+
+    additional = service.additional_eligible_users(run, count: 10)
+    assert_equal 0, additional.count
+  end
+
+  # ─── Section 9: add_users_to_run! ────────────────────────
+
+  test "add_users_to_run bulk inserts emails and queues jobs" do
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", limit: 1)
+    initial_count = run.digest_emails.count
+
+    # Get additional users
+    new_users = service.additional_eligible_users(run, count: 2)
+    skip "Not enough eligible users for this test" if new_users.count == 0
+
+    UserEmailGenerationJob.expects(:perform_later).at_least_once
+
+    added = DigestGenerationService.add_users_to_run!(run, users: new_users)
+    assert added > 0
+    run.reload
+    assert_equal initial_count + added, run.digest_emails.count
+    assert_equal initial_count + added, run.total_count
+  end
+
   test "falls back to recent posts when none in date window" do
     # Make all posts older than 30 days, spread out so none are within 7 days of each other
     Post.published.update_all(published_at: 60.days.ago)

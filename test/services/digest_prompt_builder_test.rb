@@ -17,8 +17,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
       admired_politicians: [{ "name" => "Scott Wiener", "reasons" => "housing bills" }],
       memories: ["[confident] Works as a tech founder in SoMa"],
       essays: { why_join: "I care about housing in SF" },
-      supported_channels: [{ name: "Housing & YIMBY", confidence: 80 }],
-      recent_reads: [{ title: "BART Expansion", days_ago: 3 }]
+      supported_channels: [{ name: "Housing & YIMBY", confidence: 80 }]
     }
 
     @posts = [
@@ -130,16 +129,17 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes msg, "POST #1: Housing Bill"
     assert_includes msg, "TLDR: New bill"
     assert_includes msg, "Image: {{media:101}}"
-    assert_includes msg, "User has read: no"
+    assert_includes msg, "Already seen by user: no"
+    assert_includes msg, "never mention this to the user"
     assert_includes msg, "Matches user channels: Housing"
   end
 
-  test "user message includes reading behavior" do
+  test "user message does NOT include reading history" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     msg = builder.build[:user_message]
 
-    assert_includes msg, "BART Expansion"
-    assert_includes msg, "3 days ago"
+    refute_includes msg, "What they've been reading"
+    refute_includes msg, "BART Expansion"
   end
 
   test "user message includes channel preferences" do
@@ -282,6 +282,23 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
     assert_includes system, "verify it against the actual user context"
+  end
+
+  test "bans referencing user reading history" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "NEVER reference what the user has read"
+    assert_includes system, "editorial"
+    assert_includes system, "never surveillance"
+  end
+
+  test "bans needy and prodding tone" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "NEVER needy, prodding"
+    assert_includes system, "still waiting on your application"  # in the ban list
   end
 
   # --- Word count ---
