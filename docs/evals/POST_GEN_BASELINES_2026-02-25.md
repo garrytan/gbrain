@@ -1,14 +1,24 @@
 # Post Generation Eval Baselines — 2026-02-25
 
-Branch: `garrytan/make-smarter` (0352508b)
+Branch: `garrytan/make-smarter` (ae99a0c1)
 
 ## Tier Summary
 
-| Tier | Pass Rate | Mean pg_approval | Duration |
-|------|-----------|-----------------|----------|
-| Quick (Sonnet 4.6) | 14/19 | 0.609 | 1605.71s |
-| LFG (Opus 4.6) | 22/23 | 0.629 | 2409.0s |
-| MEGA (Version Synthesis + Opus 4.6) | 31/32 | 0.66 | 9850.89s |
+| Tier | Pass Rate | Mean pg_approval | Median Gen Time |
+|------|-----------|-----------------|------------------|
+| Quick (Sonnet 4.6) | 14/19 | 0.609 | ~237s |
+| LFG (Opus 4.6) | 18/19 | 0.627 | ~30s |
+| MEGA (Version Synthesis + Opus 4.6) | 18/19 | 0.657 | ~1102s |
+
+## Generation Timing
+
+_Only real runs shown (cache hits with duration <5s excluded)._
+
+| Tier | Cases | Real Runs | Median | Min | Max |
+|------|-------|-----------|--------|-----|-----|
+| Quick (Sonnet 4.6) | 19 | 19 | 237s | 141s | 445s |
+| LFG (Opus 4.6) | 19 | 15 | 30s | 14s | 875s |
+| MEGA (Version Synthesis + Opus 4.6) | 19 | 19 | 1102s | 594s | 3797s |
 
 ---
 
@@ -50,30 +60,28 @@ Branch: `garrytan/make-smarter` (0352508b)
 
 ## LFG (Opus 4.6)
 
+> 23 raw entries deduped to 19 unique cases
+
 ### Per-Case Results
 
 | Status | Case | pg_approval | Duration | Title |
 |--------|------|-------------|----------|-------|
 | PASS | source_audit_patching | 0.62 | 28.0s | UESF Chose Sacramento Over 30,000 Kids |
 | PASS | pdf_document | 0.62 | 29.4s | SF Planning Is 25% Empty. Permits Take 287 Days. |
-| PASS | meta_weak_source | n/a | 0.0s | SF's Comeback Has a $285 Million Problem |
+| PASS | meta_weak_source | n/a | 0.1s | SF's Comeback Has a $285 Million Problem |
 | PASS | first_person_personal_experience | n/a | 0.1s | My Teacher Killed a True Story |
 | PASS | long_tweet_continuation | 0.65 | 24.2s | California's 5% Wealth Tax Is Really 50% |
 | PASS | jelani_nelson_profile | 0.75 | 820.9s | Napolitano Killed the SAT. UCSD Teaches First-Grade |
 | FAIL | voice_traits_consolidated | 0.55 | 13.6s | CTA Spent $12 Million to Kill School Choice |
 | PASS | bundle_mahan_housing_policy | 0.62 | 26.4s | Matt Mahan for Governor. California's Real Choice. |
-| PASS | pdf_document | 0.68 | 27.1s | SF Planning Is 25% Empty. Permits Take 287 Days. |
 | PASS | related_bundle_discovery | 0.62 | 30.1s | SF Teachers Struck for 4 Days and Got Less |
 | PASS | excerpt_speaker_attribution | 0.68 | 565.4s | Five Supervisors Nearly Killed 800 Homes |
-| PASS | first_person_personal_experience | n/a | 0.1s | My Teacher Killed a True Story |
-| PASS | source_audit_patching | 0.6 | 26.4s | UESF Chose Sacramento Over 30,000 Kids |
 | PASS | bundle_10001_uc_regents_consolidated | 0.72 | 674.2s | Napolitano Killed the SAT. Now UC Teaches Grade-Sch |
 | PASS | call_to_action_types | n/a | 0.0s | 37% of SF Finally Gets a Political Pipeline |
 | PASS | web_search_gap_fill | 0.65 | 17.2s | CTA's $12.3 Million War on School Choice |
 | PASS | bundle_union_power_consolidated | 0.6 | 29.6s | UESF's Four Days of Malfeasance |
 | PASS | revision_flow | n/a | 0.2s | Three Laws Disarmed SF's Juvenile Courts |
 | PASS | bundle_10024_pirate_wires_consolidated | 0.6 | 874.8s | 21 Billionaires Spoke. All Are Leaving. |
-| PASS | meta_weak_source | n/a | 0.1s | SF's Comeback Has a $285 Million Problem |
 | PASS | simcity_tech_showcase | 0.55 | 666.6s | SimCity Was the Demo. IBM Crashed 13%. |
 | PASS | youtube_embed | 0.5 | 560.6s | California Killed Self-Driving Trucks. AI Is Next. |
 | PASS | asian_american_community_defense | 0.68 | 690.9s | The "Grade Grinder" Lie Is 144 Years Old |
@@ -86,42 +94,31 @@ Branch: `garrytan/make-smarter` (0352508b)
 
 ## MEGA (Version Synthesis + Opus 4.6)
 
+> 32 raw entries deduped to 19 unique cases
+
 ### Per-Case Results
 
 | Status | Case | pg_approval | Duration | Title |
 |--------|------|-------------|----------|-------|
 | FAIL | voice_traits_consolidated | 0.6 | 697.2s | The CTA Spent $12 Million to Kill School Choice |
-| PASS | excerpt_speaker_attribution | 0.65 | 17.1s | Five Supervisors Nearly Killed 800 Homes |
-| PASS | first_person_personal_experience | n/a | 0.0s | My Teacher Killed My Story. I Never Forgot. |
+| PASS | excerpt_speaker_attribution | 0.65 | 2281.7s | Five Supervisors Nearly Killed 800 Homes |
+| PASS | first_person_personal_experience | n/a | 1070.6s | My Teacher Killed My Story. I Never Forgot. |
 | PASS | bundle_union_power_consolidated | 0.55 | 1151.4s | 42 Pink Slips After UESF's 'Historic Victory' |
-| PASS | youtube_embed | 0.55 | 25.3s | California Killed Self-Driving Cars. AI Is Next. |
-| PASS | asian_american_community_defense | 0.72 | 27.6s | The "Grade Grinder" Lie Is 144 Years Old |
-| PASS | revision_flow | n/a | 960.2s | Three Laws Disarmed SF's Juvenile Courts |
-| PASS | bundle_mahan_housing_policy | 0.6 | 29.3s | Matt Mahan for Governor. California Finally Has a C |
-| PASS | bundle_10024_pirate_wires_consolidated | 0.7 | 27.5s | 21 Billionaires Spoke. Every One Is Leaving. |
-| PASS | call_to_action_types | n/a | 0.0s | SF Had One Asian Supervisor. One Out of Eleven. |
-| PASS | meta_weak_source | n/a | 0.0s | SF's Comeback Has a $285 Million Problem |
-| PASS | related_bundle_discovery | 0.65 | 1657.1s | SF Teachers Struck for 4 Days and Got Less |
-| PASS | simcity_tech_showcase | 0.6 | 29.1s | SimCity Was the Demo. IBM Crashed 13%. |
-| PASS | long_tweet_continuation | 0.72 | 26.9s | California's 5% Wealth Tax Is Really 50% |
-| PASS | jelani_nelson_profile | 0.75 | 984.2s | Napolitano Killed the SAT. UCSD Teaches First-Grade |
-| PASS | source_audit_patching | 0.65 | 29.9s | UESF Chose Sacramento Over 30,000 SF Kids |
-| PASS | bundle_10001_uc_regents_consolidated | 0.78 | 28.5s | Napolitano Killed the SAT. Now UC Teaches Grade-Sch |
-| PASS | pdf_document | 0.72 | 779.0s | SF Planning Is 25% Empty. Permits Take 287 Days. |
-| PASS | web_search_gap_fill | 0.62 | 594.3s | CTA Spent $12.3M to Kill School Reform |
-| PASS | bundle_10024_pirate_wires_consolidated | 0.68 | 1101.7s | 21 Billionaires Spoke. Every One Is Leaving. |
-| PASS | simcity_tech_showcase | 0.55 | 3150.1s | SimCity Was the Demo. IBM Crashed 13%. |
 | PASS | youtube_embed | 0.55 | 2182.4s | California Killed Self-Driving Cars. AI Is Next. |
+| PASS | asian_american_community_defense | 0.72 | 2174.4s | The "Grade Grinder" Lie Is 144 Years Old |
+| PASS | revision_flow | n/a | 998.4s | Three Laws Gutted SF's Juvenile Courts |
+| PASS | bundle_mahan_housing_policy | 0.7 | 3796.6s | Matt Mahan for Governor. California Finally Has a C |
+| PASS | bundle_10024_pirate_wires_consolidated | 0.68 | 1101.7s | 21 Billionaires Spoke. Every One Is Leaving. |
+| PASS | call_to_action_types | n/a | 3203.0s | SF Had One Asian Supervisor. One Out of Eleven. |
+| PASS | meta_weak_source | n/a | 926.0s | SF's Comeback Has a $285 Million Problem |
+| PASS | related_bundle_discovery | 0.65 | 1657.1s | SF Teachers Struck for 4 Days and Got Less |
+| PASS | simcity_tech_showcase | 0.55 | 3150.1s | SimCity Was the Demo. IBM Crashed 13%. |
+| PASS | long_tweet_continuation | 0.72 | 1253.4s | California's 5% Wealth Tax Is Really 50% |
+| PASS | jelani_nelson_profile | 0.75 | 984.2s | Napolitano Killed the SAT. UCSD Teaches First-Grade |
 | PASS | source_audit_patching | 0.62 | 802.4s | UESF Chose Sacramento Over 30,000 SF Kids |
 | PASS | bundle_10001_uc_regents_consolidated | 0.78 | 993.5s | Napolitano Killed the SAT. Now UC Teaches Grade-Sch |
-| PASS | first_person_personal_experience | n/a | 1070.6s | My Teacher Killed My Story. I Never Forgot. |
-| PASS | excerpt_speaker_attribution | 0.65 | 2281.7s | Five Supervisors Nearly Killed 800 Homes |
-| PASS | bundle_mahan_housing_policy | 0.7 | 3796.6s | Matt Mahan for Governor. California Finally Has a C |
-| PASS | meta_weak_source | n/a | 926.0s | SF's Comeback Has a $285 Million Problem |
-| PASS | long_tweet_continuation | 0.72 | 1253.4s | California's 5% Wealth Tax Is Really 50% |
-| PASS | asian_american_community_defense | 0.72 | 2174.4s | The "Grade Grinder" Lie Is 144 Years Old |
-| PASS | call_to_action_types | n/a | 3203.0s | SF Had One Asian Supervisor. One Out of Eleven. |
-| PASS | revision_flow | n/a | 998.4s | Three Laws Gutted SF's Juvenile Courts |
+| PASS | pdf_document | 0.72 | 779.0s | SF Planning Is 25% Empty. Permits Take 287 Days. |
+| PASS | web_search_gap_fill | 0.62 | 594.3s | CTA Spent $12.3M to Kill School Reform |
 
 ### Failures
 
@@ -135,7 +132,7 @@ Branch: `garrytan/make-smarter` (0352508b)
 |-----------|-------|-----|------|-----------|----------|
 | attribution_accuracy | 0.7 | 0.483 | 0.7 | -0.217 | +0.217 |
 | builds_to_crescendo | 0.75 | 0.783 | 0.75 | +0.033 | -0.033 |
-| caption_quality | 0.7 | 0.233 | 0.85 | -0.467 | +0.617 |
+| caption_quality | 0.7 | 0.233 | 0.7 | -0.467 | +0.467 |
 | closing_appropriate_to_type | 0.7 | 0.75 | 0.7 | +0.050 | -0.050 |
 | concept_richness | 0.75 | 0.75 | 0.75 | +0.000 | +0.000 |
 | excerpt_speaker_attribution | 1.0 | 1.0 | 0.7 | +0.000 | -0.300 |
@@ -146,15 +143,53 @@ Branch: `garrytan/make-smarter` (0352508b)
 | no_self_quoting | 1.0 | 1.0 | 1.0 | +0.000 | +0.000 |
 | no_vague_attributions | 0.85 | 0.8 | 0.85 | -0.050 | +0.050 |
 | opening_spark_presence | 0.9 | 0.95 | 1.0 | +0.050 | +0.050 |
-| personal_voice_preserved | 0.5 | 0.25 | 0.375 | -0.250 | +0.125 |
-| pg_approval | 0.609 | 0.629 | 0.66 | +0.020 | +0.031 |
+| personal_voice_preserved | 0.5 | 0.25 | 0.5 | -0.250 | +0.250 |
+| pg_approval | 0.609 | 0.627 | 0.657 | +0.019 | +0.030 |
 | plain_rhetoric | 0.7 | 0.733 | 0.7 | +0.033 | -0.033 |
 | screenshottable_line | 0.75 | 0.817 | 0.75 | +0.067 | -0.067 |
 | sounds_like_garry_usage | 0.75 | 0.783 | 0.75 | +0.033 | -0.033 |
-| source_linking | 0.7 | 0.583 | 0.6 | -0.117 | +0.017 |
+| source_linking | 0.7 | 0.583 | 0.7 | -0.117 | +0.117 |
 | uses_article_facts | 1.0 | 0.333 | 1.0 | -0.667 | +0.667 |
 | valid_structure | 1.0 | 0.85 | 1.0 | -0.150 | +0.150 |
 | voice_fidelity | 0.9 | 0.9 | 0.9 | +0.000 | +0.000 |
+| _median\_gen\_time_ | 237s | 30s | 1102s | 0.1x | 36.6x |
+
+### Regressions (delta < -0.1)
+
+- **attribution_accuracy** Quick→LFG: -0.217
+- **caption_quality** Quick→LFG: -0.467
+- **excerpt_speaker_attribution** LFG→MEGA: -0.300
+- **kitchen_table_translation** Quick→LFG: -0.167
+- **personal_voice_preserved** Quick→LFG: -0.250
+- **source_linking** Quick→LFG: -0.117
+- **uses_article_facts** Quick→LFG: -0.667
+- **valid_structure** Quick→LFG: -0.150
+
+---
+
+## Per-Case Cross-Tier Comparison (pg_approval)
+
+| Case | Quick | LFG | MEGA | Q→L | L→M |
+|------|-------|-----|------|-----|-----|
+| asian_american_community_defense | 0.68 | 0.68 | 0.72 | +0.00 | +0.04 |
+| bundle_10001_uc_regents_consolidated | 0.7 | 0.72 | 0.78 | +0.02 | +0.06 |
+| bundle_10024_pirate_wires_consolidated | 0.45 | 0.6 | 0.68 | +0.15 | +0.08 |
+| bundle_mahan_housing_policy | 0.4 | 0.62 | 0.7 | +0.22 | +0.08 |
+| bundle_union_power_consolidated | 0.72 | 0.6 | 0.55 | -0.12 ⚠ | -0.05 |
+| call_to_action_types | — | — | — | — | — |
+| excerpt_speaker_attribution | 0.62 | 0.68 | 0.65 | +0.06 | -0.03 |
+| first_person_personal_experience | — | — | — | — | — |
+| jelani_nelson_profile | 0.75 | 0.75 | 0.75 | +0.00 | +0.00 |
+| long_tweet_continuation | 0.62 | 0.65 | 0.72 | +0.03 | +0.07 |
+| meta_weak_source | — | — | — | — | — |
+| pdf_document | 0.72 | 0.62 | 0.72 | -0.10 | +0.10 |
+| related_bundle_discovery | 0.6 | 0.62 | 0.65 | +0.02 | +0.03 |
+| revision_flow | — | — | — | — | — |
+| simcity_tech_showcase | 0.6 | 0.55 | 0.55 | -0.05 | +0.00 |
+| source_audit_patching | 0.65 | 0.62 | 0.62 | -0.03 | +0.00 |
+| voice_traits_consolidated | 0.55 | 0.55 | 0.6 | +0.00 | +0.05 |
+| web_search_gap_fill | 0.62 | 0.65 | 0.62 | +0.03 | -0.03 |
+| youtube_embed | 0.45 | 0.5 | 0.55 | +0.05 | +0.05 |
 
 ---
 
