@@ -4,6 +4,9 @@ class InlineMediaRenderer
   class << self
     # Render an inline media embed (image, video, or YouTube)
     def render(media, caption: nil)
+      # Skip media that failed to download (no file, in error state)
+      return "" if media.status_error? && !media.attached_file.attached?
+
       source_url = media.content_source&.source_url
       # Only show source attribution for real web URLs (not upload://, ai-generated, etc.)
       source_domain = if source_url&.match?(%r{\Ahttps?://})

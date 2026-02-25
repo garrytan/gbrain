@@ -1011,8 +1011,8 @@ class PostPromptBuilder
       bundle.content_sources.each do |source|
         is_rag = rag_source_ids.include?(source.id)
 
-        # Photos (excluding video thumbnails)
-        source_photos = source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail")
+        # Photos (excluding video thumbnails and broken/errored media)
+        source_photos = source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").where.not(processing_status: :error)
         if is_rag
           # 1 best photo per discovered source — pick largest
           best = source_photos.order(Arel.sql("COALESCE((metadata->>'width')::int, 0) DESC")).first
@@ -1023,14 +1023,14 @@ class PostPromptBuilder
 
         # Videos (skip for rag_discovered — only 1 photo allowed)
         unless is_rag
-          source.content_media.videos.each do |m|
+          source.content_media.videos.where.not(processing_status: :error).each do |m|
             media << m
           end
         end
 
         # PDF charts/graphs - collect separately to limit (skip for rag_discovered)
         unless is_rag
-          source.content_media.pdf_charts.each do |m|
+          source.content_media.pdf_charts.where.not(processing_status: :error).each do |m|
             pdf_charts << m
           end
         end
@@ -1038,14 +1038,14 @@ class PostPromptBuilder
         # Media from linked articles (skip for rag_discovered)
         next if is_rag
         source.linked_articles.each do |article|
-          article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+          article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").where.not(processing_status: :error).each do |m|
             media << m
           end
-          article.content_media.videos.each do |m|
+          article.content_media.videos.where.not(processing_status: :error).each do |m|
             media << m
           end
           # PDF charts from linked PDFs - collect separately to limit
-          article.content_media.pdf_charts.each do |m|
+          article.content_media.pdf_charts.where.not(processing_status: :error).each do |m|
             pdf_charts << m
           end
         end
