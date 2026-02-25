@@ -224,7 +224,7 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     # Approved
     @user.membership.update_columns(status: "approved")
     ctx = DigestContextBuilder.new(@user.reload, []).send(:build_user_context)
-    assert_includes ctx[:membership_status_context], "not yet activated"
+    assert_includes ctx[:membership_status_context], "Approved member"
   end
 
   test "is_first_digest flag" do
