@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.3.0] - 2026-02-25
+
+### Added
+- **Responsive X Thread Designer** — mobile (<768px) gets a bottom action bar with prominent Post button and fullscreen settings overlay; tablet (768–1023px) gets a narrower 200px sidebar; desktop unchanged at 280px. Uses `100dvh` + `env(safe-area-inset-bottom)` for proper mobile Safari safe-area handling.
+
+### Changed
+- **SortableTweetCard render prop** — replaced `React.cloneElement` with a render-prop pattern for passing drag listeners, eliminating unsafe type cast.
+
+### Fixed
+- **HTTP connection leak in media upload** — `http.start` was outside the `begin/ensure` block in `upload_media`, so `http.finish` could run on an unstarted connection or leak if `start` threw. Moved into `begin` block with `started?` guard.
+
 ## [1.9.2.2] - 2026-02-24
 
 ### Fixed
