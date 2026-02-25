@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.1.0] - 2026-02-25
+
+### Added
+- **Generation tier badge on admin bar** — Shows Quick (sky), LFG (violet), or MEGA (amber) badge derived from ProcessingRun metadata.
+- **Tier badge on all admin post list views** — Index, pending, published, rejected, archived, and generating_failed views show generation tier badges with links to post versions.
+- **Versions button on admin bar** — Always-visible "Versions (N)" button next to Edit/View, linking to the post versions diff page.
+
 ## [1.9.0.0] - 2026-02-24
 
 ### Added
