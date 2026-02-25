@@ -1,6 +1,11 @@
 class DigestPromptBuilder
   include GarryVoiceConcern
 
+  # Thresholds for converting numeric relevance scores to categorical labels.
+  # Scores come from ContentRelevanceService via rank-reciprocal: 1/(1+rank).
+  RELEVANCE_HIGH = 0.5   # rank 0-1
+  RELEVANCE_MEDIUM = 0.2 # rank 2-4
+
   TOOL_DEFINITION = {
     name: "write_digest_email",
     description: "Write the personalized digest email",
@@ -66,6 +71,7 @@ class DigestPromptBuilder
     parts << "Days since signup: #{ctx[:days_since_signup]}"
     parts << "First digest: #{ctx[:is_first_digest] ? 'yes' : 'no'}"
     parts << "Last digest: #{ctx[:last_digest_sent_at] || 'never'}"
+    parts << "Digests sent so far: #{ctx[:digest_count]}" if ctx[:digest_count]
 
     # Issue positions
     if ctx[:issue_positions].present?
@@ -180,6 +186,14 @@ class DigestPromptBuilder
         parts << "  Image: {{media:#{media_id}}}" if media_id
         parts << "  User has read: #{has_read ? 'yes' : 'no'}"
         parts << "  Matches user channels: #{channel_match.any? ? channel_match.join(', ') : 'none'}"
+        relevance = post[:relevance_score] || post["relevance_score"]
+        if relevance
+          label = if relevance >= RELEVANCE_HIGH then "high"
+                  elsif relevance >= RELEVANCE_MEDIUM then "medium"
+                  else "low"
+                  end
+          parts << "  Relevance: #{label}"
+        end
       end
     end
 
@@ -201,45 +215,48 @@ class DigestPromptBuilder
   end
 
   def structure_section
+    cadence_label = @frequency == "weekly" ? "weekly" : "daily"
     <<~STRUCTURE
       ## Structure
 
-      Hi {first_name}, then jump right in. Status-specific openers for non-active users:
-      - New signup: "glad you're here, let me catch you up" (one short sentence, then stories)
-      - Applied not approved: MUST mention their application. Use "your application is in the queue"
-        or "we're working through apps" or "we got your application". Never skip this.
-      - Approved not activated: "you got approved!" or "welcome aboard"
-      - Active member: no preamble, just "Hi {name}" and dive into the first story
-      - Expired: "hey been a while" or "it's been a minute"
-      - Subscriber with no membership (signed up before launch): "you signed up for Garry's List
-        a while back, and we're officially live now!" Link the launch post:
-        [Introducing Garry's List](https://garryslist.org/posts/introducing-garry-s-list)
-      - Draft without TOS (started application but didn't finish): acknowledge they started their
-        application. Be warm, share the stories. Save the finish-application pitch for the end.
+      OPENER: "Hi {first_name}, here's your #{cadence_label} update." Then go straight to the
+      lead story. Keep it to one line.
 
-      TOP 3 STORIES: Pick the 3 posts MOST relevant to this specific user. Flow naturally
-      between stories. Do NOT use "First", "Second", "Third" or any numbered transitions.
-      Use their interests as connective tissue, or just start a new paragraph.
+      If user status is "applied" or "approved", you MUST include ONE brief sentence about
+      their status (e.g. "your app is in the queue" or "you're approved, come join us").
+      For all other statuses, skip any preamble entirely.
+
+      Do NOT use: "glad you're here", "welcome aboard", "let me catch you up",
+      "thanks for signing up", or any warm-newsletter preamble. This is a news briefing
+      from a busy person, not a welcome email.
+
+      LEAD STORY: The single most important/relevant story for this user. 1-2 sentences in
+      your own words, then the link. This is the one thing they should read today.
+      - MUST include a **[Title](url)** link and the bare URL on the next line
+      - MUST include at least one {{media:ID}} image from your top stories
+      - Work the TLDR into your own words naturally
+
+      1-2 MORE PICKS: Brief. One sentence or even just the link with a short note.
+      Not every story needs a writeup. Do NOT use "First", "Second", "Third" or numbered
+      transitions.
 
       ARTICLE SELECTION: Do NOT prioritize tech, AI, or techno-optimism stories UNLESS
       this user works in tech or has expressed interest in technology. Lead with what affects
       their life: schools, housing costs, public safety, local politics.
 
-      For each story:
-      - 1-3 sentences. Vary the length per story. Don't give each equal treatment.
-      - Each MUST include a **[Title](url)** link and the bare URL on the next line
-      - MUST include at least one {{media:ID}} image from your top stories
-      - Work the TLDR into your own words naturally
+      RELEVANCE SCORES: Some posts have a relevance label (high/medium/low) based on this
+      user's interests and reading patterns. Use this to pick the lead story and top picks.
 
-      THE REST: Group remaining unread posts by topic.
+      THE REST: Every remaining post from the catalog MUST appear as a link in this section,
+      grouped by topic. Links only, with an occasional one-liner. Not every link needs commentary.
+      Do NOT drop any posts — the reader expects to see every article from the time window.
       - Underline section headers using __text__ notation: "__On housing__" not "**On housing**"
         Section headers must NOT end with colons: "__On housing__" not "__On housing:__"
       - Bold link titles: **[Title](url)** with bare URL on next line
-      - You CAN add a short casual note to ONE link per section, not all of them
 
-      THE QUESTION: Ask ONE genuine, specific question. Pull from their essays, memories,
-      positions, or replies. For subscribers without a membership, ask what civic issues
-      matter to them or what they think about one of the stories.
+      QUESTION (optional): Ask a question ONLY when something in the stories genuinely
+      connects to what you know about this person. Don't force it. Skip it entirely if
+      nothing connects naturally. A daily email doesn't need a question every time.
 
       #{subscriber_pitch_section}SIGN-OFF:
       -Garry
@@ -255,91 +272,56 @@ class DigestPromptBuilder
 
       These show the voice, format, and length you're targeting. Match this energy.
 
-      **EXAMPLE 1** (active member, rich profile, ~350 words):
+      **EXAMPLE 1** (active member, rich profile, with question, ~180 words):
 
       Subject: Scott Wiener's fourplex bill just changed everything
 
-      Hi Mike,
+      Hi Mike, here's your daily update.
 
-      Scott Wiener introduced SB 1234 and it's the kind of thing that actually
-      matters. The bill would eliminate single-family zoning statewide, meaning fourplexes
-      become legal everywhere in California by right. This isn't a gentle nudge. This overrides
-      every NIMBY's argument about "neighborhood character."
-
-      You tried to build an ADU in your neighborhood. You hit the wall. This bill is what it
-      takes to blow through that wall permanently.
+      Scott Wiener introduced SB 1234. Eliminates single-family zoning statewide. Fourplexes legal everywhere by right. This overrides every "neighborhood character" argument. You tried to build an ADU and hit the wall. This bill is what it takes to blow through it permanently.
 
       **[Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide](https://garryslist.org/posts/sb-1234)**
       https://garryslist.org/posts/sb-1234
 
       {{media:101}}
 
-      Also, SF's permit reform is actually working. Processing times are down 40% since the
-      changes took effect. That matters for people like you trying to build anything in this city.
+      SF's permit reform is working. Processing times down 40%.
 
       **[SF's New Permit Reform Actually Working](https://garryslist.org/posts/permit-reform)**
       https://garryslist.org/posts/permit-reform
 
-      Connie Chan voted to cut the AAPI safety patrol program. She talks about public safety
-      while cutting programs that actually work.
+      __On public safety__
 
       **[Connie Chan Votes to Cut AAPI Safety Funding](https://garryslist.org/posts/connie-chan)**
       https://garryslist.org/posts/connie-chan
 
-      {{media:102}}
-
-      __On state politics__
-
-      **[California's AI Bill Has a Hidden Poison Pill](https://garryslist.org/posts/ai-bill)** (worth reading all the way through)
-      https://garryslist.org/posts/ai-bill
-
-      When you were trying to build that ADU, what was the main pushback you got from neighbors?
-      The design, the parking, the "neighborhood character"? I'm curious because it maps directly
-      to how we talk about this stuff legislatively.
+      What was the main pushback you got from neighbors on the ADU? Parking, design, "neighborhood character"?
 
       -Garry
       Founder, garryslist.org
 
       PS here's the link if you want to change how often I email you: https://garryslist.org/account
 
-      **EXAMPLE 2** (active member, different interests, ~370 words):
+      **EXAMPLE 2** (active member, no question, pure briefing, ~130 words):
 
       Subject: Oakland school board just fired the superintendent
 
-      Hi Maria,
+      Hi Maria, here's your daily update.
 
-      The Oakland school board voted 5-2 to fire the superintendent. This is the fallout from
-      the budget crisis you've been watching. The board's saying the district needs new
-      leadership to navigate what's coming next.
-
-      {{media:502}}
+      Oakland school board voted 5-2 to fire the superintendent. Budget crisis fallout. Your kids' school lost teachers to these cuts last year. The real question is whether the next superintendent fights for classrooms or manages the decline.
 
       **[Oakland School Board Fires Superintendent](https://garryslist.org/posts/ousd-superintendent)**
       https://garryslist.org/posts/ousd-superintendent
 
-      You mentioned your kids' school lost teachers last year because of cuts while the city
-      keeps approving luxury condos. This is the same problem playing out at the district level.
-      The budget didn't fix itself, and now the superintendent's gone. The real question is
-      whether the next person in that seat will actually fight for classrooms or just manage the decline.
+      {{media:502}}
 
-      Also worth seeing: Connie Chan just voted against funding an Asian American safety patrol
-      program. Same pattern you're seeing in schools. We fund new development but not actual
-      services for actual people.
+      __On housing__
 
-      **[Connie Chan Votes to Cut AAPI Safety Funding](https://garryslist.org/posts/connie-chan)**
-      https://garryslist.org/posts/connie-chan
-
-      __On housing and the state__
-
-      **[SB 1234 Housing Bill Passes Committee](https://garryslist.org/posts/sb-1234)** <-- this one's worth reading
+      **[SB 1234 Housing Bill Passes Committee](https://garryslist.org/posts/sb-1234)**
       https://garryslist.org/posts/sb-1234
 
       **[New Census Data Shows SF Lost 30K Residents](https://garryslist.org/posts/census-data)**
       https://garryslist.org/posts/census-data
-
-      Your kids are in OUSD right now. Are you hearing anything from the PTA about what comes
-      next after the superintendent change? I'm curious if parents are organized around what
-      they actually want to see.
 
       -Garry
       Founder, garryslist.org
@@ -370,7 +352,7 @@ class DigestPromptBuilder
       - Links: **[Title](url)** with bare URL on next line
       - Images: {{media:ID}} only for featured images of top stories
       - Subject line: punchy, specific, names a person or issue
-      - 250-600 words total
+      - 150-400 words total
     FORMAT
   end
 
@@ -384,31 +366,16 @@ class DigestPromptBuilder
 
     if @user_context[:membership_status] == "draft"
       <<~PITCH
-        FINISH APPLICATION PITCH: Before the sign-off, encourage them to finish their
-        application. They started it but never submitted. Keep it to 2-3 sentences.
-        Key reason to finish: If you finish your application and tell me what you care about,
-        I can write you better emails that actually keep you up to date on the issues that
-        matter to you. Right now I'm sending you the generic version.
-        Benefits to mention naturally (pick 1-2):
-        - Invitations to in-person events and parties with other civically engaged people
-        - Access to our political AI chatbot that knows Bay Area politics inside and out
-        Include this link naturally: #{@apply_url}
-        Tone: encouraging, not pushy. Like "hey you started this, come finish it..."
+        FINISH APPLICATION: Before sign-off, one sentence encouraging them to finish
+        their application at #{@apply_url}. Tell them: once we know what you care about,
+        we can personalize these emails to what matters to you.
 
       PITCH
     else
       <<~PITCH
-        MEMBERSHIP PITCH (for legacy subscribers who haven't applied): Before the sign-off,
-        pitch them on becoming a full member. Keep it to 2-3 sentences.
-        Key context: They signed up for the mailing list at some point and now we're live!
-        MUST include this link to the launch post (use the word "introducing" in the link text):
-        [Introducing Garry's List](https://garryslist.org/posts/introducing-garry-s-list)
-        Benefits to mention naturally (pick 1-2):
-        - Access to our political AI chatbot that knows Bay Area politics inside and out
-        - Invitations to in-person events and parties with other civically engaged people
-        - More personal emails about what YOU really care about
-        Include this link to apply: #{@apply_url}
-        Tone: excited welcome, not a sales pitch. Like "we're live and I'd love to have you..."
+        MEMBERSHIP PITCH: Before sign-off, one sentence about joining as a member.
+        Link: [Introducing Garry's List](https://garryslist.org/posts/introducing-garry-s-list)
+        Apply: #{@apply_url}
 
       PITCH
     end
