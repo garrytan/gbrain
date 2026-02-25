@@ -9,6 +9,11 @@
 # Timeout.timeout which raises within the job, not at the process level.
 Rails.application.config.solid_queue.process_alive_threshold = 20.minutes
 
+# Allow long-running jobs (Opus max_thinking up to 40 min) to drain gracefully
+# during deploys. SQ exits IMMEDIATELY when idle — this only delays shutdown
+# when a job is actually in flight. Works with kill_timeout in fly.toml.
+Rails.application.config.solid_queue.shutdown_timeout = 45.minutes
+
 # Watchdog: detects zombie workers (alive heartbeat, dead polling threads).
 # Runs a background thread in the supervisor process that checks whether jobs are
 # waiting but not being processed. After 3 consecutive detections, forces restart.
