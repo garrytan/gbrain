@@ -18,9 +18,11 @@ primary_region = 'sjc'
   RAILS_LOG_TO_STDOUT = 'true'
   RAILS_SERVE_STATIC_FILES = 'true'
 
-# Give Solid Queue 30s to finish current jobs before SIGKILL during deploys
+# Give Solid Queue up to 45 min to drain long-running jobs during deploys.
+# SQ exits IMMEDIATELY when idle, so normal deploys are unaffected.
+# Must be > SolidQueue.shutdown_timeout (45 min) + buffer.
 kill_signal = 'SIGTERM'
-kill_timeout = 30
+kill_timeout = 2760
 
 [processes]
   web = 'bin/rails server -b 0.0.0.0 -p 3000'
