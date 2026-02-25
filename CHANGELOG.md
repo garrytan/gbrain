@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.4.0] - 2026-02-25
+
+### Changed
+- **Personalized digest article selection** — LLM now matchmakes articles to each user based on their profile, essays, memories, reading history, and channel interests instead of showing the same popularity-ranked articles to everyone. Each email explains *why* each article matters to that person.
+- **Removed popularity signal** — `view_count_7d` removed from post catalog ordering and display; posts now ordered by `published_at` to eliminate primacy bias that caused identical lead stories.
+- **Channel subscriptions hidden from users** — channel data used as internal signal for article picks, never surfaced in email text.
+- **Digest prompt rewritten** — replaced LEAD STORY + MORE PICKS structure with TOP 3 PICKS matchmaking directive with examples. Removed formulaic "here's your daily update" opener.
+
+### Fixed
+- **"Activation" language removed** — approved members no longer told to "activate" (no such step exists); now says "Approved member" and "welcome to Garry's List!"
+- **Em dashes in subject lines** — auto-fixed in both production writer and eval runner; subject lines now also checked for banned AI phrases.
+
+### Added
+- **`article_selections` structured output** — LLM returns post_id + reason for each pick, stored in `post_data` JSONB for debugging personalization quality.
+- **3 personalization eval cases** — housing user, education user, public safety user with deterministic post catalogs proving different users get different lead stories.
+- **`lead_story_url` eval expectation** — new eval check verifying the correct article appears as the lead story.
+
 ## [1.9.3.0] - 2026-02-25
 
 ### Added
