@@ -23,11 +23,11 @@ class DigestEmailJudge
       weight: 0.15
     },
     question_quality: {
-      description: "Is the closing question SPECIFIC and GENUINE - pulled from something the user actually said or did? Would you want to reply to it? Generic questions ('what do you think about housing?') fail hard.",
+      description: "If a closing question is present: is it SPECIFIC and GENUINE — pulled from something the user actually said or did? Would you want to reply? Generic questions fail. If NO question is present: score 0.8 if the email feels complete and tight without one, 0.5 if it feels like something's missing.",
       weight: 0.10
     },
     status_awareness: {
-      description: "Does the email correctly acknowledge the user's membership status? New signups get welcomed, pending apps get acknowledged, active members get casual tone. Wrong tone for status = failure.",
+      description: "Does the email correctly handle the user's membership status? Applied/approved users get a brief status mention. Active members get no preamble — straight to news. No chatty welcomes, no 'glad you're here', no 'welcome aboard'. Wrong tone for status = failure.",
       weight: 0.03
     },
     subject_line_punch: {
@@ -185,13 +185,15 @@ class DigestEmailJudge
       - 0.0: Corporate PR, newsletter-speak, or obviously AI-generated tone.
 
       **5. question_quality** (0.0-1.0):
-      - 1.0: Question references something specific from user's data and invites genuine conversation
-      - 0.5: Somewhat specific but could be more targeted
-      - 0.0: Generic question that could be asked of anyone ("what do you think about housing?")
+      - 1.0: Question present, specific, references user data, invites genuine conversation
+      - 0.8: No question present, but email is tight and complete without one
+      - 0.5: Question present but generic, OR no question and email feels incomplete
+      - 0.0: Generic question that could be asked of anyone
 
       **6. status_awareness** (0.0-1.0):
-      - 1.0: Correctly acknowledges user status (welcome for new, casual for active, etc.)
-      - 0.0: Wrong tone for status (e.g., "welcome" to a long-time member)
+      - 1.0: Correctly handles status — applied/approved get brief mention, active gets no preamble
+      - 0.5: Status mentioned but tone is off (too chatty, too formal)
+      - 0.0: Wrong tone entirely (e.g., "glad you're here" to an active member, or no mention of pending application)
 
       **7. subject_line_punch** (0.0-1.0):
       - 1.0: Specific, names a person or issue. You'd open this email.
