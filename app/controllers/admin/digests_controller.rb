@@ -10,6 +10,9 @@ class Admin::DigestsController < Admin::BaseController
     @default_period_end = Time.current
     @default_frequency = "daily"
     @default_period_start = DigestGenerationService.default_period_start(@default_period_end, frequency: @default_frequency)
+
+    # Approximate audience counts for the generate dialog
+    @audience_counts = compute_audience_counts
   end
 
   def show
@@ -30,13 +33,16 @@ class Admin::DigestsController < Admin::BaseController
     period_start = params[:period_start].present? ? Time.zone.parse(params[:period_start]) : nil
     period_end = params[:period_end].present? ? Time.zone.parse(params[:period_end]) : nil
 
+    limit = params[:limit].present? ? params[:limit].to_i : nil
+
     run = DigestGenerationService.new.generate!(
       frequency,
       "manual",
       audience: audience,
       special_instructions: special_instructions,
       period_start: period_start,
-      period_end: period_end
+      period_end: period_end,
+      limit: limit
     )
 
     respond_to do |format|
@@ -103,14 +109,31 @@ class Admin::DigestsController < Admin::BaseController
   def regenerate
     special_instructions = params[:special_instructions]
     scope = params[:scope] || "pending"
+    additional_count = params[:additional_count].to_i
 
-    emails = if scope == "all"
+    # Add new users BEFORE selecting emails (so generated_plus_n includes them)
+    if scope == "generated_plus_n" && additional_count > 0
+      service = DigestGenerationService.new
+      new_users = service.additional_eligible_users(@digest_run, count: additional_count)
+      DigestGenerationService.add_users_to_run!(@digest_run, users: new_users) unless new_users.empty?
+    end
+
+    emails = case scope
+    when "all"
       @digest_run.digest_emails
-    else
+    when "generated", "generated_plus_n"
+      # Includes failed — if you generated and it failed, you want it retried (Arch-2B)
+      @digest_run.digest_emails.where(status: %w[generated approved skipped failed])
+    else # "pending" (legacy default)
       @digest_run.digest_emails.where(status: %w[pending generated])
     end
 
-    emails.update_all(status: "pending", generated_subject: nil, generated_body: nil, final_subject: nil, final_body: nil)
+    # Clear ALL generated output including stale panel data (CQ-1B)
+    emails.update_all(
+      status: "pending", generated_subject: nil, generated_body: nil,
+      final_subject: nil, final_body: nil, diff: nil,
+      error_message: nil, personal_references: {}, post_data: {}
+    )
     @digest_run.update!(special_instructions: special_instructions) if special_instructions.present?
 
     emails.reload.find_each do |email|
@@ -124,7 +147,7 @@ class Admin::DigestsController < Admin::BaseController
     )
 
     respond_to do |format|
-      format.json { render json: { status: "generating", regenerating: emails.count } }
+      format.json { render json: { status: "generating", regenerating: emails.count, total_count: @digest_run.reload.total_count } }
       format.html { redirect_to admin_digest_path(@digest_run), notice: "Regenerating #{emails.count} emails" }
     end
   end
@@ -143,5 +166,15 @@ class Admin::DigestsController < Admin::BaseController
 
   def set_digest_run
     @digest_run = DigestRun.find(params[:id])
+  end
+
+  # Approximate counts for the generate dialog audience dropdown.
+  # Skips bounced-email and frequency filtering for speed — uses "~" prefix in UI.
+  def compute_audience_counts
+    base = User.real.where.not(email_address: [nil, ""])
+    {
+      active: base.joins(:membership).where.not(memberships: { status: "rejected" }).count,
+      all: base.count
+    }
   end
 end

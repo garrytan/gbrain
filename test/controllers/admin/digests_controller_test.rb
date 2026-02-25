@@ -117,6 +117,72 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "generating", data["status"]
   end
 
+  test "create with limit param creates limited run" do
+    stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
+
+    post admin_digests_path, params: { frequency: "daily", audience: "active", limit: "1" }, as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal 1, data["total_count"]
+  end
+
+  test "regenerate with scope generated resets generated and failed emails" do
+    run = digest_runs(:ready_for_review_run)
+    # Set up emails in various states
+    run.digest_emails.first.update!(status: "generated")
+    run.digest_emails.last.update!(status: "failed", error_message: "timeout")
+
+    post regenerate_admin_digest_path(run), params: { scope: "generated" }, as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+  end
+
+  test "regenerate with scope generated_plus_n adds new users and regenerates" do
+    run = digest_runs(:ready_for_review_run)
+
+    post regenerate_admin_digest_path(run), params: {
+      scope: "generated_plus_n", additional_count: "5"
+    }, as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+    assert data.key?("total_count")
+  end
+
+  test "regenerate clears stale fields on reset" do
+    run = digest_runs(:ready_for_review_run)
+    email = run.digest_emails.where(status: "generated").first
+    skip "No generated email in fixture" unless email
+
+    email.update!(
+      error_message: "old error",
+      personal_references: { "essay_references" => ["old"] },
+      post_data: { "selection_notes" => "old notes" }
+    )
+
+    post regenerate_admin_digest_path(run), params: { scope: "generated" }, as: :json
+    assert_response :success
+
+    email.reload
+    assert_equal "pending", email.status
+    assert_nil email.error_message
+    assert_equal({}, email.personal_references)
+    assert_equal({}, email.post_data)
+  end
+
+  test "index computes audience counts" do
+    # Verify the controller method works by calling it directly on a new instance
+    # (since assigns is not available in integration tests)
+    controller = Admin::DigestsController.new
+    counts = controller.send(:compute_audience_counts)
+    assert counts.is_a?(Hash)
+    assert counts[:active].is_a?(Integer)
+    assert counts[:all].is_a?(Integer)
+    assert counts[:active] >= 0
+    assert counts[:all] >= counts[:active]
+  end
+
   test "create with custom period dates" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 

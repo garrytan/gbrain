@@ -186,10 +186,23 @@
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Audience</label>
         <select name="audience" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
-          <option value="active" selected>Active members only</option>
-          <option value="all">All eligible (including unapproved)</option>
-          <option value="sample">Sample (random 20 users, for testing)</option>
+          <option value="active" selected>Active members only (~<%= number_with_delimiter(@audience_counts[:active]) %>)</option>
+          <option value="all">All eligible incl. unapproved (~<%= number_with_delimiter(@audience_counts[:all]) %>)</option>
+          <option value="sample">Sample (random 20, for testing)</option>
         </select>
+      </div>
+      <div style="margin-bottom: 12px;">
+        <label style="display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer;">
+          <input type="checkbox" id="limit-checkbox"
+                 onchange="var inp=document.getElementById('limit-input'); inp.disabled=!this.checked; if(!this.checked) inp.value='50';">
+          Generate the first
+          <input type="number" id="limit-input" name="limit" value="50" min="1" max="9999" disabled
+                 style="width: 70px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center;">
+          only
+        </label>
+        <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 26px;">
+          Generate a subset first to test quality before the full run.
+        </p>
       </div>
       <div style="margin-bottom: 16px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
