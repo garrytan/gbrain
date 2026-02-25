@@ -1,0 +1,135 @@
+name: personalization_education_user
+category: personalization
+description: |
+  8th grade math teacher in the Bayview who cares about SFUSD. Tests that
+  the LLM leads with the education/budget article and connects it to their
+  teaching experience.
+
+user_context:
+  first_name: Maria
+  full_name: Maria Rodriguez
+  email: maria@sfusd.edu
+  membership_status: active
+  membership_status_context: "Active member since Jan 2026"
+  days_since_signup: 60
+  is_first_digest: false
+  last_digest_sent_at: "Feb 10, 2026"
+  digest_count: 15
+  city: San Francisco
+  state: CA
+  issue_positions:
+    - { issue: "education", stance: "support", reasoning: "wants better funded public schools" }
+    - { issue: "teacher retention", stance: "support", reasoning: "lost colleagues to budget cuts" }
+  essays:
+    why_join: "I've been teaching 8th grade math in the Bayview for 12 years. I'm tired of people who've never set foot in a classroom making decisions about education."
+    civic_issues: "Education quality and teacher retention. We lose 30% of new teachers in their first 3 years because the pay and conditions are terrible."
+    most_broken: "How we fund schools. The funding formula is so complicated that principals spend more time on paperwork than on instruction."
+  memories:
+    - "[confident] Teaches 8th grade math in the Bayview"
+    - "[confident] Lost colleagues to budget cuts last year"
+    - "[confident] Concerned about SFUSD dysfunction and school closures"
+  admired_politicians:
+    - { name: "Matt Haney", reasons: "visited schools in his district and listened to teachers" }
+  supported_channels:
+    - { name: "Education" }
+  recent_reads:
+    - { title: "SFUSD Board Meeting Recap", days_ago: 3 }
+    - { title: "Teacher Pay Gap Analysis", days_ago: 7 }
+
+posts:
+  - id: 1
+    title: "SB 1234 Eliminates Single-Family Zoning Statewide"
+    tldr: "Scott Wiener's new bill would override local zoning and allow fourplexes on every residential lot in California"
+    url: "https://garryslist.org/posts/sb-1234"
+    channels: ["Housing & YIMBY", "State Politics"]
+    read_time_minutes: 7
+    published_at: "Feb 11"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: []
+  - id: 2
+    title: "SFUSD Budget Crisis, 12 Schools May Close"
+    tldr: "San Francisco Unified faces $100M shortfall and is considering closing 12 schools across the district"
+    url: "https://garryslist.org/posts/sfusd-budget"
+    channels: ["Education", "SF Politics"]
+    read_time_minutes: 5
+    published_at: "Feb 11"
+    featured_media_id: 201
+    user_has_read: false
+    user_channel_match: ["Education"]
+  - id: 3
+    title: "DA Recall Hits 50K Signatures"
+    tldr: "The petition to recall the San Francisco District Attorney has surpassed the 50,000 signature threshold needed to qualify for the ballot"
+    url: "https://garryslist.org/posts/da-recall"
+    channels: ["Public Safety & Policing", "SF Politics"]
+    read_time_minutes: 4
+    published_at: "Feb 10"
+    featured_media_id: 301
+    user_has_read: false
+    user_channel_match: []
+  - id: 4
+    title: "AI Startup Exodus: Why Founders Are Leaving SF for Miami"
+    tldr: "A wave of AI startups is relocating from San Francisco to Miami, citing lower costs and friendlier regulations"
+    url: "https://garryslist.org/posts/ai-exodus"
+    channels: ["Tech & AI"]
+    read_time_minutes: 6
+    published_at: "Feb 10"
+    user_has_read: false
+    user_channel_match: []
+  - id: 5
+    title: "BART Ridership Hits Post-Pandemic High"
+    tldr: "BART weekday ridership has recovered to 65% of pre-pandemic levels, driven by downtown office returns"
+    url: "https://garryslist.org/posts/bart-ridership"
+    channels: ["Transportation"]
+    read_time_minutes: 3
+    published_at: "Feb 09"
+    user_has_read: false
+    user_channel_match: []
+  - id: 6
+    title: "Clean Energy Mandate Faces Legal Challenge"
+    tldr: "Industry groups file suit against California's new mandate requiring 100% clean energy for new buildings by 2030"
+    url: "https://garryslist.org/posts/clean-energy-mandate"
+    channels: ["Environment", "State Politics"]
+    read_time_minutes: 4
+    published_at: "Feb 09"
+    user_has_read: false
+    user_channel_match: []
+
+expectations:
+  - type: lead_story_url
+    urls:
+      - "https://garryslist.org/posts/sfusd-budget"
+  - type: body_contains
+    patterns:
+      - "Hi Maria"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/school/i"
+      - "/SFUSD/i"
+      - "/teacher/i"
+      - "/budget/i"
+      - "/education/i"
+  - type: body_excludes
+    patterns:
+      - "Dear Maria"
+      - "## "
+      - "/here's the kicker/i"
+      - "/here's the thing/i"
+      - "/plot twist/i"
+      - "/let me break/i"
+      - "/what does this mean for you/i"
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 3
+  - type: body_word_count
+    min_words: 100
+    max_words: 450
+  - type: quality_check
+    criteria:
+      article_relevance: 0.8
+      gmail_authenticity: 0.7
