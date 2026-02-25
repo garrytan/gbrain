@@ -7,6 +7,8 @@
 #                        │                                         │
 #                        └─────────────▶ failed ◀─────────────────┘
 #
+# Runs can be soft-deleted (deleted_at) orthogonal to status.
+#
 class DigestRun < ApplicationRecord
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
   FREQUENCIES = %w[daily weekly].freeze
@@ -22,6 +24,20 @@ class DigestRun < ApplicationRecord
 
   scope :recent, -> { order(created_at: :desc) }
   scope :by_status, ->(status) { where(status: status) }
+  scope :not_deleted, -> { where(deleted_at: nil) }
+  scope :deleted, -> { where.not(deleted_at: nil) }
+
+  def soft_delete!
+    update!(deleted_at: Time.current)
+  end
+
+  def restore!
+    update!(deleted_at: nil)
+  end
+
+  def deleted?
+    deleted_at.present?
+  end
 
   def generation_progress
     return 0 if total_count.zero?

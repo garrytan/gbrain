@@ -1,8 +1,10 @@
 class Admin::DigestsController < Admin::BaseController
-  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :destroy, :approve_all]
+  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :destroy, :approve_all, :archive, :restore]
 
   def index
-    @pagy, @digest_runs = pagy(DigestRun.recent, limit: 20)
+    @filter = params[:filter] || "active"
+    scope = @filter == "archived" ? DigestRun.deleted : DigestRun.not_deleted
+    @pagy, @digest_runs = pagy(scope.recent, limit: 20)
 
     # Compute smart defaults for the generate dialog
     @default_period_end = Time.current
@@ -122,6 +124,16 @@ class Admin::DigestsController < Admin::BaseController
       format.json { render json: { status: "generating", regenerating: emails.count } }
       format.html { redirect_to admin_digest_path(@digest_run), notice: "Regenerating #{emails.count} emails" }
     end
+  end
+
+  def archive
+    @digest_run.soft_delete!
+    redirect_back fallback_location: admin_digests_path, notice: "Digest archived"
+  end
+
+  def restore
+    @digest_run.restore!
+    redirect_back fallback_location: admin_digests_path(filter: "archived"), notice: "Digest restored"
   end
 
   private

@@ -1404,7 +1404,8 @@ CREATE TABLE public.digest_runs (
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     period_start timestamp(6) without time zone,
-    period_end timestamp(6) without time zone
+    period_end timestamp(6) without time zone,
+    deleted_at timestamp(6) without time zone
 );
 
 
@@ -1999,7 +2000,8 @@ CREATE TABLE public.memberships (
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
     skipped_at timestamp(6) without time zone,
-    approved_by_id bigint
+    approved_by_id bigint,
+    team_notes text
 );
 
 
@@ -8249,6 +8251,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260225051005'),
+('20260224194333'),
 ('20260224082133'),
 ('20260224081759'),
 ('20260224052808'),
