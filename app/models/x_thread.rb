@@ -95,7 +95,7 @@ class XThread < ApplicationRecord
   end
 
   def post_now!
-    raise_invalid_transition!("posting") unless draft? || scheduled?
+    raise_invalid_transition!("posting") unless draft? || scheduled? || failed?
     update!(status: "posting", scheduled_at: nil)
   end
 

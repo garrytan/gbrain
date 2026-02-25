@@ -87,6 +87,8 @@ class SocialConnection < ApplicationRecord
     uri = URI("https://api.x.com/2/oauth2/token")
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 10
 
     client_id = Rails.application.credentials.dig(:x, :oauth_client_id)
     client_secret = Rails.application.credentials.dig(:x, :oauth_client_secret)

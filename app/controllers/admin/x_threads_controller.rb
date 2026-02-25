@@ -230,19 +230,25 @@ class Admin::XThreadsController < Admin::BaseController
   # so the React component always has fresh x_connection info.
   def render_thread_json(x_thread, status: :ok)
     conn = current_user.social_connections.active.x.first
+    maybe_backfill_x_user_info(conn)
     render json: {
       thread: x_thread.as_json_for_editor,
       x_connection: x_connection_status(conn)
     }, status: status
   end
 
-  def x_connection_status(conn)
-    # Lazy backfill: fetch verified_type for connections that predate the field
-    if conn&.active? && conn.x_verified_type.nil? && !conn.raw_data&.dig("user_info", "verified_type_fetched")
-      token = conn.fresh_access_token!
-      conn.backfill_x_user_info!(token) if token
-    end
+  # Lazy backfill: fetch verified_type for connections that predate the field.
+  # Called once on page load (show/render_thread_json), NOT on polling endpoints.
+  # Avoids blocking generation_status polls with slow X API calls.
+  def maybe_backfill_x_user_info(conn)
+    return unless conn&.active?
+    return unless conn.x_verified_type.nil? && !conn.raw_data&.dig("user_info", "verified_type_fetched")
 
+    token = conn.fresh_access_token!
+    conn.backfill_x_user_info!(token) if token
+  end
+
+  def x_connection_status(conn)
     {
       connected: conn.present?,
       has_valid_token: conn.present? && (conn.access_token.present? || conn.refresh_token.present?),
