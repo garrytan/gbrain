@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.4.1] - 2026-02-25
+
+### Changed
+- **Admin post list pagination** — all admin post tabs (pending, archived, rejected, generating/failed) now paginated at 20 per page using Pagy, matching index and published tabs. Each tab shows total count in subtitle.
+
 ## [1.9.4.0] - 2026-02-25
 
 ### Changed

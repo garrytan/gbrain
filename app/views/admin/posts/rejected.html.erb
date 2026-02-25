@@ -3,7 +3,7 @@
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <div>
       <h1 class="text-xl font-semibold">Rejected Posts</h1>
-      <p class="text-muted text-sm">AI-generated posts that were rejected during review</p>
+      <p class="text-muted text-sm"><%= @pagy.count %> AI-generated posts that were rejected during review</p>
     </div>
     <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
   </div>
@@ -18,6 +18,10 @@
         data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, generation_status: p.generation_status, tldr: p.tldr, published_at: (p.display_date || p.created_at)&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, pinned: p.pinned?, view_count: p.view_count, view_count_7d: p.view_count_7d, median_time_on_page: p.median_time_on_page, median_time_on_page_7d: p.median_time_on_page_7d, edit_url: edit_admin_post_path(p), view_url: post_path(p), pin_url: pin_admin_post_path(p), unpin_url: unpin_admin_post_path(p), generation_tier: p.generation_tier, versions_url: admin_post_post_versions_path(p) } }.to_json %>"
       ></div>
     </div>
+
+    <% if @pagy.last > 1 %>
+      <div class="mt-6"><%== @pagy.series_nav %></div>
+    <% end %>
   <% else %>
     <div class="card p-4">
       <div class="empty-state">
