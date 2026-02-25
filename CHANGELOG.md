@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.23.0] - 2026-02-24
+
+### Changed
+- **Tighter digest emails** — Replaced 7-option opener menu with simple "Hi {name}, here's your daily update" default. Banned chatty phrases ("glad you're here", "welcome aboard"). Reduced word target from 250-600 to 150-400. Made closing question optional instead of mandatory every email. Two new example emails (one with question, one pure briefing).
+- **Digest structure overhaul** — Replaced TOP 3 / THE QUESTION with LEAD STORY / 1-2 MORE PICKS / THE REST. All remaining posts MUST appear as links. Simplified subscriber pitch sections for draft and non-member users.
+- **Surfaced relevance scores in digest prompt** — `ContentRelevanceService` already computed per-user post relevance via vector embeddings + RRF, but the scores were invisible to the LLM. Now rendered as categorical labels (high/medium/low) in the post catalog so the model picks better lead stories.
+- **Daily digest migration safety** — Removed bulk `UPDATE users SET email_frequency = 'daily'` from migration. Only new users default to daily; existing weekly users stay weekly.
+- **Updated signup copy** — Home page popup changed from "weekly" to "daily". Membership application changed to frequency-neutral "your emails".
+
+### Added
+- **`digest_count` in user context** — LLM now sees how many digests each user has received, helping calibrate tone (new user vs veteran).
+- **Eval case hardening** — All 17 digest eval YAML cases now enforce 100-450 word count bounds and ban chatty opener phrases. Updated judge rubrics for `question_quality` (0.8 for no question when email is complete) and `status_awareness` (no chatty welcomes).
+
 ## [1.6.22.0] - 2026-02-24
 
 ### Changed
