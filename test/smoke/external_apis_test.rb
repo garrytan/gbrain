@@ -309,10 +309,10 @@ class ExternalApisTest < ActiveSupport::TestCase
 
     ActiveRecord::Base.establish_connection(dev_config)
     user = User.find_by(email_address: email)
-    return [ nil, nil ] unless user
+    return [nil, nil] unless user
 
     conn = SocialConnection.find_by(user: user, provider: "x", disconnected_at: nil)
-    return [ nil, nil ] unless conn&.access_token
+    return [nil, nil] unless conn&.access_token
 
     token = conn.access_token
 
@@ -322,10 +322,10 @@ class ExternalApisTest < ActiveSupport::TestCase
       token = conn.reload.access_token
     end
 
-    [ token, conn.username ]
+    [token, conn.username]
   rescue => e
     puts "  [SKIP] Could not read token from dev DB #{dev_db}: #{e.message}"
-    [ nil, nil ]
+    [nil, nil]
   ensure
     # Restore test DB connection
     ActiveRecord::Base.establish_connection(original_config) if original_config

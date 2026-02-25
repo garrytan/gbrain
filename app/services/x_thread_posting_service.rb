@@ -155,7 +155,7 @@ class XThreadPostingService
   def transition_to_posting!
     if @x_thread.posting?
       # Already transitioned by controller — nothing to do
-      return
+      nil
     elsif @x_thread.draft? || @x_thread.scheduled?
       @x_thread.post_now!
     elsif @x_thread.failed?
