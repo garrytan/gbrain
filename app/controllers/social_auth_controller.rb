@@ -63,7 +63,7 @@ class SocialAuthController < ApplicationController
       verified_at: Time.current
     )
 
-    AvatarScraperService.scrape_for_user(current_user)
+    AvatarScrapeJob.perform_later(current_user.id)
 
     # Clear stale X snapshot so screening re-fetches fresh data on next run.
     # Screening is triggered on application submit, not on social connect.
@@ -138,7 +138,7 @@ class SocialAuthController < ApplicationController
       verified_at: Time.current
     )
 
-    AvatarScraperService.scrape_for_user(current_user)
+    AvatarScrapeJob.perform_later(current_user.id)
 
     # Clear stale LinkedIn snapshot so screening re-fetches fresh data on next run.
     # Screening is triggered on application submit, not on social connect.

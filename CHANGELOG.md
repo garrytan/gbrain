@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.9.1.2] - 2026-02-25
 
 ### Fixed
+- **Broken LinkedIn profile images in admin view** — LinkedIn/CrustData CDN URLs expire after hours/days. Admin membership detail now prefers the S3-backed avatar (downloaded at OAuth time) over the expiring snapshot URL.
+- **Avatar scraping moved to background job** — `AvatarScrapeJob` replaces synchronous `AvatarScraperService` call in OAuth callbacks, making LinkedIn/X connect faster.
 - **LLM retry quality** — Retry paths in `generate_with_tool_use` now pass `effort: "max"` on retry. `PostVersionComparator` now passes `effort: "high"` (analytical task, not writing) on both initial and retry calls.
 - **Misleading log/comment** — `strip_em_dashes` comment and log said "periods" but code replaces with commas. Fixed both to say "commas."
 - **Missing code comment** — Added explanatory comment to `parse_outline_string` explaining why the brace-trimming loop is capped at 3 iterations.

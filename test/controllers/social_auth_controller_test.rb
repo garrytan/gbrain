@@ -11,8 +11,8 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     SocialAuthController.any_instance.stubs(:linkedin_client_id).returns("test_linkedin_id")
     SocialAuthController.any_instance.stubs(:linkedin_client_secret).returns("test_linkedin_secret")
 
-    # Stub avatar scraping (tested separately in avatar_scraper_service_test)
-    AvatarScraperService.stubs(:scrape_for_user).returns(false)
+    # Avatar scraping now runs via AvatarScrapeJob (tested separately)
+    # No stub needed — jobs are not executed inline in integration tests
   end
 
   # ─── Auth tests ────────────────────────────────────────────
@@ -793,7 +793,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Avatar scraping on connect ─────────────────────────
 
-  test "X callback calls AvatarScraperService for current user" do
+  test "X callback enqueues AvatarScrapeJob for current user" do
     sign_in_as(@user)
     get social_auth_x_path
     state = session[:x_oauth_state]
@@ -806,13 +806,13 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
       "profile_image_url" => "https://pbs.twimg.com/photo_normal.jpg"
     })
 
-    AvatarScraperService.expects(:scrape_for_user).with(@user).once.returns(true)
-
-    get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+    assert_enqueued_with(job: AvatarScrapeJob, args: [@user.id]) do
+      get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+    end
     assert_redirected_to membership_path
   end
 
-  test "LinkedIn callback calls AvatarScraperService for current user" do
+  test "LinkedIn callback enqueues AvatarScrapeJob for current user" do
     sign_in_as(@user)
     get social_auth_linkedin_path
     state = session[:linkedin_oauth_state]
@@ -827,9 +827,9 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
       profile_url: "https://linkedin.com/in/test", profile_data: {}
     })
 
-    AvatarScraperService.expects(:scrape_for_user).with(@user).once.returns(true)
-
-    get social_auth_linkedin_callback_path, params: { code: "auth_code", state: state }
+    assert_enqueued_with(job: AvatarScrapeJob, args: [@user.id]) do
+      get social_auth_linkedin_callback_path, params: { code: "auth_code", state: state }
+    end
     assert_redirected_to membership_path
   end
 end

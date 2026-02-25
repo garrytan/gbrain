@@ -433,6 +433,56 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_match "&#10007;", response.body   # cross for no_match
   end
 
+  test "show uses S3 avatar instead of snapshot URL when user has avatar attached" do
+    # Attach a fake avatar to the user
+    @user.avatar.attach(
+      io: StringIO.new("fake image data"),
+      filename: "avatar.jpg",
+      content_type: "image/jpeg"
+    )
+
+    @user.create_applicant_screening!(
+      screening_status: "completed",
+      screened_at: Time.current,
+      profile_snapshot: {
+        "linkedin" => {
+          "name" => "Jane Doe",
+          "headline" => "VP Engineering",
+          "profile_picture_url" => "https://expired-cdn.linkedin.com/photo.jpg",
+          "enrichment_strategy" => "profile_url"
+        }
+      }
+    )
+
+    get admin_membership_path(@membership)
+    assert_response :success
+
+    # LinkedIn profile image should use ActiveStorage variant, not expired CDN URL
+    assert_select "img[src*='expired-cdn']", false, "Should not use expired LinkedIn CDN URL for profile image"
+    assert_select "img[src*='active_storage']"
+  end
+
+  test "show falls back to snapshot URL when user has no avatar" do
+    @user.create_applicant_screening!(
+      screening_status: "completed",
+      screened_at: Time.current,
+      profile_snapshot: {
+        "linkedin" => {
+          "name" => "Jane Doe",
+          "headline" => "VP Engineering",
+          "profile_picture_url" => "https://media.licdn.com/photo.jpg",
+          "enrichment_strategy" => "profile_url"
+        }
+      }
+    )
+
+    get admin_membership_path(@membership)
+    assert_response :success
+
+    # Should fall back to snapshot URL when no avatar
+    assert_select "img[src='https://media.licdn.com/photo.jpg']"
+  end
+
   test "show displays LinkedIn error with strategies tried" do
     @user.create_applicant_screening!(
       screening_status: "completed",
