@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.22.0] - 2026-02-24
+
+### Changed
+- **plan-exit-review skill v2.0** — Major upgrade based on audit of 165 transcripts across 5 workspaces. Adds diagram-first test review (new UX/data flow/codepath inventory before checking test coverage), hard STOP gates between review sections to prevent skipping, opinionated recommendation format ("Do B. Here's why:"), failure modes checklist for production risk, completion summary, retrospective learning from git history, eval-awareness for LLM/prompt changes, unresolved decisions tracker, and priority hierarchy for graceful degradation.
+
 ## [1.6.21.0] - 2026-02-24
 
 ### Added
