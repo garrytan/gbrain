@@ -3,8 +3,16 @@ class DigestPromptBuilder
 
   # Thresholds for converting numeric relevance scores to categorical labels.
   # Scores come from ContentRelevanceService via rank-reciprocal: 1/(1+rank).
-  RELEVANCE_HIGH = 0.5   # rank 0-1
-  RELEVANCE_MEDIUM = 0.2 # rank 2-4
+  #
+  #   Rank  Score   Label
+  #   0     1.00    high
+  #   1     0.50    high    (>= 0.5)
+  #   2     0.33    medium  (>= 0.2)
+  #   3     0.25    medium
+  #   4     0.20    medium
+  #   5+    <0.20   low
+  RELEVANCE_HIGH = 0.5
+  RELEVANCE_MEDIUM = 0.2
 
   TOOL_DEFINITION = {
     name: "write_digest_email",
