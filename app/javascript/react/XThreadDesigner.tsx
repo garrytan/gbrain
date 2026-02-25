@@ -1514,8 +1514,10 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   const threadStats = useMemo(() => {
     const tweetCount = thread.tweets.length;
     const totalChars = thread.tweets.reduce((sum, t) => sum + parseTweet(t.text).weightedLength, 0);
-    const overLimit = thread.tweets.some(t => parseTweet(t.text).weightedLength > charLimit);
-    return { tweetCount, totalChars, overLimit };
+    const overLimitTweets = thread.tweets
+      .filter(t => parseTweet(t.text).weightedLength > charLimit)
+      .map(t => t.position + 1); // 1-indexed for display
+    return { tweetCount, totalChars, overLimitTweets };
   }, [thread.tweets, charLimit]);
 
   // ─── Render ──────────────────────────────────────────────────
@@ -1559,7 +1561,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                 <>
                   <span>{threadStats.tweetCount} tweets</span>
                   <span style={{ color: X_BORDER }}>&middot;</span>
-                  <span style={threadStats.overLimit ? { color: '#f4212e', fontWeight: 600 } : {}}>
+                  <span style={threadStats.overLimitTweets.length > 0 ? { color: '#f4212e', fontWeight: 600 } : {}}>
                     {threadStats.totalChars} chars
                   </span>
                 </>
@@ -1740,11 +1742,13 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
           </div>
           <div className="flex items-center justify-between" style={{ fontSize: '13px', marginTop: '4px' }}>
             <span style={{ color: X_TEXT_SECONDARY }}>Characters</span>
-            <span style={{ color: threadStats.overLimit ? '#f4212e' : X_TEXT, fontWeight: 600 }}>{threadStats.totalChars}</span>
+            <span style={{ color: threadStats.overLimitTweets.length > 0 ? '#f4212e' : X_TEXT, fontWeight: 600 }}>{threadStats.totalChars}</span>
           </div>
-          {threadStats.overLimit && (
+          {threadStats.overLimitTweets.length > 0 && (
             <div style={{ fontSize: '12px', color: '#f4212e', marginTop: '6px' }}>
-              Some tweets exceed {charLimit.toLocaleString()} chars
+              {threadStats.overLimitTweets.length === 1
+                ? `Tweet ${threadStats.overLimitTweets[0]} exceeds ${charLimit.toLocaleString()} chars`
+                : `Tweets ${threadStats.overLimitTweets.join(', ')} exceed ${charLimit.toLocaleString()} chars`}
             </div>
           )}
         </div>

@@ -1666,7 +1666,7 @@ describe('XThreadDesigner', () => {
       ],
     }, premiumConnection);
 
-    expect(screen.queryByText(/Some tweets exceed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/exceeds? \d[\d,]* chars/)).not.toBeInTheDocument();
   });
 
   it('shows over-limit warning with dynamic limit text', async () => {
@@ -1678,6 +1678,6 @@ describe('XThreadDesigner', () => {
       ],
     }, mockXConnectionConnected);
 
-    expect(screen.getByText('Some tweets exceed 280 chars')).toBeInTheDocument();
+    expect(screen.getByText('Tweet 1 exceeds 280 chars')).toBeInTheDocument();
   });
 });
