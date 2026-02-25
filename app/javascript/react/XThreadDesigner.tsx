@@ -60,6 +60,9 @@ interface XConnection {
   connected: boolean;
   has_valid_token: boolean;
   avatar_url: string | null;
+  username: string | null;
+  display_name: string | null;
+  char_limit: number;
   account_url: string;
 }
 
@@ -555,9 +558,9 @@ function ToolCallDetail({ tc, index }: { tc: ToolCallEntry; index: number }) {
 
 // ─── Character Counter ─────────────────────────────────────────
 
-function CharacterCounter({ text }: { text: string }) {
-  const { weightedLength, valid } = parseTweet(text);
-  const remaining = 280 - weightedLength;
+function CharacterCounter({ text, charLimit = 280 }: { text: string; charLimit?: number }) {
+  const { weightedLength } = parseTweet(text);
+  const remaining = charLimit - weightedLength;
   const color = remaining < 0 ? '#f4212e'
     : remaining <= 20 ? '#ffd400'
     : X_TEXT_SECONDARY;
@@ -565,7 +568,7 @@ function CharacterCounter({ text }: { text: string }) {
   // X.com uses a circular progress indicator
   const radius = 9;
   const circumference = 2 * Math.PI * radius;
-  const progress = Math.min(weightedLength / 280, 1);
+  const progress = Math.min(weightedLength / charLimit, 1);
   const strokeDashoffset = circumference * (1 - progress);
 
   return (
@@ -729,7 +732,7 @@ function SortableTweetCard({ id, disabled, children }: { id: string; disabled: b
 function TweetCard({
   tweet, isGenerating, isLast, tweetActionLoading, onTextChange, onDelete, onAddAfter,
   onRegenerate, onRewriteToFit, onSplit, onPaste, onUpload, onRemoveMedia, onQuoteUrlChange,
-  quotePreviewData, quotePreviewLoading, dragListeners, avatarUrl,
+  quotePreviewData, quotePreviewLoading, dragListeners, avatarUrl, charLimit,
 }: {
   tweet: Tweet;
   isGenerating: boolean;
@@ -749,6 +752,7 @@ function TweetCard({
   quotePreviewLoading: Set<string>;
   dragListeners?: Record<string, unknown>;
   avatarUrl?: string | null;
+  charLimit?: number;
 }) {
   const isPosted = !!tweet.x_tweet_id;
   const isLocked = isPosted || isGenerating;
@@ -931,7 +935,7 @@ function TweetCard({
               <div className="flex-1" />
 
               {/* Right: char counter + action buttons */}
-              <CharacterCounter text={tweet.text} />
+              <CharacterCounter text={tweet.text} charLimit={charLimit} />
 
               <div style={{ width: '1px', height: '20px', background: X_BORDER, margin: '0 4px' }} />
 
@@ -1039,10 +1043,15 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   const quotePreviewCacheRef = useRef<Map<string, QuoteTweetPreviewData>>(new Map());
 
   const pollingRef = useRef<number | null>(null);
+  const postingPollingRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
+  const postingStartTimeRef = useRef<number | null>(null);
   const saveVersionRef = useRef(0);
+  const [postingElapsed, setPostingElapsed] = useState(0);
+  const [resetLoading, setResetLoading] = useState(false);
 
   const isGenerating = thread.generation_status === 'generating';
+  const isPosting = thread.status === 'posting';
   const isEditable = thread.status === 'draft' && !isGenerating;
 
   // ─── Drag-to-reorder sensors ──────────────────────────────────
@@ -1221,6 +1230,57 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       clearInterval(timeInterval);
     };
   }, [isGenerating, threadUrl, showToast]);
+
+  // ─── Polling for posting status ────────────────────────────────
+
+  useEffect(() => {
+    if (!isPosting) {
+      if (postingPollingRef.current) {
+        clearInterval(postingPollingRef.current);
+        postingPollingRef.current = null;
+      }
+      postingStartTimeRef.current = null;
+      setPostingElapsed(0);
+      return;
+    }
+
+    postingStartTimeRef.current = Date.now();
+
+    const poll = async () => {
+      try {
+        const response = await fetch(`${threadUrl.replace('.json', '')}/generation_status.json`, {
+          headers: { 'Accept': 'application/json' },
+        });
+        const data = await response.json();
+        // Always update thread to get fresh tweet x_tweet_ids (for progress tracking)
+        dispatch({ type: 'SET_THREAD', thread: data.thread });
+        if (data.x_connection) setXConnection(data.x_connection);
+
+        if (data.thread.status !== 'posting') {
+          if (data.thread.status === 'posted') {
+            showToast('Thread posted to X');
+          } else if (data.thread.status === 'failed') {
+            showToast(data.thread.last_error || 'Posting failed');
+          }
+        }
+      } catch (err) {
+        console.error('Posting poll error:', err);
+      }
+    };
+
+    postingPollingRef.current = window.setInterval(poll, 2000);
+
+    const timeInterval = setInterval(() => {
+      if (postingStartTimeRef.current) {
+        setPostingElapsed(Math.floor((Date.now() - postingStartTimeRef.current) / 1000));
+      }
+    }, 1000);
+
+    return () => {
+      if (postingPollingRef.current) clearInterval(postingPollingRef.current);
+      clearInterval(timeInterval);
+    };
+  }, [isPosting, threadUrl, showToast]);
 
   // ─── Keyboard shortcuts ──────────────────────────────────────
 
@@ -1433,14 +1493,30 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     }
   }, [apiCall, threadActionUrl, showToast]);
 
+  const handleResetToDraft = useCallback(async () => {
+    if (!window.confirm('Reset this thread to draft? This clears all posting data so you can re-post.')) return;
+    setResetLoading(true);
+    try {
+      const data = await apiCall(threadActionUrl('reset_to_draft'), 'POST');
+      dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
+      showToast('Reset to draft');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Reset failed');
+    } finally {
+      setResetLoading(false);
+    }
+  }, [apiCall, threadActionUrl, showToast]);
+
   // ─── Thread stats ────────────────────────────────────────────
 
+  const charLimit = xConnection?.char_limit || 280;
   const threadStats = useMemo(() => {
     const tweetCount = thread.tweets.length;
     const totalChars = thread.tweets.reduce((sum, t) => sum + parseTweet(t.text).weightedLength, 0);
-    const overLimit = thread.tweets.some(t => parseTweet(t.text).weightedLength > 280);
+    const overLimit = thread.tweets.some(t => parseTweet(t.text).weightedLength > charLimit);
     return { tweetCount, totalChars, overLimit };
-  }, [thread.tweets]);
+  }, [thread.tweets, charLimit]);
 
   // ─── Render ──────────────────────────────────────────────────
 
@@ -1460,271 +1536,419 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     );
   }
 
+  const postedCount = thread.tweets.filter(t => t.x_tweet_id).length;
+  const totalCount = thread.tweets.length;
+  const postingProgress = totalCount > 0 ? postedCount / totalCount : 0;
+
   return (
-    <div className="flex flex-col h-full" data-testid="x-thread-designer">
-      {/* Header */}
-      <div className="border-b border-gray-200 bg-white px-6 py-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <a href="/admin/x_threads" className="text-sm text-gray-500 hover:text-gray-700">
-              &larr; Threads
+    <div className="flex h-full" data-testid="x-thread-designer">
+      {/* Left: editor column */}
+      <div className="flex flex-col flex-1 min-w-0">
+        {/* Header */}
+        <div style={{ borderBottom: `1px solid ${X_BORDER}`, background: '#16181c', padding: '12px 24px', fontFamily: X_FONT }}>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <a href="/admin/x_threads" style={{ fontSize: '13px', color: X_TEXT_SECONDARY, textDecoration: 'none' }}>
+                &larr; Threads
+              </a>
+              <span style={{ color: X_TEXT, fontSize: '15px', fontWeight: 700 }}>Thread Designer</span>
+              <StatusBadge status={thread.status} />
+            </div>
+            <div className="flex items-center gap-3" style={{ fontSize: '13px', color: X_TEXT_SECONDARY }}>
+              {thread.tweets.length > 0 && (
+                <>
+                  <span>{threadStats.tweetCount} tweets</span>
+                  <span style={{ color: X_BORDER }}>&middot;</span>
+                  <span style={threadStats.overLimit ? { color: '#f4212e', fontWeight: 600 } : {}}>
+                    {threadStats.totalChars} chars
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+          <div style={{ marginTop: '4px' }}>
+            <a href={thread.post_url} style={{ fontSize: '13px', color: X_BLUE, textDecoration: 'none' }}>
+              {thread.post_title}
             </a>
-            <h1 className="text-lg font-semibold text-gray-900">Thread Designer</h1>
-            <StatusBadge status={thread.status} />
           </div>
 
-          <div className="flex items-center gap-3 text-sm text-gray-500">
-            {thread.tweets.length > 0 && (
-              <>
-                <span>{threadStats.tweetCount} tweets</span>
-                <span className="text-gray-300">&middot;</span>
-                <span className={threadStats.overLimit ? 'text-red-500 font-medium' : ''}>
-                  {threadStats.totalChars} chars
-                </span>
-              </>
-            )}
-            {thread.thread_url && (
-              <>
-                <span className="text-gray-300">&middot;</span>
-                <a href={thread.thread_url} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
-                  View on X
-                </a>
-              </>
-            )}
-          </div>
-        </div>
+          {/* Generation error banner */}
+          {thread.last_error && thread.generation_status === 'failed' && (
+            <div style={{ marginTop: '10px', padding: '10px 12px', background: 'rgba(244,33,46,0.1)', border: `1px solid rgba(244,33,46,0.3)`, borderRadius: '8px', fontSize: '13px', color: '#f4212e' }}>
+              <strong>Generation error:</strong> {thread.last_error}
+            </div>
+          )}
 
-        {/* Post link */}
-        <div className="mt-1">
-          <a href={thread.post_url} className="text-sm text-blue-600 hover:underline">
-            {thread.post_title}
-          </a>
-        </div>
-
-        {/* Error banner — show for posting failures OR generation failures */}
-        {thread.last_error && (thread.status === 'failed' || thread.generation_status === 'failed') && (
-          <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded text-sm text-red-700">
-            <strong>{thread.generation_status === 'failed' ? 'Generation error:' : 'Last error:'}</strong> {thread.last_error}
-            {thread.error_count > 1 && <span className="ml-2 text-red-400">({thread.error_count} attempts)</span>}
-          </div>
-        )}
-
-        {/* Generation indicator */}
-        {isGenerating && (
-          <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded text-sm text-blue-700 flex items-center gap-2">
-            <span className="inline-block w-4 h-4 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-            Designing thread... {elapsedTime > 0 && `(${elapsedTime}s)`}
-          </div>
-        )}
-      </div>
-
-      {/* Direction bar — dark theme */}
-      <div style={{ borderBottom: `1px solid ${X_BORDER}`, background: '#16181c', padding: '12px 24px', fontFamily: X_FONT }}>
-        <div className="flex gap-3 items-start">
-          <textarea
-            value={direction}
-            onChange={(e) => setDirection(e.target.value)}
-            placeholder="Give direction for regeneration..."
-            style={{
-              flex: 1,
-              fontSize: '14px',
-              padding: '8px 12px',
-              borderRadius: '12px',
-              border: `1px solid ${X_BORDER}`,
-              background: X_BG,
-              color: X_TEXT,
-              resize: 'none',
-              minHeight: '40px',
-              maxHeight: '100px',
-              fontFamily: X_FONT,
-              outline: 'none',
-            }}
-            onFocus={(e) => e.currentTarget.style.borderColor = X_BLUE}
-            onBlur={(e) => e.currentTarget.style.borderColor = X_BORDER}
-            disabled={isGenerating}
-          />
-          <ActionButton
-            onClick={handleRegenerateThread}
-            loading={regenLoading || isGenerating}
-            loadingText={isGenerating ? `Generating (${elapsedTime}s)...` : 'Starting...'}
-            disabled={isGenerating}
-            className="whitespace-nowrap"
-          >
-            <span style={{
-              display: 'inline-block',
-              padding: '8px 20px',
-              fontSize: '14px',
-              fontWeight: 700,
-              fontFamily: X_FONT,
-              background: X_TEXT,
-              color: '#0f1419',
-              borderRadius: '9999px',
-              cursor: (isGenerating || regenLoading) ? 'not-allowed' : 'pointer',
-              opacity: (isGenerating || regenLoading) ? 0.5 : 1,
-            }}>
-              {(regenLoading || isGenerating) ? (isGenerating ? `Generating (${elapsedTime}s)...` : 'Starting...') : 'Regenerate'}
-            </span>
-          </ActionButton>
-        </div>
-
-
-        <DebugPanel thread={thread} />
-      </div>
-
-      {/* Editor panel — X.com dark background */}
-      <div className="flex-1 overflow-auto" style={{ background: X_BG, padding: '16px 24px' }}>
-        <div style={{ maxWidth: '500px', margin: '0 auto' }}>
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-            <SortableContext items={thread.tweets.map(t => `tweet-${t.position}`)} strategy={verticalListSortingStrategy}>
-              {thread.tweets.map((tweet, idx) => (
-                <SortableTweetCard
-                  key={`${tweet.position}-${thread.tweets.length}`}
-                  id={`tweet-${tweet.position}`}
-                  disabled={!!tweet.x_tweet_id || isGenerating}
-                >
-                  <TweetCard
-                    tweet={tweet}
-                    isGenerating={isGenerating}
-                    isLast={idx === thread.tweets.length - 1}
-                    tweetActionLoading={tweetActionLoading}
-                    onTextChange={handleTextChange}
-                    onDelete={handleDelete}
-                    onAddAfter={handleAddAfter}
-                    onRegenerate={handleRegenerate}
-                    onRewriteToFit={handleRewriteToFit}
-                    onSplit={handleSplit}
-                    onPaste={handlePaste}
-                    onUpload={handleUpload}
-                    onRemoveMedia={handleRemoveMedia}
-                    onQuoteUrlChange={handleQuoteUrlChange}
-                    quotePreviewData={quotePreviewData}
-                    quotePreviewLoading={quotePreviewLoading}
-                    avatarUrl={xConnection?.avatar_url || thread.avatar_url}
-                  />
-                </SortableTweetCard>
-              ))}
-            </SortableContext>
-          </DndContext>
-
-          {/* Add first tweet when empty */}
-          {thread.tweets.length === 0 && !isGenerating && (
-            <div className="text-center py-8">
-              <p style={{ color: X_TEXT_SECONDARY, fontSize: '14px', marginBottom: '12px', fontFamily: X_FONT }}>No tweets yet.</p>
-              <button
-                onClick={() => dispatch({ type: 'ADD_TWEET', afterPosition: -1 })}
-                style={{ fontSize: '14px', color: X_BLUE, background: 'none', border: 'none', cursor: 'pointer', fontFamily: X_FONT }}
-              >
-                + Add first tweet
-              </button>
+          {/* Generation indicator */}
+          {isGenerating && (
+            <div style={{ marginTop: '10px', padding: '10px 12px', background: 'rgba(29,155,240,0.1)', border: `1px solid rgba(29,155,240,0.3)`, borderRadius: '8px', fontSize: '13px', color: X_BLUE }} className="flex items-center gap-2">
+              <span className="inline-block w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+              Designing thread... {elapsedTime > 0 && `(${elapsedTime}s)`}
             </div>
           )}
         </div>
+
+        {/* Direction bar */}
+        <div style={{ borderBottom: `1px solid ${X_BORDER}`, background: '#16181c', padding: '10px 24px', fontFamily: X_FONT }}>
+          <div className="flex gap-3 items-start">
+            <textarea
+              value={direction}
+              onChange={(e) => setDirection(e.target.value)}
+              placeholder="Give direction for regeneration..."
+              style={{
+                flex: 1, fontSize: '14px', padding: '8px 12px', borderRadius: '12px',
+                border: `1px solid ${X_BORDER}`, background: X_BG, color: X_TEXT,
+                resize: 'none', minHeight: '40px', maxHeight: '100px', fontFamily: X_FONT, outline: 'none',
+              }}
+              onFocus={(e) => e.currentTarget.style.borderColor = X_BLUE}
+              onBlur={(e) => e.currentTarget.style.borderColor = X_BORDER}
+              disabled={isGenerating}
+            />
+            <ActionButton
+              onClick={handleRegenerateThread}
+              loading={regenLoading || isGenerating}
+              loadingText={isGenerating ? `Generating (${elapsedTime}s)...` : 'Starting...'}
+              disabled={isGenerating}
+              className="whitespace-nowrap"
+            >
+              <span style={{
+                display: 'inline-block', padding: '8px 20px', fontSize: '14px', fontWeight: 700,
+                fontFamily: X_FONT, background: X_TEXT, color: '#0f1419', borderRadius: '9999px',
+                cursor: (isGenerating || regenLoading) ? 'not-allowed' : 'pointer',
+                opacity: (isGenerating || regenLoading) ? 0.5 : 1,
+              }}>
+                {(regenLoading || isGenerating) ? (isGenerating ? `Generating (${elapsedTime}s)...` : 'Starting...') : 'Regenerate'}
+              </span>
+            </ActionButton>
+          </div>
+          <DebugPanel thread={thread} />
+        </div>
+
+        {/* Editor panel */}
+        <div className="flex-1 overflow-auto" style={{ background: X_BG, padding: '16px 24px' }}>
+          <div style={{ maxWidth: '500px', margin: '0 auto' }}>
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+              <SortableContext items={thread.tweets.map(t => `tweet-${t.position}`)} strategy={verticalListSortingStrategy}>
+                {thread.tweets.map((tweet, idx) => (
+                  <SortableTweetCard
+                    key={`${tweet.position}-${thread.tweets.length}`}
+                    id={`tweet-${tweet.position}`}
+                    disabled={!!tweet.x_tweet_id || isGenerating}
+                  >
+                    <TweetCard
+                      tweet={tweet}
+                      isGenerating={isGenerating}
+                      isLast={idx === thread.tweets.length - 1}
+                      tweetActionLoading={tweetActionLoading}
+                      onTextChange={handleTextChange}
+                      onDelete={handleDelete}
+                      onAddAfter={handleAddAfter}
+                      onRegenerate={handleRegenerate}
+                      onRewriteToFit={handleRewriteToFit}
+                      onSplit={handleSplit}
+                      onPaste={handlePaste}
+                      onUpload={handleUpload}
+                      onRemoveMedia={handleRemoveMedia}
+                      onQuoteUrlChange={handleQuoteUrlChange}
+                      quotePreviewData={quotePreviewData}
+                      quotePreviewLoading={quotePreviewLoading}
+                      avatarUrl={xConnection?.avatar_url || thread.avatar_url}
+                      charLimit={xConnection?.char_limit || 280}
+                    />
+                  </SortableTweetCard>
+                ))}
+              </SortableContext>
+            </DndContext>
+
+            {thread.tweets.length === 0 && !isGenerating && (
+              <div className="text-center py-8">
+                <p style={{ color: X_TEXT_SECONDARY, fontSize: '14px', marginBottom: '12px', fontFamily: X_FONT }}>No tweets yet.</p>
+                <button
+                  onClick={() => dispatch({ type: 'ADD_TWEET', afterPosition: -1 })}
+                  style={{ fontSize: '14px', color: X_BLUE, background: 'none', border: 'none', cursor: 'pointer', fontFamily: X_FONT }}
+                >
+                  + Add first tweet
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* Bottom bar — X.com dark footer */}
-      <div style={{ borderTop: `1px solid ${X_BORDER}`, background: X_BG, padding: '12px 24px', fontFamily: X_FONT }}>
-        <div className="flex items-center gap-4 flex-wrap">
-          {/* Schedule controls */}
-          {(thread.status === 'draft' || thread.status === 'scheduled') && (
-            <>
+      {/* Right sidebar — posting control panel */}
+      <div style={{
+        width: '280px', flexShrink: 0, background: '#16181c', borderLeft: `1px solid ${X_BORDER}`,
+        fontFamily: X_FONT, display: 'flex', flexDirection: 'column', overflow: 'hidden',
+      }} data-testid="posting-sidebar">
+
+        {/* X Account section */}
+        <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
+          <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '10px' }}>
+            X Account
+          </div>
+          {xConnection?.connected ? (
+            <div className="flex items-center gap-3">
+              <div style={{ position: 'relative' }}>
+                {xConnection.avatar_url ? (
+                  <img src={xConnection.avatar_url} alt="" style={{ width: '36px', height: '36px', borderRadius: '50%' }} />
+                ) : (
+                  <div style={{ width: '36px', height: '36px', borderRadius: '50%', background: X_BORDER, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill={X_TEXT_SECONDARY}><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"/></svg>
+                  </div>
+                )}
+                <div style={{
+                  position: 'absolute', bottom: '-1px', right: '-1px', width: '12px', height: '12px',
+                  borderRadius: '50%', border: '2px solid #16181c',
+                  background: xConnection.has_valid_token ? '#00ba7c' : '#d97706',
+                }} />
+              </div>
+              <div>
+                <div style={{ fontSize: '13px', color: X_TEXT, fontWeight: 600 }}>
+                  {xConnection.display_name || 'Connected'}
+                </div>
+                {xConnection.username && (
+                  <div style={{ fontSize: '12px', color: X_TEXT_SECONDARY }}>
+                    @{xConnection.username}
+                  </div>
+                )}
+                <a href={xConnection.account_url} style={{ fontSize: '12px', color: X_TEXT_SECONDARY, textDecoration: 'none' }}>
+                  Manage &rarr;
+                </a>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div style={{ fontSize: '13px', color: '#d97706', marginBottom: '6px' }}>Not connected</div>
+              <a
+                href={xConnection?.account_url || '/account'}
+                style={{
+                  display: 'inline-block', padding: '6px 14px', fontSize: '13px', fontWeight: 600,
+                  color: X_TEXT, background: X_BORDER, borderRadius: '9999px', textDecoration: 'none',
+                }}
+              >
+                Connect X account
+              </a>
+            </div>
+          )}
+        </div>
+
+        {/* Thread stats */}
+        <div style={{ padding: '12px 16px', borderBottom: `1px solid ${X_BORDER}` }}>
+          <div className="flex items-center justify-between" style={{ fontSize: '13px' }}>
+            <span style={{ color: X_TEXT_SECONDARY }}>Tweets</span>
+            <span style={{ color: X_TEXT, fontWeight: 600 }}>{threadStats.tweetCount}</span>
+          </div>
+          <div className="flex items-center justify-between" style={{ fontSize: '13px', marginTop: '4px' }}>
+            <span style={{ color: X_TEXT_SECONDARY }}>Characters</span>
+            <span style={{ color: threadStats.overLimit ? '#f4212e' : X_TEXT, fontWeight: 600 }}>{threadStats.totalChars}</span>
+          </div>
+          {threadStats.overLimit && (
+            <div style={{ fontSize: '12px', color: '#f4212e', marginTop: '6px' }}>
+              Some tweets exceed {charLimit.toLocaleString()} chars
+            </div>
+          )}
+        </div>
+
+        {/* Actions — draft/scheduled */}
+        {(thread.status === 'draft' || thread.status === 'scheduled') && (
+          <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
+            {/* Post Now — primary action */}
+            <ActionButton
+              onClick={handlePostNow}
+              loading={postNowLoading}
+              loadingText="Posting..."
+              disabled={isGenerating || thread.tweets.length === 0 || !xConnection?.connected || !xConnection?.has_valid_token}
+              className=""
+            >
+              <div style={{
+                width: '100%', padding: '10px', fontSize: '15px', fontWeight: 700, fontFamily: X_FONT,
+                background: X_BLUE, color: '#fff', borderRadius: '9999px', textAlign: 'center',
+                opacity: (isGenerating || thread.tweets.length === 0 || !xConnection?.connected || !xConnection?.has_valid_token) ? 0.5 : 1,
+                cursor: (isGenerating || thread.tweets.length === 0 || !xConnection?.connected || !xConnection?.has_valid_token) ? 'not-allowed' : 'pointer',
+              }}>
+                Post Now
+              </div>
+            </ActionButton>
+
+            {xConnection && (!xConnection.connected || !xConnection.has_valid_token) && (
+              <div style={{ fontSize: '12px', color: '#d97706', marginTop: '8px', textAlign: 'center' }}>
+                <a href={xConnection.account_url} style={{ textDecoration: 'underline', color: 'inherit' }}>
+                  Connect X
+                </a>{' '}to enable posting
+              </div>
+            )}
+
+            {/* Schedule section */}
+            <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: `1px solid ${X_BORDER}` }}>
+              <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '8px' }}>
+                Schedule
+              </div>
               <input
                 type="datetime-local"
                 value={scheduledAt}
                 onChange={(e) => setScheduledAt(e.target.value)}
                 style={{
-                  fontSize: '14px',
-                  border: `1px solid ${X_BORDER}`,
-                  borderRadius: '8px',
-                  padding: '6px 10px',
-                  background: 'transparent',
-                  color: X_TEXT,
-                  fontFamily: X_FONT,
-                  outline: 'none',
-                  colorScheme: 'dark',
+                  width: '100%', fontSize: '13px', border: `1px solid ${X_BORDER}`, borderRadius: '8px',
+                  padding: '8px 10px', background: 'transparent', color: X_TEXT, fontFamily: X_FONT,
+                  outline: 'none', colorScheme: 'dark', boxSizing: 'border-box',
                 }}
                 disabled={isGenerating}
               />
+              <div style={{ marginTop: '8px' }}>
+                {thread.status === 'draft' && (
+                  <ActionButton onClick={handleSchedule} loading={scheduleLoading} loadingText="Scheduling..." disabled={isGenerating || !scheduledAt} className="">
+                    <div style={{
+                      width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
+                      background: '#ffd400', color: '#0f1419', borderRadius: '9999px', textAlign: 'center',
+                      opacity: (isGenerating || !scheduledAt) ? 0.5 : 1,
+                    }}>
+                      Schedule
+                    </div>
+                  </ActionButton>
+                )}
+                {thread.status === 'scheduled' && (
+                  <ActionButton onClick={handleUnschedule} loading={scheduleLoading} loadingText="Unscheduling..." className="">
+                    <div style={{
+                      width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
+                      background: X_BORDER, color: X_TEXT, borderRadius: '9999px', textAlign: 'center',
+                    }}>
+                      Unschedule
+                    </div>
+                  </ActionButton>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
-              {thread.status === 'draft' && (
-                <ActionButton
-                  onClick={handleSchedule}
-                  loading={scheduleLoading}
-                  loadingText="Scheduling..."
-                  disabled={isGenerating || !scheduledAt}
-                  className=""
-                >
-                  <span style={{
-                    display: 'inline-block',
-                    padding: '6px 16px',
-                    fontSize: '14px',
-                    fontWeight: 700,
-                    fontFamily: X_FONT,
-                    background: '#ffd400',
-                    color: '#0f1419',
-                    borderRadius: '9999px',
-                    opacity: (isGenerating || !scheduledAt) ? 0.5 : 1,
-                  }}>
-                    Schedule
-                  </span>
-                </ActionButton>
+        {/* Live posting status */}
+        {isPosting && (
+          <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
+            <div className="flex items-center gap-2" style={{ marginBottom: '12px' }}>
+              <span className="inline-block w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" style={{ color: X_BLUE }} />
+              <span style={{ fontSize: '14px', fontWeight: 700, color: X_TEXT }}>Posting to X...</span>
+            </div>
+
+            {/* Progress bar */}
+            <div style={{ background: X_BORDER, borderRadius: '4px', height: '6px', overflow: 'hidden', marginBottom: '8px' }}>
+              <div style={{
+                background: X_BLUE, height: '100%', borderRadius: '4px',
+                width: `${postingProgress * 100}%`,
+                transition: 'width 0.5s ease-out',
+              }} />
+            </div>
+
+            <div className="flex items-center justify-between" style={{ fontSize: '13px' }}>
+              <span style={{ color: X_TEXT_SECONDARY }}>
+                {postedCount} of {totalCount} tweets
+              </span>
+              {postingElapsed > 0 && (
+                <span style={{ color: X_TEXT_SECONDARY }}>{postingElapsed}s</span>
               )}
+            </div>
+          </div>
+        )}
 
-              {thread.status === 'scheduled' && (
-                <ActionButton
-                  onClick={handleUnschedule}
-                  loading={scheduleLoading}
-                  loadingText="Unscheduling..."
-                  className=""
-                >
-                  <span style={{
-                    display: 'inline-block',
-                    padding: '6px 16px',
-                    fontSize: '14px',
-                    fontWeight: 700,
-                    fontFamily: X_FONT,
-                    background: X_BORDER,
-                    color: X_TEXT,
-                    borderRadius: '9999px',
-                  }}>
-                    Unschedule
-                  </span>
-                </ActionButton>
-              )}
+        {/* Posted confirmation */}
+        {thread.status === 'posted' && (
+          <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
+            <div className="flex items-center gap-2" style={{ marginBottom: '12px' }}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="#00ba7c">
+                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>
+              </svg>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: '#00ba7c' }}>Posted to X</span>
+            </div>
 
-              <ActionButton
-                onClick={handlePostNow}
-                loading={postNowLoading}
-                loadingText="Posting..."
-                disabled={isGenerating || thread.tweets.length === 0 || !xConnection?.connected || !xConnection?.has_valid_token}
-                className=""
+            {thread.posted_at && (
+              <div style={{ fontSize: '12px', color: X_TEXT_SECONDARY, marginBottom: '12px' }}>
+                {new Date(thread.posted_at).toLocaleString()}
+              </div>
+            )}
+
+            {thread.thread_url && (
+              <a
+                href={thread.thread_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'block', padding: '10px', fontSize: '14px', fontWeight: 700, fontFamily: X_FONT,
+                  background: X_BLUE, color: '#fff', borderRadius: '9999px', textAlign: 'center',
+                  textDecoration: 'none', marginBottom: '12px',
+                }}
               >
-                <span style={{
-                  display: 'inline-block',
-                  padding: '6px 20px',
-                  fontSize: '14px',
-                  fontWeight: 700,
-                  fontFamily: X_FONT,
-                  background: X_BLUE,
-                  color: '#ffffff',
-                  borderRadius: '9999px',
-                  opacity: (isGenerating || thread.tweets.length === 0 || !xConnection?.connected || !xConnection?.has_valid_token) ? 0.5 : 1,
-                }}>
-                  Post all
-                </span>
-              </ActionButton>
-              {xConnection && (!xConnection.connected || !xConnection.has_valid_token) && (
-                <span style={{ fontSize: '13px', fontFamily: X_FONT, color: '#d97706' }}>
-                  <a href={xConnection.account_url} style={{ textDecoration: 'underline' }}>Connect your X account</a> to enable posting.
-                </span>
-              )}
-            </>
-          )}
+                View on X &rarr;
+              </a>
+            )}
 
-          {/* Save indicator */}
-          <div className="flex-1" />
+            <ActionButton onClick={handleResetToDraft} loading={resetLoading} loadingText="Resetting..." className="">
+              <div style={{
+                width: '100%', padding: '6px', fontSize: '12px', fontFamily: X_FONT,
+                color: X_TEXT_SECONDARY, textAlign: 'center', cursor: 'pointer',
+              }}>
+                Reset to draft
+              </div>
+            </ActionButton>
+          </div>
+        )}
+
+        {/* Failed state */}
+        {thread.status === 'failed' && (
+          <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
+            <div className="flex items-center gap-2" style={{ marginBottom: '8px' }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="#f4212e">
+                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
+              </svg>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: '#f4212e' }}>Posting failed</span>
+              {thread.error_count > 1 && (
+                <span style={{ fontSize: '12px', color: X_TEXT_SECONDARY }}>({thread.error_count}x)</span>
+              )}
+            </div>
+
+            {thread.last_error && (
+              <div style={{
+                fontSize: '12px', color: '#f4212e', padding: '8px 10px', marginBottom: '12px',
+                background: 'rgba(244,33,46,0.08)', borderRadius: '6px', lineHeight: '1.4',
+              }}>
+                {thread.last_error}
+              </div>
+            )}
+
+            <ActionButton
+              onClick={handlePostNow}
+              loading={postNowLoading}
+              loadingText="Retrying..."
+              disabled={!xConnection?.connected || !xConnection?.has_valid_token}
+              className=""
+            >
+              <div style={{
+                width: '100%', padding: '10px', fontSize: '14px', fontWeight: 700, fontFamily: X_FONT,
+                background: X_BLUE, color: '#fff', borderRadius: '9999px', textAlign: 'center',
+                opacity: (!xConnection?.connected || !xConnection?.has_valid_token) ? 0.5 : 1,
+              }}>
+                Retry Post
+              </div>
+            </ActionButton>
+
+            <div style={{ marginTop: '8px' }}>
+              <ActionButton onClick={handleResetToDraft} loading={resetLoading} loadingText="Resetting..." className="">
+                <div style={{
+                  width: '100%', padding: '6px', fontSize: '12px', fontFamily: X_FONT,
+                  color: X_TEXT_SECONDARY, textAlign: 'center', cursor: 'pointer',
+                }}>
+                  Reset to draft
+                </div>
+              </ActionButton>
+            </div>
+          </div>
+        )}
+
+        {/* Spacer */}
+        <div style={{ flex: 1 }} />
+
+        {/* Save indicator — footer */}
+        <div style={{ padding: '12px 16px', borderTop: `1px solid ${X_BORDER}` }}>
           <span style={{
-            fontSize: '13px',
-            fontFamily: X_FONT,
+            fontSize: '12px', fontFamily: X_FONT,
             color: saveStatus === 'saved' ? '#00ba7c'
               : saveStatus === 'saving' ? X_TEXT_SECONDARY
               : saveStatus === 'error' ? '#f4212e'

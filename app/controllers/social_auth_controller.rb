@@ -238,7 +238,7 @@ class SocialAuthController < ApplicationController
 
   def fetch_x_user_info(access_token)
     uri = URI("https://api.x.com/2/users/me")
-    uri.query = URI.encode_www_form("user.fields" => "id,name,username,description,profile_image_url,public_metrics")
+    uri.query = URI.encode_www_form("user.fields" => "id,name,username,description,profile_image_url,public_metrics,verified_type")
 
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = true

@@ -20,6 +20,48 @@ class SocialConnection < ApplicationRecord
   def active? = disconnected_at.nil?
   def disconnected? = disconnected_at.present?
 
+  # ─────────────────────────────────────────────────────────
+  # X Premium / Character Limits
+  #
+  # X API v2 verified_type → char limit mapping:
+  #   nil (standard)    → 280
+  #   "blue" (Premium)  → 4,000
+  #   "business"        → 25,000
+  #   "government"      → 4,000
+  # ─────────────────────────────────────────────────────────
+
+  X_CHAR_LIMITS = { nil => 280, "blue" => 4_000, "business" => 25_000, "government" => 4_000 }.freeze
+
+  def x_verified_type
+    raw_data&.dig("user_info", "verified_type")
+  end
+
+  def x_char_limit
+    X_CHAR_LIMITS[x_verified_type] || 280
+  end
+
+  def x_premium?
+    x_verified_type.present?
+  end
+
+  # Lazy one-time backfill: re-fetch X user info to capture verified_type
+  # for connections created before we started requesting that field.
+  # No-ops if already fetched or if token is nil.
+  def backfill_x_user_info!(token)
+    return if token.nil?
+    return if raw_data&.dig("user_info", "verified_type_fetched")
+
+    user_info = XApiService.new.fetch_me(token: token)
+    return unless user_info
+
+    merged = (raw_data || {}).deep_dup
+    merged["user_info"] = (merged["user_info"] || {}).merge(user_info)
+    merged["user_info"]["verified_type_fetched"] = true
+    update!(raw_data: merged)
+  rescue => e
+    Rails.logger.warn("[SocialConnection] backfill_x_user_info! failed for ##{id}: #{e.message}")
+  end
+
   def soft_disconnect!
     update!(disconnected_at: Time.current, access_token: nil, refresh_token: nil, token_expires_at: nil)
   end

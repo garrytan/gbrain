@@ -3,7 +3,7 @@ class Admin::XThreadsController < Admin::BaseController
     :show, :update, :destroy,
     :regenerate, :edit_tweet, :generation_status,
     :upload_media, :schedule, :unschedule, :post_now,
-    :mine_atoms, :assemble
+    :mine_atoms, :assemble, :reset_to_draft
   ]
 
   def index
@@ -148,6 +148,11 @@ class Admin::XThreadsController < Admin::BaseController
     render_thread_json(@x_thread.reload)
   end
 
+  def reset_to_draft
+    @x_thread.reset_to_draft!
+    render_thread_json(@x_thread)
+  end
+
   # Fetch quote tweet preview data for rich inline display
   #
   #   GET /admin/x_threads/quote_tweet_preview?url=https://x.com/user/status/123
@@ -232,10 +237,19 @@ class Admin::XThreadsController < Admin::BaseController
   end
 
   def x_connection_status(conn)
+    # Lazy backfill: fetch verified_type for connections that predate the field
+    if conn&.active? && conn.x_verified_type.nil? && !conn.raw_data&.dig("user_info", "verified_type_fetched")
+      token = conn.fresh_access_token!
+      conn.backfill_x_user_info!(token) if token
+    end
+
     {
       connected: conn.present?,
       has_valid_token: conn.present? && (conn.access_token.present? || conn.refresh_token.present?),
       avatar_url: conn&.profile_image_url,
+      username: conn&.username,
+      display_name: conn&.display_name,
+      char_limit: conn&.x_char_limit || 280,
       account_url: "/account"
     }
   end

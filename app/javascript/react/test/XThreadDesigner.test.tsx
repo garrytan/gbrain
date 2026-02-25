@@ -79,6 +79,9 @@ const mockXConnectionConnected = {
   connected: true,
   has_valid_token: true,
   avatar_url: 'https://pbs.twimg.com/test_avatar.jpg',
+  username: 'garrytan',
+  display_name: 'Garry Tan',
+  char_limit: 280,
   account_url: '/account',
 };
 
@@ -86,6 +89,9 @@ const mockXConnectionDisconnected = {
   connected: false,
   has_valid_token: false,
   avatar_url: null,
+  username: null,
+  display_name: null,
+  char_limit: 280,
   account_url: '/account',
 };
 
@@ -232,7 +238,7 @@ describe('XThreadDesigner', () => {
     });
 
     expect(screen.getByText('Posted')).toBeInTheDocument();
-    expect(screen.getByText('View on X')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /View on X/ })).toBeInTheDocument();
   });
 
   // ─── Error display ──────────────────────────────────────────
@@ -245,7 +251,7 @@ describe('XThreadDesigner', () => {
     });
 
     expect(screen.getByText(/X API rate limit exceeded/)).toBeInTheDocument();
-    expect(screen.getByText(/2 attempts/)).toBeInTheDocument();
+    expect(screen.getByText(/\(2x\)/)).toBeInTheDocument();
   });
 
   // ─── Posted tweet locking ──────────────────────────────────
@@ -407,7 +413,7 @@ describe('XThreadDesigner', () => {
     });
 
     // Click schedule
-    const scheduleButton = screen.getByText('Schedule');
+    const scheduleButton = screen.getAllByText('Schedule').find(el => el.closest('button'))!;
     await act(async () => {
       fireEvent.click(scheduleButton);
     });
@@ -434,7 +440,7 @@ describe('XThreadDesigner', () => {
     );
 
     // window.confirm is already mocked to return true in setup.ts
-    const postNowButton = screen.getByText('Post all');
+    const postNowButton = screen.getByText('Post Now');
     await act(async () => {
       fireEvent.click(postNowButton);
     });
@@ -635,8 +641,8 @@ describe('XThreadDesigner', () => {
       error_count: 2,
     });
 
-    // Posting failures show "Last error:" label
-    expect(screen.getByText(/Last error:/)).toBeInTheDocument();
+    // Posting failures show "Posting failed" label in sidebar
+    expect(screen.getByText('Posting failed')).toBeInTheDocument();
     expect(screen.getByText(/X API rate limit exceeded/)).toBeInTheDocument();
   });
 
@@ -831,7 +837,7 @@ describe('XThreadDesigner', () => {
       fireEvent.change(dateInput, { target: { value: '2026-02-23T14:00' } });
     });
 
-    const scheduleButton = screen.getByText('Schedule');
+    const scheduleButton = screen.getAllByText('Schedule').find(el => el.closest('button'))!;
     await act(async () => {
       fireEvent.click(scheduleButton);
     });
@@ -847,7 +853,7 @@ describe('XThreadDesigner', () => {
 
     mockApiFailure(500, 'X API down');
 
-    const postNowButton = screen.getByText('Post all');
+    const postNowButton = screen.getByText('Post Now');
     await act(async () => {
       fireEvent.click(postNowButton);
     });
@@ -861,9 +867,9 @@ describe('XThreadDesigner', () => {
   it('Post Now button disabled when zero tweets', async () => {
     await renderDesigner({ tweets: [] });
 
-    // Post all text is in a span inside the button — find the button via closest()
-    const postAllSpan = screen.getByText('Post all');
-    const postNowButton = postAllSpan.closest('button')!;
+    // Post Now text is in a span inside the button — find the button via closest()
+    const postNowSpan = screen.getByText('Post Now');
+    const postNowButton = postNowSpan.closest('button')!;
     expect(postNowButton).toBeDisabled();
   });
 
@@ -872,7 +878,7 @@ describe('XThreadDesigner', () => {
 
     // Don't set any datetime — scheduledAt starts as ''
     // The text is inside a <span> inside the <button>, so find the parent button
-    const scheduleSpan = screen.getByText('Schedule');
+    const scheduleSpan = screen.getAllByText('Schedule').find(el => el.closest('button'))!;
     const scheduleButton = scheduleSpan.closest('button')!;
     expect(scheduleButton).toBeDisabled();
   });
@@ -1215,7 +1221,7 @@ describe('XThreadDesigner', () => {
     // Override confirm to return false
     vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
 
-    const postNowButton = screen.getByText('Post all');
+    const postNowButton = screen.getByText('Post Now');
     await act(async () => {
       fireEvent.click(postNowButton);
     });
@@ -1572,15 +1578,15 @@ describe('XThreadDesigner', () => {
   it('disables Post Now when X not connected', async () => {
     await renderDesigner({}, mockXConnectionDisconnected);
 
-    const postAllSpan = screen.getByText('Post all');
-    const postNowButton = postAllSpan.closest('button')!;
+    const postNowSpan = screen.getByText('Post Now');
+    const postNowButton = postNowSpan.closest('button')!;
     expect(postNowButton).toBeDisabled();
   });
 
   it('shows warning with link to /account when X disconnected', async () => {
     await renderDesigner({}, mockXConnectionDisconnected);
 
-    const link = screen.getByText('Connect your X account');
+    const link = screen.getByText('Connect X account');
     expect(link).toBeInTheDocument();
     expect(link).toHaveAttribute('href', '/account');
   });
@@ -1588,15 +1594,15 @@ describe('XThreadDesigner', () => {
   it('enables Post Now when X connected with valid token', async () => {
     await renderDesigner({}, mockXConnectionConnected);
 
-    const postAllSpan = screen.getByText('Post all');
-    const postNowButton = postAllSpan.closest('button')!;
+    const postNowSpan = screen.getByText('Post Now');
+    const postNowButton = postNowSpan.closest('button')!;
     expect(postNowButton).not.toBeDisabled();
   });
 
   it('does not show X connection warning when connected', async () => {
     await renderDesigner({}, mockXConnectionConnected);
 
-    expect(screen.queryByText('Connect your X account')).not.toBeInTheDocument();
+    expect(screen.queryByText('Connect X account')).not.toBeInTheDocument();
   });
 
   // ─── Avatar rendering ─────────────────────────────────────────
@@ -1625,9 +1631,53 @@ describe('XThreadDesigner', () => {
     await renderDesigner({ avatar_url: null }, mockXConnectionDisconnected);
 
     expect(screen.queryByTestId('tweet-avatar-img')).not.toBeInTheDocument();
-    // Position numbers should be visible (1, 2, 3)
-    expect(screen.getByText('1')).toBeInTheDocument();
-    expect(screen.getByText('2')).toBeInTheDocument();
-    expect(screen.getByText('3')).toBeInTheDocument();
+    // Position numbers should be visible in drag handles (1, 2, 3)
+    expect(screen.getByTestId('drag-handle-0')).toHaveTextContent('1');
+    expect(screen.getByTestId('drag-handle-1')).toHaveTextContent('2');
+    expect(screen.getByTestId('drag-handle-2')).toHaveTextContent('3');
+  });
+
+  // ─── X account identity in sidebar ──────────────────────────
+
+  it('shows display name and @username in sidebar when connected', async () => {
+    await renderDesigner({}, mockXConnectionConnected);
+
+    expect(screen.getByText('Garry Tan')).toBeInTheDocument();
+    expect(screen.getByText('@garrytan')).toBeInTheDocument();
+  });
+
+  it('falls back to "Connected" when display_name is null', async () => {
+    const noNameConnection = { ...mockXConnectionConnected, username: null, display_name: null };
+    await renderDesigner({}, noNameConnection);
+
+    expect(screen.getByText('Connected')).toBeInTheDocument();
+    expect(screen.queryByText('@')).not.toBeInTheDocument();
+  });
+
+  // ─── Dynamic character limits ───────────────────────────────
+
+  it('does not show over-limit warning when under premium char_limit', async () => {
+    // Create a tweet with 300 chars — over 280 but under 4000
+    const longText = 'A'.repeat(300);
+    const premiumConnection = { ...mockXConnectionConnected, char_limit: 4000 };
+    await renderDesigner({
+      tweets: [
+        { position: 0, text: longText, media: [], media_content_media_ids: [] },
+      ],
+    }, premiumConnection);
+
+    expect(screen.queryByText(/Some tweets exceed/)).not.toBeInTheDocument();
+  });
+
+  it('shows over-limit warning with dynamic limit text', async () => {
+    // Create a tweet over standard 280 limit
+    const longText = 'A'.repeat(300);
+    await renderDesigner({
+      tweets: [
+        { position: 0, text: longText, media: [], media_content_media_ids: [] },
+      ],
+    }, mockXConnectionConnected);
+
+    expect(screen.getByText('Some tweets exceed 280 chars')).toBeInTheDocument();
   });
 });
