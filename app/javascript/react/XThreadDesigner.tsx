@@ -243,13 +243,15 @@ interface QuoteTweetPreviewData {
 }
 
 function QuoteTweetPreview({
-  url, data, loading, onRemove, isLocked,
+  url, data, loading, onRemove, isLocked, copiedId, onCopyUrl,
 }: {
   url: string;
   data: QuoteTweetPreviewData | null;
   loading: boolean;
   onRemove: () => void;
   isLocked: boolean;
+  copiedId?: string | null;
+  onCopyUrl?: (url: string, id: string) => void;
 }) {
   // Loading skeleton
   if (loading) {
@@ -315,21 +317,36 @@ function QuoteTweetPreview({
         position: 'relative',
       }}
     >
-      {/* Remove button */}
-      {!isLocked && (
-        <button
-          onClick={onRemove}
-          style={{
-            position: 'absolute', top: '8px', right: '8px',
-            color: X_TEXT_SECONDARY, background: 'none', border: 'none',
-            cursor: 'pointer', fontSize: '16px', padding: '0 4px',
-          }}
-          title="Remove quote tweet"
-          data-testid="quote-tweet-remove"
-        >
-          ×
-        </button>
-      )}
+      {/* Action buttons */}
+      <div style={{ position: 'absolute', top: '8px', right: '8px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+        {onCopyUrl && (
+          <button
+            onClick={() => onCopyUrl(url, `quote-${url}`)}
+            style={{
+              color: copiedId === `quote-${url}` ? X_BLUE : X_TEXT_SECONDARY,
+              background: 'none', border: 'none', cursor: 'pointer',
+              fontSize: '12px', padding: '0 4px',
+            }}
+            title="Copy quote tweet URL"
+            data-testid="quote-tweet-copy"
+          >
+            {copiedId === `quote-${url}` ? '✓' : '📋'}
+          </button>
+        )}
+        {!isLocked && (
+          <button
+            onClick={onRemove}
+            style={{
+              color: X_TEXT_SECONDARY, background: 'none', border: 'none',
+              cursor: 'pointer', fontSize: '16px', padding: '0 4px',
+            }}
+            title="Remove quote tweet"
+            data-testid="quote-tweet-remove"
+          >
+            ×
+          </button>
+        )}
+      </div>
 
       {/* Author row */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
@@ -666,15 +683,25 @@ function MediaGrid({
       {count === 1 ? (
         <div className="relative group">
           <img src={media[0].url} alt="" style={{ width: '100%', display: 'block' }} />
-          {!isLocked && (
+          <div className="absolute top-1.5 right-1.5 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
             <button
-              onClick={() => onRemove(media[0].id)}
-              className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-              data-testid={`remove-media-${media[0].id}`}
+              onClick={() => window.open(media[0].url, '_blank')}
+              className="w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center"
+              title="Open image in new tab"
+              data-testid={`open-media-${media[0].id}`}
             >
-              &times;
+              ↗
             </button>
-          )}
+            {!isLocked && (
+              <button
+                onClick={() => onRemove(media[0].id)}
+                className="w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center"
+                data-testid={`remove-media-${media[0].id}`}
+              >
+                &times;
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid gap-0.5" style={{ gridTemplateColumns: '1fr 1fr' }}>
@@ -688,15 +715,25 @@ function MediaGrid({
               }}
             >
               <img src={m.url} alt="" className="w-full h-full object-cover" />
-              {!isLocked && (
+              <div className="absolute top-1.5 right-1.5 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
-                  onClick={() => onRemove(m.id)}
-                  className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                  data-testid={`remove-media-${m.id}`}
+                  onClick={() => window.open(m.url, '_blank')}
+                  className="w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center"
+                  title="Open image in new tab"
+                  data-testid={`open-media-${m.id}`}
                 >
-                  &times;
+                  ↗
                 </button>
-              )}
+                {!isLocked && (
+                  <button
+                    onClick={() => onRemove(m.id)}
+                    className="w-6 h-6 rounded-full bg-black/70 text-white text-xs flex items-center justify-center"
+                    data-testid={`remove-media-${m.id}`}
+                  >
+                    &times;
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -734,7 +771,7 @@ function SortableTweetCard({ id, disabled, children }: { id: string; disabled: b
 function TweetCard({
   tweet, isGenerating, isLast, tweetActionLoading, onTextChange, onDelete, onAddAfter,
   onRegenerate, onRewriteToFit, onSplit, onPaste, onUpload, onRemoveMedia, onQuoteUrlChange,
-  quotePreviewData, quotePreviewLoading, dragListeners, avatarUrl, charLimit,
+  quotePreviewData, quotePreviewLoading, dragListeners, avatarUrl, charLimit, copiedId, onCopy,
 }: {
   tweet: Tweet;
   isGenerating: boolean;
@@ -755,6 +792,8 @@ function TweetCard({
   dragListeners?: SyntheticListenerMap;
   avatarUrl?: string | null;
   charLimit?: number;
+  copiedId: string | null;
+  onCopy: (text: string, id: string) => void;
 }) {
   const isPosted = !!tweet.x_tweet_id;
   const isLocked = isPosted || isGenerating;
@@ -882,6 +921,8 @@ function TweetCard({
                 onQuoteUrlChange(tweet.position, null);
               }}
               isLocked={isLocked}
+              copiedId={copiedId}
+              onCopyUrl={onCopy}
             />
           )}
 
@@ -941,6 +982,15 @@ function TweetCard({
 
               <div style={{ width: '1px', height: '20px', background: X_BORDER, margin: '0 4px' }} />
 
+              <button
+                onClick={() => onCopy(tweet.text, `tweet-${tweet.position}`)}
+                style={{ fontSize: '12px', padding: '4px 8px', color: copiedId === `tweet-${tweet.position}` ? X_BLUE : X_TEXT_SECONDARY, fontFamily: X_FONT, fontWeight: 500, background: 'none', border: 'none', cursor: 'pointer' }}
+                className="hover:opacity-80"
+                title="Copy tweet text"
+                data-testid={`copy-tweet-${tweet.position}`}
+              >
+                {copiedId === `tweet-${tweet.position}` ? 'Copied!' : 'Copy'}
+              </button>
               <ActionButton
                 onClick={() => onRegenerate(tweet.position)}
                 loading={isThisTweetLoading}
@@ -1197,6 +1247,13 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1023px)');
   const sidebarWidth = isMobile ? 0 : isTablet ? 200 : 280;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const copyToClipboard = useCallback((text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1500);
+  }, []);
 
   // Single source of truth — used by sidebar Post button + mobile action bar
   const postDisabled = isGenerating || thread.tweets.length === 0 ||
@@ -2097,6 +2154,8 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                           dragListeners={dragListeners}
                           avatarUrl={xConnection?.avatar_url || thread.avatar_url}
                           charLimit={xConnection?.char_limit || 280}
+                          copiedId={copiedId}
+                          onCopy={copyToClipboard}
                         />
                       )}
                     </SortableTweetCard>

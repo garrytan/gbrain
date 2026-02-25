@@ -1163,8 +1163,8 @@ describe('XThreadDesigner', () => {
     const img = document.querySelector('img[src="https://cdn.example.com/img.jpg"]');
     expect(img).toBeInTheDocument();
 
-    // Click the × remove button (it's the button inside .group)
-    const removeButton = img!.parentElement!.querySelector('button');
+    // Click the × remove button (by data-testid)
+    const removeButton = screen.getByTestId('remove-media-42');
     expect(removeButton).toBeInTheDocument();
 
     await act(async () => {
