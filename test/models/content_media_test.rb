@@ -1827,4 +1827,32 @@ class ContentMediaTest < ActiveSupport::TestCase
     media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
     assert_equal "video", media.media_type
   end
+
+  # ─────────────────────────────────────────────────────────
+  # content_type delegation
+  # ─────────────────────────────────────────────────────────
+
+  test "content_type delegates to attached file blob" do
+    # Use create_from_upload! which attaches a real blob
+    jpeg_header = "\xFF\xD8\xFF\xE0".b + "\x00" * 8
+    file = ActionDispatch::Http::UploadedFile.new(
+      tempfile: StringIO.new(jpeg_header),
+      filename: "photo.jpg",
+      type: "image/jpeg"
+    )
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+
+    assert_equal "image/jpeg", media.content_type
+  end
+
+  test "content_type returns nil when no file attached" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/no-file.jpg"
+    )
+
+    assert_nil media.content_type
+  end
 end

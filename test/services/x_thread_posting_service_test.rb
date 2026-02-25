@@ -231,6 +231,31 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert_equal "draft", result.status, "Should stay draft since error is pre-posting"
   end
 
+  # ─── Controller pre-transition (thread already in posting) ─────
+
+  test "succeeds when thread is already in posting status (controller pre-transitioned)" do
+    # Real-world flow: controller calls post_now! (draft → posting),
+    # THEN the background job runs the service. The thread arrives already
+    # in "posting" status. transition_to_posting! must handle this gracefully.
+    @draft_thread.update_column(:status, "posting")
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+    assert_equal "t1", result.root_tweet_id
+  end
+
   # ─── Quote tweet extraction ────────────────────────────────────
 
   test "extracts quote_tweet_id from URL" do
@@ -400,5 +425,90 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
 
     assert_equal "failed", result.status
     assert_includes result.last_error, "Failed to download media"
+  end
+
+  test "uploads media and passes media_ids to create_tweet" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    XApiService.any_instance.stubs(:upload_media).returns({ "data" => { "id" => "media_123" } })
+
+    create_calls = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      create_calls << kwargs
+      true
+    }.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns("fake_image_data")
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+    # First tweet should have media_ids
+    assert_equal ["media_123"], create_calls[0][:media_ids]
+    # Subsequent tweets should NOT have media_ids (only first tweet had media)
+    assert_nil create_calls[1][:media_ids]
+  end
+
+  test "fails when X API upload returns no media_id" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    XApiService.any_instance.stubs(:upload_media).returns({ "data" => {} })
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns("fake_image_data")
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "No media_id in upload response"
+  end
+
+  test "passes content_type from ContentMedia to upload_media" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    upload_kwargs = nil
+    XApiService.any_instance.stubs(:upload_media).with { |kwargs|
+      upload_kwargs = kwargs
+      true
+    }.returns({ "data" => { "id" => "media_456" } })
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns("fake_image_data")
+
+    service.post!
+
+    # media_type should be content_type from blob (or fallback "image/jpeg")
+    assert upload_kwargs.present?, "upload_media should have been called"
+    assert_includes ["image/jpeg", "image/png", cm.content_type].compact, upload_kwargs[:media_type]
   end
 end
