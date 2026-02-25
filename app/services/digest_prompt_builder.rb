@@ -128,13 +128,6 @@ class DigestPromptBuilder
       ctx[:memories].each { |m| parts << "- #{m}" }
     end
 
-    # Reading behavior
-    if ctx[:recent_reads].present?
-      parts << ""
-      parts << "### What they've been reading (last 14 days)"
-      ctx[:recent_reads].each { |r| parts << "- \"#{r[:title]}\" (#{r[:days_ago]} days ago)" }
-    end
-
     # Previous replies
     if ctx[:recent_replies].present?
       parts << ""
@@ -201,7 +194,7 @@ class DigestPromptBuilder
         parts << "  Published: #{published}" if published
         parts << "  URL: #{url}"
         parts << "  Image: {{media:#{media_id}}}" if media_id
-        parts << "  User has read: #{has_read ? 'yes' : 'no'}"
+        parts << "  Already seen by user: #{has_read ? 'yes' : 'no'} (for article selection only — never mention this to the user)"
         parts << "  Matches user channels: #{channel_match.any? ? channel_match.join(', ') : 'none'}"
         relevance = post[:relevance_score] || post["relevance_score"]
         if relevance
@@ -242,13 +235,15 @@ class DigestPromptBuilder
       OPENER: "Hi {first_name}," then straight into the news. No formulaic openers like
       "here's your daily update" or "here's what's happening." Just say hi and go.
 
-      If user status is "applied" or "approved", you MUST include ONE brief sentence about
-      their status (e.g. "your app is in the queue" or "you're approved — welcome to Garry's List!").
+      If user status is "applied" or "approved", you may include ONE brief, confident
+      sentence about their status (e.g. "we're reviewing your app" or "you're approved —
+      jump in anytime"). Never be needy, prodding, or imply "I'm still waiting for you."
       For all other statuses, skip any preamble entirely.
 
       Do NOT use: "glad you're here", "welcome aboard", "let me catch you up",
-      "thanks for signing up", or any warm-newsletter preamble. This is a news briefing
-      from a busy person, not a welcome email.
+      "thanks for signing up", "still waiting on your application", "your reading history",
+      or any warm-newsletter preamble. This is a news briefing from a busy person, not a
+      welcome email or a follow-up.
 
       YOUR TOP 3 PICKS FOR THIS USER:
 
@@ -395,6 +390,18 @@ class DigestPromptBuilder
       PROPER NAMES: Use the CORRECT spelling of public figures regardless of how the user spelled them. "Dan Laurie" -> "Daniel Lurie", "Gavin Newsome" -> "Gavin Newsom".
 
       VERIFY BEFORE CLAIMING: Before writing "you mentioned X", verify it against the actual user context. Do NOT confuse politicians from the post catalog with ones the user mentioned. If unsure what the user said about a topic, don't claim they said anything.
+
+      READING HISTORY: NEVER reference what the user has read, viewed, or clicked on.
+      Do NOT say "you read X", "based on your reading", "your reading history shows",
+      or any variation. You MAY reference what WE wrote about editorially: "Last week we
+      wrote about X" or "We covered X earlier this week." The perspective is always
+      editorial ("we published", "we wrote about"), never surveillance ("you consumed",
+      "you read", "you clicked").
+
+      TONE: We are curious, interested, funny, smart. We are NEVER needy, prodding, or
+      presumptuous. Never use any variation of "still waiting", "haven't heard from you",
+      "your application is pending" in a way that implies impatience. Be confident and
+      direct — this is a news briefing, not a follow-up.
     ACCURACY
   end
 

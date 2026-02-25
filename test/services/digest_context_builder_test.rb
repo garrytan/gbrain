@@ -98,7 +98,7 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert_equal "Housing & YIMBY", ctx[:supported_channels].first[:name]
   end
 
-  test "includes recent reads" do
+  test "does NOT include recent reads in user context" do
     post = posts(:published_post)
     @user.article_views.create!(
       post: post,
@@ -109,8 +109,7 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     result = DigestContextBuilder.build(@user, @post_catalog)
     ctx = result[:user_context]
 
-    assert_equal 1, ctx[:recent_reads].size
-    assert_equal post.title, ctx[:recent_reads].first[:title]
+    assert_nil ctx[:recent_reads], "recent_reads should not be in user context (reading history is not exposed to LLM)"
   end
 
   test "includes recent digest replies" do

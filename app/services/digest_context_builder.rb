@@ -62,9 +62,6 @@ class DigestContextBuilder
       supported_channels: build_channel_prefs("support"),
       opposed_channels: build_channel_prefs("oppose"),
 
-      # Reading behavior
-      recent_reads: build_recent_reads,
-
       # Location
       city: @user.city,
       state: @user.state,

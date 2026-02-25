@@ -57,11 +57,11 @@ module ActiveSupport
     end
 
     # Shared stub helper for digest writer tests
-    def stub_digest_writer_response(subject:, body:)
+    def stub_digest_writer_response(subject:, body:, selection_notes: "Led with top story for relevance.", personal_references: {})
       AnthropicAdapter.any_instance.stubs(:chat).returns({
         tool_use: [{
           name: "write_digest_email",
-          input: { subject: subject, body: body }
+          input: { subject: subject, body: body, personal_references: personal_references, selection_notes: selection_notes }
         }],
         usage: { input_tokens: 3500, output_tokens: 500 }
       })
