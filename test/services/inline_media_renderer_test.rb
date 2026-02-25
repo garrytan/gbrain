@@ -227,12 +227,52 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Broken media guard
+  # ─────────────────────────────────────────────────────────
+
+  test "render returns empty for error media with no file attached" do
+    attached_file = stub(attached?: false)
+    media = stub(
+      status_error?: true,
+      attached_file: attached_file
+    )
+
+    result = InlineMediaRenderer.render(media)
+
+    assert_equal "", result
+  end
+
+  test "render works for duplicate error media with file via original" do
+    # Duplicate media delegates attached_file to original, which HAS a file
+    attached_file = stub(attached?: true)
+    source = stub(source_url: "https://example.com/article")
+    media = stub(
+      status_error?: true,
+      attached_file: attached_file,
+      youtube?: false,
+      video?: false,
+      display_image_url: "https://cdn.example.com/image.jpg",
+      extracted_text: nil,
+      visual_description: nil,
+      content_source: source,
+      metadata: {}
+    )
+
+    result = InlineMediaRenderer.render(media)
+
+    assert_includes result, "<img"
+    assert_includes result, "cdn.example.com/image.jpg"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Full render
   # ─────────────────────────────────────────────────────────
 
   test "render dispatches to render_image for photos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      status_error?: false,
+      attached_file: stub(attached?: true),
       youtube?: false,
       video?: false,
       display_image_url: "https://example.com/image.jpg",
@@ -250,6 +290,8 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_video for videos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      status_error?: false,
+      attached_file: stub(attached?: true),
       youtube?: false,
       video?: true,
       public_url: "https://example.com/video.mp4",
@@ -266,6 +308,8 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render passes caption to renderer" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      status_error?: false,
+      attached_file: stub(attached?: true),
       youtube?: false,
       video?: false,
       display_image_url: "https://example.com/image.jpg",
@@ -283,6 +327,8 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_image with optimized URL for photos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      status_error?: false,
+      attached_file: stub(attached?: true),
       youtube?: false,
       video?: false,
       display_image_url: "https://cdn.example.com/variants/web-optimized.jpg",
@@ -305,6 +351,8 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_youtube for youtube media" do
     source = stub(source_url: "https://x.com/user/status/123")
     media = stub(
+      status_error?: false,
+      attached_file: stub(attached?: true),
       youtube?: true,
       video?: true,
       source_id: "dQw4w9WgXcQ",

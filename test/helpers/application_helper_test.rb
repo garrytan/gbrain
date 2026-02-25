@@ -286,6 +286,25 @@ class ApplicationHelperTest < ActionView::TestCase
     refute_includes result, "{{media:123}}"
   end
 
+  test "markdown_with_embeds renders nothing for error media" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/broken-article-#{SecureRandom.hex(4)}",
+      source_type: :article, title: "Broken Article"
+    )
+    error_media = ContentMedia.create!(
+      content_source: source, media_type: :photo, position: 0,
+      original_url: "https://example.com/404-image.jpg",
+      processing_status: :error, error_count: 3, last_error: "HTTP 404",
+      source_id: SecureRandom.uuid
+    )
+
+    result = markdown_with_embeds("Before {{media:#{error_media.id}|Caption}} After")
+    assert_includes result, "Before"
+    assert_includes result, "After"
+    refute_includes result, "<img"
+    refute_includes result, "404-image.jpg"
+  end
+
   test "markdown_with_embeds parses media placeholder with caption" do
     result = markdown_with_embeds("Hello {{media:123|This is the caption}} world")
     # Media 123 doesn't exist so placeholder should be removed

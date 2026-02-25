@@ -645,6 +645,34 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Error media exclusion
+  # ─────────────────────────────────────────────────────────
+
+  test "error media excluded from collect_all_bundle_media" do
+    error_media = ContentMedia.create!(
+      content_source: @tweet, media_type: :photo, position: 99,
+      original_url: "https://example.com/broken-image.jpg",
+      processing_status: :error, error_count: 3, last_error: "HTTP 404",
+      source_id: SecureRandom.uuid
+    )
+
+    media = @builder.send(:collect_all_bundle_media)
+    refute_includes media.map(&:id), error_media.id, "error media should be excluded"
+  end
+
+  test "non-error media still included in collect_all_bundle_media" do
+    good_media = ContentMedia.create!(
+      content_source: @tweet, media_type: :photo, position: 99,
+      original_url: "https://example.com/good-image.jpg",
+      processing_status: :complete,
+      source_id: SecureRandom.uuid
+    )
+
+    media = @builder.send(:collect_all_bundle_media)
+    assert_includes media.map(&:id), good_media.id, "non-error media should be included"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # RAG discovery: media exclusion (text/summary only)
   # ─────────────────────────────────────────────────────────
 

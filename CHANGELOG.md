@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.2.2] - 2026-02-24
+
+### Fixed
+- **Broken images in posts** — 3-layer fix: (1) `InlineMediaRenderer.render()` skips error media with no attached file, (2) `collect_all_bundle_media` filters out error media from LLM prompt, (3) `strip_broken_media_embeds` removes `{{media:ID}}` refs for errored media during post generation. Fixes 80+ existing published posts with broken images.
+
 ## [1.9.2.1] - 2026-02-24
 
 ### Added

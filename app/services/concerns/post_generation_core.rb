@@ -175,6 +175,11 @@ module PostGenerationCore
       structured[:body] = strip_duplicate_media_embeds(structured[:body])
     end
 
+    # Post-process: remove {{media:ID}} embeds for broken/errored media
+    if structured[:body].present?
+      structured[:body] = strip_broken_media_embeds(structured[:body])
+    end
+
     # Post-process: strip self-quoting (author blockquoting themselves)
     if structured[:body].present?
       structured[:body] = strip_self_quotes(structured[:body])
@@ -740,6 +745,22 @@ module PostGenerationCore
     end
 
     processed
+  end
+
+  # Remove {{media:ID}} embeds for media that failed to download (processing_status: :error).
+  # Prevents broken images from appearing in generated posts.
+  def strip_broken_media_embeds(body)
+    media_ids = body.scan(/\{\{media:(\d+)/).flatten.map(&:to_i)
+    return body if media_ids.empty?
+
+    broken_ids = ContentMedia.where(id: media_ids, processing_status: :error).pluck(:id).to_set
+    return body if broken_ids.empty?
+
+    cleaned = body.gsub(/\{\{media:(#{broken_ids.to_a.join('|')})(?:\|[^}]*)?\}\}\n?/) { "" }
+    if cleaned != body
+      log_info "Stripped #{broken_ids.size} broken media embed(s) with error status"
+    end
+    cleaned
   end
 
   # Remove {{media:ID}} embeds when the same media is already visible in an expanded tweet embed.
