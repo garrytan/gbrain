@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.21.0] - 2026-02-24
+
+### Added
+- **Server-side filtering, search, and pagination for all reviewer UIs** — DigestReviewer, MembershipReviewer, and InboxQueue now fetch lightweight list items from the server with filter/search/page params, plus a separate detail endpoint for the full payload. Eliminates loading all records client-side.
+- **MembershipReviewer "Sent" tab** — New filter tab showing memberships whose welcome email has been sent.
+- **Tab badge counts** — All reviewer filter tabs show server-computed counts from a single GROUP BY query.
+- **Load More pagination** — Sidebar lists paginate 25 items at a time with a Load More button.
+- **Composite index on user_replies(inbox_status, conversation_id)** — Speeds up inbox count queries.
+
+### Changed
+- **Stable search in InboxQueue** — Search narrows the sidebar list without resetting the selected conversation or detail panel. Full-screen loading spinner only appears on initial mount.
+
 ## [1.6.20.0] - 2026-02-24
 
 ### Added
