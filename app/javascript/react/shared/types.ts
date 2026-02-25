@@ -11,3 +11,9 @@ export interface Memory {
   category: string;
   content: string;
 }
+
+export interface ScreeningFlag {
+  category: string;
+  severity: string;
+  detail: string;
+}
