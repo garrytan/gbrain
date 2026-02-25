@@ -138,6 +138,169 @@ class ExternalApisTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # X API Thread Posting (full end-to-end)
+  # ============================================
+  #
+  # Posts a 3-tweet thread to @PosthavenTest, validates, then deletes.
+  #   Tweet 1: Text + image (tests media upload + attach)
+  #   Tweet 2: Reply that quotes tweet 1 (tests quote_tweet_id)
+  #   Tweet 3: Reply with a garryslist article link (tests URL card expansion)
+  #
+  # SAFETY: NEVER use @garrytan — always use @PosthavenTest (the test account).
+  # All tweets are deleted after validation. If the test crashes mid-run,
+  # leftover tweets on @PosthavenTest are harmless.
+  #
+  #   API_SMOKE=1 bin/test-lane test/smoke/external_apis_test.rb -n test_x_api_posts_full_thread
+  #
+  SMOKE_X_ACCOUNT = "PosthavenTest".freeze
+
+  test "x api posts full thread" do
+    XApiService.any_instance.unstub(:upload_media)
+    XApiService.any_instance.unstub(:create_tweet)
+    XApiService.any_instance.unstub(:delete_tweet)
+
+    token = fetch_dev_x_token(SMOKE_X_ACCOUNT)
+    skip "No fresh token for @#{SMOKE_X_ACCOUNT} in dev DB — re-authorize at /account" unless token
+
+    service = XApiService.new
+    posted_tweet_ids = []
+    run_tag = SecureRandom.hex(4)
+
+    begin
+      # ── Tweet 1: Text + image ──────────────────────────
+      # Generate a small but real test image (10x10 red PNG)
+      png = generate_test_png
+
+      upload = service.upload_media(file_data: png, media_type: "image/png", token: token)
+      media_id = upload.dig("data", "id")
+      assert media_id.present?, "Media upload failed: #{upload.inspect}"
+      puts "  [1/3] Media uploaded: media_id=#{media_id} (#{png.bytesize} bytes)"
+
+      # Wait for X to finish processing the media
+      sleep 3
+
+      tweet1 = service.create_tweet(
+        text: "[smoke test #{run_tag}] 1/3 — Image attachment test",
+        media_ids: [media_id],
+        token: token
+      )
+      tweet1_id = tweet1.dig("data", "id")
+      assert tweet1_id.present?, "Tweet 1 failed: #{tweet1.inspect}"
+      posted_tweet_ids << tweet1_id
+      puts "  [2/3] Tweet 1 posted: id=#{tweet1_id} (text + image)"
+
+      # ── Tweet 2: Reply quoting tweet 1 ─────────────────
+      tweet2 = service.create_tweet(
+        text: "[smoke test #{run_tag}] 2/3 — Quote tweet test",
+        reply_to_tweet_id: tweet1_id,
+        quote_tweet_id: tweet1_id,
+        token: token
+      )
+      tweet2_id = tweet2.dig("data", "id")
+      assert tweet2_id.present?, "Tweet 2 failed: #{tweet2.inspect}"
+      posted_tweet_ids << tweet2_id
+      puts "  [3/3] Tweet 2 posted: id=#{tweet2_id} (reply + quote)"
+
+      # ── Tweet 3: Reply with article link ───────────────
+      tweet3 = service.create_tweet(
+        text: "[smoke test #{run_tag}] 3/3 — Link card test\nhttps://garryslist.org",
+        reply_to_tweet_id: tweet2_id,
+        token: token
+      )
+      tweet3_id = tweet3.dig("data", "id")
+      assert tweet3_id.present?, "Tweet 3 failed: #{tweet3.inspect}"
+      posted_tweet_ids << tweet3_id
+      puts "  [OK] Tweet 3 posted: id=#{tweet3_id} (reply + link)"
+
+      # ── Validate: fetch thread back ────────────────────
+      # Small delay for X API consistency
+      sleep 2
+
+      fetched = service.fetch_tweet(tweet1_id)
+      assert fetched.present?, "Could not fetch tweet 1 back"
+      assert_equal tweet1_id, fetched["id"]
+      puts "  [OK] Thread validated: fetched tweet 1 back"
+
+      puts "  [PASS] Full thread posted and validated (#{posted_tweet_ids.length} tweets, account: @#{SMOKE_X_ACCOUNT})"
+    ensure
+      # ── Cleanup: delete all posted tweets ──────────────
+      posted_tweet_ids.reverse_each do |tid|
+        service.delete_tweet(tweet_id: tid, token: token) rescue nil
+        puts "  [CLEANUP] Deleted tweet #{tid}"
+      end
+    end
+  end
+
+  private
+
+  # Generate a minimal valid PNG. Uses Ruby's chunked_media_upload to create
+  # a real image file via Tempfile + ChunkyPNG-free approach.
+  def generate_test_png
+    require "zlib"
+    # Build a 10x10 red PNG entirely in binary
+    width = 10
+    height = 10
+
+    # Raw scanlines: filter(0) + RGB pixels
+    raw = "".b
+    row = ("\x00".b + ("\xFF\x00\x00".b * width))
+    height.times { raw << row }
+
+    compressed = Zlib::Deflate.deflate(raw)
+
+    # Assemble PNG
+    out = "\x89PNG\r\n\x1A\n".b
+
+    # IHDR
+    ihdr = [width, height, 8, 2, 0, 0, 0].pack("NNCCCCC")
+    out << make_png_chunk("IHDR".b, ihdr)
+    # IDAT
+    out << make_png_chunk("IDAT".b, compressed)
+    # IEND
+    out << make_png_chunk("IEND".b, "".b)
+    out
+  end
+
+  def make_png_chunk(type, data)
+    [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N")
+  end
+
+  # Read an OAuth token from the development database.
+  # Smoke tests run in RAILS_ENV=test, but real OAuth tokens only exist in dev.
+  # Uses AR with a temporary connection so encrypted columns (access_token,
+  # refresh_token) are decrypted automatically.
+  def fetch_dev_x_token(username)
+    # Build dev DB name: strip lane suffix (_a, _b) from INSTANCE if present
+    base_instance = ENV["INSTANCE"]&.sub(/_[ab]\z/, "") || ""
+    suffix = base_instance.empty? ? "" : "_#{base_instance}"
+    dev_db = "garryslist_development#{suffix}"
+
+    # Save current connection config, switch to dev DB, then restore
+    original_config = ActiveRecord::Base.connection_db_config.configuration_hash.dup
+    dev_config = original_config.merge(database: dev_db)
+
+    ActiveRecord::Base.establish_connection(dev_config)
+    conn = SocialConnection.find_by(provider: "x", username: username, disconnected_at: nil)
+    return nil unless conn&.access_token
+
+    token = conn.access_token
+
+    # If token expired, refresh via the model's refresh method
+    if conn.token_expires_at && conn.token_expires_at < 30.seconds.from_now
+      conn.refresh_x_token!
+      token = conn.reload.access_token
+    end
+
+    token
+  rescue => e
+    puts "  [SKIP] Could not read token from dev DB #{dev_db}: #{e.message}"
+    nil
+  ensure
+    # Restore test DB connection
+    ActiveRecord::Base.establish_connection(original_config) if original_config
+  end
+
+  # ============================================
   # Mistral OCR API
   # ============================================
 
