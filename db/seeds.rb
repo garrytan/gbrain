@@ -7,10 +7,6 @@ admin = User.find_or_create_by!(email_address: "admin@garryslist.org") do |user|
 end
 puts "Admin user created: admin@garryslist.org / password123"
 
-# Load elections reference data (jurisdictions and offices)
-puts "\n=== Loading Elections Reference Data ==="
-load Rails.root.join("db/seeds/elections_reference.rb")
-
 # Create a sample team member
 if TeamMember.count == 0
   TeamMember.create!(
@@ -20,22 +16,6 @@ if TeamMember.count == 0
     display_order: 1
   )
   puts "Sample team member created"
-end
-
-# Load election data using new seed files
-puts "\n=== Loading Election Data ==="
-
-if Election.count == 0
-  # Load historical and upcoming elections in order
-  %w[elections_2020 elections_2022 elections_2024 elections_2026].each do |seed_file|
-    seed_path = Rails.root.join("db/seeds/#{seed_file}.rb")
-    if File.exist?(seed_path)
-      puts "\nLoading #{seed_file}..."
-      load seed_path
-    end
-  end
-else
-  puts "Election data already exists, skipping..."
 end
 
 # Load channels
@@ -62,13 +42,6 @@ load x_accounts_seed if File.exist?(x_accounts_seed)
 
 puts "\n=== Seeding Complete ==="
 puts "Channels: #{Channel.count}"
-puts "Jurisdictions: #{Jurisdiction.count}"
-puts "Offices: #{Office.count}"
-puts "Elections: #{Election.count}"
-puts "Races: #{Race.count}"
-puts "People: #{Person.count}"
-puts "Candidacies: #{Candidacy.count}"
-puts "Ballot Measures: #{BallotMeasure.count}"
 puts "Publications: #{Publication.count}"
 puts "Organizations: #{Organization.count}"
 puts "X Accounts: #{XAccount.count}"

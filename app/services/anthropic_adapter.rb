@@ -26,8 +26,8 @@ class AnthropicAdapter
     new(model: model)
   end
 
-  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, thinking: nil, effort: nil, stream: false, &block)
-    params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens, thinking: thinking, effort: effort)
+  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, thinking: nil, effort: nil, output_config: nil, stream: false, &block)
+    params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens, thinking: thinking, effort: effort, output_config: output_config)
 
     if stream && block_given?
       stream_response(params, &block)
@@ -38,7 +38,7 @@ class AnthropicAdapter
 
   private
 
-  def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil, thinking: nil, effort: nil)
+  def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil, thinking: nil, effort: nil, output_config: nil)
     params = {
       model: @model,
       max_tokens: max_tokens || MAX_TOKENS,
@@ -49,7 +49,12 @@ class AnthropicAdapter
     params[:tools] = format_tools(tools) if tools.present?
     params[:tool_choice] = tool_choice if tool_choice.present?
     params[:thinking] = thinking if thinking.present?
-    params[:output_config] = { effort: effort } if effort.present?
+    # output_config takes precedence; effort wraps into output_config if no explicit output_config
+    if output_config.present?
+      params[:output_config] = output_config
+    elsif effort.present?
+      params[:output_config] = { effort: effort }
+    end
 
     params
   end
@@ -115,13 +120,15 @@ class AnthropicAdapter
     content = extract_content(response)
     tool_use = extract_tool_use(response)
     content_blocks = extract_raw_blocks(response)
+    thinking_blocks = extract_thinking_blocks(response)
 
-    Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, stop_reason: #{response.stop_reason}")
+    Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, thinking_blocks: #{thinking_blocks.length}, stop_reason: #{response.stop_reason}")
 
     {
       content: content,
       content_blocks: content_blocks,
       tool_use: tool_use,
+      thinking_blocks: thinking_blocks,
       stop_reason: response.stop_reason,
       metadata: {
         model: response.model,
@@ -135,23 +142,43 @@ class AnthropicAdapter
   def stream_response(params, &block)
     full_content = ""
     tool_uses = []
+    thinking_blocks = []
     current_tool_input = ""
     current_tool_id = nil
     current_tool_name = nil
+    current_thinking_text = ""
+    current_thinking_signature = nil
+    in_thinking_block = false
     metadata = { model: @model }
     start_time = Time.current
 
     stream = @client.messages.stream(**params)
     stream.each do |event|
       case event.type
+      when :thinking
+        current_thinking_text += event.thinking
+        block.call({ type: :thinking, content: event.thinking })
+      when :signature
+        current_thinking_signature = event.signature
       when :text
         full_content += event.text
         block.call({ type: :text, content: event.text })
       when :input_json
         current_tool_input += event.partial_json.to_s
         block.call({ type: :tool_input, content: event.partial_json })
+      when :content_block_start
+        if event.content_block.type == :tool_use
+          current_tool_id = event.content_block.id
+          current_tool_name = event.content_block.name
+          current_tool_input = ""
+          block.call({ type: :tool_start, name: event.content_block.name })
+        elsif event.content_block.type == :thinking
+          in_thinking_block = true
+          current_thinking_text = ""
+          current_thinking_signature = nil
+          block.call({ type: :thinking_start })
+        end
       when :content_block_stop
-        # Tool use block finished — parse our accumulated input JSON
         if current_tool_id.present?
           parsed_input = current_tool_input.present? ? JSON.parse(current_tool_input) : {}
           tool_uses << {
@@ -162,30 +189,42 @@ class AnthropicAdapter
           current_tool_id = nil
           current_tool_name = nil
           current_tool_input = ""
+        elsif in_thinking_block
+          # Finalize thinking block with signature for preservation
+          if current_thinking_text.present?
+            thinking_blocks << {
+              type: "thinking",
+              thinking: current_thinking_text,
+              signature: current_thinking_signature
+            }
+          end
+          in_thinking_block = false
+          block.call({ type: :thinking_end })
         end
       when :message_stop
         metadata[:stop_reason] = event.message.stop_reason
         metadata[:input_tokens] = event.message.usage&.input_tokens
         metadata[:output_tokens] = event.message.usage&.output_tokens
         metadata[:latency_ms] = ((Time.current - start_time) * 1000).round
-      else
-        # content_block_start — capture tool use id/name for input accumulation
-        if event.respond_to?(:type) && event.type == :content_block_start && event.respond_to?(:content_block)
-          if event.content_block.type == :tool_use
-            current_tool_id = event.content_block.id
-            current_tool_name = event.content_block.name
-            current_tool_input = ""
-            block.call({ type: :tool_start, name: event.content_block.name })
-          end
-        end
       end
     end
 
     {
       content: full_content,
       tool_use: tool_uses.presence,
+      thinking_blocks: thinking_blocks,
       metadata: metadata
     }
+  end
+
+  def extract_thinking_blocks(response)
+    response.content.select { |c| c.type.to_s == "thinking" || c.type.to_s == "redacted_thinking" }.map do |block|
+      if block.type.to_s == "thinking"
+        { type: "thinking", thinking: block.thinking, signature: block.signature }
+      else
+        { type: "redacted_thinking", data: block.data }
+      end
+    end
   end
 
   def extract_content(response)

@@ -1,0 +1,31 @@
+# Mines all content atoms from a post and assembles a thread from them.
+# This is the "just generate" flow — no manual atom selection needed.
+# Opus 4.6 + extended thinking picks the best atoms automatically.
+#
+# Queue: high (user-triggered from admin UI)
+#
+class XThreadAutoDesignJob < ApplicationJob
+  queue_as :high
+
+  retry_on StandardError, wait: :polynomially_longer, attempts: 3
+
+  def perform(x_thread_id, direction: nil)
+    x_thread = XThread.find(x_thread_id)
+    post = x_thread.post
+
+    Rails.logger.info "[XThreadAutoDesignJob] Starting for XThread##{x_thread_id} (Post##{post.id}: #{post.title.to_s.truncate(50)})"
+
+    # Mine all atoms from the post's research data
+    atoms = Rails.cache.fetch("post_atoms/#{post.id}/v2", expires_in: 1.hour) do
+      ContentAtomMinerService.new(post).mine!
+    end
+
+    Rails.logger.info "[XThreadAutoDesignJob] Mined #{atoms.length} atoms, assembling thread"
+
+    # Assemble thread from ALL atoms — Opus 4.6 + thinking picks the best ones
+    service = XThreadDesignerService.new(x_thread, direction: direction)
+    service.assemble!(atoms: atoms)
+
+    Rails.logger.info "[XThreadAutoDesignJob] Complete for XThread##{x_thread_id} (status=#{x_thread.reload.generation_status})"
+  end
+end

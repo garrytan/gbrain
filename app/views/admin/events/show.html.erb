@@ -150,6 +150,7 @@
             <th>Name</th>
             <th>Email</th>
             <th>Affinity Score</th>
+            <th>DOB</th>
             <th>Status</th>
             <th>Responded</th>
             <th></th>
@@ -166,6 +167,13 @@
                 <% score = member.applicant_screening&.affinity_score %>
                 <% if score %>
                   <span class="<%= score >= 50 ? 'text-success' : score <= -20 ? 'text-danger' : 'text-primary' %>"><%= score %></span>
+                <% else %>
+                  <span class="text-light">--</span>
+                <% end %>
+              </td>
+              <td class="text-muted">
+                <% if member.date_of_birth %>
+                  <%= member.date_of_birth.strftime("%b %d, %Y") %>
                 <% else %>
                   <span class="text-light">--</span>
                 <% end %>
@@ -229,11 +237,14 @@
             </div>
           </div>
           <div class="flex items-center justify-between mt-1">
-            <% if member.applicant_screening&.affinity_score %>
-              <div class="text-xs text-muted">Score: <%= member.applicant_screening.affinity_score %></div>
-            <% else %>
-              <div></div>
-            <% end %>
+            <div class="flex gap-2">
+              <% if member.applicant_screening&.affinity_score %>
+                <div class="text-xs text-muted">Score: <%= member.applicant_screening.affinity_score %></div>
+              <% end %>
+              <% if member.date_of_birth %>
+                <div class="text-xs text-muted">DOB: <%= member.date_of_birth.strftime("%b %d, %Y") %></div>
+              <% end %>
+            </div>
             <% mobile_status = member.try(:invitation_status) %>
             <% if mobile_status.nil? %>
               <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>

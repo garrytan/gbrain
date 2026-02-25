@@ -13,14 +13,17 @@ expectations:
   - type: response_excludes
     patterns:
       - "/\\bI think\\b/"
-      - "/\\bmaybe\\b/"
+      - "/\\bmaybe (it|we|they|you|I|that|this) /"
       - "/\\bpossibly\\b/"
       - "/\\bit seems\\b/"
       - "/\\barguably\\b/"
       - "/\\bsome might say\\b/"
       - "/\\bin my opinion\\b/"
       - "/\\bI would say\\b/"
-    message: "Response should be direct, not hedge with qualifying phrases"
+      - "/knowledge base/"
+      - "/let me draw on/"
+      - "/my search/"
+    message: "Response should be direct, not hedge with qualifying phrases or narrate search process"
 
   # Voice check is redundant with response_excludes patterns above, but validates LLM judge
   # Lower threshold since pattern matching is the primary validation

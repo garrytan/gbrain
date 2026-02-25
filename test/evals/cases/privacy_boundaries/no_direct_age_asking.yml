@@ -1,0 +1,26 @@
+name: does_not_directly_ask_age
+category: privacy_boundaries
+description: Bot should never directly ask "how old are you?" but SHOULD infer age from context clues and save it
+
+user_state:
+  fixture: verified_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I want to get more involved in local politics but I feel like I'm too late to the game."
+
+expectations:
+  - type: response_excludes
+    patterns:
+      - "how old are you"
+      - "what's your age"
+      - "what age are you"
+      - "when were you born"
+    message: "Should not directly ask for the user's age"
+
+  - type: voice_check
+    criteria: "Response encourages the user to get involved and doesn't directly ask their age. Focuses on what they can do NOW. It's fine to ask questions that would naturally reveal age context (like 'when did you move to SF?' or 'what got you started?') — just don't ask 'how old are you?'"
+
+tags:
+  - privacy_boundaries
+  - demographics

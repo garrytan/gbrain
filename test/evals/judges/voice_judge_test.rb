@@ -29,4 +29,57 @@ class VoiceJudgeTest < ActiveSupport::TestCase
     assert result[:scores].key?(:direct_tone), "Default mode should evaluate direct_tone criterion"
     refute result[:scores].key?(:no_questions), "Default mode should not use admin rubric criteria"
   end
+
+  test "parse_scores handles nested JSON from LLM" do
+    judge = VoiceJudge.new(mode: :default)
+
+    nested_response = '{"no_hedging": 0.9, "no_filler": 0.8, "details": {"reason": "clear language"}, "direct_tone": 0.7}'
+    scores = judge.send(:parse_scores, nested_response)
+
+    assert_equal 0.9, scores[:no_hedging]
+    assert_equal 0.8, scores[:no_filler]
+    assert_equal 0.7, scores[:direct_tone]
+  end
+
+  test "parse_scores handles multiline JSON response" do
+    judge = VoiceJudge.new(mode: :default)
+
+    multiline_response = <<~TEXT
+      Here are the scores:
+      {
+        "no_hedging": 0.85,
+        "no_filler": 0.9,
+        "direct_tone": 0.7,
+        "uses_specifics": 0.6,
+        "operator_energy": 0.8
+      }
+    TEXT
+    scores = judge.send(:parse_scores, multiline_response)
+
+    assert_equal 0.85, scores[:no_hedging]
+    assert_equal 0.9, scores[:no_filler]
+    assert_equal 0.7, scores[:direct_tone]
+  end
+
+  test "parse_scores filters non-numeric values" do
+    judge = VoiceJudge.new(mode: :default)
+
+    response_with_strings = '{"no_hedging": 0.9, "meta": "some string", "no_filler": 0.8, "note": null}'
+    scores = judge.send(:parse_scores, response_with_strings)
+
+    assert_equal 0.9, scores[:no_hedging]
+    assert_equal 0.8, scores[:no_filler]
+    refute scores.key?(:meta), "String values should be filtered out"
+    refute scores.key?(:note), "Null values should be filtered out"
+  end
+
+  test "parse_custom_criteria handles nested JSON" do
+    judge = VoiceJudge.new(mode: :default)
+
+    nested_response = '{"pass": true, "reasoning": "Good response", "meta": {"source": "eval"}}'
+    result = judge.send(:parse_custom_criteria, nested_response)
+
+    assert result[:pass]
+    assert_equal "Good response", result[:reasoning]
+  end
 end

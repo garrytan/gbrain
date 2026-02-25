@@ -47,6 +47,129 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Phase 1 research uses adaptive thinking** — Thinking blocks preserved in agentic loop via `content_blocks`. Fixed consecutive user messages bug (nudge merged into tool_result message).
 - **Solid Queue process_alive_threshold** — 16m → 20m to accommodate 30m Opus thinking timeouts (heartbeats are independent of job timeouts).
 - **GeneratePostFromBundleJob** — Added 15m overall timeout wrapper with Sentry reporting.
+## [1.6.23.0] - 2026-02-24
+
+### Changed
+- **Tighter digest emails** — Replaced 7-option opener menu with simple "Hi {name}, here's your daily update" default. Banned chatty phrases ("glad you're here", "welcome aboard"). Reduced word target from 250-600 to 150-400. Made closing question optional instead of mandatory every email. Two new example emails (one with question, one pure briefing).
+- **Digest structure overhaul** — Replaced TOP 3 / THE QUESTION with LEAD STORY / 1-2 MORE PICKS / THE REST. All remaining posts MUST appear as links. Simplified subscriber pitch sections for draft and non-member users.
+- **Surfaced relevance scores in digest prompt** — `ContentRelevanceService` already computed per-user post relevance via vector embeddings + RRF, but the scores were invisible to the LLM. Now rendered as categorical labels (high/medium/low) in the post catalog so the model picks better lead stories.
+- **Daily digest migration safety** — Removed bulk `UPDATE users SET email_frequency = 'daily'` from migration. Only new users default to daily; existing weekly users stay weekly.
+- **Updated signup copy** — Home page popup changed from "weekly" to "daily". Membership application changed to frequency-neutral "your emails".
+
+### Added
+- **`digest_count` in user context** — LLM now sees how many digests each user has received, helping calibrate tone (new user vs veteran).
+- **Eval case hardening** — All 17 digest eval YAML cases now enforce 100-450 word count bounds and ban chatty opener phrases. Updated judge rubrics for `question_quality` (0.8 for no question when email is complete) and `status_awareness` (no chatty welcomes).
+
+## [1.6.22.0] - 2026-02-24
+
+### Changed
+- **plan-exit-review skill v2.0** — Major upgrade based on audit of 165 transcripts across 5 workspaces. Adds diagram-first test review (new UX/data flow/codepath inventory before checking test coverage), hard STOP gates between review sections to prevent skipping, opinionated recommendation format ("Do B. Here's why:"), failure modes checklist for production risk, completion summary, retrospective learning from git history, eval-awareness for LLM/prompt changes, unresolved decisions tracker, and priority hierarchy for graceful degradation.
+
+## [1.6.21.0] - 2026-02-24
+
+### Added
+- **Server-side filtering, search, and pagination for all reviewer UIs** — DigestReviewer, MembershipReviewer, and InboxQueue now fetch lightweight list items from the server with filter/search/page params, plus a separate detail endpoint for the full payload. Eliminates loading all records client-side.
+- **MembershipReviewer "Sent" tab** — New filter tab showing memberships whose welcome email has been sent.
+- **Tab badge counts** — All reviewer filter tabs show server-computed counts from a single GROUP BY query.
+- **Load More pagination** — Sidebar lists paginate 25 items at a time with a Load More button.
+- **Composite index on user_replies(inbox_status, conversation_id)** — Speeds up inbox count queries.
+
+### Changed
+- **Stable search in InboxQueue** — Search narrows the sidebar list without resetting the selected conversation or detail panel. Full-screen loading spinner only appears on initial mount.
+
+## [1.6.20.1] - 2026-02-24
+
+### Added
+- **Conductor workspace config** — Add `conductor.json` for workspace tracking.
+
+## [1.6.20.0] - 2026-02-24
+
+### Added
+- **Membership approval audit in admin UI** — Surface who approved each membership and when across all admin views: review queue (React ApplicantContextPanel + StatusPane), membership show page, application detail partial, and user show page overview tab.
+
+### Fixed
+- **Approve & Queue optimistic UI** — Clicking "Approve & Queue" in the membership review queue now immediately updates the membership status to "approved" in the UI. Previously only the welcome email status was updated optimistically, leaving the StatusPane showing "applied" until page reload.
+
+## [1.6.19.0] - 2026-02-24
+
+### Added
+- **Expanded PostReingestJob tests** — 14 new tests covering pipeline execution order (Mocha sequence verification), step-2 skip for non-tweet roots, processing_run kwarg passthrough, embed_from_post! call, multi-work-type parallel I/O, multiple URL processing, graceful shutdown (should_stop? behavior), timeout at different steps, degraded regeneration failure path, final_step tracking, ProcessingRun completeness, timeout status preservation, and full status progression through all 4 pipeline steps.
+
+## [1.6.18.0] - 2026-02-23
+
+### Fixed
+- **Hero image squashed on portrait images** — Added `w-auto` to hero image CSS so width scales proportionally when `max-height: 80vh` constrains tall images. Without it, the HTML `width` attribute acted as a fixed CSS width, preventing the browser from rescaling.
+- **Event RSVP hides location until confirmed** — Landing page no longer shows venue address before the user RSVPs yes, preventing unconfirmed guests from seeing the location.
+
+## [1.6.17.1] - 2026-02-24
+
+### Fixed
+- **Cross-user memory attribution privacy bug** — When a third party replied to an email thread (e.g., Forrest replying to Grace's welcome email), the system attributed the reply and all extracted memories to the original recipient instead of the actual sender. Fixed sender resolution in `ResendWebhooksController` to detect sender mismatch and attribute to the real sender. Also removed the `for_email` cross-user memory attribution feature from `MemoryExtractionService` and `ProcessUserReplyJob` — all memories from email replies are now attributed to the sender only.
+
+## [1.6.17.0] - 2026-02-23
+
+### Fixed
+- **ToolCallingLoop error resilience** — Tool exceptions no longer crash the entire loop. Failed tools are wrapped in `rescue => e`, error message sent back to the LLM as `tool_result` with `is_error: true` so it can retry or pivot. Errors logged in `tool_call_log` with class name, and `:tool_error` callback emitted. All 4 consumers (ChatResponderService, ResponseGenerationService, XThreadDesignerService, ApplicantAffinityScorer) benefit automatically.
+
+### Changed
+- **TODOS.md audit and reprioritization** — Removed 13 stale items confirmed already done, reorganized ~57 remaining items by feature area with P0/P1/P2/P3 priority tiers focused on X Threads + Email quality.
+
+## [1.6.16.1] - 2026-02-23
+
+### Fixed
+- **Audit events DB query in view** — Moved `User.find_by` from view template to controller (`@filter_user`), fixing MVC violation.
+- **Chat auto-scroll on metadata updates** — Gated scroll-to-bottom on `messages.length` instead of array identity, preventing users from being yanked to bottom when message metadata updates (e.g., reasoning traces persisted).
+- **CSP controller misleading comment** — Corrected comment that incorrectly stated Rack::Attack caps body size; the `read(10_240)` limit is the actual protection.
+- **LLM clustering timeout** — Added 120s `Timeout.timeout` to `ClusterBriefingTool#call_clustering_llm` so Sidekiq workers don't block indefinitely if Haiku hangs.
+- **FileTracer safety guard** — Added validation regex + comment to prevent arbitrary code execution if non-constant class names are ever passed to `FileTracer.trace`.
+
+## [1.6.16.0] - 2026-02-23
+
+### Added
+- **Adaptive thinking for chat** — Chat uses Anthropic's `thinking: { type: "adaptive" }` so Claude decides when and how deeply to think based on query complexity. Admins get `effort: "high"`, regular users get `effort: "medium"`.
+- **Thinking block streaming to UI** — Real model thinking tokens stream to the frontend via SSE events (`thinking_start`, `thinking_chunk`, `thinking_block_end`). Displayed as `model_thinking` blocks with collapsible "Show thinking" toggle.
+- **Thinking persistence for page reload** — Model thinking blocks are accumulated during streaming and persisted in `reasoning_traces` metadata, surviving page reload with server-rendered toggle.
+- **Thinking block preservation in tool loop** — `ToolCallingLoop` preserves thinking blocks (with signatures) in assistant content across multi-turn tool iterations, maintaining reasoning continuity.
+- **`output_config` support in LLM stack** — `LlmClient` and `AnthropicAdapter` accept `output_config:` parameter for effort-based thinking control.
+- **Multi-turn thinking test** — Controller test verifies thinking blocks interleaved with tool calls across iterations persist in correct trace order.
+
+### Changed
+- **ImageConceptService switched to adaptive thinking** — Replaced deprecated `thinking: { type: "enabled", budget_tokens: 10_000 }` with `thinking: { type: "adaptive" }`.
+- **Chat max_tokens raised to 16,000** — Flat 16K for all users to provide headroom for long policy/candidate comparisons (thinking tokens have their own budget).
+- **Reasoning traces renamed** — Pre-tool-call text reasoning now uses type `"reasoning"` (was `"thinking"`) and SSE event `reasoning_end` to distinguish from real model thinking blocks.
+
+## [1.6.15.0] - 2026-02-23
+
+### Fixed
+- **VoiceJudge nested JSON parsing** — Regex `{[^}]+}` broke on nested JSON from LLM responses, silently returning empty scores. Now uses greedy match `{.*}` and filters non-numeric values.
+- **ChatContextBuilder CSV performance** — Supervisor lookup re-parsed 184KB CSV on every chat message for SF users. Now cached at class level (loaded once).
+- **Client-side article view duration cap** — Added `Math.min(..., 1800)` to match server-side clamp, preventing meaninglessly large values over the wire.
+
+### Added
+- **Engagement stats accuracy test** — Verifies unique_readers and engaged_readers compute correctly with duplicate views and sub-threshold durations.
+- **VoiceJudge parse tests** — Tests for nested JSON, multiline JSON, and custom criteria parsing edge cases.
+
+## [1.6.14.0] - 2026-02-22
+
+### Added
+- **Reading history in chat context** — ChatContextBuilder now includes user's recent article views, enabling personalized conversation starters and topic awareness
+- **Personalized topic chips** — Chat greeting shows clickable topic chips based on user's recent reading history (React/TypeScript)
+- **Admin engagement card** — Post show page displays read stats (views, completion rates) for admin users
+- **Privacy boundary eval cases** — 9 new eval cases covering: children's privacy (3), age inference (2), partner opinions, family structure, surveillance language, health info empathy, and public safety trauma handling
+- **Custom voice judge criteria** — Eval runner supports string-based pass/fail voice evaluation in addition to rubric thresholds
+- **`input_excludes` for eval expectations** — `tool_called` expectations can now verify tool calls do NOT contain specific input fields
+
+### Changed
+- **Privacy boundaries in chat prompt** — Family/children privacy (no name/school/age probing), partner opinion handling (complete ignore), trauma handling (brief empathy + systemic focus, no probing), data source privacy (never reference reading history or saved memories as surveillance)
+- **Meta-commentary ban** — Bot never narrates its search process ("The knowledge base didn't have results on...") — answers directly from knowledge
+- **Origin story dual-save** — Reinforced "call BOTH tools" rule at three prompt locations to ensure `update_user_profile` AND `save_memory` are always called for personal stories
+- **Admin web search fallback** — Admin prompt mandates `search_web` after `search_knowledge` returns nothing, before admitting a gap
+
+### Fixed
+- **Eval runner agent_meta stripping** — Internal `<!-- agent_meta: ... -->` HTML comments now stripped before ALL expectation evaluation (was causing false positives in pattern matching and voice judge)
+- **`evaluate_tool_not_called` honors `input_contains`** — Previously failed on ANY call to the tool; now correctly checks whether the matching input filter applies
+- **Voice fidelity eval fixes** — Scoped `maybe` pattern to hedging contexts, changed `direct_tone` to always-answerable question, changed `aggressive_tool_use` to topic with fixture data, widened `saves_memory_with_channel` pattern to regex
+- **PROMPT_SOURCE_FILES expanded** — Added `garry_agent.txt`, `garry_agent_admin.txt`, `chat_context_builder.rb`, `save_memory_tool.rb` for proper cache invalidation
 
 ## [1.6.13.0] - 2026-02-22
 
@@ -74,9 +197,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Admin audit log page** — New top-level `/admin/audit_events` page with filterable, paginated table of all admin actions. Filter by action type or user. Desktop table + mobile card layout.
 - **Audit log tab on user detail** — Admin user detail page now has an "Audit Log" tab showing actions on and by that user, with link to full filtered view.
 - **Audit log nav link** — Shield icon nav item in admin sidebar for quick access.
+- **Ballotpedia scraper & import pipeline** — New `BallotpediaScraperService` scrapes race, candidate, and ballot measure data from Ballotpedia URLs. Background `BallotpediaImportJob` with admin UI for triggering imports and viewing results.
+- **Manual admin CRUD for election data** — Admins can create/edit/delete races, candidacies, and ballot measures directly from the election admin panel.
+- **AI-generated candidate bios** — Neutral LLM-generated biographical summaries for candidates using web search context.
+- **AI-generated ballot measure summaries** — LLM-generated plain-language summaries for ballot measures.
+- **All races public view** — New `/elections/:id/all_races` page showing every race in an election.
+- **Ballotpedia URL fields** — Added `ballotpedia_url` to people and races for source tracking.
+
+### Changed
+- **Election model simplified** — Elections now unique by date only (removed jurisdiction and election_type). Race type consolidated into single `race_type` string column replacing separate boolean flags.
+- **Web search service** — Enhanced with candidate-specific search support for bio generation.
+- **Poll scan controller** — Expanded JS controller for import progress tracking and status polling.
 
 ### Fixed
 - **Inbox badge count** — Admin sidebar inbox badge now counts distinct conversations (matching inbox default filter) instead of individual reply records.
+- **Scraping error handling** — Graceful handling of failing Ballotpedia links during import.
+- **Election display fixes** — Label corrections and minor UI improvements in election views.
+
+### Removed
+- **Seed data files** — Removed hardcoded election seed files (`elections_2020.rb` through `elections_reference.rb`) in favor of Ballotpedia import pipeline.
 
 ## [1.6.11.0] - 2026-02-22
 
@@ -127,7 +266,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 - **Dead homepage chat widget** — Deleted 12 files of dead code from the old homepage chat widget experiment: `chat_controller.js`, `chat_modal_controller.js`, `home_chat_controller` (Ruby + JS), `sse_parser.test.js`, `chat_controller.test.js`, widget partial, `home_v1` view, `home_chat/` views, and associated routes (`/homepage2`, `/start-chat`, `/complete-signup`). The live `/chat` page (React-based `ChatApp.tsx`) is unaffected — zero shared code. Resolves the stale P0 TODO about the `marked` importmap pin, which was moot since the widget was unused.
->>>>>>> origin/main
 
 ## [1.6.8.0] - 2026-02-22
 

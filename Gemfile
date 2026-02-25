@@ -43,6 +43,9 @@ gem "activerecord-postgis-adapter"  # PostGIS support for district boundaries
 gem "http"                  # For fetching screenshots
 gem "firecrawl"             # Web scraping API for publication crawler
 
+# Browser-local time rendering (Basecamp)
+gem "local_time"
+
 # Windows does not include zoneinfo files, so bundle the tzinfo-data gem
 gem "tzinfo-data", platforms: %i[ windows jruby ]
 

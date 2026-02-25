@@ -44,6 +44,7 @@ class WebSearchService
   end
 
   API_URL = "https://api.exa.ai/search"
+  CONTENTS_URL = "https://api.exa.ai/contents"
   MAX_RETRIES = 3
   BASE_DELAY = 2 # seconds
   TIMEOUT = 30 # seconds
@@ -62,6 +63,32 @@ class WebSearchService
       api_key_configured?
     end
 
+    # Fetch content for a specific URL via Exa /contents endpoint.
+    # Useful as a fallback when Firecrawl is blocked by CDN (e.g. Ballotpedia 503s).
+    #
+    # @param url [String] the URL to fetch content from
+    # @param max_characters [Integer] max content length (default 100_000 for full pages)
+    # @return [Hash] { title:, url:, content: }
+    def fetch_content(url, max_characters: 100_000)
+      raise Error, "EXA_API_KEY not configured" unless api_key_configured?
+      raise Error, "URL cannot be blank" if url.blank?
+
+      body = {
+        ids: [url],
+        text: { maxCharacters: max_characters }
+      }
+
+      response = with_retry(url) do
+        connection.post(CONTENTS_URL) do |req|
+          req.headers["Authorization"] = "Bearer #{api_key}"
+          req.headers["Content-Type"] = "application/json"
+          req.body = body.to_json
+        end
+      end
+
+      handle_contents_response(response, url)
+    end
+
     # Search the web via Exa API
     #
     # @param query [String] search query
@@ -70,27 +97,27 @@ class WebSearchService
     # @param category [String] optional category filter (news, company, research, github, tweet)
     # @param start_date [String, Date] optional start date for results (ISO 8601)
     # @return [Hash] { results: [...], query:, total: }
-    def search(query, num_results: nil, include_content: true, category: nil, start_date: nil)
+    def search(query, num_results: nil, include_content: true, category: nil, start_date: nil, include_domains: nil)
       raise Error, "EXA_API_KEY not configured" unless api_key_configured?
       raise Error, "Query cannot be blank" if query.blank?
 
       num_results = (num_results || default_results).clamp(1, max_results_per_query)
       start_date = start_date.to_s if start_date.is_a?(Date)
 
-      cache_key = build_cache_key(query, num_results, category, start_date)
+      cache_key = build_cache_key(query, num_results, category, start_date, include_domains)
       ttl = cache_ttl_for(start_date)
 
       Rails.cache.fetch(cache_key, expires_in: ttl) do
         execute_search(query, num_results: num_results, include_content: include_content,
-                       category: category, start_date: start_date)
+                       category: category, start_date: start_date, include_domains: include_domains)
       end
     end
 
     private
 
-    def execute_search(query, num_results:, include_content:, category:, start_date:)
+    def execute_search(query, num_results:, include_content:, category:, start_date:, include_domains: nil)
       body = build_request_body(query, num_results: num_results, include_content: include_content,
-                                category: category, start_date: start_date)
+                                category: category, start_date: start_date, include_domains: include_domains)
 
       response = with_retry(query) do
         connection.post(API_URL) do |req|
@@ -103,7 +130,7 @@ class WebSearchService
       handle_response(response, query)
     end
 
-    def build_request_body(query, num_results:, include_content:, category:, start_date:)
+    def build_request_body(query, num_results:, include_content:, category:, start_date:, include_domains: nil)
       body = {
         query: query,
         numResults: num_results,
@@ -118,8 +145,34 @@ class WebSearchService
 
       body[:category] = category if category.present?
       body[:startPublishedDate] = start_date if start_date.present?
+      body[:includeDomains] = include_domains if include_domains.present?
 
       body
+    end
+
+    def handle_contents_response(response, url)
+      case response.status
+      when 200
+        body = parse_body(response)
+        results = body["results"] || []
+        raise Error, "Exa /contents returned no results for #{url}" if results.empty?
+
+        result = results.first
+        content = result["text"] || result["content"]
+
+        { title: result["title"], url: result["url"] || url, content: content }
+      when 429
+        retry_after = response.headers["retry-after"]&.to_i || 60
+        raise RateLimitError.new("Rate limited by Exa API", retry_after: retry_after)
+      when 400..499
+        body = parse_body(response)
+        message = body["error"] || body["message"] || "Client error"
+        raise ClientError.new("Exa API error: #{message}", status_code: response.status)
+      when 500..599
+        raise ServerError.new("Exa API server error (#{response.status})", status_code: response.status)
+      else
+        raise Error, "Unexpected Exa API response: #{response.status}"
+      end
     end
 
     def handle_response(response, query)
@@ -209,9 +262,10 @@ class WebSearchService
     end
 
     # Cache key: normalized query + params
-    def build_cache_key(query, num_results, category, start_date)
+    def build_cache_key(query, num_results, category, start_date, include_domains = nil)
       normalized = query.strip.downcase.gsub(/\s+/, " ")
-      "web_search/#{Digest::SHA256.hexdigest("#{normalized}:#{num_results}:#{category}:#{start_date}")}"
+      domains = include_domains&.sort&.join(",")
+      "web_search/#{Digest::SHA256.hexdigest("#{normalized}:#{num_results}:#{category}:#{start_date}:#{domains}")}"
     end
 
     # Tiered TTL based on how recent the search is

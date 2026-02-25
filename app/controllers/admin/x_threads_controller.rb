@@ -2,7 +2,8 @@ class Admin::XThreadsController < Admin::BaseController
   before_action :set_x_thread, only: [
     :show, :update, :destroy,
     :regenerate, :edit_tweet, :generation_status,
-    :upload_media, :schedule, :unschedule, :post_now
+    :upload_media, :schedule, :unschedule, :post_now,
+    :mine_atoms, :assemble
   ]
 
   def index
@@ -29,11 +30,12 @@ class Admin::XThreadsController < Admin::BaseController
       generation_status: "generating"
     )
 
-    XThreadDesignJob.perform_later(x_thread.id, direction: params[:direction])
+    # Auto-design: mine all atoms and assemble with Opus 4.6 + thinking
+    XThreadAutoDesignJob.perform_later(x_thread.id, direction: params[:direction])
 
     respond_to do |format|
       format.json { render json: { thread: x_thread.as_json_for_editor }, status: :created }
-      format.html { redirect_to admin_x_thread_path(x_thread), notice: "Thread design started" }
+      format.html { redirect_to admin_x_thread_path(x_thread), notice: "Generating thread..." }
     end
   end
 
@@ -107,28 +109,18 @@ class Admin::XThreadsController < Admin::BaseController
       return render json: { error: "Invalid file type" }, status: :unprocessable_entity
     end
 
-    # Create ContentMedia directly (no need for full bundle pipeline)
-    source = @x_thread.post.content_bundle&.content_sources&.first
-    source ||= ContentSource.create!(
-      source_type: :uploaded_image,
-      source_url: "upload://x-thread-#{@x_thread.id}-#{SecureRandom.uuid}",
-      title: file.original_filename
+    cm = ContentMedia.create_from_upload!(
+      file: file,
+      uploaded_by: current_user.id,
+      title: file.original_filename,
+      metadata: { "x_thread_id" => @x_thread.id }
     )
-
-    cm = ContentMedia.create!(
-      content_source: source,
-      media_type: :photo,
-      content_type: file.content_type,
-      original_filename: file.original_filename
-    )
-
-    cm.file.attach(file)
-    cm.update!(processing_status: :complete)
+    cm.mark_complete!
 
     render json: {
       id: cm.id,
       url: cm.public_url,
-      content_type: cm.content_type
+      content_type: file.content_type
     }
   end
 
@@ -138,6 +130,8 @@ class Admin::XThreadsController < Admin::BaseController
 
     @x_thread.schedule!(time)
     render json: { thread: @x_thread.as_json_for_editor }
+  rescue ArgumentError => e
+    render json: { error: e.message }, status: :unprocessable_entity
   end
 
   def unschedule
@@ -148,6 +142,76 @@ class Admin::XThreadsController < Admin::BaseController
   def post_now
     @x_thread.post_now!
     XThreadPostJob.perform_later(@x_thread.id)
+    render json: { thread: @x_thread.reload.as_json_for_editor }
+  end
+
+  # Fetch quote tweet preview data for rich inline display
+  #
+  #   GET /admin/x_threads/quote_tweet_preview?url=https://x.com/user/status/123
+  #     → { found: true, author_username, author_name, text, media_url, tweet_url }
+  #     → { found: false } if unknown tweet
+  #     → 422 if invalid URL format
+  #
+  def quote_tweet_preview
+    url = params[:url].to_s
+    tweet_id = url.match(%r{/status/(\d+)})&.[](1)
+    return render json: { found: false, error: "Invalid URL" }, status: :unprocessable_entity unless tweet_id
+
+    # Try local cache first, fall back to X API with 3s timeout
+    x_post = XPost.find_by(tweet_id: tweet_id)
+    unless x_post
+      begin
+        Timeout.timeout(3) { x_post = XPost.retrieve(tweet_id) }
+      rescue Timeout::Error
+        return render json: { found: false, error: "Fetch timed out" }
+      end
+    end
+
+    return render json: { found: false } unless x_post
+
+    # Resolve retweets to the original tweet (RTs add no commentary — show the real content)
+    if x_post.repost? && x_post.reposted
+      x_post = x_post.reposted
+    end
+
+    raw = x_post.raw_api_response || {}
+    author = raw["author"] || {}
+    media_url = raw.dig("_media_includes")&.first&.then { |m| m["url"] || m["preview_image_url"] }
+
+    render json: {
+      found: true,
+      author_username: x_post.author_username,
+      author_name: author["name"] || x_post.author_username,
+      author_avatar_url: author["profile_image_url"],
+      text: x_post.text&.truncate(300),
+      media_url: media_url,
+      tweet_url: x_post.tweet_url
+    }
+  end
+
+  # Extract content atoms from the post's research data (cached 1 hour per post)
+  def mine_atoms
+    cache_key = "post_atoms/#{@x_thread.post_id}/v2"
+    atoms = Rails.cache.fetch(cache_key, expires_in: 1.hour) do
+      service = ContentAtomMinerService.new(@x_thread.post)
+      service.mine!
+    end
+
+    render json: { atoms: atoms }
+  rescue => e
+    render json: { error: "Failed to mine atoms: #{e.message}" }, status: :unprocessable_entity
+  end
+
+  # Generate a thread from selected content atoms
+  def assemble
+    atoms = params[:atoms]
+    return render json: { error: "No atoms provided" }, status: :unprocessable_entity if atoms.blank?
+
+    @x_thread.update!(generation_status: "generating")
+
+    # Run assembly in background job
+    XThreadAssembleJob.perform_later(@x_thread.id, atoms: atoms.map(&:to_unsafe_h))
+
     render json: { thread: @x_thread.reload.as_json_for_editor }
   end
 
@@ -173,7 +237,7 @@ class Admin::XThreadsController < Admin::BaseController
       Post.find_by(id: params[:post_id])
     elsif params[:post_url].present?
       slug = params[:post_url].split("/").last
-      Post.find_by_permaslug(slug) || Post.find_by(id: slug)
+      Post.find_by_slug(slug) || Post.find_by(id: slug)
     end
   end
 end

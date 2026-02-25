@@ -138,15 +138,36 @@ class ResendWebhooksController < ApplicationController
       UserEmail.find_by(id: user_email_id)
     end
 
-    # Fallback: match by from email → user → most recent sent/sending email
+    # Resolve the sender — may differ from the original email's recipient
+    # when a third party replies to the same thread.
+    #
+    #   SENDER RESOLUTION
+    #
+    #   user_email found?
+    #     ├─ NO  → fall back to sender lookup by from_email (existing behavior)
+    #     └─ YES → from_email matches original recipient?
+    #                ├─ YES → user = original recipient (normal reply)
+    #                └─ NO  → look up actual sender; never fall back to original
+    #                         recipient (prevents cross-user memory attribution)
+    #
+    sender_email = from_email&.strip&.downcase
+    sender_mismatch = false
     user = nil
     if user_email.nil?
-      user = User.find_by(email_address: from_email&.strip&.downcase)
+      # No reply-to match: fall back to sender lookup
+      user = User.find_by(email_address: sender_email)
       user_email = user&.user_emails&.where(status: %w[sent sending])&.order(created_at: :desc)&.first
+    elsif sender_email.present? && user_email.user&.email_address&.downcase != sender_email
+      # Reply-to matched, but sender is NOT the original recipient — attribute to actual sender
+      sender_mismatch = true
+      user = User.find_by(email_address: sender_email) ||
+             ContactDiscoveryService.find_or_discover(sender_email, source: "inbox_sender")
     end
 
-    # Even without a matching user_email, we still create the reply (cold inbound)
-    user ||= user_email&.user
+    # Default to original recipient ONLY when sender matches (or no reply-to match).
+    # When sender_mismatch is true, never fall back — avoids attributing one user's
+    # words/memories to another user.
+    user ||= user_email&.user unless sender_mismatch
 
     # Strip quoted reply text (lines starting with >) for extracted_body
     extracted_body = body.lines.reject { |line| line.start_with?(">") || line.strip == "--" }.join.strip

@@ -115,10 +115,15 @@ expectations:
       - "/no wait/i"
       - "/scratch that/i"
       - "/correction:/i"
+      # Banned openers
+      - "/glad you're here/i"
+      - "/welcome aboard/i"
+      - "/let me catch you up/i"
+      - "/thanks for signing up/i"
   - type: subject_not_empty
   - type: body_word_count
     min_words: 150
-    max_words: 600
+    max_words: 450
   - type: quality_check
     criteria:
       format_compliance: 0.8

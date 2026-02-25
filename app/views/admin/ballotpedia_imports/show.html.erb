@@ -1,0 +1,228 @@
+<style>
+  details.card > summary { list-style: none; }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card > summary .disclosure-arrow { transition: transform 0.15s; display: inline-block; }
+  details.card[open] > summary .disclosure-arrow { transform: rotate(90deg); }
+</style>
+
+<div class="admin-panel min-h-screen p-6"
+     data-controller="poll-scan"
+     data-poll-scan-url-value="<%= import_status_admin_ballotpedia_import_path(@import) %>"
+     data-poll-scan-active-value="<%= @import.in_progress? %>"
+     data-poll-scan-total-value="<%= @import.urls.size %>"
+     data-poll-scan-rendered-value="<%= @import.results&.size || 0 %>">
+
+  <div class="mb-4">
+    <%= link_to "<< Ballotpedia Imports", admin_ballotpedia_imports_path, style: "font-size: 13px; color: var(--earth-mid); text-decoration: none;" %>
+  </div>
+
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold">Ballotpedia Import #<%= @import.id %></h1>
+    <p class="text-light text-sm mt-1">
+      <%= @import.created_at.strftime("%B %-d, %Y at %l:%M %p") %>
+      · by <%= @import.user.name || @import.user.email_address %>
+      <% if @import.duration_ms %>
+        · <%= (@import.duration_ms / 1000.0).round(1) %>s
+      <% end %>
+    </p>
+  </div>
+
+  <%# ── Status + Summary ── %>
+  <div class="mb-6" style="display: flex; gap: 16px; align-items: center;">
+    <span data-poll-scan-target="statusBadge">
+      <% case @import.status %>
+      <% when "complete" %>
+        <span class="badge badge-success">Complete</span>
+      <% when "failed" %>
+        <span class="badge badge-danger">Failed</span>
+      <% when "processing" %>
+        <span class="badge badge-warning">
+          <svg class="animate-spin" style="display: inline; width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px;" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+          Processing... <span data-poll-scan-target="progress">0 of <%= @import.urls.size %> URLs</span>
+        </span>
+      <% else %>
+        <span class="badge badge-neutral">Pending</span>
+      <% end %>
+    </span>
+
+    <span class="text-sm" data-poll-scan-target="summaryStats">
+      <strong><%= @import.races_created %></strong> races ·
+      <strong><%= @import.candidates_created %></strong> candidates ·
+      <strong><%= @import.measures_created %></strong> measures ·
+      <strong><%= @import.urls.size %></strong> URL(s)
+    </span>
+  </div>
+
+  <div data-poll-scan-target="errorMessage">
+    <% if @import.error_message.present? %>
+      <div class="card mb-4" style="padding: 12px; background: #fef2f2; border-color: #fecaca;">
+        <p class="text-sm" style="color: #991b1b;"><strong>Error:</strong> <%= @import.error_message %></p>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ── Per-URL Results (split into Failed / Passed) ── %>
+  <% results = @import.results || [] %>
+  <% failed_results = results.select { |r| r["status"] == "failed" } %>
+  <% passed_results = results.select { |r| r["status"] != "failed" } %>
+
+  <%# ── Failed URLs ── %>
+  <div data-poll-scan-target="failedSection" style="<%= 'display:none' if failed_results.empty? %>">
+    <h2 class="text-lg font-semibold mb-3" style="color: #991b1b;">Failed (<span data-poll-scan-target="failedCount"><%= failed_results.size %></span>)</h2>
+    <div data-poll-scan-target="failedContainer">
+      <% failed_results.each do |result| %>
+        <div class="card mb-2" style="border-color: #fecaca; background: #fef2f2;">
+          <div style="padding: 8px 12px; display: flex; align-items: center; gap: 8px;">
+            <span class="badge badge-danger" style="flex-shrink: 0;">Failed</span>
+            <span class="text-sm" style="word-break: break-all; color: #991b1b;"><%= result["page_title"] || result["url"] %></span>
+          </div>
+          <div style="padding: 4px 12px 8px; font-size: 12px; color: #991b1b;">
+            <%= result["error"] %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# ── Passed URLs ── %>
+  <div data-poll-scan-target="passedSection" style="<%= 'display:none' if passed_results.empty? %>">
+    <h2 class="text-lg font-semibold mb-3" style="margin-top: 24px;">Passed (<span data-poll-scan-target="passedCount"><%= passed_results.size %></span>)</h2>
+    <div data-poll-scan-target="passedContainer">
+      <% passed_results.each do |result| %>
+        <% all_items = (result["races"] || []) + (result["ballot_measures"] || []) %>
+        <% new_count = all_items.count { |i| i["import_status"] == "created" } %>
+        <% updated_count = all_items.count { |i| i["import_status"] == "updated" } %>
+        <% existing_count = all_items.count { |i| i["import_status"] == "unchanged" } %>
+
+        <details class="card mb-2" <%= "open" if new_count > 0 || updated_count > 0 %>>
+          <summary style="padding: 8px 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; list-style: none;">
+            <span class="disclosure-arrow" style="flex-shrink: 0; color: var(--earth-mid); font-size: 10px;">&#9654;</span>
+            <span class="font-medium" style="font-size: 13px;"><%= result["page_title"] || result["url"] %></span>
+            <span class="badge badge-success" style="flex-shrink: 0;">OK</span>
+            <span class="text-light" style="font-size: 12px; flex-shrink: 0;">
+              <% parts = [] %>
+              <% parts << "#{new_count} new" if new_count > 0 %>
+              <% parts << "#{updated_count} updated" if updated_count > 0 %>
+              <% parts << "#{existing_count} existing" if existing_count > 0 %>
+              <%= parts.join(", ") %>
+            </span>
+          </summary>
+
+          <div style="padding: 8px 12px 12px; border-top: 1px solid var(--fog-dark);">
+            <p class="text-sm text-light mb-2" style="word-break: break-all;"><%= result["url"] %></p>
+
+            <%# Elections %>
+            <% if result["elections"]&.any? %>
+              <div class="mb-2">
+                <span class="text-sm font-medium">Elections:</span>
+                <% result["elections"].each do |el| %>
+                  <span class="badge badge-neutral ml-1"><%= el["election_name"] %></span>
+                <% end %>
+              </div>
+            <% end %>
+
+            <%# Races + Candidates %>
+            <% result["races"]&.each do |race| %>
+              <div style="margin-bottom: 12px;">
+                <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">
+                  <%= race["name"] %>
+                  <span class="text-light" style="font-weight: 400;">(<%= race["candidates_imported"] %> candidates)</span>
+                  <% case race["import_status"] %>
+                  <% when "created" %>
+                    <span class="badge badge-success" style="font-size: 10px;">New</span>
+                  <% when "updated" %>
+                    <span class="badge badge-warning" style="font-size: 10px;">Updated</span>
+                  <% when "unchanged" %>
+                    <span class="badge badge-neutral" style="font-size: 10px;">Existing</span>
+                  <% end %>
+                </div>
+                <% if race["extracted"].present? %>
+                  <div style="font-size: 12px; color: var(--earth-mid); margin-bottom: 4px;">
+                    <% ext = race["extracted"] %>
+                    <span><%= ext["jurisdiction_code"] %></span>
+                    · district: <% if ext["district_number"].nil? %><span style="color: #b45309; font-weight: 600;">null</span><% else %><%= ext["district_number"] %><% end %>
+                    · <%= ext["election_type"] %>
+                  </div>
+                <% end %>
+                <% if race["candidates"]&.any? %>
+                  <div style="margin-left: 12px; font-size: 13px;">
+                    <% race["candidates"].each do |c| %>
+                      <div style="margin-bottom: 2px;">
+                        <%= c["name"] %>
+                        <% if c["is_incumbent"] %>
+                          <span class="badge badge-neutral" style="font-size: 10px;">incumbent</span>
+                        <% end %>
+                        <% if c["party"].present? && c["party"] != "Nonpartisan" %>
+                          <span class="text-light">· <%= c["party"] %></span>
+                        <% end %>
+                        <% case c["import_status"] %>
+                        <% when "created" %>
+                          <span class="badge badge-success" style="font-size: 10px;">New</span>
+                        <% when "unchanged" %>
+                          <span class="badge badge-neutral" style="font-size: 10px;">Existing</span>
+                        <% end %>
+                      </div>
+                    <% end %>
+                  </div>
+                <% end %>
+              </div>
+            <% end %>
+
+            <%# Ballot Measures %>
+            <% result["ballot_measures"]&.each do |measure| %>
+              <div style="margin-bottom: 12px;">
+                <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px;">
+                  <%= measure["identifier"] %>: <%= measure["title"] %>
+                  <% if measure["status"].present? %>
+                    <span class="badge badge-neutral" style="font-size: 10px;"><%= measure["status"].humanize %></span>
+                  <% end %>
+                  <% case measure["import_status"] %>
+                  <% when "created" %>
+                    <span class="badge badge-success" style="font-size: 10px;">New</span>
+                  <% when "updated" %>
+                    <span class="badge badge-warning" style="font-size: 10px;">Updated</span>
+                  <% when "unchanged" %>
+                    <span class="badge badge-neutral" style="font-size: 10px;">Existing</span>
+                  <% end %>
+                </div>
+                <% if measure["extracted"].present? %>
+                  <div style="font-size: 12px; color: var(--earth-mid); margin-bottom: 4px;">
+                    <% ext = measure["extracted"] %>
+                    <span><%= ext["jurisdiction_code"] %></span>
+                    <% if ext["scope_key"].present? %>
+                      · <%= ext["scope_key"] %> → <%= ext["scope_value"] %>
+                    <% end %>
+                  </div>
+                <% end %>
+              </div>
+            <% end %>
+
+            <%# Errors %>
+            <% if result["errors"]&.any? %>
+              <div class="mt-2">
+                <span class="text-sm font-medium" style="color: #b45309;">Warnings:</span>
+                <ul style="font-size: 12px; color: #92400e; margin: 4px 0 0 16px;">
+                  <% result["errors"].each do |err| %>
+                    <li><%= err %></li>
+                  <% end %>
+                </ul>
+              </div>
+            <% end %>
+          </div>
+        </details>
+      <% end %>
+    </div>
+  </div>
+
+  <%# ── URLs List ── %>
+  <details style="margin-top: 24px;">
+    <summary class="text-lg font-semibold" style="cursor: pointer;">Input URLs (<%= @import.urls.size %>)</summary>
+    <div class="card mt-2" style="padding: 12px;">
+      <ul style="font-size: 13px; font-family: monospace;">
+        <% @import.urls.each do |url| %>
+          <li style="margin-bottom: 4px;"><%= url %></li>
+        <% end %>
+      </ul>
+    </div>
+  </details>
+</div>

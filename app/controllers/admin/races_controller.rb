@@ -1,0 +1,46 @@
+class Admin::RacesController < Admin::BaseController
+  def create
+    @election = Election.find(params[:election_id])
+    office = Office.find(params[:race][:office_id])
+
+    name = if params[:race][:district_number].present?
+      "#{office.title} District #{params[:race][:district_number]}"
+    else
+      office.title
+    end
+
+    @race = @election.races.build(
+      office: office,
+      name: name,
+      jurisdiction: office.jurisdiction.name,
+      race_type: params[:race][:race_type],
+      status: "upcoming",
+      district_number: params[:race][:district_number].presence&.to_i
+    )
+
+    if @race.save
+      redirect_to admin_election_path(@election), notice: "Race created: #{@race}."
+    else
+      redirect_to admin_election_path(@election), alert: "Failed to create race: #{@race.errors.full_messages.join(', ')}"
+    end
+  rescue ActiveRecord::RecordNotFound
+    redirect_to admin_election_path(@election), alert: "Office not found."
+  end
+
+  def destroy
+    @election = Election.find(params[:election_id])
+    @race = @election.races.find(params[:id])
+    name = @race.to_s
+
+    respond_to do |format|
+      format.turbo_stream do
+        @race.destroy!
+        render turbo_stream: turbo_stream.remove("race_#{@race.id}")
+      end
+      format.html do
+        @race.destroy!
+        redirect_to admin_election_path(@election), notice: "Removed race: #{name}."
+      end
+    end
+  end
+end

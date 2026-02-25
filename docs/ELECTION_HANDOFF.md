@@ -104,7 +104,7 @@ Right now endorsements (`Candidacy.gl_endorsement`) can only be set via rails co
 
 This is important because Garry was upset when bogus endorsements appeared from seed data. Endorsements should ONLY come from admin input.
 
-### Migrate chat tools from legacy Candidate to Person/Candidacy
+### Migrated chat tools from legacy Candidate to Person/Candidacy
 
 The chat system has a `CandidateLookupTool` that references the old `Candidate` model (which still exists but is being replaced by `Person` + `Candidacy`). This needs to be updated to use the new models.
 
@@ -114,28 +114,7 @@ The chat system has a `CandidateLookupTool` that references the old `Candidate` 
 - The tool should query `Person` and `Candidacy` instead
 - Include race history, endorsement status, and bio from Vote Smart data
 
-## What needs to be done next
-
-### 1. Vote Smart API key
-
-The Vote Smart enrichment pipeline is fully coded but needs an API key to work. Register at https://votesmart.org/share/api (free for civic use). Once you have it:
-
-```bash
-bin/rails credentials:edit
-```
-
-Add:
-
-```yaml
-vote_smart:
-  api_key: YOUR_KEY_HERE
-```
-
-Then `SYNC_MODE=force bin/rails election_data:sync` will enrich all candidates in the upcoming election with bios and interest group ratings.
-
-**Note:** Garry tried to get a key and said it wasn't straightforward. The registration page may require follow-up. This is not blocking other work.
-
-### 3. Add election context to chat + digest systems
+### Added election context to chat + digest systems
 
 The chat agent and email digest should know about elections. This means:
 
@@ -143,25 +122,75 @@ The chat agent and email digest should know about elections. This means:
 - `ElectionPromptable` concern already exists (generates LLM-friendly election context)
 - The digest emails could mention upcoming elections and GL endorsements
 
-### 5. Populate more candidate data
+## Improvements that Could be Made
 
-The current DB has candidates from the prod backup but many are sparse (no bio, no photo, no policy positions). Options:
+IMPORTANT - Matt Mahan isn't on ballotpedia; will need to manually add him into CA governor primary
 
-- **Vote Smart** (free, once API key works) — bios, ratings, photos
-- **BallotReady** (~$5k/yr) — comprehensive local race data down to school board level
-- **Manual admin entry** — for candidates Vote Smart doesn't cover
+Pull in more elections - currently just set up to pull in california-wide elections; but missing smaller ones like local bay area towns; school board.
 
-See `docs/RACES_AND_CAMPAIGNS.md` for the full data source analysis and API comparison.
+Better candidate enrichment for bios - interest groups; campaign websites
 
-### 6. District / address lookup for personalized ballot
+Continuous enrichment - a job that constantly scrapes URLs / the web to get updates on candidates; whether they're still running; whether someone joined the race, etc.
 
-`/elections/ballot` shows a personalized ballot based on the user's districts, but the district data (`User#districts` jsonb field) is sparsely populated. To make this useful:
+Grow SF learnings
 
-- Need address -> district lookup (Google Civic API or Cicero API)
-- Build UI for users to enter their address on `/elections`
-- Map address to districts and store on user
+- How to vote instructions (GrowSF does this)
+- Look at their wording and tone; they're a very popular SF voter guide and I'm sure we could learn from them.
 
-### 7. Turn on the feature flag in production
+Ensure voter guide is mobile friendly so pepole can literally pull it up on election day. Maybe we even text them the link on election day.
+
+Explain why other people weren't endorsed
+
+Ensure the SODA service check is live and running actively to pull in election results
+
+Personalizing the bios - could be interesting to customize the endorsed candidates based on what we know about the users.
+
+Vote Smart API Key - The Vote Smart enrichment pipeline is fully coded but needs an API key to work. Register at https://votesmart.org/share/api (free for civic use). Once you have it:
+
+Populate more candidate data - The current DB has candidates from the prod backup but many are sparse (no bio, no photo, no policy positions). Options: VoteSmart; BallotReady (costs $5K/year), Manual admin entry. Full analysis in docs/RACES_AND_CAMPAIGNS.md
+
+Restructuring The Inputs -> Something like this is needed for clarity:
+User
+Address =2341 Divisadero St, San Francisco, CA.
+nation=United States
+city=San Francisco
+state=CA
+us_congress=11
+ca_senate=11
+ca_assembly=19
+city_district=2
+
+Ballots:
+election_id =electionid
+identifier=nullable
+title=title string
+jurisdiction type and values (state=CA: city=San Francisco)
+type=tax
+status=on_ballot
+Placed by = skip this entirely from now on
+gen_summary
+gl_endorsement_status
+gl_endorsement_reasoning
+
+Candidate
+race = raceID
+Full name
+Party
+Incumbent
+gen_bio
+gl_endorsement_status
+gl_endorsement_reasoning
+
+Race
+Election
+Candidates array
+Jurisdiction type and values = (state=CA, us_congress=11)
+
+Election
+electionID
+Date
+
+### Turn on the feature flag in production
 
 The `election_data` feature flag gates the Elections nav link. When the data and pages look good enough, flip it on in production:
 
@@ -187,17 +216,6 @@ app/services/election_sync_service.rb    Orchestrator
         |
 lib/tasks/election_data.rake             Rake tasks
 ```
-
-**Controllers:** `OfficesController`, `CandidatesController`, `BallotsController`, `ElectionsController`
-
-**Key models:**
-
-- `Election` — has_many races, ballot_measures. Scopes: `upcoming`, `past`
-- `Office` — has slug (e.g., "sf-mayor"), belongs_to jurisdiction
-- `Race` — belongs_to election + office, has_many candidacies
-- `Person` — has slug, has_many candidacies (across elections)
-- `Candidacy` — join between Race and Person. Has `gl_endorsement` enum, `gl_reasoning`, `policy_positions` jsonb
-- `BallotMeasure` — belongs_to election. Has `gl_position`, `gl_reasoning`, vote counts
 
 ## Key files
 

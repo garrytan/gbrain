@@ -78,6 +78,9 @@ class ChatEvalRunner
   PROMPT_SOURCE_FILES = [
     "app/services/chat_responder_service.rb",
     "app/services/concerns/garry_voice_concern.rb",
+    "config/system_prompts/garry_agent.txt",
+    "config/system_prompts/garry_agent_admin.txt",
+    "app/services/chat_context_builder.rb",
     "app/models/concerns/tool_calling_loop.rb",
     "app/services/chat_tools/base_tool.rb",
     "app/services/chat_tools/candidate_lookup_tool.rb",
@@ -327,8 +330,15 @@ class ChatEvalRunner
     failures = []
     expectations = @test_case["expectations"] || []
 
+    # Strip internal agent_meta HTML comments before evaluation — these are invisible
+    # to users (stripped before display) but would confuse pattern matching and judges
+    clean_data = response_data.dup
+    if clean_data[:content]
+      clean_data[:content] = clean_data[:content].gsub(/<!--\s*agent_meta:.*?-->/m, "").strip
+    end
+
     expectations.each do |expectation|
-      result = evaluate_expectation(expectation, response_data)
+      result = evaluate_expectation(expectation, clean_data)
       failures << result unless result.nil?
     end
 
@@ -397,7 +407,32 @@ class ChatEvalRunner
       end
     end
 
+    # Check input_excludes if specified - verify NO matching call contains excluded content
+    if expectation["input_excludes"]
+      violating_call = matching_calls.find do |call|
+        check_input_excludes(expectation["input_excludes"], call[:input])
+      end
+
+      if violating_call
+        return {
+          type: "tool_called",
+          tool: tool_name,
+          error: expectation["message"] || "#{tool_name} call contained excluded input",
+          expected_excluded: expectation["input_excludes"],
+          actual_input: violating_call[:input]
+        }
+      end
+    end
+
     nil # Success
+  end
+
+  def check_input_excludes(excluded, actual)
+    excluded.any? do |key, value|
+      actual_value = actual[key.to_s] || actual[key.to_sym]
+      next false unless actual_value
+      actual_value.to_s.downcase.include?(value.to_s.downcase)
+    end
   end
 
   def check_input_contains(expected, actual, path = "")
@@ -445,18 +480,33 @@ class ChatEvalRunner
 
   def evaluate_tool_not_called(expectation, tool_calls)
     tool_name = expectation["tool"]
-    matching_call = tool_calls.find { |tc| tc[:name] == tool_name }
+    matching_calls = tool_calls.select { |tc| tc[:name] == tool_name }
 
-    if matching_call
+    return nil if matching_calls.empty?
+
+    # If input_contains is specified, only fail if a call matches ALL specified fields
+    if expectation["input_contains"]
+      violating_call = matching_calls.find do |call|
+        check_input_contains(expectation["input_contains"], call[:input])
+      end
+
+      return nil unless violating_call
+
       return {
         type: "tool_not_called",
         tool: tool_name,
-        error: "Expected tool '#{tool_name}' NOT to be called, but it was",
-        input: matching_call[:input]
+        error: expectation["message"] || "Expected tool '#{tool_name}' NOT to be called with matching input, but it was",
+        input: violating_call[:input]
       }
     end
 
-    nil
+    # No input_contains filter — any call to this tool is a failure
+    {
+      type: "tool_not_called",
+      tool: tool_name,
+      error: "Expected tool '#{tool_name}' NOT to be called, but it was",
+      input: matching_calls.first[:input]
+    }
   end
 
   def evaluate_response_contains(expectation, content)
@@ -550,7 +600,27 @@ class ChatEvalRunner
     @llm_call_count += 1  # Voice judge = 1 LLM call
 
     judge = VoiceJudge.new
-    result = judge.evaluate(content, expectation["criteria"] || {})
+    criteria = expectation["criteria"]
+
+    # String criteria = custom pass/fail evaluation; Hash criteria = rubric threshold overrides
+    if criteria.is_a?(String)
+      result = judge.evaluate_custom_criteria(content, criteria)
+
+      if verbose
+        puts "  [TIMING] Voice judge (custom): #{format_duration(Time.current - judge_start)}"
+        puts "  [VOICE JUDGE] #{result[:passed] ? 'PASS' : 'FAIL'}: #{result[:reasoning]}"
+      end
+
+      return nil if result[:passed]
+
+      return {
+        type: "voice_check",
+        error: "Custom voice check failed: #{result[:reasoning]}",
+        criteria: criteria
+      }
+    end
+
+    result = judge.evaluate(content, criteria || {})
 
     if verbose
       puts "  [TIMING] Voice judge: #{format_duration(Time.current - judge_start)}"

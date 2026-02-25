@@ -31,6 +31,7 @@ interface ToolCard {
 }
 
 type StreamingBlock =
+  | { type: 'model_thinking'; content: string }
   | { type: 'thinking'; content: string }
   | { type: 'tool'; tool: ToolCard }
   | { type: 'answer'; content: string };
@@ -54,7 +55,10 @@ interface StreamingState {
 type StreamingAction =
   | { type: 'STREAM_START' }
   | { type: 'CHUNK'; content: string }
-  | { type: 'THINKING_END' }
+  | { type: 'THINKING_START' }
+  | { type: 'THINKING_CHUNK'; content: string }
+  | { type: 'THINKING_BLOCK_END' }
+  | { type: 'REASONING_END' }
   | { type: 'ANSWER_START' }
   | { type: 'TOOL_START'; name: string; displayName: string }
   | { type: 'TOOL_RESULT'; name: string; summary?: string; durationMs?: number }
@@ -74,6 +78,7 @@ interface ChatAppProps {
   needsGreeting: boolean;
   needsRetry: boolean;
   retryContent: string;
+  readingTopics?: string[];
 }
 
 // ─── SSE Parser (ported from chat_controller.js) ────────────────
@@ -191,6 +196,26 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
   const hasAnswer = blocks.some(b => b.type === 'answer');
   const thinkingBlocks = blocks.filter(b => b.type !== 'answer');
   const answerBlocks = blocks.filter(b => b.type === 'answer');
+  const hasModelThinking = blocks.some(b => b.type === 'model_thinking' && 'content' in b && b.content.length > 0);
+
+  const renderThinkingBlock = (block: StreamingBlock, i: number) => {
+    if (block.type === 'model_thinking' && 'content' in block && block.content) {
+      return (
+        <div key={i} className="text-hills/70 text-[13px] [&_p]:m-0 [&_p]:mb-1"
+             dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+      );
+    }
+    if (block.type === 'thinking' && 'content' in block) {
+      return (
+        <div key={i} className="text-hills italic text-[13px] [&_p]:m-0 [&_p]:mb-1"
+             dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
+      );
+    }
+    if (block.type === 'tool') {
+      return <ToolCardView key={i} tool={block.tool} />;
+    }
+    return null;
+  };
 
   return (
     <div className="streaming-message">
@@ -200,21 +225,10 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
           // Collapsed toggle — matches _message.html.erb reasoning toggle classes
           <details className="mb-2 text-xs group">
             <summary className="cursor-pointer text-hills hover:text-earth-dark select-none">
-              Show reasoning
+              {hasModelThinking ? 'Show thinking' : 'Show reasoning'}
             </summary>
             <div className="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
-              {thinkingBlocks.map((block, i) => {
-                if (block.type === 'thinking' && 'content' in block) {
-                  return (
-                    <div key={i} className="text-hills italic text-[13px]"
-                         dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-                  );
-                }
-                if (block.type === 'tool') {
-                  return <ToolCardView key={i} tool={block.tool} />;
-                }
-                return null;
-              })}
+              {thinkingBlocks.map(renderThinkingBlock)}
             </div>
           </details>
         ) : (
@@ -224,18 +238,9 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
               <Spinner className="w-3 h-3" />
               <span>Thinking...</span>
             </div>
-            {thinkingBlocks.map((block, i) => {
-              if (block.type === 'thinking' && 'content' in block) {
-                return (
-                  <div key={i} className="text-hills italic text-[13px]"
-                       dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-                );
-              }
-              if (block.type === 'tool') {
-                return <ToolCardView key={i} tool={block.tool} />;
-              }
-              return null;
-            })}
+            <div className="space-y-1.5">
+              {thinkingBlocks.map(renderThinkingBlock)}
+            </div>
           </div>
         )
       )}
@@ -251,6 +256,57 @@ function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 't
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// ─── Topic Suggestions ─────────────────────────────────────────
+//
+// Clickable topic chips shown after greeting. Disappear after first message.
+// readingTopics (from server) reorders the static list so the user's
+// interests float to the top.
+
+const TOPIC_SUGGESTIONS = [
+  { label: 'Education & Schools', message: "I care about education and school funding in my area. What's happening?" },
+  { label: 'Housing & YIMBY', message: "I want to understand the housing situation. What should I know?" },
+  { label: 'Public Safety', message: "Public safety is my top concern. What's going on in my district?" },
+  { label: 'Elections', message: "What elections are coming up that I should know about?" },
+  { label: 'Local Politics', message: "Who represents me and what are they doing?" },
+];
+
+function TopicSuggestions({
+  onSelect,
+  visible,
+  readingTopics,
+}: {
+  onSelect: (msg: string) => void;
+  visible: boolean;
+  readingTopics?: string[];
+}) {
+  if (!visible) return null;
+
+  // Reorder: topics matching reading interests float to top
+  const sorted = [...TOPIC_SUGGESTIONS].sort((a, b) => {
+    if (!readingTopics?.length) return 0;
+    const aMatch = readingTopics.some(rt => a.label.toLowerCase().includes(rt.toLowerCase()) || rt.toLowerCase().includes(a.label.split(' ')[0].toLowerCase()));
+    const bMatch = readingTopics.some(rt => b.label.toLowerCase().includes(rt.toLowerCase()) || rt.toLowerCase().includes(b.label.split(' ')[0].toLowerCase()));
+    if (aMatch && !bMatch) return -1;
+    if (!aMatch && bMatch) return 1;
+    return 0;
+  });
+
+  return (
+    <div className="flex flex-wrap gap-2 px-4 pb-3">
+      <p className="w-full text-xs text-earth-light mb-1">Or pick a topic:</p>
+      {sorted.map((topic) => (
+        <button
+          key={topic.label}
+          onClick={() => onSelect(topic.message)}
+          className="px-3 py-1.5 text-sm rounded-full border border-fog-dark text-earth hover:bg-fog hover:border-bridge transition-colors"
+        >
+          {topic.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -487,15 +543,27 @@ function renderMarkdown(text: string): string {
 // ─── Streaming Block Helpers ────────────────────────────────────
 
 /**
- * When answer_start arrives, find the last thinking block (that has no
- * tool block after it) and restyle it as an answer block.
+ * When answer_start arrives, convert the last thinking block into an answer block
+ * — but only if no tool block follows it.
+ *
+ * Walks backward because we need the MOST RECENT thinking block. Stops at the
+ * first tool block encountered (walking backward = "tool appears after this
+ * thinking block"), since thinking before a tool is reasoning, not the answer.
+ *
+ * Example: [thinking, tool, thinking] → answer_start → [thinking, tool, answer]
+ *          [thinking, tool]           → answer_start → [thinking, tool] (unchanged)
  */
 function restyleBlocksOnAnswerStart(blocks: StreamingBlock[]): StreamingBlock[] {
   for (let i = blocks.length - 1; i >= 0; i--) {
-    if (blocks[i].type === 'thinking') {
-      return blocks.map((b, idx) => idx === i ? { ...b, type: 'answer' as const } : b);
+    const block = blocks[i];
+    if (block.type === 'thinking' && 'content' in block) {
+      return blocks.map((b, idx) =>
+        idx === i && b.type === 'thinking' && 'content' in b
+          ? { type: 'answer' as const, content: b.content }
+          : b
+      );
     }
-    if (blocks[i].type === 'tool') break;
+    if (block.type === 'tool') break;
   }
   return blocks;
 }
@@ -564,7 +632,27 @@ function streamingReducer(state: StreamingState, action: StreamingAction): Strea
       return { ...state, blocks };
     }
 
-    case 'THINKING_END':
+    case 'THINKING_START': {
+      // Start a new model thinking block
+      const blocks = [...state.blocks, { type: 'model_thinking' as const, content: '' }];
+      return { ...state, blocks };
+    }
+
+    case 'THINKING_CHUNK': {
+      const blocks = [...state.blocks];
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === 'model_thinking' && 'content' in last) {
+        blocks[blocks.length - 1] = { ...last, content: last.content + action.content };
+      } else {
+        blocks.push({ type: 'model_thinking' as const, content: action.content });
+      }
+      return { ...state, blocks };
+    }
+
+    case 'THINKING_BLOCK_END':
+      return state;
+
+    case 'REASONING_END':
       return state;
 
     case 'ANSWER_START':
@@ -644,6 +732,7 @@ function ChatApp({
   needsGreeting: initialNeedsGreeting,
   needsRetry: initialNeedsRetry,
   retryContent: initialRetryContent,
+  readingTopics,
 }: ChatAppProps) {
   const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
   const [currentId, setCurrentId] = useState(initialConversationId);
@@ -674,7 +763,7 @@ function ChatApp({
   // Scroll when messages change (initial load, conversation switch, greeting fetched)
   useEffect(() => {
     scrollToBottom();
-  }, [messages, scrollToBottom]);
+  }, [messages.length, scrollToBottom]);
 
   // Fetch greeting for new conversations
   useEffect(() => {
@@ -762,8 +851,20 @@ function ChatApp({
               dispatch({ type: 'CHUNK', content: (data as { content: string }).content });
               break;
 
-            case 'thinking_end':
-              dispatch({ type: 'THINKING_END' });
+            case 'thinking_start':
+              dispatch({ type: 'THINKING_START' });
+              break;
+
+            case 'thinking_chunk':
+              dispatch({ type: 'THINKING_CHUNK', content: (data as { content: string }).content });
+              break;
+
+            case 'thinking_block_end':
+              dispatch({ type: 'THINKING_BLOCK_END' });
+              break;
+
+            case 'reasoning_end':
+              dispatch({ type: 'REASONING_END' });
               break;
 
             case 'answer_start':
@@ -1079,6 +1180,18 @@ function ChatApp({
           <div ref={messagesEndRef} />
         </div>
 
+        {/* Topic suggestions — visible after greeting, before first user message */}
+        <TopicSuggestions
+          onSelect={sendMessage}
+          visible={
+            greetingFetchedRef.current &&
+            messages.length === 1 &&
+            messages[0]?.role === 'assistant' &&
+            !isStreaming
+          }
+          readingTopics={readingTopics}
+        />
+
         {/* Input */}
         <MessageInput onSubmit={sendMessage} disabled={isStreaming} />
       </div>
@@ -1111,6 +1224,7 @@ function mountChatApp() {
       needsGreeting: container.dataset.needsGreeting === 'true',
       needsRetry: container.dataset.needsRetry === 'true',
       retryContent: container.dataset.retryContent || '',
+      readingTopics: container.dataset.readingTopics ? JSON.parse(container.dataset.readingTopics) : undefined,
     };
 
     const root = createRoot(container);

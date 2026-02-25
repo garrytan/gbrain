@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
-import { apiFetch, scoreColor, scoreBadge, timeAgo, statusIcon, statusColor } from './shared/helpers';
+import { apiFetch, scoreColor, scoreBadge, timeAgo } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
-import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
+import { ItemList, FilterTabs, SidebarSearch, LoadMoreButton } from './shared/ItemList';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
@@ -76,14 +76,35 @@ interface MembershipData {
   skipped_at: string | null;
   user: ApplicantUser;
   applied_at: string | null;
+  approved_at: string | null;
+  approved_by: { id: number; name: string } | null;
   lifetime: boolean;
   screening: Screening | null;
   social_connections: SocialConnection[];
   welcome_email: WelcomeEmail | null;
 }
 
+// Lightweight sidebar item from server (list endpoint)
+interface ListItem {
+  id: number;
+  label: string;
+  sub_label: string;
+  status: string;
+  score: number | null;
+}
+
+// Server list response shape
+interface ListResponse {
+  items: ListItem[];
+  counts: Record<string, number>;
+  page: number;
+  pages: number;
+  has_more: boolean;
+}
+
 interface MembershipReviewerProps {
   reviewUrl: string;
+  detailUrl: string;
   csrfToken: string;
   initialId?: number;
 }
@@ -142,6 +163,16 @@ function ApplicantContextPanel({ membership }: { membership: MembershipData }) {
           {user.email}
           {membership.applied_at && <span> {'\u00B7'} Applied {timeAgo(membership.applied_at)}</span>}
         </div>
+        {membership.approved_by && (
+          <div className="flex items-center gap-1.5 mt-1.5 text-xs">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-emerald-50 text-emerald-700 font-medium">
+              {'\u2713'} Approved by {membership.approved_by.name}
+            </span>
+            {membership.approved_at && (
+              <span className="text-gray-400">{timeAgo(membership.approved_at)}</span>
+            )}
+          </div>
+        )}
       </div>
 
       {screening && (
@@ -288,7 +319,11 @@ function StatusPane({ welcomeEmail, membership }: { welcomeEmail: WelcomeEmail |
         <span className="text-gray-400">Membership</span>
         <span>
           {membership.status === 'approved'
-            ? <span className="text-emerald-600">{'\u2713'} Approved {welcomeEmail.approved_at ? formatTime(welcomeEmail.approved_at) : ''}</span>
+            ? <span className="text-emerald-600">
+                {'\u2713'} Approved
+                {membership.approved_by && <span className="text-gray-500"> by {membership.approved_by.name}</span>}
+                {membership.approved_at ? ' ' + formatTime(membership.approved_at) : ''}
+              </span>
             : <span className="text-gray-400">{membership.status}</span>}
         </span>
 
@@ -501,8 +536,18 @@ function WelcomeEmailPreview({ editSubject, editBody }: { editSubject: string; e
 //
 // Keys: j/k nav · a queue · s approve · x skip · r regen · ⌘⏎
 
-function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipReviewerProps) {
-  const [memberships, setMemberships] = useState<MembershipData[]>([]);
+function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: MembershipReviewerProps) {
+  // ─── Server-side list + detail state ─────────────────────────
+  // Sidebar: lightweight items from server with filter/search/pagination
+  // Detail: full MembershipData for selected item, fetched on selection
+  const [listItems, setListItems] = useState<ListItem[]>([]);
+  const [counts, setCounts] = useState<Record<string, number>>({ to_review: 0, skipped: 0, sent: 0, all: 0 });
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const [detail, setDetail] = useState<MembershipData | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
@@ -512,73 +557,125 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   const pollingRef = useRef<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<string>('to_review');
   const [searchText, setSearchText] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveAbortRef = useRef<AbortController | null>(null);
 
-  // Status helper
+  // Debounced search (300ms) — triggers server re-fetch
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchText), 300);
+    return () => clearTimeout(timer);
+  }, [searchText]);
+
+  // Status helper (for detail object)
   const getStatus = useCallback((m: MembershipData) => getDisplayStatus(m), []);
 
   // Sync selected membership ↔ URL hash (e.g. #membership-123)
   const hashMembershipId = useHashSelection('membership', selectedId, setSelectedId);
 
-  // Load all applied memberships
+  // Build list URL with server-side filter/search/page params
+  const listUrl = useMemo(() => {
+    const url = new URL(reviewUrl, window.location.origin);
+    url.searchParams.set('filter', activeFilter);
+    if (debouncedSearch) url.searchParams.set('q', debouncedSearch);
+    url.searchParams.set('page', String(page));
+    return url.pathname + url.search;
+  }, [reviewUrl, activeFilter, debouncedSearch, page]);
+
+  // Reset page when filter/search changes
+  useEffect(() => { setPage(1); }, [activeFilter, debouncedSearch]);
+
+  // Refetch counts from server (called after actions)
+  const refetchCounts = useCallback(() => {
+    const url = new URL(reviewUrl, window.location.origin);
+    url.searchParams.set('filter', 'all');
+    url.searchParams.set('page', '1');
+    apiFetch(url.pathname + url.search, csrfToken).then(r => r.json()).then((data: ListResponse) => {
+      if (data.counts) setCounts(data.counts);
+    }).catch(() => {});
+  }, [reviewUrl, csrfToken]);
+
+  // Force re-fetch list and counts (used after batch actions)
+  const refreshList = useCallback(() => {
+    setPage(1);
+    setRefreshKey(k => k + 1);
+  }, []);
+
+  // Load sidebar list with server-side filtering
   useEffect(() => {
-    apiFetch(reviewUrl, csrfToken)
+    const isFirstPage = page === 1;
+    if (!isFirstPage) setLoadingMore(true);
+    apiFetch(listUrl, csrfToken)
       .then(r => r.json())
-      .then((data: MembershipData[]) => {
-        setMemberships(data);
-        const targetId = initialId || hashMembershipId;
-        if (targetId) {
-          const found = data.find(m => m.id === targetId);
-          if (found) { setSelectedId(found.id); setLoading(false); return; }
+      .then((data: ListResponse) => {
+        if (isFirstPage) {
+          setListItems(data.items);
+        } else {
+          // "Load more" — append to existing items
+          setListItems(prev => [...prev, ...data.items]);
         }
-        if (data.length > 0) setSelectedId(data[0].id);
+        setCounts(data.counts);
+        setHasMore(data.has_more);
+        setLoadingMore(false);
+
+        if (isFirstPage && data.items.length > 0) {
+          const targetId = initialId || hashMembershipId;
+          if (targetId) {
+            const found = data.items.find(i => i.id === targetId);
+            if (found) { setSelectedId(found.id); setLoading(false); return; }
+          }
+          // Deep-link: if hash ID not in page 1, fetch its detail directly
+          if (targetId && !data.items.find(i => i.id === targetId)) {
+            const detUrl = detailUrl.replace(':id', String(targetId));
+            apiFetch(detUrl, csrfToken).then(r => r.json()).then((d: MembershipData) => {
+              // Prepend to list as synthetic entry
+              setListItems(prev => [{ id: d.id, label: d.user.name || d.user.email, sub_label: d.user.email, status: getDisplayStatus(d), score: d.screening?.affinity_score ?? null }, ...prev]);
+              setSelectedId(d.id);
+              setDetail(d);
+              setLoading(false);
+            }).catch(() => {
+              setSelectedId(data.items[0]?.id ?? null);
+              setLoading(false);
+            });
+            return;
+          }
+          setSelectedId(prev => prev ?? data.items[0].id);
+        }
         setLoading(false);
       });
-  }, [reviewUrl]);
+  }, [listUrl, refreshKey]);
 
-  const current = memberships.find(m => m.id === selectedId) || null;
+  // Fetch detail when selection changes
+  useEffect(() => {
+    if (!selectedId) { setDetail(null); return; }
+    const detUrl = detailUrl.replace(':id', String(selectedId));
+    apiFetch(detUrl, csrfToken).then(r => r.json()).then((data: MembershipData) => {
+      setDetail(data);
+      // Sync list item status if it differs
+      setListItems(prev => prev.map(item =>
+        item.id === data.id ? { ...item, status: getDisplayStatus(data) } : item
+      ));
+    }).catch(() => {});
+  }, [selectedId, detailUrl, csrfToken]);
+
+  const current = detail;
   const currentStatus = current ? getStatus(current) : null;
   const emailStatus = current?.welcome_email?.status;
 
-  // Counters
-  const approvedCount = memberships.filter(m => m.welcome_email?.status === 'approved').length;
-  const sendingCount = memberships.filter(m => m.welcome_email?.status === 'sending').length;
-  const sentCount = memberships.filter(m => m.welcome_email?.status === 'sent').length;
-  const ungeneratedCount = memberships.filter(m => !m.welcome_email).length;
-  const skippedCount = memberships.filter(m => m.skipped_at).length;
-  const bouncedCount = memberships.filter(m => m.welcome_email?.status === 'bounced').length;
-  const toReviewCount = memberships.filter(m => {
-    if (m.skipped_at) return false;
-    const s = m.welcome_email?.status;
-    if (s === 'bounced') return false;
-    return !s || s === 'generating' || s === 'pending' || s === 'generated';
-  }).length;
-  const failedCount = memberships.filter(m => m.welcome_email?.status === 'failed').length;
+  // Use server-side counts for batch action buttons and display
+  const approvedCount = counts.queued || 0;
+  const sendingCount = counts.sending || 0;
+  const failedCount = counts.failed || 0;
+  const bouncedCount = counts.bounced || 0;
+  const ungeneratedCount = counts.ungenerated || 0;
+  const toReviewCount = counts.to_review || 0;
+  const sentCount = (counts.sent || 0) - sendingCount;
+  const skippedCount = counts.skipped_only || 0;
 
-  // Client-side filtering for sidebar
-  const filteredMemberships = memberships.filter(m => {
-    // Status filter
-    if (activeFilter === 'to_review') {
-      const emailStatus = m.welcome_email?.status;
-      if (emailStatus === 'sent' || emailStatus === 'sending' || emailStatus === 'bounced') return false;
-      if (m.skipped_at) return false;
-      if (m.status === 'rejected') return false;
-    } else if (activeFilter === 'skipped') {
-      if (!m.skipped_at && m.status !== 'rejected' && m.welcome_email?.status !== 'bounced') return false;
-    }
-    // Search filter
-    if (searchText) {
-      const q = searchText.toLowerCase();
-      const name = (m.user.name || '').toLowerCase();
-      const email = m.user.email.toLowerCase();
-      if (!name.includes(q) && !email.includes(q)) return false;
-    }
-    return true;
-  });
-
-  const { navigateNext, navigatePrev } = useListNavigation(filteredMemberships, selectedId, setSelectedId);
+  // Server-side filtering: listItems are already filtered by the server.
+  // j/k navigation walks the server-filtered list.
+  const { navigateNext, navigatePrev } = useListNavigation(listItems, selectedId, setSelectedId);
 
   // Button availability
   const emailReady = emailStatus === 'generated';
@@ -586,6 +683,12 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   const canSkip = currentStatus != null && !['sending', 'sent', 'bounced'].includes(currentStatus) && !current?.skipped_at;
   const canUnskip = !!current?.skipped_at;
   const canRegen = current != null && emailStatus != null && !['sending', 'sent'].includes(emailStatus);
+
+  // Helper: update a list item's status locally + refetch server counts
+  const updateListItemStatus = useCallback((id: number, status: string) => {
+    setListItems(prev => prev.map(i => i.id === id ? { ...i, status } : i));
+    refetchCounts();
+  }, [refetchCounts]);
 
   // Sync edit state when current applicant changes
   useEffect(() => {
@@ -630,12 +733,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         if (!abort.signal.aborted) {
           const data = await res.json();
           setAutosaveStatus('saved');
-          // Update local edited flag
-          setMemberships(prev => prev.map(m =>
-            m.id === current.id && m.welcome_email
-              ? { ...m, welcome_email: { ...m.welcome_email!, edited: data.edited, final_subject: editSubject, final_body: editBody } }
-              : m
-          ));
+          // Update local edited flag on detail
+          setDetail(prev => prev && prev.welcome_email
+            ? { ...prev, welcome_email: { ...prev.welcome_email!, edited: data.edited, final_subject: editSubject, final_body: editBody } }
+            : prev
+          );
           // Clear "Saved" after 2s
           setTimeout(() => setAutosaveStatus(prev => prev === 'saved' ? 'idle' : prev), 2000);
         }
@@ -658,44 +760,27 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     };
   }, [current?.id]);
 
-  // Poll for welcome email generation
+  // Poll detail endpoint for status transitions (generating → generated, sending → sent)
   useEffect(() => {
     if (!current?.welcome_email) return;
-    if (current.welcome_email.status !== 'generating' && current.welcome_email.status !== 'pending') return;
+    const status = current.welcome_email.status;
+    if (!['generating', 'pending', 'sending'].includes(status)) return;
 
     pollingRef.current = window.setInterval(() => {
-      apiFetch(reviewUrl, csrfToken)
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      apiFetch(detUrl, csrfToken)
         .then(r => r.json())
-        .then((data: MembershipData[]) => {
-          const updated = data.find(m => m.id === current.id);
-          if (updated?.welcome_email && updated.welcome_email.status !== 'generating' && updated.welcome_email.status !== 'pending') {
-            setMemberships(prev => prev.map(m => m.id === current.id ? { ...m, welcome_email: updated.welcome_email } : m));
+        .then((data: MembershipData) => {
+          if (data.welcome_email && !['generating', 'pending', 'sending'].includes(data.welcome_email.status)) {
+            setDetail(data);
+            updateListItemStatus(data.id, getDisplayStatus(data));
             if (pollingRef.current) clearInterval(pollingRef.current);
           }
         });
     }, 3000);
 
     return () => { if (pollingRef.current) clearInterval(pollingRef.current); };
-  }, [current?.id, current?.welcome_email?.status]);
-
-  // Poll email list while any are sending (to update sending → sent)
-  useEffect(() => {
-    if (sendingCount === 0) return;
-    const interval = setInterval(() => {
-      apiFetch(reviewUrl, csrfToken)
-        .then(r => r.json())
-        .then((data: MembershipData[]) => {
-          setMemberships(prev => prev.map(local => {
-            const remote = data.find(d => d.id === local.id);
-            if (remote?.welcome_email && local.welcome_email?.status === 'sending' && remote.welcome_email.status !== 'sending') {
-              return { ...local, welcome_email: remote.welcome_email };
-            }
-            return local;
-          }));
-        });
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [sendingCount, reviewUrl, csrfToken]);
+  }, [current?.id, current?.welcome_email?.status, detailUrl, csrfToken]);
 
   const handleResetEdits = useCallback(() => {
     if (!current?.welcome_email) return;
@@ -704,27 +789,27 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   }, [current]);
 
   const removeAndAdvance = useCallback((membershipId: number) => {
-    setMemberships(prev => {
-      const idx = prev.findIndex(m => m.id === membershipId);
-      const next = prev.filter(m => m.id !== membershipId);
+    setListItems(prev => {
+      const idx = prev.findIndex(i => i.id === membershipId);
+      const next = prev.filter(i => i.id !== membershipId);
       if (next.length === 0) { setSelectedId(null); return next; }
       const newIdx = Math.min(idx, next.length - 1);
       setSelectedId(next[newIdx].id);
       return next;
     });
-  }, []);
+    refetchCounts();
+  }, [refetchCounts]);
 
   // Find next applicant needing review (wraps around)
   const findNextToReview = useCallback(() => {
-    const idx = memberships.findIndex(m => m.id === selectedId);
-    for (let i = 1; i < memberships.length; i++) {
-      const next = (idx + i) % memberships.length;
-      const m = memberships[next];
-      const s = getDisplayStatus(m);
-      if (!['approved', 'sending', 'sent', 'skipped', 'bounced'].includes(s)) return m.id;
+    const idx = listItems.findIndex(i => i.id === selectedId);
+    for (let k = 1; k < listItems.length; k++) {
+      const next = (idx + k) % listItems.length;
+      const item = listItems[next];
+      if (!['approved', 'sending', 'sent', 'skipped', 'bounced'].includes(item.status)) return item.id;
     }
     return null;
-  }, [memberships, selectedId]);
+  }, [listItems, selectedId]);
 
   // Ref-based guard prevents double-tap races
   const actionInFlightRef = useRef(false);
@@ -750,11 +835,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
 
     // Optimistic: mark email as approved, clear skip
-    setMemberships(prev => prev.map(m =>
-      m.id === id && m.welcome_email
-        ? { ...m, skipped_at: null, welcome_email: { ...m.welcome_email!, status: 'approved' } }
-        : m
-    ));
+    updateListItemStatus(id, 'approved');
+    setDetail(prev => prev && prev.welcome_email
+      ? { ...prev, skipped_at: null, welcome_email: { ...prev.welcome_email!, status: 'approved' } }
+      : prev
+    );
     setLoadingAction('approve');
     showToast('Queued for sending');
     const next = findNextToReview();
@@ -768,11 +853,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       if (current.welcome_email && snapshotEditSubject !== snapshotGeneratedSubject) body.final_subject = snapshotEditSubject;
       await apiFetch(url, csrfToken, { method: 'POST', body: JSON.stringify(body) });
     } catch {
-      setMemberships(prev => prev.map(m =>
-        m.id === id && m.welcome_email
-          ? { ...m, welcome_email: { ...m.welcome_email!, status: 'generated' } }
-          : m
-      ));
+      updateListItemStatus(id, 'generated');
+      setDetail(prev => prev && prev.welcome_email
+        ? { ...prev, welcome_email: { ...prev.welcome_email!, status: 'generated' } }
+        : prev
+      );
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
@@ -820,7 +905,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     const id = current.id;
     setLoadingAction('unreject');
     // Optimistic update: move back to applied
-    setMemberships(prev => prev.map(m => m.id === id ? { ...m, status: 'applied' } : m));
+    updateListItemStatus(id, 'pending');
+    setDetail(prev => prev ? { ...prev, status: 'applied' } : prev);
     showToast('Moved back to review queue');
 
     try {
@@ -828,7 +914,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       await apiFetch(url, csrfToken, { method: 'POST' });
     } catch {
       // Revert on failure
-      setMemberships(prev => prev.map(m => m.id === id ? { ...m, status: 'rejected' } : m));
+      updateListItemStatus(id, 'rejected');
+      setDetail(prev => prev ? { ...prev, status: 'rejected' } : prev);
       showToast('Error unrejecting');
     } finally {
       setLoadingAction(null);
@@ -839,7 +926,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     if (!current || !canSkip) return;
     const id = current.id;
     // Optimistic update
-    setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: new Date().toISOString() } : m));
+    updateListItemStatus(id, 'skipped');
+    setDetail(prev => prev ? { ...prev, skipped_at: new Date().toISOString() } : prev);
     showToast('Skipped');
     const next = findNextToReview();
     if (next) setSelectedId(next);
@@ -848,7 +936,8 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       await apiFetch(url, csrfToken, { method: 'POST' });
     } catch {
       // Revert on failure
-      setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: null } : m));
+      updateListItemStatus(id, 'pending');
+      setDetail(prev => prev ? { ...prev, skipped_at: null } : prev);
       showToast('Error skipping');
     }
   }, [current, canSkip, findNextToReview, reviewUrl, csrfToken]);
@@ -857,14 +946,16 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     if (!current || !canUnskip) return;
     const id = current.id;
     // Optimistic update
-    setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: null } : m));
+    updateListItemStatus(id, 'pending');
+    setDetail(prev => prev ? { ...prev, skipped_at: null } : prev);
     showToast('Unskipped');
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/unskip.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
     } catch {
       // Revert on failure
-      setMemberships(prev => prev.map(m => m.id === id ? { ...m, skipped_at: new Date().toISOString() } : m));
+      updateListItemStatus(id, 'skipped');
+      setDetail(prev => prev ? { ...prev, skipped_at: new Date().toISOString() } : prev);
       showToast('Error unskipping');
     }
   }, [current, canUnskip, reviewUrl, csrfToken]);
@@ -880,11 +971,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     try {
       const url = reviewUrl.replace('/review.json', `/${current.id}/regenerate_welcome.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
-      setMemberships(prev => prev.map(m =>
-        m.id === current.id
-          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] } }
-          : m
-      ));
+      updateListItemStatus(current.id, 'generating');
+      setDetail(prev => prev && prev.id === current.id
+        ? { ...prev, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] } }
+        : prev
+      );
       setEditSubject('');
       setEditBody('');
     } catch {
@@ -897,20 +988,20 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
   const handleSendQueued = useCallback(async () => {
     const count = approvedCount;
     if (!count || !confirm(`Send ${count} welcome emails?`)) return;
-    setMemberships(prev => prev.map(m =>
-      m.welcome_email?.status === 'approved'
-        ? { ...m, welcome_email: { ...m.welcome_email!, status: 'sending' } }
-        : m
+    // Optimistic: mark approved items as sending in visible list
+    setListItems(prev => prev.map(i =>
+      i.status === 'approved' ? { ...i, status: 'sending' } : i
     ));
     setLoadingAction('sendQueued');
     showToast(`Sending ${count} welcome emails...`);
     try {
       const url = reviewUrl.replace('/review.json', '/send_queued_welcomes.json');
       await apiFetch(url, csrfToken, { method: 'POST' });
+      refreshList();
     } finally {
       setLoadingAction(null);
     }
-  }, [approvedCount, reviewUrl, csrfToken]);
+  }, [approvedCount, reviewUrl, csrfToken, refreshList]);
 
   const handleRetryFailed = useCallback(async () => {
     if (!failedCount || !confirm(`Retry ${failedCount} failed welcome emails?`)) return;
@@ -939,49 +1030,42 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
       if (data.already_delivered > 0) parts.push(`${data.already_delivered} already delivered`);
       if (data.failed > 0) parts.push(`${data.failed} failed`);
       showToast(parts.join(', ') || 'No stuck emails found');
-      // Refresh the list
-      apiFetch(reviewUrl, csrfToken).then(r => r.json()).then(setMemberships);
+      refreshList();
     } catch {
       showToast('Error retrying stuck emails');
     } finally {
       setLoadingAction(null);
     }
-  }, [sendingCount, reviewUrl, csrfToken]);
+  }, [sendingCount, reviewUrl, csrfToken, refreshList]);
 
   const handleBatchGenerate = useCallback(async () => {
     if (loadingAction) return;
-    if (!confirm(`Generate welcome emails for ${ungeneratedCount} applicants who don't have one yet?`)) return;
+    if (!ungeneratedCount || !confirm(`Generate welcome emails for ${ungeneratedCount} applicants who don't have one yet?`)) return;
     setLoadingAction('batch_generate');
     try {
       const url = reviewUrl.replace('/review.json', '/batch_generate_welcome.json');
       const res = await apiFetch(url, csrfToken, { method: 'POST' });
       const data = await res.json();
       showToast(`Queued ${data.queued} welcome emails`);
-      setMemberships(prev => prev.map(m =>
-        !m.welcome_email
-          ? { ...m, welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] } }
-          : m
-      ));
+      refreshList();
     } catch {
       showToast('Error starting batch generate');
     } finally {
       setLoadingAction(null);
     }
-  }, [loadingAction, ungeneratedCount, reviewUrl, csrfToken]);
+  }, [loadingAction, ungeneratedCount, reviewUrl, csrfToken, refreshList]);
 
   const handleBatchRegenerate = useCallback(async () => {
     if (loadingAction) return;
-    if (!confirm(`Regenerate ALL ${memberships.length} welcome emails? This will replace any existing drafts.`)) return;
+    const total = counts.all || 0;
+    if (!confirm(`Regenerate ALL ${total} welcome emails? This will replace any existing drafts.`)) return;
     setLoadingAction('batch_regenerate');
     try {
       const url = reviewUrl.replace('/review.json', '/batch_regenerate_welcome.json');
       const res = await apiFetch(url, csrfToken, { method: 'POST' });
       const data = await res.json();
       showToast(`Queued ${data.queued} welcome emails`);
-      setMemberships(prev => prev.map(m => ({
-        ...m,
-        welcome_email: { id: 0, status: 'generating', subject: null, body: null, generated_subject: null, generated_body: null, final_subject: null, final_body: null, edited: false, diff: null, generated_at: null, approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [] },
-      })));
+      refreshList();
       setEditSubject('');
       setEditBody('');
     } catch {
@@ -989,7 +1073,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     } finally {
       setLoadingAction(null);
     }
-  }, [loadingAction, memberships.length, reviewUrl, csrfToken]);
+  }, [loadingAction, counts.all, reviewUrl, csrfToken, refreshList]);
 
   // Keyboard shortcuts
   const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip });
@@ -1060,7 +1144,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
     return <div className="p-6 text-gray-400 text-center">Loading applications...</div>;
   }
 
-  if (memberships.length === 0) {
+  if (listItems.length === 0 && !loading) {
     return (
       <div className="flex flex-col h-full font-sans items-center justify-center">
         <div className="text-base text-gray-500 mb-2">No applications to review</div>
@@ -1079,7 +1163,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         <FilterTabs
           active={activeFilter}
           onChange={setActiveFilter}
-          tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'skipped', label: 'Skipped' }, { key: 'all', label: 'All' }]}
+          tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'skipped', label: 'Skipped' }, { key: 'sent', label: 'Sent' }, { key: 'all', label: 'All' }]}
         />
         <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
           {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{bouncedCount > 0 && `${bouncedCount} bounced | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
@@ -1087,10 +1171,11 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
         <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
       </div>
       <ItemList
-        items={filteredMemberships.map(m => ({ id: m.id, label: m.user.name || m.user.email, subLabel: m.user.email, status: getDisplayStatus(m) }))}
+        items={listItems.map(i => ({ id: i.id, label: i.label, subLabel: i.sub_label, status: i.status }))}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
       />
+      <LoadMoreButton hasMore={hasMore} loading={loadingMore} onClick={() => setPage(p => p + 1)} />
     </div>
   );
 
@@ -1145,7 +1230,7 @@ function MembershipReviewer({ reviewUrl, csrfToken, initialId }: MembershipRevie
                     disabled={!!loadingAction}
                     className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_regenerate' ? 'opacity-60' : ''}`}
                   >
-                    {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regen All (${memberships.length})`}
+                    {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regen All (${counts.all || 0})`}
                   </button>
                   {sendingCount > 0 && (
                     <button
@@ -1397,6 +1482,7 @@ function mountMembershipReviewer(el: Element) {
 
   const props: MembershipReviewerProps = {
     reviewUrl: (el as HTMLElement).dataset.reviewUrl || '',
+    detailUrl: (el as HTMLElement).dataset.detailUrl || '',
     csrfToken: (el as HTMLElement).dataset.csrfToken || '',
     initialId: (el as HTMLElement).dataset.initialId ? Number((el as HTMLElement).dataset.initialId) : undefined,
   };

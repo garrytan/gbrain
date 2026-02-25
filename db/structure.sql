@@ -745,7 +745,11 @@ CREATE TABLE public.ballot_measures (
     updated_at timestamp(6) without time zone NOT NULL,
     verified boolean DEFAULT false,
     yes_pct numeric(5,2),
-    yes_votes integer
+    yes_votes integer,
+    status character varying,
+    ballotpedia_url text,
+    scope_key character varying,
+    scope_value character varying
 );
 
 
@@ -766,6 +770,47 @@ CREATE SEQUENCE public.ballot_measures_id_seq
 --
 
 ALTER SEQUENCE public.ballot_measures_id_seq OWNED BY public.ballot_measures.id;
+
+
+--
+-- Name: ballotpedia_imports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ballotpedia_imports (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    urls text[] DEFAULT '{}'::text[],
+    results jsonb DEFAULT '[]'::jsonb NOT NULL,
+    races_created integer DEFAULT 0 NOT NULL,
+    candidates_created integer DEFAULT 0 NOT NULL,
+    started_at timestamp(6) without time zone,
+    completed_at timestamp(6) without time zone,
+    duration_ms integer,
+    error_message text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    measures_created integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: ballotpedia_imports_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.ballotpedia_imports_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: ballotpedia_imports_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.ballotpedia_imports_id_seq OWNED BY public.ballotpedia_imports.id;
 
 
 --
@@ -1429,9 +1474,6 @@ CREATE TABLE public.elections (
     date date,
     early_voting_end date,
     early_voting_start date,
-    election_type character varying,
-    jurisdiction character varying,
-    jurisdiction_id bigint,
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     registration_deadline date,
@@ -2273,7 +2315,8 @@ CREATE TABLE public.people (
     updated_at timestamp(6) without time zone NOT NULL,
     website character varying,
     vote_smart_id integer,
-    interest_group_ratings jsonb DEFAULT '{}'::jsonb
+    interest_group_ratings jsonb DEFAULT '{}'::jsonb,
+    ballotpedia_url character varying
 );
 
 
@@ -2700,9 +2743,6 @@ CREATE TABLE public.races (
     district_number integer,
     district_type character varying,
     election_id bigint NOT NULL,
-    is_recall boolean DEFAULT false,
-    is_runoff boolean DEFAULT false,
-    is_special boolean DEFAULT false,
     jurisdiction character varying,
     name character varying,
     office_id bigint,
@@ -2712,7 +2752,9 @@ CREATE TABLE public.races (
     status character varying,
     total_votes integer,
     updated_at timestamp(6) without time zone NOT NULL,
-    verified boolean DEFAULT false
+    verified boolean DEFAULT false,
+    race_type character varying DEFAULT 'general'::character varying,
+    ballotpedia_url character varying
 );
 
 
@@ -3312,7 +3354,7 @@ CREATE TABLE public.users (
     created_at timestamp(6) without time zone NOT NULL,
     districts jsonb DEFAULT '{}'::jsonb,
     email_address character varying NOT NULL,
-    email_frequency character varying DEFAULT 'weekly'::character varying,
+    email_frequency character varying DEFAULT 'daily'::character varying,
     instagram_handle character varying,
     latitude numeric(10,7),
     location_history jsonb DEFAULT '[]'::jsonb,
@@ -3340,7 +3382,8 @@ CREATE TABLE public.users (
     discovered_via character varying,
     discovered_at timestamp(6) without time zone,
     force_password_reset boolean DEFAULT false NOT NULL,
-    comment_notifications boolean DEFAULT true NOT NULL
+    comment_notifications boolean DEFAULT true NOT NULL,
+    date_of_birth date
 );
 
 
@@ -3472,7 +3515,8 @@ CREATE TABLE public.x_posts (
     processing_attempted_at timestamp(6) without time zone,
     degraded_reason character varying,
     degraded_details jsonb DEFAULT '{}'::jsonb,
-    can_retry boolean DEFAULT false
+    can_retry boolean DEFAULT false,
+    metrics jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -3517,7 +3561,9 @@ CREATE TABLE public.x_threads (
     last_attempted_at timestamp(6) without time zone,
     root_tweet_id character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    atoms jsonb DEFAULT '[]'::jsonb,
+    tool_call_log jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -3636,6 +3682,13 @@ ALTER TABLE ONLY public.article_views ALTER COLUMN id SET DEFAULT nextval('publi
 --
 
 ALTER TABLE ONLY public.ballot_measures ALTER COLUMN id SET DEFAULT nextval('public.ballot_measures_id_seq'::regclass);
+
+
+--
+-- Name: ballotpedia_imports id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ballotpedia_imports ALTER COLUMN id SET DEFAULT nextval('public.ballotpedia_imports_id_seq'::regclass);
 
 
 --
@@ -4242,6 +4295,14 @@ ALTER TABLE ONLY public.ballot_measures
 
 
 --
+-- Name: ballotpedia_imports ballotpedia_imports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ballotpedia_imports
+    ADD CONSTRAINT ballotpedia_imports_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: blocked_accounts blocked_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4816,6 +4877,13 @@ CREATE UNIQUE INDEX idx_article_figure_uniq ON public.article_figure_mentions US
 
 
 --
+-- Name: idx_ballot_measures_election_identifier; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_ballot_measures_election_identifier ON public.ballot_measures USING btree (election_id, identifier);
+
+
+--
 -- Name: idx_bundle_items_unique_source; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5156,6 +5224,20 @@ CREATE INDEX index_ballot_measures_on_election_id ON public.ballot_measures USIN
 --
 
 CREATE INDEX index_ballot_measures_on_jurisdiction_id ON public.ballot_measures USING btree (jurisdiction_id);
+
+
+--
+-- Name: index_ballotpedia_imports_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ballotpedia_imports_on_status ON public.ballotpedia_imports USING btree (status);
+
+
+--
+-- Name: index_ballotpedia_imports_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ballotpedia_imports_on_user_id ON public.ballotpedia_imports USING btree (user_id);
 
 
 --
@@ -5628,17 +5710,10 @@ CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_cod
 
 
 --
--- Name: index_elections_on_jurisdiction_id; Type: INDEX; Schema: public; Owner: -
+-- Name: index_elections_on_date; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX index_elections_on_jurisdiction_id ON public.elections USING btree (jurisdiction_id);
-
-
---
--- Name: index_elections_on_jurisdiction_id_and_date_and_election_type; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX index_elections_on_jurisdiction_id_and_date_and_election_type ON public.elections USING btree (jurisdiction_id, date, election_type) WHERE (jurisdiction_id IS NOT NULL);
+CREATE UNIQUE INDEX index_elections_on_date ON public.elections USING btree (date);
 
 
 --
@@ -6846,6 +6921,13 @@ CREATE INDEX index_user_replies_on_conversation_id ON public.user_replies USING 
 
 
 --
+-- Name: index_user_replies_on_inbox_status_and_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_replies_on_inbox_status_and_conversation_id ON public.user_replies USING btree (inbox_status, conversation_id);
+
+
+--
 -- Name: index_user_replies_on_inbox_status_and_created_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7126,14 +7208,6 @@ ALTER TABLE ONLY public.posts
 
 ALTER TABLE ONLY public.candidacies
     ADD CONSTRAINT fk_rails_01a916123b FOREIGN KEY (person_id) REFERENCES public.people(id);
-
-
---
--- Name: elections fk_rails_023aba1f70; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.elections
-    ADD CONSTRAINT fk_rails_023aba1f70 FOREIGN KEY (jurisdiction_id) REFERENCES public.jurisdictions(id);
 
 
 --
@@ -7993,6 +8067,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: ballotpedia_imports fk_rails_df2f00810e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ballotpedia_imports
+    ADD CONSTRAINT fk_rails_df2f00810e FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8167,11 +8249,22 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260224082133'),
+('20260224081759'),
 ('20260224052808'),
 ('20260224000001'),
 ('20260223193024'),
+('20260223185559'),
+('20260223033340'),
 ('20260223012917'),
 ('20260223010342'),
+('20260222231000'),
+('20260222230742'),
+('20260222223456'),
+('20260222221315'),
+('20260222220000'),
+('20260222215856'),
+('20260222214812'),
 ('20260222210645'),
 ('20260222175218'),
 ('20260222092105'),

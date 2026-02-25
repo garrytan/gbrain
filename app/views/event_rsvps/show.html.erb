@@ -106,28 +106,71 @@
       <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
     <% end %>
 
-    <% if @event.location.present? %>
-      <p style="font-size: 15px; color: #64748b; margin-bottom: 16px;"><%= @event.location %></p>
-    <% end %>
-
     <% if @event.description.present? %>
       <p style="font-size: 15px; line-height: 1.6; margin-bottom: 32px;"><%= simple_format(@event.description, {}, wrapper_tag: "span") %></p>
     <% end %>
 
-    <div style="display: flex; gap: 12px; margin-bottom: 8px;">
-      <%= form_tag(event_rsvp_path(token: @token), method: :post, data: { turbo: false }) do %>
-        <%= hidden_field_tag :response, "confirm" %>
-        <%= submit_tag "Yes, I'll be there", style: "background-color: #b45309; color: white; padding: 12px 28px; border-radius: 6px; border: none; cursor: pointer; font-weight: 500; font-size: 15px;" %>
-      <% end %>
+    <%= form_tag(event_rsvp_path(token: @token), method: :post, id: "rsvp-form", data: { turbo: false, event_date: @event.event_date&.strftime('%Y-%m-%d') }) do %>
+      <div style="margin-bottom: 16px;">
+        <label for="date_of_birth" style="font-size: 14px; font-weight: 500; display: block; margin-bottom: 6px;">Date of birth</label>
+        <input type="date" id="date_of_birth" name="date_of_birth"
+          value="<%= @user&.date_of_birth&.strftime('%Y-%m-%d') %>"
+          style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; max-width: 220px; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif;">
+        <p style="font-size: 13px; color: #94a3b8; margin-top: 6px; margin-bottom: 0;">
+          You must be 21 or older to attend this event. Please bring ID.
+        </p>
+      </div>
 
-      <%= form_tag(event_rsvp_path(token: @token), method: :post, data: { turbo: false }) do %>
-        <%= hidden_field_tag :response, "decline" %>
-        <%= submit_tag "No, can't make it", style: "background-color: white; color: #334155; padding: 12px 28px; border-radius: 6px; border: 1px solid #d1d5db; cursor: pointer; font-weight: 500; font-size: 15px;" %>
-      <% end %>
-    </div>
+      <div style="display: flex; gap: 12px; margin-bottom: 32px;">
+        <button type="submit" name="response" value="confirm" id="rsvp-yes-btn" disabled
+          style="background-color: #b45309; color: white; padding: 12px 28px; border-radius: 6px; border: none; cursor: pointer; font-weight: 500; font-size: 15px; opacity: 0.5;">
+          Yes, I'll be there
+        </button>
+        <button type="submit" name="response" value="decline" id="rsvp-no-btn"
+          style="background-color: white; color: #334155; padding: 12px 28px; border-radius: 6px; border: 1px solid #d1d5db; cursor: pointer; font-weight: 500; font-size: 15px;">
+          No, can't make it
+        </button>
+      </div>
+    <% end %>
 
-    <p style="font-size: 13px; color: #94a3b8; margin-top: 0; margin-bottom: 32px;">
-      By RSVPing, I affirm I am 21+ years of age.
-    </p>
+    <script>
+      (function() {
+        var form = document.getElementById('rsvp-form');
+        if (!form) return;
+
+        var dobInput = document.getElementById('date_of_birth');
+        var yesBtn = document.getElementById('rsvp-yes-btn');
+        var eventDateStr = form.getAttribute('data-event-date');
+
+        function checkAge() {
+          var val = dobInput.value;
+          if (!val || !eventDateStr) {
+            yesBtn.disabled = true;
+            yesBtn.style.opacity = '0.5';
+            return;
+          }
+
+          var dob = new Date(val + 'T00:00:00');
+          var eventDate = new Date(eventDateStr + 'T00:00:00');
+          var age = eventDate.getFullYear() - dob.getFullYear();
+          var m = eventDate.getMonth() - dob.getMonth();
+          if (m < 0 || (m === 0 && eventDate.getDate() < dob.getDate())) {
+            age--;
+          }
+
+          if (age >= 21) {
+            yesBtn.disabled = false;
+            yesBtn.style.opacity = '1';
+          } else {
+            yesBtn.disabled = true;
+            yesBtn.style.opacity = '0.5';
+          }
+        }
+
+        dobInput.addEventListener('change', checkAge);
+        dobInput.addEventListener('input', checkAge);
+        checkAge();
+      })();
+    </script>
   <% end %>
 </div>

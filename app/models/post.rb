@@ -420,6 +420,11 @@ class Post < ApplicationRecord
     primary_permaslug&.slug || id.to_s
   end
 
+  # Canonical public URL for this post (used in thread prompts, link cards, etc.)
+  def article_url
+    "https://garryslist.org/posts/#{to_param}"
+  end
+
   # Get the current primary slug
   def slug
     permaslugs.find_by(primary: true)&.slug

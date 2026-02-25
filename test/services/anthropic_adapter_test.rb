@@ -351,7 +351,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
   test "build_params includes thinking when provided" do
     adapter = AnthropicAdapter.new
     messages = [{ role: :user, content: "Hello" }]
-    thinking_config = { type: "enabled", budget_tokens: 10_000 }
+    thinking_config = { type: "adaptive" }
 
     params = adapter.send(:build_params,
       messages: messages,
@@ -382,11 +382,41 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     refute params.key?(:thinking)
   end
 
+  test "build_params includes output_config when provided" do
+    adapter = AnthropicAdapter.new
+    messages = [{ role: :user, content: "Hello" }]
+
+    params = adapter.send(:build_params,
+      messages: messages,
+      system: nil,
+      tools: nil,
+      max_tokens: nil,
+      output_config: { effort: "medium" }
+    )
+
+    assert_equal({ effort: "medium" }, params[:output_config])
+  end
+
+  test "build_params excludes output_config when nil" do
+    adapter = AnthropicAdapter.new
+    messages = [{ role: :user, content: "Hello" }]
+
+    params = adapter.send(:build_params,
+      messages: messages,
+      system: nil,
+      tools: nil,
+      max_tokens: nil,
+      output_config: nil
+    )
+
+    refute params.key?(:output_config)
+  end
+
   test "extract_content filters out thinking blocks and returns only text" do
     adapter = AnthropicAdapter.new
 
     # Simulate a response with thinking + text blocks
-    thinking_block = stub(type: "thinking", text: nil)
+    thinking_block = stub(type: "thinking", text: nil, thinking: "Let me think...", signature: "abc123")
     text_block = stub(type: "text", text: '{"concepts": ["a concept"]}')
 
     mock_response = stub(
@@ -398,6 +428,46 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
 
     content = adapter.send(:extract_content, mock_response)
     assert_equal '{"concepts": ["a concept"]}', content
+  end
+
+  test "extract_thinking_blocks returns thinking and redacted_thinking blocks" do
+    adapter = AnthropicAdapter.new
+
+    thinking_block = stub(type: "thinking", thinking: "Step by step...", signature: "sig123")
+    redacted_block = stub(type: "redacted_thinking", data: "encrypted_data")
+    text_block = stub(type: "text", text: "The answer is 42.")
+
+    mock_response = stub(content: [thinking_block, redacted_block, text_block])
+
+    blocks = adapter.send(:extract_thinking_blocks, mock_response)
+    assert_equal 2, blocks.length
+    assert_equal "thinking", blocks[0][:type]
+    assert_equal "Step by step...", blocks[0][:thinking]
+    assert_equal "sig123", blocks[0][:signature]
+    assert_equal "redacted_thinking", blocks[1][:type]
+    assert_equal "encrypted_data", blocks[1][:data]
+  end
+
+  test "single_response includes thinking_blocks in result" do
+    adapter = AnthropicAdapter.new
+
+    thinking_block = stub(type: "thinking", thinking: "reasoning...", signature: "sig")
+    text_block = stub(type: "text", text: "The answer")
+
+    mock_response = stub(
+      content: [thinking_block, text_block],
+      stop_reason: "end_turn",
+      model: "claude-sonnet-4-6",
+      usage: stub(input_tokens: 50, output_tokens: 100)
+    )
+
+    adapter.instance_variable_get(:@client).messages.stubs(:create).returns(mock_response)
+
+    result = adapter.send(:single_response, { model: "claude-sonnet-4-6", max_tokens: 16_000, messages: [] })
+    assert_equal "The answer", result[:content]
+    assert_equal 1, result[:thinking_blocks].length
+    assert_equal "thinking", result[:thinking_blocks][0][:type]
+    assert_equal "reasoning...", result[:thinking_blocks][0][:thinking]
   end
 
   # ─────────────────────────────────────────────────────────

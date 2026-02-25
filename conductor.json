@@ -1,0 +1,8 @@
+{
+    "scripts": {
+        "setup": "bin/setup-workspace",
+        "run": "bin/dev",
+        "archive": "bin/teardown-workspace"
+    },
+    "runScriptMode": "concurrent"
+}

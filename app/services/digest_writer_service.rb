@@ -3,7 +3,10 @@ class DigestWriterService
   include GarryVoiceConcern
   include LlmEmailWriter
 
-  FALLBACK_SUBJECT = "This week on Garry's List"
+  FALLBACK_SUBJECTS = {
+    "daily" => "Today on Garry's List",
+    "weekly" => "This week on Garry's List"
+  }.freeze
 
   def initialize(user_email)
     @user_email = user_email
@@ -24,7 +27,8 @@ class DigestWriterService
       user_context: context[:user_context],
       posts: context[:posts],
       special_instructions: @user_email.digest_run.special_instructions,
-      apply_url: build_apply_url(context[:user_context])
+      apply_url: build_apply_url(context[:user_context]),
+      frequency: @user_email.digest_run.frequency
     ).build
 
     # Store user context snapshot
@@ -93,7 +97,8 @@ class DigestWriterService
     # Build a simple fallback email
     first_name = context[:user_context][:first_name] || "there"
     posts = context[:posts] || []
-    body_lines = ["Hi #{first_name} - here's what's happening this week on Garry's List.\n"]
+    time_ref = @user_email.digest_run.frequency == "weekly" ? "this week" : "today"
+    body_lines = ["Hi #{first_name} - here's what's happening #{time_ref} on Garry's List.\n"]
 
     posts.first(5).each do |post|
       title = post[:title] || post["title"]
@@ -105,7 +110,7 @@ class DigestWriterService
 
     @user_email.update!(
       status: "generated",
-      generated_subject: FALLBACK_SUBJECT,
+      generated_subject: FALLBACK_SUBJECTS[@user_email.digest_run.frequency] || FALLBACK_SUBJECTS["daily"],
       generated_body: body_lines.join("\n"),
       error_message: error.to_s.truncate(500),
       generated_at: Time.current

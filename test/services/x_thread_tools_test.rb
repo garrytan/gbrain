@@ -90,7 +90,7 @@ class XThreadToolsTest < ActiveSupport::TestCase
     assert_includes result, "chars (max 280)"
   end
 
-  test "create_thread validates last tweet has link" do
+  test "create_thread validates last tweet has garryslist.org link" do
     tool = XThreadTools::CreateThreadTool.new(user: @user)
     result = tool.call({
       "tweets" => [
@@ -101,7 +101,38 @@ class XThreadToolsTest < ActiveSupport::TestCase
       "thread_rationale" => "test"
     })
 
-    assert_includes result, "Last tweet must include an article link"
+    assert_includes result, "Last tweet must include the garryslist.org article link"
+  end
+
+  test "create_thread rejects last tweet with non-garryslist URL" do
+    tool = XThreadTools::CreateThreadTool.new(user: @user)
+    result = tool.call({
+      "tweets" => [
+        { "text" => "First tweet" },
+        { "text" => "Second tweet" },
+        { "text" => "Read more: https://example.com/article" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    assert_includes result, "Last tweet must include the garryslist.org article link"
+  end
+
+  test "create_thread accepts garryslist.org link in card_url" do
+    tool = XThreadTools::CreateThreadTool.new(user: @user)
+    result = tool.call({
+      "tweets" => [
+        { "text" => "First tweet" },
+        { "text" => "Second tweet" },
+        { "text" => "Read the full story", "card_url" => "https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    # Should be valid JSON, not an error
+    refute_includes result, "garryslist.org article link"
+    parsed = JSON.parse(result)
+    assert_equal 3, parsed["tweets"].length
   end
 
   test "create_thread returns JSON for valid thread" do
@@ -168,6 +199,117 @@ class XThreadToolsTest < ActiveSupport::TestCase
     tool = XThreadTools::SearchXPostsTool.new(user: @user)
     result = tool.call({ "query" => "" })
     assert_equal "Please provide a search query.", result
+  end
+
+  test "search_x_posts happy path finds matching tweets" do
+    garry = x_accounts(:garrytan)
+    XPost.create!(
+      tweet_id: "test_search_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Housing policy in San Francisco needs reform",
+      tweeted_at: 1.day.ago,
+      x_account: garry,
+      raw_api_response: {},
+      metrics: { "like_count" => 500, "retweet_count" => 50 }
+    )
+
+    tool = XThreadTools::SearchXPostsTool.new(user: @user)
+    result = tool.call({ "query" => "Housing policy" })
+
+    assert_includes result, "Found 1 tweet"
+    assert_includes result, "Housing policy in San Francisco needs reform"
+    assert_includes result, "500 likes"
+    assert_includes result, "50 RTs"
+  end
+
+  test "search_x_posts min_likes filter excludes low engagement" do
+    garry = x_accounts(:garrytan)
+    XPost.create!(
+      tweet_id: "test_low_likes_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "YIMBY zoning reform is critical",
+      tweeted_at: 2.days.ago,
+      x_account: garry,
+      raw_api_response: {},
+      metrics: { "like_count" => 50, "retweet_count" => 5 }
+    )
+    XPost.create!(
+      tweet_id: "test_high_likes_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "YIMBY zoning reform wins in California",
+      tweeted_at: 1.day.ago,
+      x_account: garry,
+      raw_api_response: {},
+      metrics: { "like_count" => 1000, "retweet_count" => 200 }
+    )
+
+    tool = XThreadTools::SearchXPostsTool.new(user: @user)
+    result = tool.call({ "query" => "YIMBY zoning", "min_likes" => 500 })
+
+    assert_includes result, "Found 1 tweet"
+    assert_includes result, "YIMBY zoning reform wins in California"
+    assert_includes result, "1000 likes"
+    refute_includes result, "50 likes"
+  end
+
+  test "search_x_posts filters by channel name" do
+    garry = x_accounts(:garrytan)
+    housing_channel = channels(:housing)
+    XPost.create!(
+      tweet_id: "test_channel_match_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Building more homes is the answer",
+      tweeted_at: 1.day.ago,
+      x_account: garry,
+      channel: housing_channel,
+      raw_api_response: {},
+      metrics: { "like_count" => 300, "retweet_count" => 30 }
+    )
+    XPost.create!(
+      tweet_id: "test_no_channel_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Building a startup is hard",
+      tweeted_at: 1.day.ago,
+      x_account: garry,
+      channel: nil,
+      raw_api_response: {},
+      metrics: { "like_count" => 400, "retweet_count" => 40 }
+    )
+
+    tool = XThreadTools::SearchXPostsTool.new(user: @user)
+    result = tool.call({ "query" => "Building", "channel" => "housing" })
+
+    assert_includes result, "Found 1 tweet"
+    assert_includes result, "Building more homes is the answer"
+    refute_includes result, "Building a startup"
+  end
+
+  test "search_x_posts returns error when garrytan account not found" do
+    # Stub the lookup to simulate missing account
+    XAccount.stubs(:find_by).with(username: "garrytan").returns(nil)
+
+    tool = XThreadTools::SearchXPostsTool.new(user: @user)
+    result = tool.call({ "query" => "anything" })
+
+    assert_equal "Garry's X account not found in database.", result
+  end
+
+  test "search_x_posts returns no results message for non-matching query" do
+    garry = x_accounts(:garrytan)
+    XPost.create!(
+      tweet_id: "test_nomatch_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Completely unrelated topic about cooking pasta",
+      tweeted_at: 1.day.ago,
+      x_account: garry,
+      raw_api_response: {},
+      metrics: { "like_count" => 100, "retweet_count" => 10 }
+    )
+
+    tool = XThreadTools::SearchXPostsTool.new(user: @user)
+    result = tool.call({ "query" => "quantum physics blockchain" })
+
+    assert_includes result, "No tweets found matching: quantum physics blockchain"
   end
 
   # ─── SearchGarryTakesTool ──────────────────────────────────────
@@ -257,5 +399,46 @@ class XThreadToolsTest < ActiveSupport::TestCase
     tool = XThreadTools::GetStoryContextTool.new(user: @user)
     result = tool.call({ "post_id" => 999999 })
     assert_includes result, "not found"
+  end
+
+  test "get_story_context returns story context with related posts" do
+    post = posts(:published_post)
+    tool = XThreadTools::GetStoryContextTool.new(user: @user)
+    result = tool.call({ "post_id" => post.id })
+
+    # published_post is in wealth_tax story (via story_posts fixture)
+    assert_includes result, "California Wealth Tax"
+    # rag_test_housing_post is also in wealth_tax story and is published
+    assert_includes result, "Why Housing Matters"
+    assert_includes result, "garryslist.org/posts/"
+  end
+
+  test "get_story_context returns no story cluster for unlinked post" do
+    post = posts(:draft_post)
+    tool = XThreadTools::GetStoryContextTool.new(user: @user)
+    result = tool.call({ "post_id" => post.id })
+
+    assert_includes result, "No story cluster found"
+  end
+
+  test "get_story_context excludes draft posts from related posts" do
+    # published_post is in both wealth_tax and mahan_governor stories.
+    # mahan_governor story has only published_post, so no "other" published posts there.
+    # wealth_tax story has published_post + rag_test_housing_post (both published).
+    # draft_post is NOT in any story, so it won't appear regardless.
+    # To test the published-only filter, we need to add a draft post to wealth_tax story.
+    draft = posts(:draft_post)
+    wealth_tax = stories(:wealth_tax)
+    StoryPost.create!(story: wealth_tax, post: draft)
+
+    tool = XThreadTools::GetStoryContextTool.new(user: @user)
+    # Look at the story context for rag_test_housing_post (in wealth_tax)
+    rag_post = posts(:rag_test_housing_post)
+    result = tool.call({ "post_id" => rag_post.id })
+
+    # Should include published_post (published, in same story)
+    assert_includes result, "Published Test Post"
+    # Should NOT include draft_post even though we just added it to the story
+    refute_includes result, "Draft Post"
   end
 end

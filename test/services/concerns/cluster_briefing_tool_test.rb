@@ -175,6 +175,14 @@ class ClusterBriefingToolTest < ActiveSupport::TestCase
     assert_nil result
   end
 
+  test "call_clustering_llm returns nil on timeout" do
+    @mock_llm.stubs(:chat).raises(Timeout::Error.new("LLM clustering call timed out after 120s"))
+
+    result = @clusterer.call_clustering_llm(prompt: "test prompt")
+
+    assert_nil result
+  end
+
   test "call_clustering_llm returns nil for empty tool_use array" do
     @mock_llm.stubs(:chat).returns({
       content: "",

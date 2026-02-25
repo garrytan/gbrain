@@ -32,7 +32,7 @@ class ChatResponderService
     @llm = LlmClient.new(adapter: AnthropicAdapter.for_channel(:chat))
     @context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
     @tool_call_log = []
-    @max_tokens = @user.admin? ? 8192 : nil  # nil = adapter default (4096)
+    @max_tokens = 16_000  # Generous ceiling for long policy/candidate comparisons (thinking tokens have their own budget)
   end
 
   def call(stream: false, &block)
@@ -141,14 +141,9 @@ class ChatResponderService
 
   def build_system_prompt
     prompt = load_system_prompt
-    if @user.admin?
-      prompt += "\n\n## Context\n"
-      prompt += "Current date: #{Time.current.strftime('%B %d, %Y')}\n"
-      prompt += "Current time: #{Time.current.strftime('%I:%M %p %Z')}\n"
-    else
-      prompt += "\n\n## User Context\n"
-      prompt += @context_builder.build_user_context
-    end
+    # Admin gets full user context (superset of regular users, not stripped down)
+    prompt += "\n\n## User Context\n"
+    prompt += @context_builder.build_user_context
     prompt
   end
 
@@ -222,5 +217,14 @@ class ChatResponderService
 
   def loop_max_tokens
     @max_tokens
+  end
+
+  def loop_thinking_config
+    { type: "adaptive" }
+  end
+
+  def loop_output_config
+    effort = @user.admin? ? "high" : "medium"
+    { effort: effort }
   end
 end

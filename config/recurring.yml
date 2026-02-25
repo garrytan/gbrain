@@ -57,6 +57,20 @@ production:
     queue: default
     schedule: at 2am every day
 
+  # Daily digest generation - 6am PT every day (auto-generates, auto-sends at 10am)
+  daily_digest_generation:
+    class: DigestGenerationJob
+    queue: low
+    args: ["daily", "cron"]
+    schedule: at 6am every day
+
+  # Daily digest send - 10am PT every day (auto-sends approved daily emails)
+  daily_digest_send:
+    class: DigestSendJob
+    queue: low
+    args: [null, "daily"]
+    schedule: at 10am every day
+
   # Weekly digest generation - Sunday midnight PT (Garry reviews Monday, sends Tuesday)
   weekly_digest_generation:
     class: DigestGenerationJob
@@ -64,11 +78,12 @@ production:
     args: ["weekly", "cron"]
     schedule: "0 8 * * 0 America/Los_Angeles"
 
-  # Weekly digest send - Tuesday 10am PT (auto-sends approved emails)
+  # Weekly digest send - Tuesday 11am PT (offset 1hr from daily to avoid queue contention)
   weekly_digest_send:
     class: DigestSendJob
     queue: low
-    schedule: "0 18 * * 2 America/Los_Angeles"
+    args: [null, "weekly"]
+    schedule: "0 19 * * 2 America/Los_Angeles"
 
   # Story clustering - re-cluster published posts into stories daily at 7am
   # Runs after news crawl and channel summaries, so stories reflect latest content

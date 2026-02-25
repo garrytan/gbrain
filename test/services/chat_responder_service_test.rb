@@ -344,12 +344,29 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     refute_includes prompt, "research and content assistant for admin users"
   end
 
-  test "admin user gets higher max_tokens" do
+  test "all users get 16000 max_tokens for thinking headroom" do
     admin = users(:admin_user)
     conversation = admin.chat_conversations.create!(title: "Admin Test")
     service = ChatResponderService.new(conversation: conversation, user_message: "Test")
 
-    assert_equal 8192, service.instance_variable_get(:@max_tokens)
+    assert_equal 16_000, service.instance_variable_get(:@max_tokens)
+  end
+
+  test "loop_thinking_config returns adaptive thinking" do
+    service = ChatResponderService.new(conversation: @conversation, user_message: "Test")
+    assert_equal({ type: "adaptive" }, service.send(:loop_thinking_config))
+  end
+
+  test "loop_output_config returns high effort for admin" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+    assert_equal({ effort: "high" }, service.send(:loop_output_config))
+  end
+
+  test "loop_output_config returns medium effort for regular user" do
+    service = ChatResponderService.new(conversation: @conversation, user_message: "Test")
+    assert_equal({ effort: "medium" }, service.send(:loop_output_config))
   end
 
   test "admin user gets higher max_tool_iterations" do
@@ -357,7 +374,7 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_equal 10, ChatResponderService::MAX_TOOL_ITERATIONS_ADMIN
   end
 
-  test "admin prompt skips onboarding context" do
+  test "admin prompt includes full user context" do
     admin = users(:admin_user)
     conversation = admin.chat_conversations.create!(title: "Admin Test")
     service = ChatResponderService.new(conversation: conversation, user_message: "Test")
@@ -365,8 +382,8 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     prompt = service.send(:build_system_prompt)
     assert_includes prompt, "Current date:"
     assert_includes prompt, "Current time:"
-    refute_includes prompt, "User Context"
-    refute_includes prompt, "Political Profile"
+    assert_includes prompt, "User Context"
+    assert_includes prompt, "Political Profile"
   end
 
   test "call saves tool_call_log in message metadata" do

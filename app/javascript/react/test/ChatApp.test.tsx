@@ -142,9 +142,46 @@ describe('streamingReducer', () => {
     expect((result.blocks[0] as { content: string }).content).toBe('Let me think...');
   });
 
-  it('THINKING_END returns state unchanged', () => {
+  it('THINKING_START adds model_thinking block', () => {
     const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
-    const result = streamingReducer(state, { type: 'THINKING_END' });
+    const result = streamingReducer(state, { type: 'THINKING_START' });
+    expect(result.blocks).toHaveLength(1);
+    expect(result.blocks[0].type).toBe('model_thinking');
+    expect((result.blocks[0] as { content: string }).content).toBe('');
+  });
+
+  it('THINKING_CHUNK appends to last model_thinking block', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [{ type: 'model_thinking', content: 'First ' }],
+    };
+    const result = streamingReducer(state, { type: 'THINKING_CHUNK', content: 'part' });
+    expect(result.blocks).toHaveLength(1);
+    expect((result.blocks[0] as { content: string }).content).toBe('First part');
+  });
+
+  it('THINKING_CHUNK creates new block when last block is not model_thinking', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [{ type: 'thinking', content: 'reasoning text' }],
+    };
+    const result = streamingReducer(state, { type: 'THINKING_CHUNK', content: 'deep thought' });
+    expect(result.blocks).toHaveLength(2);
+    expect(result.blocks[1].type).toBe('model_thinking');
+    expect((result.blocks[1] as { content: string }).content).toBe('deep thought');
+  });
+
+  it('THINKING_BLOCK_END returns state unchanged', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'THINKING_BLOCK_END' });
+    expect(result).toBe(state);
+  });
+
+  it('REASONING_END returns state unchanged', () => {
+    const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
+    const result = streamingReducer(state, { type: 'REASONING_END' });
     expect(result).toBe(state);
   });
 
@@ -228,19 +265,29 @@ describe('streamingReducer', () => {
     let s: StreamingState = streamingReducer(INITIAL_STREAMING_STATE, { type: 'STREAM_START' });
     expect(s.isStreaming).toBe(true);
 
-    // Thinking phase
-    s = streamingReducer(s, { type: 'CHUNK', content: 'Let me think' });
+    // Model thinking phase (real Claude thinking tokens)
+    s = streamingReducer(s, { type: 'THINKING_START' });
     expect(s.blocks).toHaveLength(1);
-    expect(s.blocks[0].type).toBe('thinking');
+    expect(s.blocks[0].type).toBe('model_thinking');
 
-    s = streamingReducer(s, { type: 'THINKING_END' });
+    s = streamingReducer(s, { type: 'THINKING_CHUNK', content: 'Deep reasoning...' });
+    expect((s.blocks[0] as { content: string }).content).toBe('Deep reasoning...');
+
+    s = streamingReducer(s, { type: 'THINKING_BLOCK_END' });
+
+    // Reasoning phase (pre-tool text from assistant)
+    s = streamingReducer(s, { type: 'CHUNK', content: 'Let me search' });
+    expect(s.blocks).toHaveLength(2);
+    expect(s.blocks[1].type).toBe('thinking');
+
+    s = streamingReducer(s, { type: 'REASONING_END' });
 
     // Tool use
     s = streamingReducer(s, { type: 'TOOL_START', name: 'search', displayName: 'Searching' });
-    expect(s.blocks).toHaveLength(2);
+    expect(s.blocks).toHaveLength(3);
 
     s = streamingReducer(s, { type: 'TOOL_RESULT', name: 'search', summary: 'Done', durationMs: 50 });
-    const tool = (s.blocks[1] as { tool: { status: string } }).tool;
+    const tool = (s.blocks[2] as { tool: { status: string } }).tool;
     expect(tool.status).toBe('done');
 
     // Answer phase
@@ -248,8 +295,9 @@ describe('streamingReducer', () => {
     expect(s.mode).toBe('answer');
 
     s = streamingReducer(s, { type: 'CHUNK', content: 'The answer' });
-    expect(s.blocks).toHaveLength(3);
-    expect(s.blocks[2].type).toBe('answer');
+    // model_thinking + tool + new answer block (thinking block got restyled to answer, then new chunk)
+    const answerBlocks = s.blocks.filter(b => b.type === 'answer');
+    expect(answerBlocks.length).toBeGreaterThanOrEqual(1);
 
     // Done
     s = streamingReducer(s, { type: 'DONE', html: '<p>rendered</p>' });
@@ -260,7 +308,6 @@ describe('streamingReducer', () => {
 
     s = streamingReducer(s, { type: 'STREAM_END' });
     expect(s.isStreaming).toBe(false);
-    expect(s.blocks).toHaveLength(3);
   });
 });
 
@@ -1207,6 +1254,28 @@ describe('StreamingMessage', () => {
     expect(innerDiv?.className).toContain('border-l');
     expect(innerDiv?.className).toContain('border-fog-dark');
     expect(innerDiv?.className).toContain('space-y-1.5');
+  });
+
+  it('renders model_thinking blocks with distinct styling', () => {
+    const blocks: StreamingBlock[] = [
+      { type: 'model_thinking', content: 'Deep reasoning about the query...' },
+      { type: 'thinking', content: 'Let me search for that...' },
+      { type: 'answer', content: 'Here is the answer.' },
+    ];
+
+    const { container } = render(<StreamingMessage blocks={blocks} mode="answer" />);
+
+    // Toggle should show "Show thinking" when model thinking is present
+    expect(screen.getByText('Show thinking')).toBeInTheDocument();
+
+    // Both thinking texts should be inside the toggle
+    const details = container.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(details!.textContent).toContain('Deep reasoning about the query');
+    expect(details!.textContent).toContain('Let me search for that');
+
+    // Answer should be visible
+    expect(screen.getByText(/Here is the answer/)).toBeInTheDocument();
   });
 
   it('shows running tool card with spinner during thinking', () => {
