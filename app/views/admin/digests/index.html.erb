@@ -2,13 +2,27 @@
   <%# Header %>
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <h1 class="text-xl font-semibold">Email Digests</h1>
-    <button onclick="document.getElementById('generate-modal').style.display='flex'" class="admin-btn admin-btn--primary" style="white-space: nowrap;">
-      Generate New Digest
-    </button>
+    <div class="flex items-center gap-3">
+      <%= form_with url: admin_digests_path, method: :get, local: true do %>
+        <select name="filter" onchange="this.form.submit()" style="padding: 6px 10px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
+          <option value="active" <%= "selected" if @filter == "active" %>>Active</option>
+          <option value="archived" <%= "selected" if @filter == "archived" %>>Archived</option>
+        </select>
+      <% end %>
+      <button onclick="document.getElementById('generate-modal').style.display='flex'" class="admin-btn admin-btn--primary" style="white-space: nowrap;">
+        Generate New Digest
+      </button>
+    </div>
   </div>
 
   <% if @digest_runs.empty? %>
-    <p class="admin-text-muted text-sm">No digest runs yet. Click "Generate New Digest" to create one.</p>
+    <p class="admin-text-muted text-sm">
+      <% if @filter == "archived" %>
+        No archived digests.
+      <% else %>
+        No digest runs yet. Click "Generate New Digest" to create one.
+      <% end %>
+    </p>
   <% else %>
     <%# Status badge helper %>
     <%
@@ -79,7 +93,15 @@
               <td class="admin-text-muted"><%= run.triggered_by %></td>
               <td style="white-space: nowrap; text-align: right;">
                 <%= link_to "Review", admin_digest_path(run), class: "admin-link font-medium" %>
-                <%= link_to "Delete", admin_digest_path(run), data: { turbo_method: :delete, turbo_confirm: "Are you sure? This will permanently delete this digest and all its emails." }, class: "admin-text-muted", style: "margin-left: 12px; text-decoration: none; font-size: 12px;" %>
+                <% if @filter == "archived" %>
+                  <%= link_to "Restore", restore_admin_digest_path(run), data: { turbo_method: :post }, style: "margin-left: 8px; font-size: 12px; color: var(--color-earth);" %>
+                  <span class="admin-text-muted" style="margin-left: 8px; font-size: 11px;">Archived <%= local_time(run.deleted_at, format: "%b %d") %></span>
+                <% else %>
+                  <%= link_to archive_admin_digest_path(run), data: { turbo_method: :post, turbo_confirm: "Archive this digest?" }, title: "Archive", style: "margin-left: 10px; color: var(--color-hills); text-decoration: none;" do %>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                  <% end %>
+                  <%= link_to "Delete", admin_digest_path(run), data: { turbo_method: :delete, turbo_confirm: "Permanently delete this digest and all its emails? This cannot be undone." }, class: "admin-text-muted", style: "margin-left: 8px; text-decoration: none; font-size: 11px;" %>
+                <% end %>
               </td>
             </tr>
           <% end %>
@@ -96,7 +118,16 @@
               <%= status_badge.call(run.status) %>
               <span class="admin-text-muted" style="font-size: 12px;"><%= run.frequency.capitalize %> · <%= run.triggered_by %></span>
             </div>
-            <%= link_to "Review →", admin_digest_path(run), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+            <div class="flex items-center gap-2">
+              <% if @filter == "archived" %>
+                <%= link_to "Restore", restore_admin_digest_path(run), data: { turbo_method: :post }, style: "font-size: 12px; color: var(--color-earth);" %>
+              <% else %>
+                <%= link_to archive_admin_digest_path(run), data: { turbo_method: :post, turbo_confirm: "Archive this digest?" }, title: "Archive", style: "color: var(--color-hills); text-decoration: none;" do %>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <% end %>
+              <% end %>
+              <%= link_to "Review →", admin_digest_path(run), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+            </div>
           </div>
           <div class="flex items-center justify-between gap-2">
             <div>

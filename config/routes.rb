@@ -404,6 +404,8 @@ Rails.application.routes.draw do
         post :retry_failed
         post :regenerate
         post :approve_all
+        post :archive
+        post :restore
       end
       resources :emails, controller: "user_emails", only: [:index, :show, :update] do
         member do

@@ -185,6 +185,43 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ============================================
+  # Archive / Restore
+  # ============================================
+
+  test "archive soft-deletes a digest run" do
+    run = digest_runs(:pending_run)
+    assert_nil run.deleted_at
+
+    post archive_admin_digest_path(run)
+    assert_response :redirect
+    run.reload
+    assert_not_nil run.deleted_at
+  end
+
+  test "restore un-deletes an archived digest run" do
+    run = digest_runs(:archived_run)
+    assert_not_nil run.deleted_at
+
+    post restore_admin_digest_path(run)
+    assert_response :redirect
+    run.reload
+    assert_nil run.deleted_at
+  end
+
+  test "index default excludes archived runs" do
+    get admin_digests_path
+    assert_response :success
+    # The archived_run fixture has deleted_at set — should not appear
+    refute_match digest_runs(:archived_run).id.to_s, response.body.scan(/admin\/digests\/(\d+)/).flatten.join(" ")
+  end
+
+  test "index with archived filter shows only archived runs" do
+    get admin_digests_path(filter: "archived")
+    assert_response :success
+    assert_match "Archived", response.body
+  end
+
+  # ============================================
   # Approve All
   # ============================================
 

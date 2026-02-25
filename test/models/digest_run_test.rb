@@ -96,4 +96,36 @@ class DigestRunTest < ActiveSupport::TestCase
     run = digest_runs(:ready_for_review_run)
     assert_respond_to run, :digest_emails
   end
+
+  # ─── Soft delete ───────────────────────────────────────────
+
+  test "soft_delete! sets deleted_at and deleted? returns true" do
+    run = digest_runs(:pending_run)
+    assert_not run.deleted?
+
+    run.soft_delete!
+    assert run.deleted?
+    assert_not_nil run.deleted_at
+  end
+
+  test "restore! clears deleted_at and deleted? returns false" do
+    run = digest_runs(:archived_run)
+    assert run.deleted?
+
+    run.restore!
+    refute run.deleted?
+    assert_nil run.deleted_at
+  end
+
+  test "not_deleted scope excludes soft-deleted runs" do
+    not_deleted = DigestRun.not_deleted
+    assert not_deleted.none?(&:deleted?)
+    assert_not_includes not_deleted, digest_runs(:archived_run)
+  end
+
+  test "deleted scope includes only soft-deleted runs" do
+    deleted = DigestRun.deleted
+    assert deleted.all?(&:deleted?)
+    assert_includes deleted, digest_runs(:archived_run)
+  end
 end
