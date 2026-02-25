@@ -37,6 +37,8 @@ class XApiService
     username
     description
     public_metrics
+    profile_image_url
+    verified_type
   ].freeze
 
   MEDIA_FIELDS = %w[
@@ -92,7 +94,7 @@ class XApiService
     uri = URI("#{BASE_URL}/users")
     uri.query = URI.encode_www_form(
       "ids" => ids.join(","),
-      "user.fields" => (USER_FIELDS + %w[profile_image_url]).uniq.join(",")
+      "user.fields" => USER_FIELDS.join(",")
     )
 
     log "[XApiService] GET /users (#{ids.length} ids)"
@@ -114,6 +116,29 @@ class XApiService
     user = response["data"]
     log "[XApiService]   -> user_id: #{user&.dig('id') || 'not found'}"
     user
+  end
+
+  # Fetch the authenticated user's profile using their OAuth 2.0 token.
+  # Returns user hash with all USER_FIELDS, or nil on failure.
+  def fetch_me(token:)
+    uri = URI("https://api.x.com/2/users/me")
+    uri.query = URI.encode_www_form("user.fields" => USER_FIELDS.join(","))
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 10
+
+    request = Net::HTTP::Get.new(uri)
+    request["Authorization"] = "Bearer #{token}"
+
+    response = http.request(request)
+    return nil unless response.is_a?(Net::HTTPSuccess)
+
+    JSON.parse(response.body)["data"]
+  rescue => e
+    log "[XApiService] fetch_me failed: #{e.message}"
+    nil
   end
 
   # Full archive search (Pro tier) - fetch all tweets from a user within a date range
@@ -376,7 +401,7 @@ class XApiService
       uri = URI("#{BASE_URL}/users/#{user_id}/blocking")
       params = {
         "max_results" => [max_results, 1000].min,
-        "user.fields" => (USER_FIELDS + %w[profile_image_url]).uniq.join(",")
+        "user.fields" => USER_FIELDS.join(",")
       }
       params["pagination_token"] = pagination_token if pagination_token
       uri.query = URI.encode_www_form(params)
