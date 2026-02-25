@@ -101,7 +101,7 @@ class DigestContextBuilder
         "Active member since #{since}"
       end
     when "approved"
-      "Approved but not yet activated"
+      "Approved member"
     when "applied"
       "Application submitted, pending review"
     when "draft"

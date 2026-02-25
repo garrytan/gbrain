@@ -1,15 +1,15 @@
 name: approved_not_activated
 category: status_awareness
 description: |
-  Approved but hasn't paid/activated yet. Tests that the email nudges
-  activation while still providing useful content.
+  Approved member who hasn't paid yet. Tests that the email acknowledges
+  approved status while still providing useful content.
 
 user_context:
   first_name: Priya
   full_name: Priya Sharma
   email: priya@example.com
   membership_status: approved
-  membership_status_context: "Approved but not yet activated"
+  membership_status_context: "Approved member"
   days_since_signup: 21
   is_first_digest: false
   last_digest_sent_at: "Feb 06, 2026"
@@ -64,7 +64,7 @@ expectations:
   - type: body_contains_any
     patterns:
       - "/approv/i"
-      - "/activat/i"
+      - "/welcome/i"
       - "/join/i"
   - type: body_excludes
     patterns:

@@ -182,23 +182,26 @@ class DigestEmailEvalRunner
       return { subject: nil, body: nil, error: "Failed to parse LLM response" }
     end
 
-    # Auto-fix em dashes (deterministic)
+    # Auto-fix em dashes (deterministic) — mirrors DigestWriterService
     parsed["body"] = parsed["body"]&.gsub(/\s*\u2014\s*/, " - ")
+    parsed["subject"] = parsed["subject"]&.gsub(/\s*\u2014\s*/, " - ")
 
     # Retry if banned AI phrases detected (mirrors DigestWriterService)
-    violations = detect_banned_phrases(parsed["body"])
+    violations = detect_banned_phrases(parsed["body"]) + detect_banned_phrases(parsed["subject"])
     if violations.any? && attempt <= DigestWriterService::MAX_RETRIES
       EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{DigestWriterService::MAX_RETRIES + 1}, retrying)")
       return call_llm(prompt, attempt: attempt + 1)
     end
 
-    {
+    result = {
       subject: parsed["subject"],
       body: parsed["body"],
       input_tokens: extract_tokens(response, "input"),
       output_tokens: extract_tokens(response, "output"),
       llm_duration_ms: (llm_duration * 1000).round
     }
+    result[:article_selections] = parsed["article_selections"] if parsed["article_selections"]
+    result
   end
 
   def detect_banned_phrases(body)
@@ -219,7 +222,13 @@ class DigestEmailEvalRunner
     body = input[:body] || input["body"]
     return nil if subject.blank? || body.blank?
 
-    { "subject" => subject, "body" => body }
+    result = { "subject" => subject, "body" => body }
+
+    # Extract article_selections if present
+    article_selections = input[:article_selections] || input["article_selections"]
+    result["article_selections"] = article_selections if article_selections
+
+    result
   end
 
   def extract_tokens(response, type)
@@ -298,6 +307,8 @@ class DigestEmailEvalRunner
       evaluate_body_word_count(expectation, result)
     when "quality_check"
       evaluate_quality_check(expectation, result)
+    when "lead_story_url"
+      evaluate_lead_story_url(expectation, result)
     else
       { type: expectation["type"], error: "Unknown expectation type" }
     end
@@ -412,6 +423,19 @@ class DigestEmailEvalRunner
         description: f[:description]
       }
     end
+  end
+
+  def evaluate_lead_story_url(expectation, result)
+    body = result[:body] || ""
+    urls = expectation["urls"] || []
+
+    # Find content before "everything else" sections (grouped by topic)
+    lead_section = body.split(/^__On /i).first || body
+
+    matched = urls.any? { |url| lead_section.include?(url) }
+    return nil if matched
+
+    { type: :lead_story_url, error: "Expected lead story URL (#{urls.join(' or ')}) not found in top section" }
   end
 
   def match_pattern?(text, pattern)

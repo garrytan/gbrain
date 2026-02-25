@@ -280,6 +280,41 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_nil url
   end
 
+  test "stores article_selections in post_data" do
+    selections = [
+      { "post_id" => 1, "reason" => "Matches their housing interest" },
+      { "post_id" => 2, "reason" => "Education is their top issue" }
+    ]
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      tool_use: [{
+        name: "write_digest_email",
+        input: {
+          subject: "Test subject",
+          body: "Hi there\n\n-Garry\nFounder, garryslist.org",
+          personal_references: {},
+          article_selections: selections
+        }
+      }],
+      usage: { input_tokens: 3500, output_tokens: 500 }
+    })
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal "generated", @digest_email.status
+    assert_equal selections, @digest_email.post_data["article_selections"]
+  end
+
+  test "stores empty article_selections when LLM omits field" do
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_equal [], @digest_email.post_data["article_selections"]
+  end
+
   private
 
   def stub_digest_writer_response(subject:, body:)

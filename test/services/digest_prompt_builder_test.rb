@@ -47,10 +47,10 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
 
-    assert_includes system, "LEAD STORY"
+    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
     assert_includes system, "MUST appear as a link"
     assert_includes system, "QUESTION (optional)"
-    assert_includes system, "RELEVANCE SCORES"
+    assert_includes system, "relevance label"
     assert_includes system, "-Garry"
     assert_includes system, "garryslist.org/account"
   end
@@ -146,7 +146,8 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     msg = builder.build[:user_message]
 
-    assert_includes msg, "Supports: Housing & YIMBY"
+    assert_includes msg, "Interested in: Housing & YIMBY"
+    assert_includes msg, "INTERNAL"
   end
 
   test "tool definition is included" do
@@ -156,6 +157,36 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_equal "write_digest_email", result[:tool][:name]
     assert_includes result[:tool][:input_schema][:properties].keys, :subject
     assert_includes result[:tool][:input_schema][:properties].keys, :body
+  end
+
+  test "tool definition includes article_selections field" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    result = builder.build
+
+    properties = result[:tool][:input_schema][:properties]
+    assert_includes properties.keys, :article_selections
+    assert_equal "array", properties[:article_selections][:type]
+    assert_includes result[:tool][:input_schema][:required], "article_selections"
+  end
+
+  test "user message does not include view counts" do
+    posts_with_views = [
+      @posts.first.merge(view_count_7d: 500)
+    ]
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: posts_with_views)
+    msg = builder.build[:user_message]
+
+    refute_includes msg, "Views (7d)"
+    refute_includes msg, "500"
+  end
+
+  test "system prompt includes matchmaking directive" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
+    assert_includes system, "matchmaking"
+    assert_includes system, "EVERYTHING ELSE"
   end
 
   test "handles minimal user context" do
@@ -207,13 +238,13 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
   test "top stories require links" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
-    assert_includes system, "MUST include a **[Title](url)**"
+    assert_includes system, "**[Title](url)** link with bare URL on next line"
   end
 
   test "tech deprioritization instruction" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
-    assert_includes system, "Do NOT prioritize tech"
+    assert_includes system, "Leading with tech/AI stories for non-tech users"
   end
 
   test "proper names correction instruction" do
@@ -313,7 +344,6 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
     assert_includes result[:system], "weekly personal email"
     assert_includes result[:user_message], "This week's posts"
-    assert_includes result[:system], "here's your weekly update"
   end
 
   test "frequency: daily produces daily language" do
@@ -322,7 +352,6 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
     assert_includes result[:system], "daily personal email"
     assert_includes result[:user_message], "Today's posts"
-    assert_includes result[:system], "here's your daily update"
   end
 
   # --- Relevance scores ---

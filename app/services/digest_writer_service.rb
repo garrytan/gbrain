@@ -41,7 +41,7 @@ class DigestWriterService
     result = call_email_llm(
       prompt,
       tool_name: "write_digest_email",
-      expected_fields: [:subject, :body, :personal_references],
+      expected_fields: [:subject, :body, :personal_references, :article_selections],
       channel: :digest
     )
 
@@ -67,6 +67,7 @@ class DigestWriterService
       generated_subject: result["subject"],
       generated_body: result["body"],
       personal_references: result["personal_references"] || {},
+      post_data: { article_selections: result["article_selections"] || [] },
       llm_prompt: result["llm_prompt"],
       llm_response: result["llm_response"],
       llm_model: result["llm_model"],
