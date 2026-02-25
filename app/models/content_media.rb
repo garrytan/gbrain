@@ -212,6 +212,12 @@ class ContentMedia < ApplicationRecord
     media_type.in?(%w[video animated_gif youtube])
   end
 
+  # MIME type from the ActiveStorage blob (e.g., "image/jpeg", "video/mp4").
+  # Returns nil if no file attached. Handles duplicates via attached_file → original.file.
+  def content_type
+    attached_file&.content_type
+  end
+
   # ─────────────────────────────────────────────────────────
   # Token Budget Accessors
   # ─────────────────────────────────────────────────────────

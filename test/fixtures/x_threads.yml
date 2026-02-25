@@ -25,6 +25,7 @@ scheduled_thread:
 posted_thread:
   post: secondary_post
   created_by: admin_user
+  posted_by: admin_user
   status: posted
   posted_at: <%= 1.day.ago %>
   root_tweet_id: "1234567890"
@@ -37,6 +38,7 @@ posted_thread:
 failed_thread:
   post: draft_post
   created_by: admin_user
+  posted_by: admin_user
   status: failed
   last_error: "X API rate limit exceeded"
   error_count: 1

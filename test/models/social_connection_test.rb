@@ -257,7 +257,7 @@ class SocialConnectionTest < ActiveSupport::TestCase
     assert_nil sc.token_expires_at
   end
 
-  test "fresh_access_token! handles network error during refresh gracefully" do
+  test "fresh_access_token! handles network error during refresh gracefully and preserves refresh_token" do
     sc = SocialConnection.create!(
       user: @user, provider: "x", uid: "fresh_7", verified_at: Time.current,
       access_token: "old_token", refresh_token: "refresh",
@@ -268,6 +268,31 @@ class SocialConnectionTest < ActiveSupport::TestCase
 
     result = sc.fresh_access_token!
     assert_nil result
+
+    sc.reload
+    assert_equal "refresh", sc.refresh_token, "refresh_token must survive network errors"
+  end
+
+  test "fresh_access_token! preserves refresh_token on transient API error" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "fresh_8", verified_at: Time.current,
+      access_token: "old_token", refresh_token: "good_refresh",
+      token_expires_at: 1.minute.ago
+    )
+
+    mock_response = mock("response")
+    mock_response.stubs(:is_a?).with(Net::HTTPSuccess).returns(false)
+    mock_response.stubs(:body).returns({ "error" => "temporarily_unavailable" }.to_json)
+
+    Net::HTTP.any_instance.stubs(:request).returns(mock_response)
+
+    result = sc.fresh_access_token!
+    assert_nil result
+
+    sc.reload
+    assert_nil sc.access_token, "access_token should be cleared on transient error"
+    assert_nil sc.token_expires_at, "token_expires_at should be cleared on transient error"
+    assert_equal "good_refresh", sc.refresh_token, "refresh_token must survive transient errors for retry"
   end
 
   # ─── Uniqueness with partial indexes ─────────────────────
@@ -303,5 +328,104 @@ class SocialConnectionTest < ActiveSupport::TestCase
     assert_equal 2, @user.social_connections.x.disconnected.count
     assert_equal 1, @user.social_connections.x.active.count
     assert_equal "uid_3", @user.social_connections.x.active.first.uid
+  end
+
+  # ─── X Premium / Character Limits ───────────────────────
+
+  test "x_char_limit returns 280 for standard accounts" do
+    sc = SocialConnection.new(raw_data: { "user_info" => {} })
+    assert_equal 280, sc.x_char_limit
+  end
+
+  test "x_char_limit returns 4000 for blue verified" do
+    sc = SocialConnection.new(raw_data: { "user_info" => { "verified_type" => "blue" } })
+    assert_equal 4_000, sc.x_char_limit
+  end
+
+  test "x_char_limit returns 25000 for business verified" do
+    sc = SocialConnection.new(raw_data: { "user_info" => { "verified_type" => "business" } })
+    assert_equal 25_000, sc.x_char_limit
+  end
+
+  test "x_char_limit returns 4000 for government verified" do
+    sc = SocialConnection.new(raw_data: { "user_info" => { "verified_type" => "government" } })
+    assert_equal 4_000, sc.x_char_limit
+  end
+
+  test "x_char_limit returns 280 when raw_data is nil" do
+    sc = SocialConnection.new(raw_data: nil)
+    assert_equal 280, sc.x_char_limit
+  end
+
+  test "x_premium? returns true for verified accounts" do
+    sc = SocialConnection.new(raw_data: { "user_info" => { "verified_type" => "blue" } })
+    assert sc.x_premium?
+  end
+
+  test "x_premium? returns false for standard accounts" do
+    sc = SocialConnection.new(raw_data: { "user_info" => {} })
+    refute sc.x_premium?
+  end
+
+  test "x_verified_type reads from raw_data" do
+    sc = SocialConnection.new(raw_data: { "user_info" => { "verified_type" => "blue" } })
+    assert_equal "blue", sc.x_verified_type
+  end
+
+  # ─── backfill_x_user_info! ──────────────────────────────
+
+  test "backfill_x_user_info! updates raw_data with fetched user info" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "backfill_1", verified_at: Time.current,
+      raw_data: { "user_info" => { "id" => "123", "username" => "testuser" } }
+    )
+
+    XApiService.any_instance.stubs(:fetch_me).returns({
+      "id" => "123", "username" => "testuser", "verified_type" => "blue"
+    })
+
+    sc.backfill_x_user_info!("fake_token")
+    sc.reload
+
+    assert_equal "blue", sc.x_verified_type
+    assert_equal true, sc.raw_data.dig("user_info", "verified_type_fetched")
+    assert_equal 4_000, sc.x_char_limit
+  end
+
+  test "backfill_x_user_info! skips when already fetched" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "backfill_2", verified_at: Time.current,
+      raw_data: { "user_info" => { "verified_type_fetched" => true } }
+    )
+
+    XApiService.any_instance.expects(:fetch_me).never
+
+    sc.backfill_x_user_info!("fake_token")
+  end
+
+  test "backfill_x_user_info! no-ops when token is nil" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "backfill_3", verified_at: Time.current,
+      raw_data: { "user_info" => {} }
+    )
+
+    XApiService.any_instance.expects(:fetch_me).never
+
+    sc.backfill_x_user_info!(nil)
+  end
+
+  test "backfill_x_user_info! handles API failure gracefully" do
+    sc = SocialConnection.create!(
+      user: @user, provider: "x", uid: "backfill_4", verified_at: Time.current,
+      raw_data: { "user_info" => { "id" => "123" } }
+    )
+
+    XApiService.any_instance.stubs(:fetch_me).returns(nil)
+
+    sc.backfill_x_user_info!("fake_token")
+    sc.reload
+
+    # raw_data should be unchanged
+    assert_nil sc.raw_data.dig("user_info", "verified_type_fetched")
   end
 end

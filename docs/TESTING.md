@@ -218,9 +218,22 @@ No external API calls — all stubbed globally:
 - **Smoke tests:** `API_SMOKE=1` to test external APIs with real calls
 
 ```bash
-API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb           # All APIs
-API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just YouTube
+API_SMOKE=1 bin/test-lane test/smoke/external_apis_test.rb              # All APIs
+API_SMOKE=1 bin/test-lane test/smoke/external_apis_test.rb -n /youtube/ # Just YouTube
+API_SMOKE=1 bin/test-lane test/smoke/external_apis_test.rb -n /x_api_posts/ # X thread posting
 ```
+
+### X Thread Smoke Test Setup
+
+The X thread smoke test posts a real 4-tweet thread (image + quote + link + video) using the X account connected to `admin@garryslist.org` in the dev database. Tweets are **not deleted** — they remain as a visual log of successful test runs.
+
+**Setup:**
+1. Start dev server: `bin/dev`
+2. Log in as `admin@garryslist.org`
+3. Go to `/account` and connect an X account (e.g. `@PosthavenTest`)
+4. Run the smoke test: `API_SMOKE=1 bin/test-lane test/smoke/external_apis_test.rb -n /x_api_posts/`
+
+The test reads the OAuth token from the dev database (encrypted columns are handled automatically). If the token is expired, it refreshes automatically.
 
 ### API Credential Paths
 
@@ -229,7 +242,8 @@ API_SMOKE=1 bin/rails test test/smoke/external_apis_test.rb -n /youtube/  # Just
 | YouTube transcripts | Supadata | `supadata.api_key` |
 | PDF OCR | Mistral | `mistral.api_key` |
 | Web scraping | Firecrawl | `firecrawl.api_key` |
-| Twitter | X API | `x.bearer_token` |
+| Twitter (read) | X API | `x.bearer_token` |
+| Twitter (post) | X OAuth | User token via `admin@garryslist.org` social connection |
 | Embeddings | OpenAI | `openai.api_key` |
 | Video transcription | Groq Whisper | `groq.api_key` |
 | Districts | Cicero | `cicero.api_key` |

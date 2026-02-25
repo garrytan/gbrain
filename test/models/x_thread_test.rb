@@ -209,10 +209,18 @@ class XThreadTest < ActiveSupport::TestCase
 
   # ─── State Transition Validation ────────────────────────────
 
-  test "posted cannot transition to draft" do
+  test "posted can transition to draft (debug reset)" do
     @posted.status = "draft"
-    assert_not @posted.valid?
-    assert @posted.errors[:status].any? { |e| e.include?("cannot transition") }
+    assert @posted.valid?
+  end
+
+  test "reset_to_draft! clears posting metadata" do
+    @posted.reset_to_draft!
+    assert_equal "draft", @posted.status
+    assert_nil @posted.root_tweet_id
+    assert_nil @posted.posted_at
+    assert_nil @posted.posted_by
+    assert @posted.tweets.all? { |t| t["x_tweet_id"].nil? && t["posted_at"].nil? }
   end
 
   test "draft cannot transition directly to posted" do
@@ -232,7 +240,8 @@ class XThreadTest < ActiveSupport::TestCase
   end
 
   test "thread_url returns X URL when root_tweet_id present" do
-    assert_equal "https://x.com/garrytan/status/1234567890", @posted.thread_url
+    # Falls back to /i/ when poster has no X social connection
+    assert_equal "https://x.com/i/status/1234567890", @posted.thread_url
   end
 
   test "posted_tweets returns tweets with x_tweet_id" do
@@ -274,7 +283,7 @@ class XThreadTest < ActiveSupport::TestCase
 
   test "as_json_for_editor includes thread_url for posted thread" do
     json = @posted.as_json_for_editor
-    assert_equal "https://x.com/garrytan/status/1234567890", json[:thread_url]
+    assert_equal "https://x.com/i/status/1234567890", json[:thread_url]
   end
 
   # ─── Media Resolution ───────────────────────────────────────

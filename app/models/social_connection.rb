@@ -20,6 +20,48 @@ class SocialConnection < ApplicationRecord
   def active? = disconnected_at.nil?
   def disconnected? = disconnected_at.present?
 
+  # ─────────────────────────────────────────────────────────
+  # X Premium / Character Limits
+  #
+  # X API v2 verified_type → char limit mapping:
+  #   nil (standard)    → 280
+  #   "blue" (Premium)  → 4,000
+  #   "business"        → 25,000
+  #   "government"      → 4,000
+  # ─────────────────────────────────────────────────────────
+
+  X_CHAR_LIMITS = { nil => 280, "blue" => 4_000, "business" => 25_000, "government" => 4_000 }.freeze
+
+  def x_verified_type
+    raw_data&.dig("user_info", "verified_type")
+  end
+
+  def x_char_limit
+    X_CHAR_LIMITS[x_verified_type] || 280
+  end
+
+  def x_premium?
+    x_verified_type.present?
+  end
+
+  # Lazy one-time backfill: re-fetch X user info to capture verified_type
+  # for connections created before we started requesting that field.
+  # No-ops if already fetched or if token is nil.
+  def backfill_x_user_info!(token)
+    return if token.nil?
+    return if raw_data&.dig("user_info", "verified_type_fetched")
+
+    user_info = XApiService.new.fetch_me(token: token)
+    return unless user_info
+
+    merged = (raw_data || {}).deep_dup
+    merged["user_info"] = (merged["user_info"] || {}).merge(user_info)
+    merged["user_info"]["verified_type_fetched"] = true
+    update!(raw_data: merged)
+  rescue => e
+    Rails.logger.warn("[SocialConnection] backfill_x_user_info! failed for ##{id}: #{e.message}")
+  end
+
   def soft_disconnect!
     update!(disconnected_at: Time.current, access_token: nil, refresh_token: nil, token_expires_at: nil)
   end
@@ -45,6 +87,8 @@ class SocialConnection < ApplicationRecord
     uri = URI("https://api.x.com/2/oauth2/token")
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 10
 
     client_id = Rails.application.credentials.dig(:x, :oauth_client_id)
     client_secret = Rails.application.credentials.dig(:x, :oauth_client_secret)
@@ -68,8 +112,18 @@ class SocialConnection < ApplicationRecord
       )
       body["access_token"]
     else
-      Rails.logger.warn("[SocialConnection] Token refresh failed for ##{id}: #{body['error']}")
-      update!(access_token: nil, refresh_token: nil, token_expires_at: nil)
+      error_desc = body["error_description"] || body["error"]
+      Rails.logger.warn("[SocialConnection] Token refresh failed for ##{id}: #{error_desc}")
+
+      if body["error"] == "invalid_grant"
+        # Refresh token confirmed revoked/expired — wipe everything, user must re-authorize
+        Rails.logger.warn("[SocialConnection] Refresh token invalid for ##{id}, wiping credentials")
+        update!(access_token: nil, refresh_token: nil, token_expires_at: nil)
+      else
+        # Transient error (server_error, temporarily_unavailable, etc.)
+        # Keep refresh_token so next attempt can retry
+        update!(access_token: nil, token_expires_at: nil)
+      end
       nil
     end
   rescue StandardError => e

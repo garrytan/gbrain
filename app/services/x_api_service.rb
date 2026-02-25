@@ -37,6 +37,8 @@ class XApiService
     username
     description
     public_metrics
+    profile_image_url
+    verified_type
   ].freeze
 
   MEDIA_FIELDS = %w[
@@ -92,7 +94,7 @@ class XApiService
     uri = URI("#{BASE_URL}/users")
     uri.query = URI.encode_www_form(
       "ids" => ids.join(","),
-      "user.fields" => (USER_FIELDS + %w[profile_image_url]).uniq.join(",")
+      "user.fields" => USER_FIELDS.join(",")
     )
 
     log "[XApiService] GET /users (#{ids.length} ids)"
@@ -114,6 +116,29 @@ class XApiService
     user = response["data"]
     log "[XApiService]   -> user_id: #{user&.dig('id') || 'not found'}"
     user
+  end
+
+  # Fetch the authenticated user's profile using their OAuth 2.0 token.
+  # Returns user hash with all USER_FIELDS, or nil on failure.
+  def fetch_me(token:)
+    uri = URI("https://api.x.com/2/users/me")
+    uri.query = URI.encode_www_form("user.fields" => USER_FIELDS.join(","))
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 10
+
+    request = Net::HTTP::Get.new(uri)
+    request["Authorization"] = "Bearer #{token}"
+
+    response = http.request(request)
+    return nil unless response.is_a?(Net::HTTPSuccess)
+
+    JSON.parse(response.body)["data"]
+  rescue => e
+    log "[XApiService] fetch_me failed: #{e.message}"
+    nil
   end
 
   # Full archive search (Pro tier) - fetch all tweets from a user within a date range
@@ -376,7 +401,7 @@ class XApiService
       uri = URI("#{BASE_URL}/users/#{user_id}/blocking")
       params = {
         "max_results" => [max_results, 1000].min,
-        "user.fields" => (USER_FIELDS + %w[profile_image_url]).uniq.join(",")
+        "user.fields" => USER_FIELDS.join(",")
       }
       params["pagination_token"] = pagination_token if pagination_token
       uri.query = URI.encode_www_form(params)
@@ -492,43 +517,65 @@ class XApiService
     make_authenticated_request(uri, body: body, token: token)
   end
 
-  # Upload media (simple upload for images < 5MB).
-  # Uses v1.1 upload endpoint (v2 media upload not yet available).
+  # Delete a tweet. Requires OAuth 2.0 user token with tweet.write scope.
+  def delete_tweet(tweet_id:, token:)
+    uri = URI("https://api.x.com/2/tweets/#{tweet_id}")
+    log "[XApiService] DELETE /2/tweets/#{tweet_id}"
+    make_authenticated_delete(uri, token: token)
+  end
+
+  # Upload media via X API v2 dedicated upload endpoints (INIT → APPEND → FINALIZE).
+  # Uses OAuth 2.0 user token with media.write scope.
   #
-  # @param file_data [String] Base64-encoded media data
+  # ┌─────────────────────────────────────────────────────────────────┐
+  # │  INIT     → POST /2/media/upload/initialize                    │
+  # │             JSON body: { media_type, total_bytes, media_category }
+  # │             returns { id: "MEDIA_ID" }                          │
+  # │  APPEND   → POST /2/media/upload/:id/append                    │
+  # │             multipart: segment_index=0, media (binary)          │
+  # │             returns 2xx (empty body or minimal JSON)             │
+  # │  FINALIZE → POST /2/media/upload/:id/finalize                  │
+  # │             empty POST, returns { id, processing_info }         │
+  # │             raise if processing_info.state == "failed"          │
+  # └─────────────────────────────────────────────────────────────────┘
+  #
+  # @param file_data [String] Raw binary media data
   # @param media_type [String] MIME type (e.g., "image/jpeg")
   # @param token [String] OAuth 2.0 user access token
-  # @return [Hash] { "media_id" => 12345, "media_id_string" => "12345" }
+  # @return [Hash] { "data" => { "id" => "media_id_string" } }
   def upload_media(file_data:, media_type:, token:)
-    uri = URI("https://upload.twitter.com/1.1/media/upload.json")
+    total_bytes = file_data.bytesize
+    log "[XApiService] upload_media starting (type=#{media_type}, size=#{total_bytes} bytes)"
 
-    log "[XApiService] POST /1.1/media/upload (type=#{media_type}, size=#{file_data.length} bytes base64)"
-
-    http = Net::HTTP.new(uri.host, uri.port)
+    http = Net::HTTP.new("api.x.com", 443)
     http.use_ssl = true
     http.open_timeout = 10
     http.read_timeout = 60
+    http.start
 
-    boundary = "----TwitterUpload#{SecureRandom.hex(16)}"
-    body = build_multipart_body(boundary, file_data, media_type)
+    begin
+      # Step 1: INIT
+      media_id = media_init(http, media_type: media_type, total_bytes: total_bytes, token: token)
+      log "[XApiService] media INIT → media_id=#{media_id}"
 
-    request = Net::HTTP::Post.new(uri)
-    request["Authorization"] = "Bearer #{token}"
-    request["Content-Type"] = "multipart/form-data; boundary=#{boundary}"
-    request.body = body
+      # Step 2: APPEND (single segment for images)
+      media_append(http, media_id: media_id, file_data: file_data, token: token)
+      log "[XApiService] media APPEND complete"
 
-    response = http.request(request)
+      # Step 3: FINALIZE
+      result = media_finalize(http, media_id: media_id, token: token)
+      log "[XApiService] media FINALIZE → #{result.inspect}"
 
-    unless response.is_a?(Net::HTTPSuccess)
-      error_body = begin
-        JSON.parse(response.body)
-      rescue
-        { "error" => response.body }
+      # Step 4: Poll for async processing (videos/GIFs need server-side processing)
+      state = result.dig("data", "processing_info", "state")
+      if state && state != "succeeded"
+        result = poll_media_processing(http, media_id: media_id, token: token)
       end
-      raise ApiError.new("Media upload failed: #{response.code} - #{error_body}", response)
-    end
 
-    JSON.parse(response.body)
+      result
+    ensure
+      http.finish rescue nil
+    end
   end
 
   private
@@ -649,17 +696,161 @@ class XApiService
     end
   end
 
-  def build_multipart_body(boundary, file_data, media_type)
-    body = ""
+  # DELETE with OAuth 2.0 user token
+  def make_authenticated_delete(uri, token:)
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = true
+    http.open_timeout = 10
+    http.read_timeout = 30
+
+    request = Net::HTTP::Delete.new(uri)
+    request["Authorization"] = "Bearer #{token}"
+
+    response = http.request(request)
+
+    case response
+    when Net::HTTPSuccess, Net::HTTPNoContent
+      response.body.present? ? JSON.parse(response.body) : { "data" => { "deleted" => true } }
+    when Net::HTTPTooManyRequests
+      raise RateLimitError.new("Rate limited", response, retry_count: @rate_limit_retry_count)
+    else
+      error_body = begin
+        JSON.parse(response.body)
+      rescue StandardError
+        { "error" => response.body }
+      end
+      raise ApiError.new("API error: #{response.code} - #{error_body}", response)
+    end
+  end
+
+  # ─── v2 Media Upload helpers (dedicated endpoints) ───────────
+
+  MEDIA_UPLOAD_BASE = "/2/media/upload".freeze
+
+  # INIT: create upload session via POST /2/media/upload/initialize
+  # JSON body, returns media_id string
+  def media_init(http, media_type:, total_bytes:, token:)
+    request = Net::HTTP::Post.new("#{MEDIA_UPLOAD_BASE}/initialize")
+    request["Authorization"] = "Bearer #{token}"
+    request["Content-Type"] = "application/json"
+    request.body = {
+      media_type: media_type,
+      total_bytes: total_bytes,
+      media_category: media_category_for(media_type)
+    }.to_json
+
+    response = http.request(request)
+    handle_media_response!(response, "INIT")
+
+    result = JSON.parse(response.body)
+    media_id = result.dig("data", "id") || result["id"]
+    raise ApiError.new("No media_id in INIT response: #{result.inspect}") unless media_id
+    media_id
+  end
+
+  # APPEND: upload file data via POST /2/media/upload/:id/append
+  # Multipart body with segment_index and media binary
+  def media_append(http, media_id:, file_data:, token:)
+    boundary = "----XUpload#{SecureRandom.hex(16)}"
+
+    body = "".b
+    # segment_index field
     body << "--#{boundary}\r\n"
-    body << "Content-Disposition: form-data; name=\"media_data\"\r\n\r\n"
+    body << "Content-Disposition: form-data; name=\"segment_index\"\r\n\r\n"
+    body << "0\r\n"
+    # media file data (binary)
+    body << "--#{boundary}\r\n"
+    body << "Content-Disposition: form-data; name=\"media\"; filename=\"media\"\r\n"
+    body << "Content-Type: application/octet-stream\r\n\r\n"
     body << file_data
     body << "\r\n"
-    body << "--#{boundary}\r\n"
-    body << "Content-Disposition: form-data; name=\"media_type\"\r\n\r\n"
-    body << media_type
-    body << "\r\n"
     body << "--#{boundary}--\r\n"
-    body
+
+    request = Net::HTTP::Post.new("#{MEDIA_UPLOAD_BASE}/#{media_id}/append")
+    request["Authorization"] = "Bearer #{token}"
+    request["Content-Type"] = "multipart/form-data; boundary=#{boundary}"
+    request.body = body
+
+    response = http.request(request)
+    handle_media_response!(response, "APPEND")
+  end
+
+  # FINALIZE: complete the upload via POST /2/media/upload/:id/finalize
+  # Empty POST, returns parsed response with media_id and processing_info
+  def media_finalize(http, media_id:, token:)
+    request = Net::HTTP::Post.new("#{MEDIA_UPLOAD_BASE}/#{media_id}/finalize")
+    request["Authorization"] = "Bearer #{token}"
+
+    response = http.request(request)
+    handle_media_response!(response, "FINALIZE")
+
+    result = JSON.parse(response.body)
+
+    # Check processing state — images are usually instant, but verify
+    state = result.dig("data", "processing_info", "state")
+    if state == "failed"
+      raise ApiError.new("Media processing failed after FINALIZE: #{result.inspect}")
+    end
+
+    result
+  end
+
+  # Poll GET /2/media/upload?command=STATUS&media_id=... until processing completes.
+  # X API returns check_after_secs hint for how long to wait between polls.
+  def poll_media_processing(http, media_id:, token:, max_attempts: 30)
+    max_attempts.times do |i|
+      request = Net::HTTP::Get.new("#{MEDIA_UPLOAD_BASE}?command=STATUS&media_id=#{media_id}")
+      request["Authorization"] = "Bearer #{token}"
+
+      response = http.request(request)
+      handle_media_response!(response, "STATUS")
+
+      result = JSON.parse(response.body)
+      # STATUS response may use "processing_info" at top level (v1-style) or nested under "data"
+      info = result.dig("data", "processing_info") || result["processing_info"] || {}
+      state = info["state"]
+
+      log "[XApiService] media processing poll ##{i + 1}: state=#{state}"
+
+      case state
+      when "succeeded", nil
+        return result
+      when "failed"
+        error = info["error"]
+        raise ApiError.new("Media processing failed: #{error || result.inspect}")
+      else
+        # pending or in_progress — wait the suggested time (default 5s)
+        wait = (info["check_after_secs"] || 5).to_i.clamp(1, 30)
+        sleep(wait)
+      end
+    end
+
+    raise ApiError.new("Media processing timed out after #{max_attempts} polls for media_id=#{media_id}")
+  end
+
+  # Map MIME type to X API media_category
+  def media_category_for(media_type)
+    case media_type
+    when "image/gif" then "tweet_gif"
+    when %r{^video/} then "tweet_video"
+    else "tweet_image"
+    end
+  end
+
+  # Shared error handler for media upload steps
+  def handle_media_response!(response, step)
+    return if response.is_a?(Net::HTTPSuccess) || response.is_a?(Net::HTTPCreated)
+
+    error_body = begin
+      JSON.parse(response.body)
+    rescue
+      { "error" => response.body }
+    end
+
+    if response.is_a?(Net::HTTPTooManyRequests)
+      raise RateLimitError.new("Media #{step} rate limited", response, retry_count: @rate_limit_retry_count)
+    end
+
+    raise ApiError.new("Media #{step} failed: #{response.code} - #{error_body}", response)
   end
 end

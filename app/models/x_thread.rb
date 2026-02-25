@@ -17,10 +17,11 @@
 #                          success│       │error
 #                          ┌──────▼──┐ ┌──▼─────┐
 #                          │ posted  │ │ failed  │
-#                          └─────────┘ └────┬────┘
-#                                      retry!│
-#                                      (resumes from first un-posted tweet)
-#                                           └──► posting
+#                          └──────┬──┘ └────┬────┘
+#                       reset_to │    retry!│
+#                       _draft!  │    (resumes from first un-posted tweet)
+#                                │          └──► posting
+#                                └──► draft (debug: clears x_tweet_ids)
 #
 # ─── Posting Recovery ────────────────────────────────────────────
 #
@@ -31,6 +32,7 @@
 class XThread < ApplicationRecord
   belongs_to :post
   belongs_to :created_by, class_name: "User"
+  belongs_to :posted_by, class_name: "User", optional: true
 
   STATUSES = %w[draft scheduled posting posted failed cancelled].freeze
   GENERATION_STATUSES = %w[generating generated failed].freeze
@@ -93,7 +95,7 @@ class XThread < ApplicationRecord
   end
 
   def post_now!
-    raise_invalid_transition!("posting") unless draft? || scheduled?
+    raise_invalid_transition!("posting") unless draft? || scheduled? || failed?
     update!(status: "posting", scheduled_at: nil)
   end
 
@@ -127,16 +129,34 @@ class XThread < ApplicationRecord
     update!(status: "cancelled")
   end
 
+  # Debug: reset a posted or failed thread back to draft.
+  # Clears all posting metadata so the thread can be re-posted.
+  def reset_to_draft!
+    raise_invalid_transition!("draft") unless posted? || failed?
+    tweets_cleaned = tweets.map { |t| t.merge("x_tweet_id" => nil, "posted_at" => nil) }
+    update!(
+      status: "draft",
+      tweets: tweets_cleaned,
+      root_tweet_id: nil,
+      posted_at: nil,
+      last_error: nil,
+      error_count: 0,
+      posted_by: nil
+    )
+  end
+
   # ─── Tweet Helpers ───────────────────────────────────────────
 
   def tweet_count
     tweets.length
   end
 
-  # URL of the posted thread on X (first tweet)
+  # URL of the posted thread on X (first tweet).
+  # Uses posted_by user's X uid for the URL; falls back to "i" (X's generic redirect).
   def thread_url
     return nil unless root_tweet_id.present?
-    "https://x.com/garrytan/status/#{root_tweet_id}"
+    x_username = (posted_by || created_by)&.social_connections&.active&.x&.first&.uid
+    "https://x.com/#{x_username || 'i'}/status/#{root_tweet_id}"
   end
 
   # Tweets that have been posted (have x_tweet_id)
@@ -209,6 +229,7 @@ class XThread < ApplicationRecord
       last_error: last_error,
       error_count: error_count,
       atoms: atoms,
+      avatar_url: posting_avatar_url,
       created_at: created_at.iso8601,
       updated_at: updated_at.iso8601
     }
@@ -216,13 +237,20 @@ class XThread < ApplicationRecord
 
   private
 
+  # Avatar from the posting user's X social connection (for tweet composer preview).
+  # Falls back to created_by if posted_by hasn't been set yet (draft threads).
+  def posting_avatar_url
+    poster = posted_by || created_by
+    poster&.social_connections&.active&.x&.first&.profile_image_url
+  end
+
   # Valid forward transitions
   ALLOWED_TRANSITIONS = {
     "draft" => %w[scheduled posting cancelled],
     "scheduled" => %w[draft posting cancelled],
     "posting" => %w[posted failed],
-    "posted" => [],
-    "failed" => %w[posting],
+    "posted" => %w[draft],
+    "failed" => %w[posting draft],
     "cancelled" => %w[draft]
   }.freeze
 

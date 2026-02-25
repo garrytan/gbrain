@@ -432,6 +432,51 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ═══════════════════════════════════════════════════════════
+  # X connection status in JSON responses
+  # ═══════════════════════════════════════════════════════════
+
+  test "show JSON includes x_connection status when X not connected" do
+    get admin_x_thread_path(@thread, format: :json)
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert json.key?("x_connection"), "Response should include x_connection"
+    assert_equal false, json["x_connection"]["connected"]
+    assert_equal false, json["x_connection"]["has_valid_token"]
+    assert_nil json["x_connection"]["avatar_url"]
+    assert_equal "/account", json["x_connection"]["account_url"]
+  end
+
+  test "show JSON includes x_connection status when X is connected" do
+    SocialConnection.create!(
+      user: @admin, provider: "x", uid: "admin_x_uid",
+      verified_at: Time.current, access_token: "token",
+      refresh_token: "refresh", token_expires_at: 1.hour.from_now,
+      profile_image_url: "https://pbs.twimg.com/admin.jpg"
+    )
+
+    get admin_x_thread_path(@thread, format: :json)
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert_equal true, json["x_connection"]["connected"]
+    assert_equal true, json["x_connection"]["has_valid_token"]
+    assert_equal "https://pbs.twimg.com/admin.jpg", json["x_connection"]["avatar_url"]
+  end
+
+  test "post_now sets posted_by to current_user" do
+    assert_nil @thread.posted_by_id
+
+    assert_enqueued_with(job: XThreadPostJob) do
+      post post_now_admin_x_thread_path(@thread, format: :json)
+    end
+
+    @thread.reload
+    assert_equal @admin.id, @thread.posted_by_id
+    assert_equal "posting", @thread.status
+  end
+
+  # ═══════════════════════════════════════════════════════════
   # Quote tweet preview
   # ═══════════════════════════════════════════════════════════
 

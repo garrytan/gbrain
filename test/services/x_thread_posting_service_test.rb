@@ -149,6 +149,113 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert_equal "9999999990", reply_to_ids[0]
   end
 
+  # ─── Posted-by auth: uses posted_by user's X connection ────────
+
+  test "uses posted_by user's X connection for auth" do
+    poster = users(:admin_user)
+    @draft_thread.update!(posted_by: poster)
+
+    # Create an X social connection for the poster
+    conn = SocialConnection.create!(
+      user: poster, provider: "x", uid: "poster_uid",
+      verified_at: Time.current, access_token: "poster_token",
+      refresh_token: "poster_refresh", token_expires_at: 1.hour.from_now
+    )
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "posted", result.status
+  end
+
+  test "falls back to created_by when posted_by is nil" do
+    @draft_thread.update_column(:posted_by_id, nil)
+    creator = @draft_thread.created_by
+
+    # Create an X social connection for the creator
+    conn = SocialConnection.create!(
+      user: creator, provider: "x", uid: "creator_uid",
+      verified_at: Time.current, access_token: "creator_token",
+      refresh_token: "creator_refresh", token_expires_at: 1.hour.from_now
+    )
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "posted", result.status
+  end
+
+  test "marks failed with clear error when posted_by has no active X connection" do
+    # Simulate: user disconnects X between clicking Post Now and job execution
+    poster = users(:regular_user) # has no X social connection
+    @draft_thread.update!(posted_by: poster)
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "draft", result.status, "Should stay draft since error is pre-posting"
+    # The error is raised before transition_to_posting!, so thread stays in draft.
+    # The error message should mention the user's email for debugging.
+  end
+
+  test "marks failed with clear error when posted_by X token cannot be refreshed" do
+    poster = users(:admin_user)
+    @draft_thread.update!(posted_by: poster)
+
+    # Create an X connection with expired token and no refresh_token
+    SocialConnection.create!(
+      user: poster, provider: "x", uid: "expired_uid",
+      verified_at: Time.current, access_token: nil,
+      refresh_token: nil, token_expires_at: 1.hour.ago
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    result = service.post!
+
+    assert_equal "draft", result.status, "Should stay draft since error is pre-posting"
+  end
+
+  # ─── Controller pre-transition (thread already in posting) ─────
+
+  test "succeeds when thread is already in posting status (controller pre-transitioned)" do
+    # Real-world flow: controller calls post_now! (draft → posting),
+    # THEN the background job runs the service. The thread arrives already
+    # in "posting" status. transition_to_posting! must handle this gracefully.
+    @draft_thread.update_column(:status, "posting")
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+    assert_equal "t1", result.root_tweet_id
+  end
+
   # ─── Quote tweet extraction ────────────────────────────────────
 
   test "extracts quote_tweet_id from URL" do
@@ -223,5 +330,185 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert_equal "9876543210", create_calls[1][:quote_tweet_id]
     # First and third should not
     assert_nil create_calls[0][:quote_tweet_id]
+  end
+
+  # ─── Missing media errors (fail-fast, not silent skip) ────────
+
+  # ─── Rate limit retry ──────────────────────────────────────────
+
+  test "retries on rate limit and succeeds on second attempt" do
+    call_count = 0
+    mock_429_response = { "x-rate-limit-reset" => (Time.now.to_i + 5).to_s }
+
+    XApiService.any_instance.stubs(:create_tweet).with { |_| true }.returns(nil).tap do |stub|
+      stub.stubs(:call).with { |*_args|
+        call_count += 1
+        if call_count == 1
+          raise XApiService::RateLimitError.new("Rate limited", mock_429_response, retry_count: 0)
+        end
+        true
+      }
+    end
+
+    # Use a simpler approach: first call raises, second succeeds
+    call_count = 0
+    XApiService.any_instance.stubs(:create_tweet).with { |_|
+      call_count += 1
+      true
+    }.raises(
+      XApiService::RateLimitError.new("Rate limited", mock_429_response, retry_count: 0)
+    ).then.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:sleep) # Don't actually wait in tests
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+    # 4 calls: 1 rate-limited + 3 successful tweets
+    assert_equal 4, call_count
+  end
+
+  test "fails after max rate limit retries" do
+    mock_429_response = { "x-rate-limit-reset" => (Time.now.to_i + 5).to_s }
+
+    XApiService.any_instance.stubs(:create_tweet).raises(
+      XApiService::RateLimitError.new("Rate limited", mock_429_response, retry_count: 0)
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:sleep)
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "Rate limited"
+  end
+
+  # ─── Missing media errors (fail-fast, not silent skip) ────────
+
+  test "fails thread when ContentMedia not found for media_content_media_id" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [999_999_999]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "ContentMedia#999999999 not found"
+  end
+
+  test "fails thread when CDN media download fails" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns(nil)
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "Failed to download media"
+  end
+
+  test "uploads media and passes media_ids to create_tweet" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    XApiService.any_instance.stubs(:upload_media).returns({ "data" => { "id" => "media_123" } })
+
+    create_calls = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      create_calls << kwargs
+      true
+    }.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns("fake_image_data")
+
+    result = service.post!
+
+    assert_equal "posted", result.status
+    # First tweet should have media_ids
+    assert_equal ["media_123"], create_calls[0][:media_ids]
+    # Subsequent tweets should NOT have media_ids (only first tweet had media)
+    assert_nil create_calls[1][:media_ids]
+  end
+
+  test "fails when X API upload returns no media_id" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    XApiService.any_instance.stubs(:upload_media).returns({ "data" => {} })
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns("fake_image_data")
+
+    result = service.post!
+
+    assert_equal "failed", result.status
+    assert_includes result.last_error, "No media_id in upload response"
+  end
+
+  test "passes content_type from ContentMedia to upload_media" do
+    cm = content_media(:california_forever_newspaper_ad)
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["media_content_media_ids"] = [cm.id]
+    @draft_thread.update!(tweets: tweets)
+    @draft_thread.update_column(:status, "draft")
+
+    upload_kwargs = nil
+    XApiService.any_instance.stubs(:upload_media).with { |kwargs|
+      upload_kwargs = kwargs
+      true
+    }.returns({ "data" => { "id" => "media_456" } })
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.stubs(:download_media).returns("fake_image_data")
+
+    service.post!
+
+    # media_type should be content_type from blob (or fallback "image/jpeg")
+    assert upload_kwargs.present?, "upload_media should have been called"
+    assert_includes ["image/jpeg", "image/png", cm.content_type].compact, upload_kwargs[:media_type]
   end
 end

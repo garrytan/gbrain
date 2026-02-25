@@ -55,9 +55,11 @@
               <td class="admin-text-muted"><%= thread.scheduled_at ? thread.scheduled_at.strftime("%b %d %I:%M %p") : "—" %></td>
               <td class="admin-text-muted"><%= time_ago_in_words(thread.created_at) %> ago</td>
               <td style="white-space: nowrap; text-align: right;">
-                <%= link_to "Open", admin_x_thread_path(thread), class: "admin-link font-medium" %>
                 <% if thread.posted? && thread.thread_url %>
-                  <%= link_to "View on X ↗", thread.thread_url, target: "_blank", class: "admin-text-muted", style: "margin-left: 12px; text-decoration: none; font-size: 12px;" %>
+                  <%= link_to "View on X ↗", thread.thread_url, target: "_blank", class: "admin-link font-medium" %>
+                  <%= link_to "Edit", admin_x_thread_path(thread), class: "admin-text-muted", style: "margin-left: 12px; text-decoration: none; font-size: 12px;" %>
+                <% else %>
+                  <%= link_to "Open", admin_x_thread_path(thread), class: "admin-link font-medium" %>
                 <% end %>
               </td>
             </tr>
@@ -75,7 +77,11 @@
               <%= status_badge.call(thread.status) %>
               <span class="admin-text-muted" style="font-size: 12px;"><%= thread.tweets.length %> tweets</span>
             </div>
-            <%= link_to "Open →", admin_x_thread_path(thread), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+            <% if thread.posted? && thread.thread_url %>
+              <%= link_to "View on X ↗", thread.thread_url, target: "_blank", class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+            <% else %>
+              <%= link_to "Open →", admin_x_thread_path(thread), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+            <% end %>
           </div>
           <div class="flex items-center justify-between gap-2">
             <div>
@@ -89,9 +95,6 @@
             </div>
             <div style="text-align: right; font-size: 12px;">
               <%= gen_badge.call(thread.generation_status) %>
-              <% if thread.posted? && thread.thread_url %>
-                <div><%= link_to "View on X ↗", thread.thread_url, target: "_blank", class: "admin-link", style: "font-size: 11px;" %></div>
-              <% end %>
             </div>
           </div>
         </div>

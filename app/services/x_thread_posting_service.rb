@@ -1,6 +1,26 @@
 # Posts an XThread to X/Twitter as a thread of tweets.
 #
-# ─── Posting Pipeline ─────────────────────────────────────────
+# Auth: uses posted_by user's X OAuth token (set by controller at post_now time).
+# Falls back to created_by if posted_by is nil (e.g. scheduled threads).
+#
+# ─── Entry Points ───────────────────────────────────────────
+#
+#   Controller (post_now)           Controller (retry_post)
+#   ├─ set posted_by                ├─ set posted_by
+#   ├─ x_thread.post_now!          └─ enqueue XThreadPostJob
+#   │  (draft/scheduled → posting)     (thread stays failed)
+#   └─ enqueue XThreadPostJob
+#                 │                          │
+#                 ▼                          ▼
+#   XThreadPostJob#perform ─► XThreadPostingService#post!
+#                              ├─ fetch_oauth_token!
+#                              ├─ transition_to_posting!
+#                              │  ├─ posting? → noop (already transitioned)
+#                              │  ├─ draft/scheduled? → post_now!
+#                              │  └─ failed? → retry!
+#                              └─ post tweets...
+#
+# ─── Per-Tweet Pipeline ─────────────────────────────────────
 #
 #   For each tweet (in position order):
 #
@@ -11,8 +31,11 @@
 #              │ not posted
 #              ▼
 #   ┌──────────────────────────────────┐
-#   │  Upload media (if any)           │  ContentMedia → download → upload to X
-#   │  → media_ids array              │
+#   │  Upload media (if any)           │  For each ContentMedia:
+#   │  → media_ids array              │    1. Download from CDN
+#   │                                  │    2. v2 INIT  (media_type, total_bytes)
+#   │                                  │    3. v2 APPEND (binary file data)
+#   │                                  │    4. v2 FINALIZE → media_id
 #   └──────────┬───────────────────────┘
 #              ▼
 #   ┌──────────────────────────────────┐
@@ -59,6 +82,37 @@ class XThreadPostingService
         next
       end
 
+      tweet_id = post_single_tweet_with_retry!(tweet, previous_tweet_id, tweets, token)
+      previous_tweet_id = tweet_id
+    end
+
+    # All tweets posted successfully
+    root_tweet_id = tweets.sort_by { |t| t["position"] }.first["x_tweet_id"]
+    @x_thread.update!(
+      status: "posted",
+      posted_at: Time.current,
+      root_tweet_id: root_tweet_id
+    )
+
+    log "[XThreadPostingService:#{@x_thread.id}].post! - success, root_tweet_id=#{root_tweet_id}"
+    @x_thread
+  rescue => e
+    log "[XThreadPostingService:#{@x_thread.id}].post! - error: #{e.class}: #{e.message}"
+    # Only mark_failed! if we're in posting status (transition succeeded)
+    @x_thread.mark_failed!(e.message) if @x_thread.posting?
+    @x_thread
+  end
+
+  private
+
+  MAX_RATE_LIMIT_RETRIES = 3
+
+  # Posts a single tweet with rate limit retry. Returns the posted tweet ID.
+  def post_single_tweet_with_retry!(tweet, previous_tweet_id, tweets, token)
+    position = tweet["position"]
+    retries = 0
+
+    begin
       # Upload media if needed
       media_ids = upload_tweet_media(tweet, token)
 
@@ -83,30 +137,26 @@ class XThreadPostingService
       save_tweets!(tweets)
 
       log "[XThreadPostingService:#{@x_thread.id}] tweet #{position} posted → #{tweet_id}"
-      previous_tweet_id = tweet_id
+      tweet_id
+    rescue XApiService::RateLimitError => e
+      retries += 1
+      if retries > MAX_RATE_LIMIT_RETRIES
+        log "[XThreadPostingService:#{@x_thread.id}] tweet #{position} rate limited #{retries} times, giving up"
+        raise
+      end
+
+      delay = e.retry_delay || 60
+      log "[XThreadPostingService:#{@x_thread.id}] tweet #{position} rate limited, retry #{retries}/#{MAX_RATE_LIMIT_RETRIES} after #{delay}s"
+      sleep(delay)
+      retry
     end
-
-    # All tweets posted successfully
-    root_tweet_id = tweets.sort_by { |t| t["position"] }.first["x_tweet_id"]
-    @x_thread.update!(
-      status: "posted",
-      posted_at: Time.current,
-      root_tweet_id: root_tweet_id
-    )
-
-    log "[XThreadPostingService:#{@x_thread.id}].post! - success, root_tweet_id=#{root_tweet_id}"
-    @x_thread
-  rescue => e
-    log "[XThreadPostingService:#{@x_thread.id}].post! - error: #{e.class}: #{e.message}"
-    # Only mark_failed! if we're in posting status (transition succeeded)
-    @x_thread.mark_failed!(e.message) if @x_thread.posting?
-    @x_thread
   end
 
-  private
-
   def transition_to_posting!
-    if @x_thread.draft? || @x_thread.scheduled?
+    if @x_thread.posting?
+      # Already transitioned by controller — nothing to do
+      nil
+    elsif @x_thread.draft? || @x_thread.scheduled?
       @x_thread.post_now!
     elsif @x_thread.failed?
       @x_thread.retry!
@@ -115,15 +165,17 @@ class XThreadPostingService
     end
   end
 
+  # Fetches an OAuth token from the posting user's X social connection.
+  # Uses posted_by (set by controller at post_now time), falls back to created_by.
   def fetch_oauth_token!
-    garry = User.garry_tan
-    raise "Garry Tan user not found" unless garry
+    poster = @x_thread.posted_by || @x_thread.created_by
+    raise "No posting user set on XThread##{@x_thread.id}" unless poster
 
-    connection = garry.social_connections.active.x.first
-    raise "No active X social connection found" unless connection
+    connection = poster.social_connections.active.x.first
+    raise "No active X social connection found for #{poster.email}" unless connection
 
     token = connection.fresh_access_token!
-    raise "Failed to get fresh access token (may need re-authorization at /auth/x)" unless token
+    raise "Failed to get fresh access token for #{poster.email} (re-authorize at /account)" unless token
 
     token
   end
@@ -132,22 +184,29 @@ class XThreadPostingService
     media_content_media_ids = tweet["media_content_media_ids"] || []
     return nil if media_content_media_ids.empty?
 
-    media_content_media_ids.filter_map do |cm_id|
+    media_content_media_ids.map do |cm_id|
       cm = ContentMedia.find_by(id: cm_id)
-      next unless cm
+      unless cm
+        Rails.logger.error("[XThreadPostingService:#{@x_thread.id}] ContentMedia##{cm_id} not found")
+        raise "ContentMedia##{cm_id} not found — cannot post tweet without intended media"
+      end
 
       # Download from CDN
       file_data = download_media(cm.public_url)
-      next unless file_data
+      unless file_data
+        Rails.logger.error("[XThreadPostingService:#{@x_thread.id}] Failed to download media from #{cm.public_url}")
+        raise "Failed to download media from #{cm.public_url} — cannot post tweet without intended media"
+      end
 
-      # Upload to X
+      # Upload to X (v2 API takes raw binary, not base64)
       result = @api.upload_media(
-        file_data: Base64.strict_encode64(file_data),
+        file_data: file_data,
         media_type: cm.content_type || "image/jpeg",
         token: token
       )
 
-      media_id = result["media_id_string"] || result["media_id"]&.to_s
+      media_id = result.dig("data", "id")
+      raise "No media_id in upload response: #{result.inspect}" unless media_id
       log "[XThreadPostingService:#{@x_thread.id}] media uploaded: ContentMedia##{cm_id} → #{media_id}"
       media_id
     end

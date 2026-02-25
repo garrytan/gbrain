@@ -541,3 +541,176 @@ class XApiServiceRateLimitTest < ActiveSupport::TestCase
     assert @service.send(:twitter_url?, "https://t.co/abc123")
   end
 end
+
+# ─────────────────────────────────────────────────────────
+# v2 Media Upload tests (INIT → APPEND → FINALIZE)
+# ─────────────────────────────────────────────────────────
+
+class XApiServiceMediaUploadTest < ActiveSupport::TestCase
+  setup do
+    XApiService.any_instance.unstub(:upload_media)
+    @service = XApiService.new
+    @token = "test_oauth2_token"
+    @file_data = "fake image binary data"
+    @media_type = "image/jpeg"
+  end
+
+  test "upload_media sends INIT, APPEND, FINALIZE in sequence and returns media_id" do
+    responses = [
+      stub_response(200, { "data" => { "id" => "1234567890", "media_key" => "3_1234567890" } }.to_json),
+      stub_response(200, ""),
+      stub_response(200, { "data" => { "id" => "1234567890", "processing_info" => { "state" => "succeeded" } } }.to_json)
+    ]
+    requests_log = []
+
+    mock_http = stub_media_http_with_sequence(responses, requests_log)
+
+    result = @service.upload_media(file_data: @file_data, media_type: @media_type, token: @token)
+
+    # Verify 3 requests were made
+    assert_equal 3, requests_log.length
+
+    # INIT: JSON to /2/media/upload/initialize
+    assert_match %r{application/json}, requests_log[0][:content_type]
+    assert_equal "/2/media/upload/initialize", requests_log[0][:path]
+
+    # APPEND: multipart to /2/media/upload/:id/append
+    assert_match %r{multipart/form-data}, requests_log[1][:content_type]
+    assert_match %r{/2/media/upload/\d+/append}, requests_log[1][:path]
+
+    # FINALIZE: empty POST to /2/media/upload/:id/finalize
+    assert_match %r{/2/media/upload/\d+/finalize}, requests_log[2][:path]
+
+    # Returns finalize response with media_id
+    assert_equal "1234567890", result.dig("data", "id")
+  end
+
+  test "upload_media INIT sends correct JSON fields" do
+    requests_log = []
+    responses = [
+      stub_response(200, { "data" => { "id" => "999" } }.to_json),
+      stub_response(200, ""),
+      stub_response(200, { "data" => { "id" => "999", "processing_info" => { "state" => "succeeded" } } }.to_json)
+    ]
+
+    stub_media_http_with_sequence(responses, requests_log)
+    @service.upload_media(file_data: @file_data, media_type: "image/png", token: @token)
+
+    init_body = JSON.parse(requests_log[0][:body])
+    assert_equal "image/png", init_body["media_type"]
+    assert_equal @file_data.bytesize, init_body["total_bytes"]
+    assert_equal "tweet_image", init_body["media_category"]
+  end
+
+  test "upload_media APPEND sends binary file data in multipart body" do
+    requests_log = []
+    responses = [
+      stub_response(200, { "data" => { "id" => "999" } }.to_json),
+      stub_response(200, ""),
+      stub_response(200, { "data" => { "id" => "999", "processing_info" => { "state" => "succeeded" } } }.to_json)
+    ]
+
+    stub_media_http_with_sequence(responses, requests_log)
+    @service.upload_media(file_data: @file_data, media_type: @media_type, token: @token)
+
+    append_body = requests_log[1][:body]
+    assert_includes append_body, @file_data
+    assert_includes append_body, "segment_index"
+    # media_id is in the URL path, not the body
+    assert_match %r{/2/media/upload/999/append}, requests_log[1][:path]
+  end
+
+  test "upload_media uses Bearer token auth on all requests" do
+    requests_log = []
+    responses = [
+      stub_response(200, { "data" => { "id" => "999" } }.to_json),
+      stub_response(200, ""),
+      stub_response(200, { "data" => { "id" => "999", "processing_info" => { "state" => "succeeded" } } }.to_json)
+    ]
+
+    stub_media_http_with_sequence(responses, requests_log)
+    @service.upload_media(file_data: @file_data, media_type: @media_type, token: @token)
+
+    assert_equal 3, requests_log.length
+    requests_log.each do |entry|
+      assert_equal "Bearer #{@token}", entry[:auth]
+    end
+  end
+
+  test "upload_media raises when INIT fails" do
+    responses = [stub_response(403, { "error" => "Forbidden" }.to_json)]
+    stub_media_http_with_sequence(responses)
+
+    error = assert_raises(XApiService::ApiError) do
+      @service.upload_media(file_data: @file_data, media_type: @media_type, token: @token)
+    end
+    assert_match(/INIT failed/, error.message)
+  end
+
+  test "upload_media raises when FINALIZE processing state is failed" do
+    responses = [
+      stub_response(200, { "data" => { "id" => "999" } }.to_json),
+      stub_response(200, ""),
+      stub_response(200, { "data" => { "id" => "999", "processing_info" => { "state" => "failed" } } }.to_json)
+    ]
+    stub_media_http_with_sequence(responses)
+
+    error = assert_raises(XApiService::ApiError) do
+      @service.upload_media(file_data: @file_data, media_type: @media_type, token: @token)
+    end
+    assert_match(/processing failed/, error.message)
+  end
+
+  test "upload_media raises RateLimitError on 429 during any step" do
+    responses = [stub_response(429, { "error" => "Too many requests" }.to_json, "x-rate-limit-reset" => "9999999999")]
+    stub_media_http_with_sequence(responses)
+
+    assert_raises(XApiService::RateLimitError) do
+      @service.upload_media(file_data: @file_data, media_type: @media_type, token: @token)
+    end
+  end
+
+  private
+
+  # Stub Net::HTTP for media upload using a proc-based request handler.
+  # Returns responses in sequence based on call count.
+  def stub_media_http_with_sequence(responses, requests_log = nil)
+    call_idx = 0
+
+    mock_http = Object.new
+    mock_http.define_singleton_method(:use_ssl=) { |_| }
+    mock_http.define_singleton_method(:open_timeout=) { |_| }
+    mock_http.define_singleton_method(:read_timeout=) { |_| }
+    mock_http.define_singleton_method(:start) { }
+    mock_http.define_singleton_method(:finish) { }
+    mock_http.define_singleton_method(:request) do |req|
+      requests_log&.push({
+        path: req.path,
+        content_type: req["Content-Type"],
+        auth: req["Authorization"],
+        body: req.body
+      })
+      resp = responses[[call_idx, responses.length - 1].min]
+      call_idx += 1
+      resp
+    end
+
+    Net::HTTP.stubs(:new).returns(mock_http)
+    mock_http
+  end
+
+  def stub_response(code, body, headers = {})
+    response = case code
+    when 200 then Net::HTTPOK.allocate
+    when 201 then Net::HTTPCreated.allocate
+    when 204 then Net::HTTPNoContent.allocate
+    when 403 then Net::HTTPForbidden.allocate
+    when 429 then Net::HTTPTooManyRequests.allocate
+    when 500 then Net::HTTPInternalServerError.allocate
+    end
+    response.stubs(:body).returns(body)
+    response.stubs(:code).returns(code.to_s)
+    headers.each { |k, v| response.stubs(:[]).with(k).returns(v) }
+    response
+  end
+end

@@ -2000,8 +2000,7 @@ CREATE TABLE public.memberships (
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
     skipped_at timestamp(6) without time zone,
-    approved_by_id bigint,
-    team_notes text
+    approved_by_id bigint
 );
 
 
@@ -3565,7 +3564,8 @@ CREATE TABLE public.x_threads (
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     atoms jsonb DEFAULT '[]'::jsonb,
-    tool_call_log jsonb DEFAULT '{}'::jsonb
+    tool_call_log jsonb DEFAULT '{}'::jsonb,
+    posted_by_id bigint
 );
 
 
@@ -7161,6 +7161,13 @@ CREATE INDEX index_x_threads_on_post_id ON public.x_threads USING btree (post_id
 
 
 --
+-- Name: index_x_threads_on_posted_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_posted_by_id ON public.x_threads USING btree (posted_by_id);
+
+
+--
 -- Name: index_x_threads_on_status; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8141,6 +8148,14 @@ ALTER TABLE ONLY public.user_channel_preferences
 
 
 --
+-- Name: x_threads fk_rails_efcd289333; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_efcd289333 FOREIGN KEY (posted_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: x_posts fk_rails_f01835d19a; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8252,7 +8267,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260225051005'),
-('20260224194333'),
+('20260224164650'),
 ('20260224082133'),
 ('20260224081759'),
 ('20260224052808'),
