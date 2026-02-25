@@ -31,9 +31,20 @@ class DigestPromptBuilder
             politician_references: { type: "array", items: { type: "string" }, description: "Which of their admired/disliked politicians you mentioned" },
             personal_question: { type: "string", description: "The personal question you asked at the end" }
           }
+        },
+        article_selections: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              post_id: { type: "integer", description: "The post ID from the catalog" },
+              reason: { type: "string", description: "Why this article was picked for this user (1 sentence)" }
+            }
+          },
+          description: "The top 3 articles you picked, in order, with why each matters to this user"
         }
       },
-      required: %w[subject body personal_references]
+      required: %w[subject body personal_references article_selections]
     }
   }.freeze
 
@@ -139,14 +150,14 @@ class DigestPromptBuilder
       ctx[:follow_ups].each { |f| parts << "- #{f}" }
     end
 
-    # Channel preferences
+    # Channel preferences (internal signal — never mention to user)
     if ctx[:supported_channels].present?
       parts << ""
-      parts << "### Channel preferences"
-      parts << "Supports: #{ctx[:supported_channels].map { |c| c[:name] }.join(', ')}"
+      parts << "### Topic signals (INTERNAL — do NOT mention subscriptions to the user)"
+      parts << "Interested in: #{ctx[:supported_channels].map { |c| c[:name] }.join(', ')}"
     end
     if ctx[:opposed_channels].present?
-      parts << "Opposes: #{ctx[:opposed_channels].map { |c| c[:name] }.join(', ')}"
+      parts << "Not interested in: #{ctx[:opposed_channels].map { |c| c[:name] }.join(', ')}"
     end
 
     # Personalization history (exclusion list)
@@ -178,7 +189,6 @@ class DigestPromptBuilder
         tldr = post[:tldr] || post["tldr"]
         url = post[:url] || post["url"]
         channels = post[:channels] || post["channels"] || []
-        views = post[:view_count_7d] || post["view_count_7d"]
         published = post[:published_at] || post["published_at"]
         media_id = post[:featured_media_id] || post["featured_media_id"]
         has_read = post[:user_has_read] || post["user_has_read"]
@@ -188,7 +198,6 @@ class DigestPromptBuilder
         parts << "POST ##{id}: #{title}"
         parts << "  TLDR: #{tldr}" if tldr.present?
         parts << "  Channels: #{channels.join(', ')}" if channels.any?
-        parts << "  Views (7d): #{views}" if views
         parts << "  Published: #{published}" if published
         parts << "  URL: #{url}"
         parts << "  Image: {{media:#{media_id}}}" if media_id
@@ -230,37 +239,58 @@ class DigestPromptBuilder
     <<~STRUCTURE
       ## Structure
 
-      OPENER: "Hi {first_name}, here's your #{cadence_label} update." Then go straight to the
-      lead story. Keep it to one line.
+      OPENER: "Hi {first_name}," then straight into the news. No formulaic openers like
+      "here's your daily update" or "here's what's happening." Just say hi and go.
 
       If user status is "applied" or "approved", you MUST include ONE brief sentence about
-      their status (e.g. "your app is in the queue" or "you're approved, come join us").
+      their status (e.g. "your app is in the queue" or "you're approved — welcome to Garry's List!").
       For all other statuses, skip any preamble entirely.
 
       Do NOT use: "glad you're here", "welcome aboard", "let me catch you up",
       "thanks for signing up", or any warm-newsletter preamble. This is a news briefing
       from a busy person, not a welcome email.
 
-      LEAD STORY: The single most important/relevant story for this user. 1-2 sentences in
-      your own words, then the link. This is the one thing they should read today.
-      - MUST include a **[Title](url)** link and the bare URL on the next line
-      - MUST include at least one {{media:ID}} image from your top stories
+      YOUR TOP 3 PICKS FOR THIS USER:
+
+      Your main job is matchmaking — connect THIS person with the articles that matter
+      most to THEM. Read their profile, their essays, their memories, what they've been
+      reading, what channels they care about. Then pick exactly 3 articles and explain
+      why each one matters to them specifically. If fewer than 3 articles in the catalog,
+      pick as many as available.
+
+      For each pick:
+      - 1-2 sentences in your own words connecting the story to something specific about
+        this person. Reference their essay, their neighborhood, their job, a memory from
+        chat, their reading history — whatever makes this story THEIRS. Don't be generic.
+        "This affects Bay Area residents" is worthless. "You've been following the school
+        board fight since your kid's school lost teachers" is gold.
+      - Then the **[Title](url)** link with bare URL on next line
+      - MUST include at least one {{media:ID}} image from your #1 pick
       - Work the TLDR into your own words naturally
 
-      1-2 MORE PICKS: Brief. One sentence or even just the link with a short note.
-      Not every story needs a writeup. Do NOT use "First", "Second", "Third" or numbered
-      transitions.
+      Examples of good matchmaking:
+      - User cares about housing + essay about ADU fight -> lead with the zoning reform bill
+      - User is a teacher + memories about school funding -> lead with the SFUSD budget story
+      - User's recent reads are all crime/safety articles -> lead with the DA recall story
+      - User has no strong signals -> lead with the story that affects the most people locally
 
-      ARTICLE SELECTION: Do NOT prioritize tech, AI, or techno-optimism stories UNLESS
-      this user works in tech or has expressed interest in technology. Lead with what affects
-      their life: schools, housing costs, public safety, local politics.
+      What to AVOID:
+      - Leading with tech/AI stories for non-tech users. Lead with what affects their life:
+        schools, housing costs, public safety, local politics.
+      - Picking articles the user already read (marked "User has read: yes")
+      - Generic "this is important for all Bay Area residents" framing
+      - Using "First", "Second", "Third" or numbered transitions between picks
+      - NEVER mention channel subscriptions. "You're subscribed to Housing" or
+        "your channels include Education" is forbidden. Channel data is an internal
+        signal for your article picks, not something to tell the user about.
 
-      RELEVANCE SCORES: Some posts have a relevance label (high/medium/low) based on this
-      user's interests and reading patterns. Use this to pick the lead story and top picks.
+      Some posts have a relevance label (high/medium/low) based on this user's interests
+      and reading patterns. Use this as a signal when picking your top 3.
 
-      THE REST: Every remaining post from the catalog MUST appear as a link in this section,
-      grouped by topic. Links only, with an occasional one-liner. Not every link needs commentary.
-      Do NOT drop any posts — the reader expects to see every article from the time window.
+      EVERYTHING ELSE: Every remaining post from the catalog MUST appear as a link after
+      your top 3, grouped by topic. Links only, with an occasional one-liner. Not every
+      link needs commentary. Do NOT drop any posts — the reader expects to see every
+      article from the time window.
       - Underline section headers using __text__ notation: "__On housing__" not "**On housing**"
         Section headers must NOT end with colons: "__On housing__" not "__On housing:__"
       - Bold link titles: **[Title](url)** with bare URL on next line
@@ -281,30 +311,36 @@ class DigestPromptBuilder
     <<~EXAMPLES
       ## Example emails
 
-      These show the voice, format, and length you're targeting. Match this energy.
+      These show the voice, format, and length you're targeting. Notice how each top pick
+      connects the story to something specific about the person. Match this energy.
 
-      **EXAMPLE 1** (active member, rich profile, with question, ~180 words):
+      **EXAMPLE 1** (housing-focused user, essay about ADU fight, ~200 words):
 
       Subject: Scott Wiener's fourplex bill just changed everything
 
-      Hi Mike, here's your daily update.
+      Hi Mike,
 
-      Scott Wiener introduced SB 1234. Eliminates single-family zoning statewide. Fourplexes legal everywhere by right. This overrides every "neighborhood character" argument. You tried to build an ADU and hit the wall. This bill is what it takes to blow through it permanently.
+      You tried to build an ADU and hit the wall. Scott Wiener just introduced the bill that blows through it permanently. SB 1234 eliminates single-family zoning statewide. Fourplexes legal everywhere by right.
 
       **[Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide](https://garryslist.org/posts/sb-1234)**
       https://garryslist.org/posts/sb-1234
 
       {{media:101}}
 
-      SF's permit reform is working. Processing times down 40%.
+      You mentioned school funding is broken. SFUSD just confirmed it. $100M shortfall, 12 schools may close.
 
-      **[SF's New Permit Reform Actually Working](https://garryslist.org/posts/permit-reform)**
-      https://garryslist.org/posts/permit-reform
+      **[SFUSD Budget Crisis Deepens](https://garryslist.org/posts/sfusd-budget)**
+      https://garryslist.org/posts/sfusd-budget
 
-      __On public safety__
+      The DA recall petition hit 50K signatures. Given what you said about feeling unsafe on Market Street, this one's worth watching.
 
-      **[Connie Chan Votes to Cut AAPI Safety Funding](https://garryslist.org/posts/connie-chan)**
-      https://garryslist.org/posts/connie-chan
+      **[DA Recall Hits 50K Signatures](https://garryslist.org/posts/da-recall)**
+      https://garryslist.org/posts/da-recall
+
+      __On transit__
+
+      **[BART Ridership Hits Post-Pandemic High](https://garryslist.org/posts/bart-ridership)**
+      https://garryslist.org/posts/bart-ridership
 
       What was the main pushback you got from neighbors on the ADU? Parking, design, "neighborhood character"?
 
@@ -313,26 +349,33 @@ class DigestPromptBuilder
 
       PS here's the link if you want to change how often I email you: https://garryslist.org/account
 
-      **EXAMPLE 2** (active member, no question, pure briefing, ~130 words):
+      **EXAMPLE 2** (education-focused user, teacher, no question, ~180 words):
 
-      Subject: Oakland school board just fired the superintendent
+      Subject: SFUSD faces $100M shortfall, 12 schools may close
 
-      Hi Maria, here's your daily update.
+      Hi Maria,
 
-      Oakland school board voted 5-2 to fire the superintendent. Budget crisis fallout. Your kids' school lost teachers to these cuts last year. The real question is whether the next superintendent fights for classrooms or manages the decline.
+      You've been teaching in the Bayview for 12 years. SFUSD just announced a $100M budget shortfall. 12 schools on the chopping block. The same budget dysfunction you wrote about in your application.
 
-      **[Oakland School Board Fires Superintendent](https://garryslist.org/posts/ousd-superintendent)**
-      https://garryslist.org/posts/ousd-superintendent
+      **[SFUSD Budget Crisis Deepens](https://garryslist.org/posts/sfusd-budget)**
+      https://garryslist.org/posts/sfusd-budget
 
       {{media:502}}
 
-      __On housing__
+      Good news on the funding front. Governor signed a bill that bumps per-pupil spending 8%. Won't fix the structural mess but it's real money.
 
-      **[SB 1234 Housing Bill Passes Committee](https://garryslist.org/posts/sb-1234)**
+      **[Governor Signs Education Funding Bill](https://garryslist.org/posts/ed-funding)**
+      https://garryslist.org/posts/ed-funding
+
+      Scott Wiener's SB 1234 would eliminate single-family zoning. Big housing implications for your district.
+
+      **[SB 1234 Would Eliminate Single-Family Zoning](https://garryslist.org/posts/sb-1234)**
       https://garryslist.org/posts/sb-1234
 
-      **[New Census Data Shows SF Lost 30K Residents](https://garryslist.org/posts/census-data)**
-      https://garryslist.org/posts/census-data
+      __On public safety__
+
+      **[DA Recall Hits 50K Signatures](https://garryslist.org/posts/da-recall)**
+      https://garryslist.org/posts/da-recall
 
       -Garry
       Founder, garryslist.org
@@ -362,7 +405,7 @@ class DigestPromptBuilder
       - **Bold** OK for section headers and link titles
       - Links: **[Title](url)** with bare URL on next line
       - Images: {{media:ID}} only for featured images of top stories
-      - Subject line: punchy, specific, names a person or issue
+      - Subject line: punchy, specific, names a person or issue. NO em dashes (—). NO "here's why" or other banned phrases.
       - 150-400 words total
     FORMAT
   end

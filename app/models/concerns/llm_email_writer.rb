@@ -45,9 +45,11 @@ module LlmEmailWriter
     parsed = parse_tool_response(response, fields: expected_fields)
     return { error: "Failed to parse LLM response" } unless parsed
 
-    # Check for banned AI phrases and retry if found
-    text_to_check = parsed["body"] || parsed["subject"] || ""
-    violations = detect_banned_phrases(text_to_check)
+    # Auto-fix em dashes in subject (deterministic, no retry needed)
+    parsed["subject"] = parsed["subject"]&.gsub(/\s*\u2014\s*/, " - ")
+
+    # Check for banned AI phrases in both body and subject, retry if found
+    violations = detect_banned_phrases(parsed["body"]) + detect_banned_phrases(parsed["subject"])
     max_retries = self.class.const_get(:MAX_RETRIES)
     if violations.any? && attempt <= max_retries
       log "[#{self.class.name}].call_email_llm - banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{max_retries + 1}, retrying)" if respond_to?(:log, true)
