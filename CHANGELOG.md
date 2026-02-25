@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.1.1] - 2026-02-25
+
+### Fixed
+- **Rubocop alignment** — Fixed misaligned `elsif`/`else`/`end` in digest prompt builder relevance label conditional. Added rank-to-score mapping table comment for `RELEVANCE_HIGH`/`RELEVANCE_MEDIUM` thresholds.
+
+### Changed
+- **Removed daily auto-send cron** — Daily digests now sit in `ready_for_review` until manually sent from admin UI. Removed `daily_digest_send` recurring job that auto-approved and sent at 10am.
+
+### Added
+- **Soft-delete for digest runs** — Archive/restore digest runs from admin UI without losing data. Active/Archived filter dropdown, trash icon with JS confirm, and "Permanently delete" for hard-delete. Explicit `not_deleted`/`deleted` scopes (no `default_scope`).
+
 ## [1.9.1.0] - 2026-02-25
 
 ### Added
@@ -54,6 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Phase 1 research uses adaptive thinking** — Thinking blocks preserved in agentic loop via `content_blocks`. Fixed consecutive user messages bug (nudge merged into tool_result message).
 - **Solid Queue process_alive_threshold** — 16m → 20m to accommodate 30m Opus thinking timeouts (heartbeats are independent of job timeouts).
 - **GeneratePostFromBundleJob** — Added 15m overall timeout wrapper with Sentry reporting.
+
 ## [1.6.23.0] - 2026-02-24
 
 ### Changed

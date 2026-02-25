@@ -88,6 +88,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ### Email System
 - [ ] **Push notifications for user interests** — Web push when new content matches user topics. Requires service worker + VAPID keys.
 - [ ] **Follow-up emails from chat context** — Personalized re-engagement emails referencing chat history + new content.
+- [ ] **DRY up eval YAML banned-opener patterns** — 17 files in `test/evals/cases/digest_email/` share identical AI-tell/self-correction exclusion patterns (~12 lines each). Extract to a shared `_shared_patterns.yml` that the eval runner merges into each case's `body_excludes`. Currently works fine with copy-paste; do this when the pattern list grows or new eval cases are added frequently. **Files:** `test/evals/digest_email_eval_runner.rb#load_all_cases`, `test/evals/cases/digest_email/*.yml`.
 
 ### Admin UI
 - [ ] **React DnD Kanban for story post management** — Kanban board with stories as columns, posts as cards. ~500 LOC React + ~50 LOC controller.
