@@ -11,10 +11,17 @@ class ChannelSummariesDispatchJobTest < ActiveSupport::TestCase
     channel = channels(:housing)
     assert channel.is_active?
 
-    if channel.posts.published.exists?
-      assert_enqueued_with(job: ChannelSummaryJob, args: [channel.id]) do
-        ChannelSummariesDispatchJob.new.perform_cron
-      end
+    # Create a published post for this channel (don't rely on fixture state)
+    Post.create!(
+      title: "Housing Test #{SecureRandom.hex(4)}",
+      status: "published",
+      published_at: 1.hour.ago,
+      author: users(:admin_user),
+      channels: [channel]
+    )
+
+    assert_enqueued_with(job: ChannelSummaryJob, args: [channel.id]) do
+      ChannelSummariesDispatchJob.new.perform_cron
     end
   end
 

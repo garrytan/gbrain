@@ -56,10 +56,8 @@ class SendResponseJobTest < ActiveSupport::TestCase
 
   test "handles RecordNotFound gracefully" do
     UserMailer.expects(:response).never
-
-    assert_nothing_raised do
-      SendResponseJob.perform_now(999_999)
-    end
+    SendResponseJob.perform_now(999_999)
+    # If we get here, the job logged a warning and returned without raising
   end
 
   test "marks email as failed on generic error" do
@@ -82,7 +80,7 @@ class SendResponseJobTest < ActiveSupport::TestCase
     end
 
     @email.reload
-    refute_equal "failed", @email.status
+    assert_equal "sending", @email.status
   end
 
   test "re-raises InternalServerError for retry_on" do
@@ -94,7 +92,7 @@ class SendResponseJobTest < ActiveSupport::TestCase
     end
 
     @email.reload
-    refute_equal "failed", @email.status
+    assert_equal "sending", @email.status
   end
 
   test "truncates long error messages to 500 chars" do

@@ -9,7 +9,9 @@ class TestSupportController < ApplicationController
   # GET /test/magic_link_token?email=...
   # Returns a fresh magic link token for the given user.
   def magic_link_token
-    user = User.find_by!(email_address: params[:email])
+    user = User.find_by(email_address: params[:email])
+    return render json: { error: "not_found" }, status: :unprocessable_entity unless user
+
     render json: { token: user.generate_token_for(:magic_link) }
   end
 end

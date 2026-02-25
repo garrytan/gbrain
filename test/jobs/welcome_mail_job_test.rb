@@ -49,10 +49,8 @@ class WelcomeMailJobTest < ActiveSupport::TestCase
 
   test "does nothing for non-existent email" do
     UserMailer.expects(:welcome).never
-
-    assert_nothing_raised do
-      WelcomeMailJob.perform_now(999_999)
-    end
+    WelcomeMailJob.perform_now(999_999)
+    # If we get here, the job returned early without raising
   end
 
   test "does nothing for non-approved email" do
@@ -84,7 +82,7 @@ class WelcomeMailJobTest < ActiveSupport::TestCase
     end
 
     @welcome_email.reload
-    refute_equal "failed", @welcome_email.status
+    assert_equal "sending", @welcome_email.status
   end
 
   test "captures sent_message_id from deliver_now response" do

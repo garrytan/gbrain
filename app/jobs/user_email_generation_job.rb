@@ -30,7 +30,11 @@ class UserEmailGenerationJob < ApplicationJob
       DigestRun.increment_counter(:skipped_count, user_email.digest_run_id)
       run = user_email.digest_run
       run.reload
-      run.mark_ready_for_review! if run.generation_complete?
+      begin
+        run.mark_ready_for_review! if run.generation_complete?
+      rescue => transition_error
+        Rails.logger.error("[UserEmailGenerationJob] Failed to transition run ##{run.id} to ready_for_review: #{transition_error.class} - #{transition_error.message}")
+      end
     end
   end
 end
