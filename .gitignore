@@ -63,3 +63,8 @@ log/parallel_io/
 # Eval serialized post artifacts (uploaded to S3, regenerated per eval run)
 /test/evals/serialized_posts/
 
+# Playwright E2E test artifacts
+/tmp/playwright-results/
+/tmp/playwright-report/
+/test-results/
+

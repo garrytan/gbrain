@@ -7,7 +7,9 @@
     "build:dev": "esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx",
     "watch": "esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx --watch",
     "test": "vitest",
-    "test:run": "vitest run"
+    "test:run": "vitest run",
+    "e2e": "bin/e2e",
+    "e2e:ui": "bin/e2e --ui"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -22,6 +24,7 @@
   },
   "devDependencies": {
     "@hotwired/stimulus": "^3.2.2",
+    "@playwright/test": "^1.58.2",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.1.0",
     "@types/dompurify": "^3.0.5",

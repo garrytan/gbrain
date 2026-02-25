@@ -1,0 +1,29 @@
+#!/bin/bash
+# Run Playwright E2E tests against a Rails test server.
+#
+# Builds assets, prepares the test DB, loads fixtures, then runs Playwright.
+# The playwright.config.ts webServer handles starting/stopping Rails.
+#
+# Usage:
+#   bin/e2e                          # All E2E tests
+#   bin/e2e test/e2e/smoke.spec.ts   # Single test file
+#   bin/e2e --ui                     # Playwright UI mode
+
+set -e
+
+echo "Building assets for E2E tests..."
+npm run build
+bin/rails tailwindcss:build
+echo "Assets built."
+
+echo "Preparing test database..."
+RAILS_ENV=test bin/rails db:test:prepare
+RAILS_ENV=test bin/rails db:migrate:queue 2>/dev/null || true
+echo "Database ready."
+
+echo "Loading fixtures into test database..."
+RAILS_ENV=test bin/rails runner bin/e2e-load-fixtures.rb
+echo "Fixtures loaded."
+
+echo "Running Playwright tests..."
+npx playwright test "$@"
