@@ -48,6 +48,7 @@ interface Post {
   can_design_thread: boolean;
   versions_url?: string;
   versions_count?: number;
+  generation_tier?: 'quick' | 'lfg' | 'mega' | null;
 }
 
 interface EvidenceItem {
@@ -144,6 +145,19 @@ function StatusBadge({ status }: { status: PostStatus }) {
       {status.charAt(0).toUpperCase() + status.slice(1)}
     </span>
   );
+}
+
+function TierBadge({ tier }: { tier: 'quick' | 'lfg' | 'mega' | null | undefined }) {
+  if (!tier) return null;
+
+  const config: Record<string, { label: string; bg: string }> = {
+    quick: { label: 'Quick', bg: 'bg-sky-600/80' },
+    lfg: { label: 'LFG', bg: 'bg-violet-600/80' },
+    mega: { label: 'MEGA', bg: 'bg-amber-600/80' },
+  };
+
+  const { label, bg } = config[tier] || { label: tier, bg: 'bg-gray-500' };
+  return <span className={`px-2 py-1 text-xs font-medium rounded ${bg}`}>{label}</span>;
 }
 
 function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
@@ -712,6 +726,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           ) : (
             <>
               <GenerationStatusBadge status={post.generation_status} />
+              <TierBadge tier={post.generation_tier} />
               {isGenerating && elapsedTime > 0 && (
                 <span className="text-xs opacity-70">{formatTime(elapsedTime)}</span>
               )}
@@ -740,6 +755,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               ) : (
                 <a href={post.edit_url} className={btnNav}>Edit</a>
               )}
+              <a href={post.versions_url} className={btnNav}>Versions ({post.versions_count ?? 0})</a>
 
               {/* Draft actions */}
               {post.status === 'draft' && (

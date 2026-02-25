@@ -260,6 +260,24 @@ class Post < ApplicationRecord
     generation_status == "reingesting"
   end
 
+  # Derive generation tier from last completed processing run metadata.
+  # Returns "quick", "lfg", "mega", or nil (manual/never generated).
+  def generation_tier
+    run = processing_runs.where(status: "complete")
+            .where(job_type: %w[PostRegenerationJob PostReingestJob])
+            .order(completed_at: :desc).first
+    return nil unless run
+
+    meta = run.metadata || {}
+    if meta["synthesis"].present? && meta["synthesis"] != false
+      "mega"
+    elsif meta["thinking_mode"] == "max_thinking"
+      "lfg"
+    else
+      "quick"
+    end
+  end
+
   # Check if post is currently being processed (any processing state)
   PROCESSING_STATUSES = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write].freeze
 
