@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.20.1] - 2026-02-24
+
+### Added
+- **Conductor workspace config** — Add `conductor.json` for workspace tracking.
+
 ## [1.6.20.0] - 2026-02-24
 
 ### Added
