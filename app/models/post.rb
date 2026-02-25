@@ -36,6 +36,7 @@ class Post < ApplicationRecord
   has_many :post_bundle_associations, dependent: :destroy
   has_many :associated_bundles, through: :post_bundle_associations, source: :content_bundle
   has_many :processing_runs, dependent: :nullify
+  has_many :post_versions, dependent: :destroy
   has_many :story_posts, dependent: :destroy
   has_many :stories, through: :story_posts
   has_many :x_threads, dependent: :destroy
@@ -88,7 +89,7 @@ class Post < ApplicationRecord
 
   VISIBILITIES = %w[public].freeze
   STATUSES = %w[draft published archived rejected hidden].freeze
-  GENERATION_STATUSES = %w[manual generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit generated edited failed].freeze
+  GENERATION_STATUSES = %w[manual generating reingesting comparing_versions step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit generated edited failed].freeze
 
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
@@ -257,6 +258,24 @@ class Post < ApplicationRecord
 
   def generation_status_reingesting?
     generation_status == "reingesting"
+  end
+
+  # Derive generation tier from last completed processing run metadata.
+  # Returns "quick", "lfg", "mega", or nil (manual/never generated).
+  def generation_tier
+    run = processing_runs.where(status: "complete")
+            .where(job_type: %w[PostRegenerationJob PostReingestJob])
+            .order(completed_at: :desc).first
+    return nil unless run
+
+    meta = run.metadata || {}
+    if meta["synthesis"].present? && meta["synthesis"] != false
+      "mega"
+    elsif meta["thinking_mode"] == "max_thinking"
+      "lfg"
+    else
+      "quick"
+    end
   end
 
   # Check if post is currently being processed (any processing state)

@@ -375,4 +375,326 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_includes tool[:input_schema][:required], "body"
     assert_includes tool[:input_schema][:required], "channels"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # generate_with_tool_use (Phase 2 retry logic)
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_with_tool_use retries with forced tool_choice when model skips create_post in max_thinking mode" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :max_thinking)
+
+    # First call: model responds with text only (no create_post tool)
+    first_response = {
+      content: "I'll create the post now.",
+      content_blocks: [{ type: "text", text: "I'll create the post now." }],
+      tool_use: nil,
+      stop_reason: "end_turn",
+      metadata: { model: "claude-opus-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 1000 }
+    }
+
+    # Second call: forced tool_choice succeeds
+    tool_input = { title: "Test", subtitle: "Test sub", tldr: "Test tldr", body: "Test body", channels: ["Housing"] }
+    second_response = {
+      content: "",
+      content_blocks: [{ type: "tool_use", id: "toolu_1", name: "create_post", input: tool_input }],
+      tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-opus-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 2000 }
+    }
+
+    mock_llm.expects(:chat).twice.returns(first_response, second_response)
+
+    structured, raw_response = harness.send(:generate_with_tool_use, "Write a post about housing")
+
+    assert_equal "Test", structured[:title]
+    assert_equal "Test body", structured[:body]
+    assert_kind_of String, raw_response
+  end
+
+  test "generate_with_tool_use raises when both attempts fail in max_thinking mode" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :max_thinking)
+
+    # Both calls return no create_post tool
+    no_tool_response = {
+      content: "I can't do that.",
+      content_blocks: [{ type: "text", text: "I can't do that." }],
+      tool_use: nil,
+      stop_reason: "end_turn",
+      metadata: { model: "claude-opus-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 1000 }
+    }
+
+    mock_llm.expects(:chat).twice.returns(no_tool_response, no_tool_response)
+
+    error = assert_raises(RuntimeError) do
+      harness.send(:generate_with_tool_use, "Write a post about housing")
+    end
+
+    assert_equal "No tool response from LLM", error.message
+  end
+
+  test "generate_with_tool_use raises immediately in standard mode when no tool response" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    no_tool_response = {
+      content: "I can't do that.",
+      tool_use: nil,
+      stop_reason: "end_turn"
+    }
+
+    # Standard mode: only one call (no retry)
+    mock_llm.expects(:chat).once.returns(no_tool_response)
+
+    error = assert_raises(RuntimeError) do
+      harness.send(:generate_with_tool_use, "Write a post")
+    end
+    assert_equal "No tool response from LLM", error.message
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # generate_with_tool_use — thinking_mode branching
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_with_tool_use sends standard params when thinking_mode is standard" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    tool_input = { title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body", channels: ["Housing"] }
+    tool_response = {
+      content: "",
+      tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
+    }
+
+    # Standard mode: forced tool_choice, no thinking, max_tokens 16384
+    captured_params = nil
+    mock_llm.expects(:chat).with { |params|
+      captured_params = params
+      params[:max_tokens] == 16384 &&
+        params[:tool_choice] == { type: "tool", name: "create_post" }
+    }.returns(tool_response)
+
+    structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
+    assert_equal "Test", structured[:title]
+
+    # Verify thinking and effort are NOT passed in standard mode
+    refute captured_params.key?(:thinking), "Standard mode should not send thinking params"
+    refute captured_params.key?(:effort), "Standard mode should not send effort param"
+  end
+
+  test "generate_with_tool_use sends effort max for writing phase (unlike research which uses high)" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :max_thinking)
+
+    tool_input = { title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body", channels: ["Housing"] }
+    tool_response = {
+      content: "",
+      tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-opus-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 5000 }
+    }
+
+    # Writing phase gets effort max — this is where quality matters most.
+    # Research uses high (default) to avoid unbounded thinking on tool routing.
+    mock_llm.expects(:chat).with(
+      has_entries(
+        max_tokens: 65536,
+        thinking: { type: "adaptive" },
+        effort: "max"
+      )
+    ).returns(tool_response)
+
+    structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
+    assert_equal "Test", structured[:title]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Multi-pass improvement: prior_generation_insights
+  # ─────────────────────────────────────────────────────────
+
+  test "prior_generation_insights returns nil when post has no structured_content" do
+    fresh_post = Post.new(title: "Fresh", status: :draft)
+    harness = TestHarness.new(bundle: @bundle, post: fresh_post, llm: stub("llm"))
+    assert_nil harness.send(:prior_generation_insights)
+  end
+
+  test "prior_generation_insights returns nil when structured_content has no meta key" do
+    legacy_post = Post.new(title: "Legacy", status: :draft, structured_content: { "body" => "Some body text" })
+    harness = TestHarness.new(bundle: @bundle, post: legacy_post, llm: stub("llm"))
+    assert_nil harness.send(:prior_generation_insights)
+  end
+
+  test "prior_generation_insights extracts all fields from prior meta and outline" do
+    post_with_meta = Post.new(
+      title: "Prior Post",
+      status: :draft,
+      structured_content: {
+        "meta" => {
+          "confusion" => ["unclear if bill passed"],
+          "missing_info" => ["no budget numbers"],
+          "suggested_searches" => ["SF building permits 2024 vs 2023"],
+          "confidence" => "medium",
+          "confidence_reason" => "good sources but missing opposition",
+          "improvements_for_next_pass" => ["Search for vote count on SB 423"]
+        }
+      },
+      outline: {
+        "weakest_point" => "Section 3 relies on one source",
+        "source_density" => "thin"
+      }
+    )
+    harness = TestHarness.new(bundle: @bundle, post: post_with_meta, llm: stub("llm"))
+
+    insights = harness.send(:prior_generation_insights)
+
+    assert_not_nil insights
+    assert_equal "Prior Post", insights[:prior_title]
+    assert_equal ["unclear if bill passed"], insights[:confusion]
+    assert_equal ["no budget numbers"], insights[:missing_info]
+    assert_equal ["SF building permits 2024 vs 2023"], insights[:suggested_searches]
+    assert_equal "medium", insights[:confidence]
+    assert_equal "good sources but missing opposition", insights[:confidence_reason]
+    assert_equal ["Search for vote count on SB 423"], insights[:improvements_for_next_pass]
+    assert_equal "Section 3 relies on one source", insights[:weakest_point]
+    assert_equal "thin", insights[:source_density]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Multi-pass improvement: format_prior_insights_for_prompt
+  # ─────────────────────────────────────────────────────────
+
+  test "format_prior_insights_for_prompt with full data includes all sections" do
+    insights = {
+      prior_title: "Old Title",
+      confidence: "medium",
+      confidence_reason: "decent sources",
+      confusion: ["unclear timeline"],
+      missing_info: ["no budget data"],
+      improvements_for_next_pass: ["Find vote count on SB 423"],
+      weakest_point: "Section 2 is thin",
+      source_density: "moderate"
+    }
+
+    result = @harness.send(:format_prior_insights_for_prompt, insights)
+
+    assert_includes result, "## Prior Generation Insights"
+    assert_includes result, "**Prior title:** Old Title"
+    assert_includes result, "**Confidence:** medium"
+    assert_includes result, "**Confusing points:** unclear timeline"
+    assert_includes result, "**Missing information:** no budget data"
+    assert_includes result, "**Improvements needed:** Find vote count on SB 423"
+    assert_includes result, "**Weakest section:** Section 2 is thin"
+    assert_includes result, "**Source density:** moderate"
+    assert_includes result, "Address these issues"
+  end
+
+  test "format_prior_insights_for_prompt with partial data omits missing fields" do
+    insights = {
+      confidence: "low",
+      confidence_reason: "weak sources",
+      confusion: ["unclear if bill passed"]
+    }
+
+    result = @harness.send(:format_prior_insights_for_prompt, insights)
+
+    assert_includes result, "**Confidence:** low"
+    assert_includes result, "**Confusing points:** unclear if bill passed"
+    refute_includes result, "**Prior title:**"
+    refute_includes result, "**Missing information:**"
+    refute_includes result, "**Improvements needed:**"
+    refute_includes result, "**Weakest section:**"
+    refute_includes result, "**Source density:**"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Multi-pass improvement: generation_tool schema
+  # ─────────────────────────────────────────────────────────
+
+  test "generation_tool schema includes improvements_for_next_pass in meta properties" do
+    tool = @harness.send(:generation_tool)
+    meta_properties = tool[:input_schema][:properties][:meta][:properties]
+    assert meta_properties.key?(:improvements_for_next_pass), "meta should have improvements_for_next_pass"
+    assert_equal "array", meta_properties[:improvements_for_next_pass][:type]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Multi-pass improvement: integration test
+  # ─────────────────────────────────────────────────────────
+
+  test "run_generation_pipeline appends prior insights to generation prompt when post has prior meta" do
+    # Create a post with prior meta from a Sonnet draft
+    post = Post.create!(
+      content_bundle: @bundle,
+      author: users(:admin_user),
+      title: "Prior Sonnet Draft",
+      status: :draft,
+      generation_status: :generated,
+      structured_content: {
+        "body" => "Old body",
+        "meta" => {
+          "confidence" => "medium",
+          "confidence_reason" => "missing opposition view",
+          "suggested_searches" => ["SB 423 opposition arguments"],
+          "improvements_for_next_pass" => ["Find actual vote count"]
+        }
+      },
+      outline: { "weakest_point" => "Section 3 is thin" }
+    )
+
+    # Build mock LLM: return complete_research, then create_post
+    call_count = 0
+    mock_llm = Object.new
+    captured_generation_prompt = nil
+
+    mock_llm.define_singleton_method(:chat) do |**kwargs|
+      call_count += 1
+      tools = kwargs[:tools] || []
+      tool_names = tools.map { |t| t[:name] }
+
+      if tool_names.include?("complete_research")
+        {
+          content: "",
+          tool_use: [{
+            id: "research_1",
+            name: "complete_research",
+            input: {
+              prior_takes: [], related_context: [], key_facts: [],
+              evidence_inventory: [], source_density: "moderate", weakest_point: "test",
+              outline: { hook: "Hook", sections: [{ header: "S1", theme: "t", key_points: ["p"] }], closing: "Close", cta_recommendation: "read", sounds_like_garry: [] }
+            }
+          }]
+        }
+      elsif tool_names.include?("create_post")
+        # Capture the prompt for assertion (it's in messages[0][:content])
+        captured_generation_prompt = kwargs[:messages]&.first&.dig(:content)
+        {
+          content: "",
+          tool_use: [{
+            name: "create_post",
+            input: { title: "New Title", subtitle: "Sub", tldr: "Tldr", body: "Body", channels: ["Housing"] }
+          }]
+        }
+      end
+    end
+
+    harness = TestHarness.new(bundle: @bundle, post: post, llm: mock_llm)
+    harness.instance_variable_set(:@processing_run, nil)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    result = harness.send(:run_generation_pipeline)
+
+    # Verify prior insights were injected into Phase 2 prompt
+    assert_not_nil captured_generation_prompt
+    assert_includes captured_generation_prompt, "Prior Generation Insights"
+    assert_includes captured_generation_prompt, "missing opposition view"
+    assert_includes captured_generation_prompt, "Address these issues"
+  end
 end

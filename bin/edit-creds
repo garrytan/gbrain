@@ -1,0 +1,51 @@
+#!/bin/bash
+set -e
+
+# Edit Rails encrypted credentials in VS Code.
+# Usage:
+#   bin/edit-creds          # Interactive — choose dev or prod
+#   bin/edit-creds dev      # Edit development credentials
+#   bin/edit-creds prod     # Edit production credentials
+
+ENV_CHOICE="$1"
+
+if [ -z "$ENV_CHOICE" ]; then
+  echo "Which credentials do you want to edit?"
+  echo ""
+  echo "  1) development"
+  echo "  2) production"
+  echo ""
+  printf "Choose [1/2]: "
+  read -r choice
+  case "$choice" in
+    1|dev|development) ENV_CHOICE="dev" ;;
+    2|prod|production) ENV_CHOICE="prod" ;;
+    *) echo "Invalid choice."; exit 1 ;;
+  esac
+fi
+
+case "$ENV_CHOICE" in
+  dev|development)
+    RAILS_ENV="development"
+    KEY_FILE="config/credentials/development.key"
+    ;;
+  prod|production)
+    RAILS_ENV="production"
+    KEY_FILE="config/credentials/production.key"
+    ;;
+  *)
+    echo "Unknown environment: $ENV_CHOICE"
+    echo "Usage: bin/edit-creds [dev|prod]"
+    exit 1
+    ;;
+esac
+
+if [ ! -f "$KEY_FILE" ]; then
+  echo "Missing key file: $KEY_FILE"
+  echo "Run bin/setup-workspace to copy credential keys from a sibling workspace."
+  exit 1
+fi
+
+echo "Opening $RAILS_ENV credentials in VS Code..."
+EDITOR="code --wait" bin/rails credentials:edit --environment "$RAILS_ENV"
+echo "Credentials saved."

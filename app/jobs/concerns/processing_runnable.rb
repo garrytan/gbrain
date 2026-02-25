@@ -42,7 +42,7 @@ module ProcessingRunnable
   # @param job_type [String, nil] Override the job type (defaults to class name)
   # @param content_bundle [ContentBundle, nil] Explicit content_bundle (for jobs that process both Post and Bundle)
   # @return [ProcessingRun] The created or reset tracking record
-  def start_processing_run!(target: nil, job_type: nil, content_bundle: nil)
+  def start_processing_run!(target: nil, job_type: nil, content_bundle: nil, metadata: nil)
     # Check if we're retrying (ProcessingRun already exists for this job_id)
     existing = ProcessingRun.find_by(job_id: job_id)
     if existing
@@ -72,7 +72,8 @@ module ProcessingRunnable
         x_post: target.is_a?(XPost) ? target : nil,
         post: target.is_a?(Post) ? target : nil,
         user: target.is_a?(User) ? target : nil,
-        content_bundle: content_bundle || (target.is_a?(ContentBundle) ? target : nil)
+        content_bundle: content_bundle || (target.is_a?(ContentBundle) ? target : nil),
+        metadata: metadata
       )
     end
   end

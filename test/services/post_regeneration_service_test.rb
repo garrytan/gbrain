@@ -89,6 +89,20 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     mock_llm
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Model selection: thinking_mode → model
+  # ─────────────────────────────────────────────────────────
+
+  test "default thinking_mode creates LlmClient with MODEL_SONNET" do
+    AnthropicAdapter.expects(:new).with(has_entry(model: AnthropicAdapter::MODEL_SONNET)).returns(stub_everything)
+    PostRegenerationService.new(@post)
+  end
+
+  test "max_thinking creates LlmClient with MODEL_OPUS" do
+    AnthropicAdapter.expects(:new).with(has_entry(model: AnthropicAdapter::MODEL_OPUS)).returns(stub_everything)
+    PostRegenerationService.new(@post, thinking_mode: :max_thinking)
+  end
+
   test "regenerate! requires content_bundle" do
     post_without_bundle = Post.create!(
       author: User.garry_tan,
@@ -258,5 +272,58 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
 
     @post.reload
     assert_equal "failed", @post.generation_status
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # PostVersion snapshot integration
+  # ─────────────────────────────────────────────────────────
+
+  test "regenerate! creates PostVersion before overwriting" do
+    # Mark post as previously generated so snapshot guard passes
+    @post.update!(generated_at: 1.hour.ago)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regenerated Title",
+      subtitle: "New subtitle",
+      tldr: "New TL;DR.",
+      body: "New body content.",
+      channels: []
+    })
+
+    assert_difference "PostVersion.count", 1 do
+      PostRegenerationService.new(@post, llm: mock_llm).regenerate!
+    end
+
+    version = @post.post_versions.first
+    assert_equal "regeneration", version.snapshot_trigger
+    assert_equal "Original Title", version.title
+    assert_equal "Original TL;DR", version.tldr
+  end
+
+  test "regenerate! links version to processing_run" do
+    @post.update!(generated_at: 1.hour.ago)
+    run = ProcessingRun.start!(job_id: SecureRandom.uuid, post: @post)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regenerated", subtitle: "Sub", tldr: "TL;DR", body: "Body", channels: []
+    })
+
+    PostRegenerationService.new(@post, llm: mock_llm, processing_run: run).regenerate!
+
+    version = @post.post_versions.first
+    assert_equal run, version.superseded_by_processing_run
+  end
+
+  test "regenerate! does not create version on first generation" do
+    # generated_at is nil — first generation
+    @post.update!(generated_at: nil)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "First Gen", subtitle: "Sub", tldr: "TL;DR", body: "Body", channels: []
+    })
+
+    assert_no_difference "PostVersion.count" do
+      PostRegenerationService.new(@post, llm: mock_llm).regenerate!
+    end
   end
 end

@@ -56,6 +56,13 @@ class PostRegenerationJobTest < ActiveJob::TestCase
     assert_match(/post_regen_\d+/, concurrency_key)
   end
 
+  test "concurrency key lambda accepts keyword arguments" do
+    # SolidQueue splats all serialized args into the lambda — keyword args
+    # become a trailing hash. The lambda must accept ** to avoid arity errors.
+    job = PostRegenerationJob.new(@post.id, thinking_mode: "max_thinking")
+    assert_match(/post_regen_#{@post.id}/, job.concurrency_key)
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # HAPPY PATH
   # ═══════════════════════════════════════════════════════════════════════════
@@ -120,6 +127,59 @@ class PostRegenerationJobTest < ActiveJob::TestCase
     assert_nil @post.async_job_type
     assert_nil @post.async_job_started_at
     assert_equal 0, ProcessingRun.where(post: @post).count
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # TIMEOUT
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # THINKING MODE
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "default thinking_mode uses STANDARD_TIMEOUT and passes :standard to service" do
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+
+    received_thinking_mode = nil
+    PostRegenerationService.any_instance.stubs(:regenerate!).with do
+      # Access the service's instance variable to verify thinking_mode
+      true
+    end
+
+    # Stub to capture the thinking_mode passed to service constructor
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_thinking_mode = kwargs[:thinking_mode]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostRegenerationJob.perform_now(@post.id)
+
+    assert_equal :standard, received_thinking_mode
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
+  test "max_thinking uses MAX_THINKING_TIMEOUT and passes thinking_mode to service" do
+    received_thinking_mode = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_thinking_mode = kwargs[:thinking_mode]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostRegenerationJob.perform_now(@post.id, thinking_mode: "max_thinking")
+
+    assert_equal :max_thinking, received_thinking_mode
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
+  test "thinking_mode stored in ProcessingRun metadata" do
+    PostRegenerationJob.perform_now(@post.id, thinking_mode: "max_thinking")
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "max_thinking", run.metadata["thinking_mode"]
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

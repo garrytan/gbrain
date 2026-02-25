@@ -645,7 +645,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id]) do
+    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false }]) do
       post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -687,7 +687,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "reingest enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id]) do
+    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false }]) do
       post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -725,6 +725,133 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_enqueued_jobs(only: PostReingestJob) do
       post reingest_admin_post_path(@new_post)
     end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Tier dropdown (Quick / LFG / MEGA ULTRA LFG)
+  # ─────────────────────────────────────────────────────────
+
+  test "regenerate with tier=quick enqueues job with standard thinking" do
+    post_with_bundle = create_post_with_bundle("Regen Quick", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { tier: "quick" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal "standard", enqueued["arguments"].last["thinking_mode"]
+    assert_equal false, enqueued["arguments"].last["synthesis"]
+  end
+
+  test "regenerate with tier=lfg enqueues job with max_thinking" do
+    post_with_bundle = create_post_with_bundle("Regen LFG", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { tier: "lfg" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+    assert_equal false, enqueued["arguments"].last["synthesis"]
+  end
+
+  test "regenerate with tier=mega enqueues job with synthesis" do
+    post_with_bundle = create_post_with_bundle("Regen MEGA", generation_status: "generated")
+    # Need at least 1 version for MEGA
+    PostVersion.create!(
+      post: post_with_bundle, version_number: 1,
+      snapshot_trigger: "regeneration",
+      content_snapshot: { "title" => "v1", "structured_content" => { "body" => "test" } }
+    )
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { tier: "mega" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+    assert_equal true, enqueued["arguments"].last["synthesis"]
+    post_with_bundle.reload
+    assert_equal "synthesizing", post_with_bundle.async_job_type
+  end
+
+  test "regenerate with tier=mega fails when no versions exist" do
+    post_with_bundle = create_post_with_bundle("Regen MEGA No Versions", generation_status: "generated")
+
+    assert_no_enqueued_jobs(only: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { tier: "mega" },
+        as: :json
+    end
+
+    assert_response :unprocessable_entity
+    assert_includes response.parsed_body["error"], "Need at least 1 past version"
+  end
+
+  test "regenerate defaults to quick when no tier param" do
+    post_with_bundle = create_post_with_bundle("Regen Default", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle), as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal "standard", enqueued["arguments"].last["thinking_mode"]
+    assert_equal false, enqueued["arguments"].last["synthesis"]
+  end
+
+  test "reingest with tier=lfg enqueues job with max_thinking" do
+    post_with_bundle = create_post_with_bundle("Reingest LFG", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle),
+        params: { tier: "lfg" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostReingestJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+    assert_equal false, enqueued["arguments"].last["synthesis"]
+  end
+
+  test "reingest with tier=mega enqueues job with synthesis" do
+    post_with_bundle = create_post_with_bundle("Reingest MEGA", generation_status: "generated")
+    PostVersion.create!(
+      post: post_with_bundle, version_number: 1,
+      snapshot_trigger: "regeneration",
+      content_snapshot: { "title" => "v1", "structured_content" => { "body" => "test" } }
+    )
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle),
+        params: { tier: "mega" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostReingestJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+    assert_equal true, enqueued["arguments"].last["synthesis"]
+    post_with_bundle.reload
+    assert_equal "synthesizing", post_with_bundle.async_job_type
+  end
+
+  test "reingest with tier=mega fails when no versions exist" do
+    post_with_bundle = create_post_with_bundle("Reingest MEGA No Versions", generation_status: "generated")
+
+    assert_no_enqueued_jobs(only: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle),
+        params: { tier: "mega" },
+        as: :json
+    end
+
+    assert_response :unprocessable_entity
+    assert_includes response.parsed_body["error"], "Need at least 1 past version"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -1942,5 +2069,68 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       content_bundle: bundle,
       generation_status: generation_status
     )
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Manual edit versioning
+  # ─────────────────────────────────────────────────────────
+
+  test "update with content changes creates manual PostVersion" do
+    @new_post.update!(generation_status: "generated")
+
+    assert_difference "PostVersion.count", 1 do
+      patch admin_post_path(@new_post), params: {
+        post: { title: "Changed Title" }
+      }
+    end
+
+    version = @new_post.post_versions.last
+    assert_equal "manual", version.snapshot_trigger
+    assert_includes version.edit_log.last["changed_fields"], "title"
+  end
+
+  test "update with content changes updates existing unsealed manual version" do
+    @new_post.update!(generation_status: "generated")
+
+    # First edit
+    patch admin_post_path(@new_post), params: {
+      post: { title: "Changed Title" }
+    }
+
+    # Second edit — should update same version, not create new
+    assert_no_difference "PostVersion.count" do
+      patch admin_post_path(@new_post), params: {
+        post: { subtitle: "Changed Subtitle" }
+      }
+    end
+
+    version = @new_post.post_versions.last
+    assert_equal 2, version.edit_log.size
+  end
+
+  test "update without content changes does not create version" do
+    @new_post.update!(generation_status: "generated")
+
+    assert_no_difference "PostVersion.count" do
+      # display_date is not in SNAPSHOT_FIELDS
+      patch admin_post_path(@new_post), params: {
+        post: { display_date: Time.current.to_s }
+      }
+    end
+  end
+
+  test "saved_changes timing: captures title change, not just generation_status" do
+    @new_post.update!(generation_status: "generated")
+
+    patch admin_post_path(@new_post), params: {
+      post: { title: "New Title For Timing Test" }
+    }
+
+    version = @new_post.post_versions.last
+    assert_not_nil version, "Should have created a version"
+
+    # The changed_fields should include "title", not just "generation_status"
+    changed = version.edit_log.last["changed_fields"]
+    assert_includes changed, "title", "Should capture title change in edit_log"
   end
 end

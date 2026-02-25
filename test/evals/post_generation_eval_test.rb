@@ -66,9 +66,12 @@ if ENV["PROMPT_EVAL"] == "1"
     git_sha = `git rev-parse --short HEAD 2>/dev/null`.strip
     pr_number = `gh pr view --json number -q .number 2>/dev/null`.strip
 
+    tier = PostGenerationEvalRunner.eval_tier
+
     summary = {
       timestamp: Time.current.iso8601,
       type: "post_generation",
+      tier: tier,
       prompt_sha: prompt_sha,
       duration_seconds: start_time ? (Time.current - start_time).round(2) : 0,
       total: all_results.count,
@@ -88,6 +91,7 @@ if ENV["PROMPT_EVAL"] == "1"
     results_dir = Rails.root.join("test/evals/results")
     FileUtils.mkdir_p(results_dir)
     label = EvalResultStorage.auto_label
+    label = "#{label}_#{tier}" unless tier == PostGenerationEvalRunner::DEFAULT_TIER
     timestamp = Time.current.strftime("%Y-%m-%d_%H%M%S")
     results_file = results_dir.join("post_generation_#{timestamp}_#{summary[:passed]}of#{summary[:total]}_#{label}.json")
     File.write(results_file, JSON.pretty_generate(summary))
@@ -95,6 +99,7 @@ if ENV["PROMPT_EVAL"] == "1"
     puts "\n" + "=" * 70
     puts "[POST GENERATION EVAL SUMMARY]"
     puts "=" * 70
+    puts "  Tier: #{tier}"
     puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
     puts "  Branch: #{git_branch} (#{git_sha})#{summary[:pr_number] ? " PR ##{summary[:pr_number]}" : ""}"
     puts "  Estimated LLM API calls: ~#{estimated_llm_calls} (Phase 1 + Phase 2 per test)"
@@ -109,6 +114,14 @@ if ENV["PROMPT_EVAL"] == "1"
       puts "  Label: #{label}"
       puts "  JSON:  #{urls[:json_url]}"
       puts "  MD:    #{urls[:md_url]}"
+
+      # Upload serialized post/version artifacts (cross-tier chaining)
+      artifacts_base = Rails.root.join("test/evals/serialized_posts")
+      if Dir.exist?(artifacts_base)
+        Dir.glob(artifacts_base.join("#{EvalResultStorage.auto_label}*")).each do |dir|
+          EvalResultStorage.upload_artifacts(label, dir)
+        end
+      end
     rescue => e
       puts "\n[EVAL RESULTS] S3 upload failed (non-fatal): #{e.message}"
     end
@@ -198,6 +211,7 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       puts "[POST GEN EVAL] #{test_case['name']}"
       puts "=" * 70
       puts "  Bundle ID: #{test_case['bundle_id'] || 'ephemeral'}"
+      puts "  Tier: #{PostGenerationEvalRunner.eval_tier}"
       puts "  Cache: #{cache_enabled ? 'enabled' : 'disabled'}"
       puts "  LLM Calls: ~2-3 (Phase 1 + Phase 2 + optional judge)"
 

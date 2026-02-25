@@ -22,9 +22,11 @@ class PostReingestJob < ApplicationJob
   include VerboseLogging
 
   queue_as :high
-  limits_concurrency to: 1, key: ->(post_id) { "post_reingest_#{post_id}" }
+  limits_concurrency to: 1, key: ->(post_id, **) { "post_reingest_#{post_id}" }
 
-  OVERALL_TIMEOUT = 15.minutes
+  STANDARD_TIMEOUT = 10.minutes
+  MAX_THINKING_TIMEOUT = 30.minutes
+  SYNTHESIS_TIMEOUT = 40.minutes
 
   def kill_file_name
     "post_reingest"
@@ -35,7 +37,9 @@ class PostReingestJob < ApplicationJob
     "PostReingestJob(Post##{post_id})"
   end
 
-  def perform(post_id)
+  def perform(post_id, thinking_mode: "standard", synthesis: false)
+    @thinking_mode = thinking_mode.to_sym
+    @synthesis = ActiveModel::Type::Boolean.new.cast(synthesis)
     @post = Post.find(post_id)
     @bundle = @post.content_bundle
     @original_status = @post.status  # Preserve original status to restore after reingest
@@ -57,16 +61,19 @@ class PostReingestJob < ApplicationJob
     end
 
     # Start tracking this job run
-    start_processing_run!(target: @post, content_bundle: @bundle)
+    start_processing_run!(target: @post, content_bundle: @bundle,
+                          metadata: { thinking_mode: @thinking_mode.to_s, synthesis: @synthesis })
 
-    log "Starting PostReingestJob for Post##{@post.id}: #{@post.title.truncate(50)}"
+    log "Starting PostReingestJob for Post##{@post.id}: #{@post.title.truncate(50)} (thinking_mode: #{@thinking_mode}, synthesis: #{@synthesis})"
     log "  Bundle: ##{@bundle.id} (#{@bundle.content_sources.count} sources)"
     log "  Original status: #{@original_status} (will be restored)"
     log "  Log file: #{log_file_path}"
 
     @post.update!(generation_status: "reingesting")
 
-    Timeout.timeout(OVERALL_TIMEOUT) do
+    timeout = @synthesis ? SYNTHESIS_TIMEOUT :
+              @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
+    Timeout.timeout(timeout) do
       @current_step = :process_pending
       @post.update!(generation_status: "step_1_urls")
       with_timing("Step 1: Process pending URLs") { step_1_process_pending }
@@ -159,7 +166,7 @@ class PostReingestJob < ApplicationJob
     return if should_stop?
 
     log "Starting parallel I/O..."
-    run_parallel_io(bundle: @bundle, overall_timeout: OVERALL_TIMEOUT)
+    run_parallel_io(bundle: @bundle, overall_timeout: STANDARD_TIMEOUT)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -174,8 +181,23 @@ class PostReingestJob < ApplicationJob
       context_generated_at: nil
     )
 
+    # MEGA ULTRA LFG: compare versions before regenerating
+    comparison = nil
+    if @synthesis
+      @post.update_column(:generation_status, "comparing_versions")
+      log "Running PostVersionComparator..."
+      comparison = PostVersionComparator.new(@post, processing_run: @processing_run).compare!
+      log "Version comparison complete"
+    end
+
     log "Regenerating post content..."
-    PostRegenerationService.new(@post, processing_run: @processing_run).regenerate!
+    PostRegenerationService.new(
+      @post,
+      processing_run: @processing_run,
+      thinking_mode: @thinking_mode,
+      snapshot_trigger: "reingest",
+      synthesis_context: comparison
+    ).regenerate!
     log "  Done"
   end
 
@@ -187,15 +209,17 @@ class PostReingestJob < ApplicationJob
 
     log "Overall timeout after #{elapsed_seconds}s - attempting graceful degradation"
 
+    level = @thinking_mode == :max_thinking ? :error : :warning
     Sentry.capture_message(
-      "PostReingestJob hit OVERALL_TIMEOUT",
-      level: :warning,
+      "PostReingestJob hit timeout (#{@thinking_mode})",
+      level: level,
       extra: {
         post_id: @post&.id,
         bundle_id: @bundle&.id,
         step: @current_step,
         elapsed_seconds: elapsed_seconds,
-        degraded_items: @degraded_items
+        degraded_items: @degraded_items,
+        thinking_mode: @thinking_mode.to_s
       }
     )
 

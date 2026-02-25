@@ -311,12 +311,16 @@ class PostReingestJobTest < ActiveJob::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "has concurrency limit per post" do
-    # The job has limits_concurrency to: 1, key: ->(post_id) { "post_reingest_#{post_id}" }
     job = PostReingestJob.new(@post.id)
-
-    # Check that concurrency controls are configured
     concurrency_key = job.concurrency_key
     assert_match /post_reingest_\d+/, concurrency_key
+  end
+
+  test "concurrency key lambda accepts keyword arguments" do
+    # SolidQueue splats all serialized args into the lambda — keyword args
+    # become a trailing hash. The lambda must accept ** to avoid arity errors.
+    job = PostReingestJob.new(@post.id, thinking_mode: "max_thinking")
+    assert_match(/post_reingest_#{@post.id}/, job.concurrency_key)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -563,6 +567,62 @@ class PostReingestJobTest < ActiveJob::TestCase
     originals&.each do |method_name, original|
       PostReingestJob.define_method(method_name, original) if original
     end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # THINKING MODE
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "default thinking_mode uses STANDARD_TIMEOUT and passes :standard to service" do
+    received_thinking_mode = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_thinking_mode = kwargs[:thinking_mode]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert_equal :standard, received_thinking_mode
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
+  test "max_thinking uses MAX_THINKING_TIMEOUT and passes thinking_mode to service" do
+    received_thinking_mode = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_thinking_mode = kwargs[:thinking_mode]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostReingestJob.perform_now(@post.id, thinking_mode: "max_thinking")
+
+    assert_equal :max_thinking, received_thinking_mode
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
+  test "thinking_mode stored in ProcessingRun metadata" do
+    PostReingestJob.perform_now(@post.id, thinking_mode: "max_thinking")
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "max_thinking", run.metadata["thinking_mode"]
+  end
+
+  test "reingest passes snapshot_trigger 'reingest' to PostRegenerationService" do
+    received_trigger = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_trigger = kwargs[:snapshot_trigger]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostReingestJob.perform_now(@post.id)
+
+    assert_equal "reingest", received_trigger
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

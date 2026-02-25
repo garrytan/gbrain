@@ -300,6 +300,132 @@ describe('AdminBar', () => {
       });
     });
 
+    it('tier dropdown defaults to quick and sends tier in Regenerate fetch body', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'generating' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open Revise section
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Regenerate'));
+
+      // Tier dropdown should exist and default to quick
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      expect(select.value).toBe('quick');
+
+      // Click Regenerate with default tier
+      fireEvent.click(screen.getByText('Regenerate'));
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const regenCall = calls.find(c => (c[0] as string).includes('/regenerate'));
+        expect(regenCall).toBeDefined();
+        const body = JSON.parse(regenCall![1]!.body as string);
+        expect(body.tier).toBe('quick');
+      });
+    });
+
+    it('tier dropdown sends lfg tier in Regenerate fetch body', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'generating' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open Revise section
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Regenerate'));
+
+      // Change tier to LFG
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      fireEvent.change(select, { target: { value: 'lfg' } });
+      expect(select.value).toBe('lfg');
+
+      // Click Regenerate
+      fireEvent.click(screen.getByText('Regenerate'));
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const regenCall = calls.find(c => (c[0] as string).includes('/regenerate'));
+        expect(regenCall).toBeDefined();
+        const body = JSON.parse(regenCall![1]!.body as string);
+        expect(body.tier).toBe('lfg');
+      });
+    });
+
+    it('tier dropdown sends tier in Reingest fetch body', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'reingesting' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open Revise section
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Reingest'));
+
+      // Change tier to LFG
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      fireEvent.change(select, { target: { value: 'lfg' } });
+      expect(select.value).toBe('lfg');
+
+      // Click Reingest
+      fireEvent.click(screen.getByText('Reingest'));
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const reingestCall = calls.find(c => (c[0] as string).includes('/reingest'));
+        expect(reingestCall).toBeDefined();
+        const body = JSON.parse(reingestCall![1]!.body as string);
+        expect(body.tier).toBe('lfg');
+      });
+    });
+
+    it('MEGA ULTRA LFG option is disabled when versions_count < 1', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', versions_count: 0 });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('tier-select'));
+
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      const megaOption = select.querySelector('option[value="mega"]') as HTMLOptionElement;
+      expect(megaOption.disabled).toBe(true);
+    });
+
+    it('MEGA ULTRA LFG option is enabled when versions_count >= 1', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', versions_count: 2 });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('tier-select'));
+
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      const megaOption = select.querySelector('option[value="mega"]') as HTMLOptionElement;
+      expect(megaOption.disabled).toBe(false);
+    });
+
     it('shows regenerate buttons when can_regenerate is true', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ can_regenerate: true, generation_status: 'generated' });

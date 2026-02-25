@@ -397,6 +397,20 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Model selection: thinking_mode → model
+  # ─────────────────────────────────────────────────────────
+
+  test "default thinking_mode creates LlmClient with MODEL_SONNET" do
+    AnthropicAdapter.expects(:new).with(has_entry(model: AnthropicAdapter::MODEL_SONNET)).returns(stub_everything)
+    PostGenerationService.new(content_bundles(:thread_bundle))
+  end
+
+  test "max_thinking creates LlmClient with MODEL_OPUS" do
+    AnthropicAdapter.expects(:new).with(has_entry(model: AnthropicAdapter::MODEL_OPUS)).returns(stub_everything)
+    PostGenerationService.new(content_bundles(:thread_bundle), thinking_mode: :max_thinking)
+  end
+
+  # ─────────────────────────────────────────────────────────
   # RAG discovery integration test
   # ─────────────────────────────────────────────────────────
 

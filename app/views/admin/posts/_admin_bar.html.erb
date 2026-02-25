@@ -49,7 +49,10 @@
       url: admin_x_thread_path(post.x_threads.last),
       status: post.x_threads.last.status
     } : nil,
-    can_design_thread: post.published? || post.generation_status.in?(%w[generated edited])
+    can_design_thread: post.published? || post.generation_status.in?(%w[generated edited]),
+    versions_url: admin_post_post_versions_path(post),
+    versions_count: post.post_versions.count,
+    generation_tier: post.generation_tier
   }
 %>
 

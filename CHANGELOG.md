@@ -4,6 +4,56 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.1.0] - 2026-02-25
+
+### Added
+- **Generation tier badge on admin bar** — Shows Quick (sky), LFG (violet), or MEGA (amber) badge derived from ProcessingRun metadata.
+- **Tier badge on all admin post list views** — Index, pending, published, rejected, archived, and generating_failed views show generation tier badges with links to post versions.
+- **Versions button on admin bar** — Always-visible "Versions (N)" button next to Edit/View, linking to the post versions diff page.
+
+## [1.9.0.0] - 2026-02-24
+
+### Added
+- **3-tier post generation** — Quick (Sonnet 4.6, no thinking, ~2-3 min), LFG (Opus 4.6 max thinking, ~10-20 min), MEGA ULTRA LFG (version synthesis + Opus max, ~15-25 min). Tier dropdown in AdminBar replaces Opus checkbox.
+- **PostVersionComparator** — Opus 4.6 adaptive thinking compares 2+ post versions, producing structured analysis with per-version strengths/weaknesses, best quoted excerpts, and synthesis instructions. Output stored as persistent `synthesis_context` JSONB on Post.
+- **Synthesis pipeline** — MEGA tier runs PostVersionComparator before regeneration. Synthesis context injected into Phase 1 (research structural guidance) and Phase 2 (writing instructions + excerpts). Future LFG runs on the same post automatically benefit from prior MEGA comparison.
+- **Synthesis analysis on versions page** — Full uncollapsed display of comparison results: overall assessment, per-version analysis with quoted excerpts, synthesis instructions, and gaps.
+- **`comparing_versions` generation status** — Indigo badge in AdminBar during version comparison phase.
+
+### Changed
+- **Standard mode stripped of thinking** — Sonnet (Quick tier) no longer sends thinking params. Forced tool_choice, reduced max_tokens (8192 research, 16384 writing). ~3-5x faster for triage posts.
+- **Timeouts reduced for standard mode** — 15 min → 10 min. Added 40 min synthesis timeout for MEGA.
+- **Controller uses `tier` param** — Replaces `use_opus_thinking` boolean with `tier` string (quick/lfg/mega) for both regenerate and reingest endpoints. MEGA validated to require >= 1 past version.
+
+## [1.8.0.0] - 2026-02-23
+
+### Added
+- **Post versioning** — New `PostVersion` model with JSONB content snapshots. Automatically snapshots post content before regeneration or reingest overwrites it, preserving what would otherwise be lost forever.
+- **Manual edit versioning** — Admin form saves that change content fields create or update a "manual" PostVersion with timestamped edit_log entries tracking who changed what. Manual versions are sealed when the next AI regeneration occurs.
+- **Versions page with side-by-side diff** — `/admin/posts/:slug/post_versions` shows version timeline with trigger badges, field-by-field diff comparison (before/after columns), and highlighted changes.
+- **Version preview and restore** — Preview any past version rendered as a full post. Restore copies all snapshotted fields back to the post (with a pre-restore snapshot for undo safety).
+- **"Past Post Versions" link in admin bar** — Shows version count with link to versions page when versions exist.
+- **Drift guard** — Test asserts `PostVersion::SNAPSHOT_FIELDS` covers `PostRegenerationService::REGENERATION_FIELDS`, catching field additions that miss the snapshot.
+
+## [1.7.0.0] - 2026-02-23
+
+### Added
+- **Opus 4.6 max thinking mode** — New `thinking_mode` parameter across PostGenerationService, PostRegenerationService, PostResearchService. Supports `:standard` (Sonnet, adaptive thinking) and `:max_thinking` (Opus 4.6, effort max, 65k tokens).
+- **Admin "Opus 4.6 Max Thinking" checkbox** — AdminBar revise panel sends `use_opus_thinking` to regenerate/reingest endpoints. Wired through PostRegenerationJob and PostReingestJob with model-aware timeouts (15m standard, 30m max thinking).
+- **Multi-pass improvement insights** — Generation self-critique (`improvements_for_next_pass`, `suggested_searches`) feeds into next regeneration's Phase 1 research as priority queries and Phase 2 writing prompt as context.
+- **Anthropic adapter: effort param, content_blocks, extended timeouts** — `extract_raw_blocks()` preserves thinking blocks for interleaved thinking in agentic loops. 1200s timeout for thinking-enabled requests.
+- **LlmClient `**kwargs` passthrough** — Replaces explicit parameter list, enabling new params (thinking, effort) without LlmClient changes.
+- **Model-aware eval cache** — `EVAL_MODEL=opus_max` env var for A/B comparison. Cache keys include model, isolated subdirectories (`post_generation/sonnet/` vs `post_generation/opus_max/`). S3 labels suffixed for non-default model.
+- **ProcessingRun metadata column** — JSONB column for storing thinking_mode and other job context.
+- `bin/edit-creds` — Interactive Rails credentials editor (VS Code).
+- `docs/OPUS-4.6-THINKING.md` — Eval comparison: Sonnet vs Opus 4.6 max thinking (16/19 vs 17/19).
+
+### Changed
+- **Opus model upgraded** — `claude-opus-4-5-20251101` → `claude-opus-4-6` across adapter and constants.
+- **Phase 2 generation uses adaptive thinking** — `tool_choice: auto` with retry fallback (forced tool_choice without thinking if model doesn't call create_post).
+- **Phase 1 research uses adaptive thinking** — Thinking blocks preserved in agentic loop via `content_blocks`. Fixed consecutive user messages bug (nudge merged into tool_result message).
+- **Solid Queue process_alive_threshold** — 16m → 20m to accommodate 30m Opus thinking timeouts (heartbeats are independent of job timeouts).
+- **GeneratePostFromBundleJob** — Added 15m overall timeout wrapper with Sentry reporting.
 ## [1.6.23.0] - 2026-02-24
 
 ### Changed

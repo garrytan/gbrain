@@ -29,6 +29,8 @@ interface Post {
   view_url: string;
   pin_url?: string;
   unpin_url?: string;
+  generation_tier?: 'quick' | 'lfg' | 'mega' | null;
+  versions_url?: string;
 }
 
 interface ActionButtonProps {
@@ -495,8 +497,26 @@ function StatusBadge({ post }: { post: Post }) {
       {post.status === 'archived' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded">Archived</span>}
       {post.generation_status === 'failed' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Gen Failed</span>}
       {post.pinned && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-bridge text-white rounded">HERO</span>}
+      <ListTierBadge post={post} />
     </span>
   );
+}
+
+function ListTierBadge({ post }: { post: Post }) {
+  if (!post.generation_tier) return null;
+
+  const config: Record<string, { label: string; cls: string }> = {
+    quick: { label: 'Quick', cls: 'bg-sky-100 text-sky-700' },
+    lfg: { label: 'LFG', cls: 'bg-violet-100 text-violet-700' },
+    mega: { label: 'MEGA', cls: 'bg-amber-100 text-amber-700' },
+  };
+
+  const { label, cls } = config[post.generation_tier] || { label: post.generation_tier, cls: 'bg-gray-100 text-gray-700' };
+
+  if (post.versions_url) {
+    return <a href={post.versions_url} className={`inline-block px-2 py-0.5 text-xs font-medium rounded hover:opacity-80 ${cls}`}>{label}</a>;
+  }
+  return <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded ${cls}`}>{label}</span>;
 }
 
 function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPostRowProps) {

@@ -29,7 +29,8 @@
             published_at: (p.display_date || p.created_at)&.iso8601,
             channels: p.channels.map { |c| { id: c.id, name: c.name } },
             last_error: run ? { error_class: run.error_class, message: run.error_message&.truncate(200) } : nil,
-            edit_url: edit_admin_post_path(p), view_url: post_path(p)
+            edit_url: edit_admin_post_path(p), view_url: post_path(p),
+            generation_tier: p.generation_tier, versions_url: admin_post_post_versions_path(p)
           }
         }.to_json %>"
       ></div>

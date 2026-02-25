@@ -100,6 +100,41 @@ Every eval suite follows this pattern:
 | `EVAL_CACHE=0` | Disable eval cache (cache is ON by default) |
 | `EVAL_CACHE_CLEAR=1` | Clear all cached eval results before running |
 | `EVAL_JUDGE_CACHE=0` | Skip cached judge scores (rerun judges fresh) |
+| `EVAL_TIER=lfg` | Tier for post generation evals: `quick` (default), `lfg`, `mega` |
+
+## Tier Comparison (Post Generation)
+
+Post generation evals support 3 tiers via `EVAL_TIER`, mirroring `posts_controller.rb:333-335`:
+
+```
+  EVAL_TIER  thinking_mode    LLM model (Phase 2)     synthesis?
+  ─────────  ─────────────    ────────────────────     ──────────
+  quick      :standard        claude-sonnet-4-6        no
+  lfg        :max_thinking    claude-opus-4-6          no
+  mega       :max_thinking    claude-opus-4-6          yes (version synthesis)
+```
+
+**Chained tiers:** LFG reads Quick's serialized artifacts; MEGA reads LFG's. Run tiers in order.
+
+**Cache isolation:** Each tier gets its own cache subdirectory (`~/.garryslist_eval_cache/post_generation/quick/` vs `.../lfg/` vs `.../mega/`). Switching tiers never returns stale cached results.
+
+```bash
+# Run Quick tier (default)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_quick.txt &
+
+# Run LFG tier (reads Quick artifacts, can run in parallel in a second lane)
+EVAL_TIER=lfg EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_lfg.txt &
+
+# Run MEGA tier (reads LFG artifacts)
+EVAL_TIER=mega EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1 | tee /tmp/postgen_mega.txt &
+
+# Compare results
+bin/rails "eval:compare[garrytan_make-smarter,garrytan_make-smarter_lfg]"
+```
+
+**S3 labels:** Quick runs keep the default branch label (e.g., `garrytan_make-smarter`). LFG/MEGA append the tier name (e.g., `garrytan_make-smarter_lfg`).
+
+**Note:** Only post generation evals support `EVAL_TIER`. Other suites (chat, applicant_affinity, etc.) have fixed model assignments.
 
 ## Eval Caching
 
@@ -112,7 +147,7 @@ All runners use the shared `EvalCache` module for reads/writes:
 - **Atomic writes:** `tmp file + File.rename` (POSIX same-filesystem guarantee) — no more cache poisoning from parallel runs
 - **Versioned envelope:** `{ _cache_version, _cached_at, _suite, data: {...} }` — bump `CACHE_VERSION` to globally invalidate
 - **Validation blocks:** `EvalCache.read(suite, key) { |d| d[:title].present? }` — rejects garbage data on read
-- **Central location:** `~/.garryslist_eval_cache/<suite_name>/<key>.json` for all runners
+- **Central location:** `~/.garryslist_eval_cache/<suite_name>/<key>.json` for all runners (post generation uses `<suite_name>/<model>/<key>.json` for model isolation)
 
 ### Cache Invalidation via PROMPT_SOURCE_FILES
 

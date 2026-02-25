@@ -26,8 +26,8 @@ class AnthropicAdapter
     new(model: model)
   end
 
-  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, thinking: nil, output_config: nil, stream: false, &block)
-    params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens, thinking: thinking, output_config: output_config)
+  def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, thinking: nil, effort: nil, output_config: nil, stream: false, &block)
+    params = build_params(messages: messages, system: system, tools: tools, tool_choice: tool_choice, max_tokens: max_tokens, thinking: thinking, effort: effort, output_config: output_config)
 
     if stream && block_given?
       stream_response(params, &block)
@@ -38,7 +38,7 @@ class AnthropicAdapter
 
   private
 
-  def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil, thinking: nil, output_config: nil)
+  def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil, thinking: nil, effort: nil, output_config: nil)
     params = {
       model: @model,
       max_tokens: max_tokens || MAX_TOKENS,
@@ -49,7 +49,12 @@ class AnthropicAdapter
     params[:tools] = format_tools(tools) if tools.present?
     params[:tool_choice] = tool_choice if tool_choice.present?
     params[:thinking] = thinking if thinking.present?
-    params[:output_config] = output_config if output_config.present?
+    # output_config takes precedence; effort wraps into output_config if no explicit output_config
+    if output_config.present?
+      params[:output_config] = output_config
+    elsif effort.present?
+      params[:output_config] = { effort: effort }
+    end
 
     params
   end
@@ -89,7 +94,9 @@ class AnthropicAdapter
     Rails.logger.debug("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
 
     begin
-      response = @client.messages.create(**params)
+      # Extend SDK timeout for thinking-enabled requests (can take >10 minutes)
+      create_opts = params[:thinking].present? ? { request_options: { timeout: 1200 } } : {}
+      response = @client.messages.create(**params, **create_opts)
     rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError, Anthropic::Errors::APIConnectionError => e
       retries += 1
       if retries <= effective_max_retries
@@ -112,12 +119,14 @@ class AnthropicAdapter
     latency_ms = ((Time.current - start_time) * 1000).round
     content = extract_content(response)
     tool_use = extract_tool_use(response)
+    content_blocks = extract_raw_blocks(response)
     thinking_blocks = extract_thinking_blocks(response)
 
     Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, thinking_blocks: #{thinking_blocks.length}, stop_reason: #{response.stop_reason}")
 
     {
       content: content,
+      content_blocks: content_blocks,
       tool_use: tool_use,
       thinking_blocks: thinking_blocks,
       stop_reason: response.stop_reason,
@@ -234,5 +243,22 @@ class AnthropicAdapter
         input: block.input
       }
     end
+  end
+
+  # Serialize SDK response objects to API-compatible hashes.
+  # Preserves thinking blocks for interleaved thinking in agentic loops.
+  def extract_raw_blocks(response)
+    response.content.map do |block|
+      case block.type.to_s
+      when "thinking"
+        { type: "thinking", thinking: block.thinking, signature: block.signature }
+      when "redacted_thinking"
+        { type: "redacted_thinking", data: block.data }
+      when "text"
+        { type: "text", text: block.text }
+      when "tool_use"
+        { type: "tool_use", id: block.id, name: block.name, input: block.input }
+      end
+    end.compact
   end
 end

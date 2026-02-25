@@ -1,11 +1,22 @@
 class PostRegenerationService
   include PostGenerationCore
 
-  def initialize(post, llm: nil, processing_run: nil)
+  # Fields that regeneration overwrites — used by drift-guard test to verify
+  # PostVersion::SNAPSHOT_FIELDS covers everything we destroy.
+  REGENERATION_FIELDS = %w[
+    title subtitle structured_content research_context outline
+    generation_status
+  ].freeze
+
+  def initialize(post, llm: nil, processing_run: nil, thinking_mode: :standard, snapshot_trigger: "regeneration", synthesis_context: nil)
     @post = post
     @bundle = post.content_bundle
     @original_status = post.status  # Preserve to restore after regeneration
-    @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+    @thinking_mode = thinking_mode
+    @snapshot_trigger = snapshot_trigger
+    @synthesis_context = synthesis_context
+    model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
+    @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
     @processing_run = processing_run
   end
 
@@ -21,6 +32,12 @@ class PostRegenerationService
 
       # Run the 2-phase pipeline
       result = run_generation_pipeline
+
+      # Snapshot current content before overwriting (preserves what's about to be lost).
+      # Skip on first generation — the "before" state is a placeholder not worth snapshotting.
+      if @post.generated_at.present?
+        PostVersion.snapshot!(@post, trigger: @snapshot_trigger, processing_run: @processing_run)
+      end
 
       # Update post with regenerated content (restore original status)
       @post.update!(

@@ -785,4 +785,86 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     tools = service.send(:tool_definitions).map { |t| t[:name] }
     refute_includes tools, "discover_related_content"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # thinking_mode branching in LLM params
+  # ─────────────────────────────────────────────────────────
+
+  test "standard thinking_mode sends no thinking params" do
+    mock_llm = mock("llm")
+    service = PostResearchService.new(@bundle, llm: mock_llm, thinking_mode: :standard)
+
+    # Standard mode: no thinking, max_tokens 8192
+    captured_params = nil
+    mock_llm.expects(:chat).with { |params|
+      captured_params = params
+      params[:max_tokens] == 8192
+    }.returns({
+      content: "",
+      tool_use: [{
+        id: "t1", name: "complete_research",
+        input: { prior_takes: [], related_context: [], key_facts: [],
+                 evidence_inventory: [], source_density: "thin", weakest_point: "test",
+                 outline: { hook: "h", sections: [{ header: "s", theme: "t", key_points: ["p"] }], closing: "c", cta_recommendation: "read", sounds_like_garry: [] } }
+      }]
+    })
+
+    service.research!
+
+    # Verify thinking and effort are NOT passed in standard mode
+    refute captured_params.key?(:thinking), "Standard mode should not send thinking params"
+    refute captured_params.key?(:effort), "Standard mode should not send effort param"
+  end
+
+  test "max_thinking mode sends adaptive thinking with high effort (not max) for research" do
+    mock_llm = mock("llm")
+    service = PostResearchService.new(@bundle, llm: mock_llm, thinking_mode: :max_thinking)
+
+    captured_params = nil
+    mock_llm.expects(:chat).with do |params|
+      captured_params = params
+      true
+    end.returns({
+      content: "",
+      tool_use: [{
+        id: "t1", name: "complete_research",
+        input: { prior_takes: [], related_context: [], key_facts: [],
+                 evidence_inventory: [], source_density: "moderate", weakest_point: "ok",
+                 outline: { hook: "h", sections: [{ header: "s", theme: "t", key_points: ["p"] }], closing: "c", cta_recommendation: "read", sounds_like_garry: [] } }
+      }]
+    })
+
+    service.research!
+
+    # Research uses adaptive thinking but NOT effort max — high (default) is sufficient
+    # for tool-heavy agentic loops. Max effort is reserved for the writing phase.
+    assert_equal({ type: "adaptive" }, captured_params[:thinking])
+    assert_equal 32768, captured_params[:max_tokens]
+    refute captured_params.key?(:effort), "Research should not send effort param (defaults to high)"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # prior_insights_prompt_section
+  # ─────────────────────────────────────────────────────────
+
+  test "prior_insights_prompt_section formats suggested_searches as priority queries" do
+    prior_insights = {
+      suggested_searches: ["SF building permits 2024 vs 2023", "Scott Wiener SB 423"],
+      improvements_for_next_pass: ["Find actual vote count on SB 423"],
+      missing_info: ["no budget impact numbers"],
+      confusion: ["unclear timeline"]
+    }
+    service = PostResearchService.new(@bundle, prior_insights: prior_insights)
+
+    result = service.send(:prior_insights_prompt_section)
+
+    assert_includes result, "## Prior Generation Insights"
+    assert_includes result, "Priority searches"
+    assert_includes result, "- SF building permits 2024 vs 2023"
+    assert_includes result, "- Scott Wiener SB 423"
+    assert_includes result, "Research tasks from prior pass"
+    assert_includes result, "- Find actual vote count on SB 423"
+    assert_includes result, "**Missing info:** no budget impact numbers"
+    assert_includes result, "**Confusing points:** unclear timeline"
+  end
 end

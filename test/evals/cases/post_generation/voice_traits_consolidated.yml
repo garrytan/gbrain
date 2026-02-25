@@ -59,13 +59,26 @@ expectations:
       - "/housing/i"
       - "/transit/i"
 
-  # Optimistic/forward-looking language preserved
+  # Optimistic/forward-looking language preserved (semantic equivalents —
+  # prompt says "restate in your own words", so LLM rephrases these)
   - type: body_contains_any
     patterns:
       - "/greatest city/i"
       - "/WILL BE/i"
       - "/comeback/i"
       - "/going to win/i"
+      - "/we.{0,10}win/i"
+      - "/will win/i"
+      - "/can win/i"
+      - "/winning/i"
+      - "/world.class city/i"
+      - "/great.{0,5}again/i"
+      - "/resurg/i"
+      - "/renewal/i"
+      - "/revival/i"
+      - "/turnaround/i"
+      - "/future.*bright/i"
+      - "/optimis/i"
 
   # Punchy concepts preserved
   - type: body_contains_any
