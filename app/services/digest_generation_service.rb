@@ -105,7 +105,7 @@ class DigestGenerationService
     posts = Post.published
       .where(published_at: period_start..period_end)
       .includes(:channels, :featured_content_media)
-      .order(view_count_7d: :desc)
+      .order(published_at: :desc)
 
     # Production fallback: if still nothing, use most recent posts
     if posts.none?
@@ -123,7 +123,6 @@ class DigestGenerationService
         tldr: post.tldr || post.subtitle,
         url: post_url(post),
         channels: post.channels.map(&:display_name),
-        view_count_7d: post.view_count_7d,
         read_time_minutes: post.read_time_minutes,
         published_at: post.published_at&.strftime("%b %d"),
         featured_media_id: post.featured_content_media&.id,
