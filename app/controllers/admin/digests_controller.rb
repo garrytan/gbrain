@@ -111,8 +111,12 @@ class Admin::DigestsController < Admin::BaseController
     scope = params[:scope] || "pending"
     additional_count = params[:additional_count].to_i
 
-    # Add new users BEFORE selecting emails (so generated_plus_n includes them)
-    if scope == "generated_plus_n" && additional_count > 0
+    # Add new users BEFORE selecting emails
+    if scope == "all"
+      service = DigestGenerationService.new
+      new_users = service.additional_eligible_users(@digest_run)
+      DigestGenerationService.add_users_to_run!(@digest_run, users: new_users, queue_jobs: false) if new_users.any?
+    elsif scope == "generated_plus_n" && additional_count > 0
       service = DigestGenerationService.new
       new_users = service.additional_eligible_users(@digest_run, count: additional_count)
       DigestGenerationService.add_users_to_run!(@digest_run, users: new_users) unless new_users.empty?
@@ -121,22 +125,26 @@ class Admin::DigestsController < Admin::BaseController
     emails = case scope
     when "all"
       @digest_run.digest_emails
-    when "generated", "generated_plus_n"
+    when "generated"
       # Includes failed — if you generated and it failed, you want it retried (Arch-2B)
+      @digest_run.digest_emails.where(status: %w[generated approved skipped failed])
+    when "generated_plus_n"
       @digest_run.digest_emails.where(status: %w[generated approved skipped failed])
     else # "pending" (legacy default)
       @digest_run.digest_emails.where(status: %w[pending generated])
     end
 
-    # Clear ALL generated output including stale panel data (CQ-1B)
-    emails.update_all(
+    # Capture IDs before update_all clears the status filter match (CQ-1B)
+    email_ids = emails.pluck(:id)
+
+    UserEmail.where(id: email_ids).update_all(
       status: "pending", generated_subject: nil, generated_body: nil,
       final_subject: nil, final_body: nil, diff: nil,
       error_message: nil, personal_references: {}, post_data: {}
     )
     @digest_run.update!(special_instructions: special_instructions) if special_instructions.present?
 
-    emails.reload.find_each do |email|
+    UserEmail.where(id: email_ids).find_each do |email|
       UserEmailGenerationJob.perform_later(email.id)
     end
 
@@ -147,8 +155,8 @@ class Admin::DigestsController < Admin::BaseController
     )
 
     respond_to do |format|
-      format.json { render json: { status: "generating", regenerating: emails.count, total_count: @digest_run.reload.total_count } }
-      format.html { redirect_to admin_digest_path(@digest_run), notice: "Regenerating #{emails.count} emails" }
+      format.json { render json: { status: "generating", regenerating: email_ids.size, total_count: @digest_run.reload.total_count } }
+      format.html { redirect_to admin_digest_path(@digest_run), notice: "Regenerating #{email_ids.size} emails" }
     end
   end
 

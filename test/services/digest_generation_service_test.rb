@@ -385,6 +385,44 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal initial_count + added, run.total_count
   end
 
+  test "additional_eligible_users with no count returns all eligible users not in run" do
+    User.real.where.not(email_address: [nil, ""]).update_all(email_frequency: "daily")
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", limit: 1)
+
+    existing_ids = run.digest_emails.pluck(:user_id)
+    all_additional = service.additional_eligible_users(run)  # no count = no limit
+
+    # Should return ALL eligible users not in the run
+    assert all_additional.count > 0, "Precondition: need more eligible users than in run"
+    all_additional.each do |user|
+      refute_includes existing_ids, user.id
+    end
+
+    # Verify no limit was applied — should match a large-count query
+    with_large_count = service.additional_eligible_users(run, count: 99999)
+    assert_equal with_large_count.count, all_additional.count
+  end
+
+  test "add_users_to_run with queue_jobs false inserts without queuing" do
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", limit: 1)
+    initial_count = run.digest_emails.count
+
+    new_users = service.additional_eligible_users(run, count: 2)
+    skip "Not enough eligible users for this test" if new_users.count == 0
+
+    # Should NOT queue any jobs
+    UserEmailGenerationJob.expects(:perform_later).never
+
+    added = DigestGenerationService.add_users_to_run!(run, users: new_users, queue_jobs: false)
+    assert added > 0
+    run.reload
+    assert_equal initial_count + added, run.digest_emails.count
+    assert_equal initial_count + added, run.total_count
+  end
+
   test "falls back to recent posts when none in date window" do
     # Make all posts older than 30 days, spread out so none are within 7 days of each other
     Post.published.update_all(published_at: 60.days.ago)

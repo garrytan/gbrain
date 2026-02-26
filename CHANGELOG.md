@@ -4,7 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-<<<<<<< HEAD
+## [1.9.9.0] - 2026-02-25
+
+### Fixed
+- **Digest "All" regenerate only covered existing emails** — selecting "All — regenerate every email" in the Regenerate Digest modal only regenerated emails already in the run (e.g. 50 if the run was created with a limit). Now adds ALL eligible users not yet in the run before regenerating, so a limited test run can expand to full audience.
+- **Regenerate jobs not queued after status reset** — for "generated" and "generated_plus_n" scopes, `update_all(status: "pending")` ran before `find_each` to queue jobs, but the WHERE clause still filtered for non-pending statuses, returning zero results. Now captures email IDs before the update so jobs are always queued.
+
 ## [1.9.7.0] - 2026-02-25
 
 ### Fixed
