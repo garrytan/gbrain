@@ -75,18 +75,21 @@ class DigestGenerationService
   end
 
   # Find eligible users who are NOT already in a digest run.
-  # Used by the "generated_plus_n" regenerate scope to add more users incrementally.
-  def additional_eligible_users(digest_run, count:)
+  # Used by regenerate scopes to add more users incrementally.
+  # Pass count: nil (default) to return ALL eligible users not in the run.
+  def additional_eligible_users(digest_run, count: nil)
     existing_user_ids = digest_run.user_emails.pluck(:user_id)
-    eligible_users(digest_run.frequency, digest_run.audience)
+    scope = eligible_users(digest_run.frequency, digest_run.audience)
       .where.not(id: existing_user_ids)
       .order(:id)
-      .limit(count)
+    scope = scope.limit(count) if count
+    scope
   end
 
   # Bulk insert UserEmail records for a set of users and queue generation jobs.
   # Single source of truth for the insert schema (used by generate! and regenerate).
-  def self.add_users_to_run!(run, users:)
+  # Pass queue_jobs: false when the caller will handle job queuing (e.g. regenerate "all" scope).
+  def self.add_users_to_run!(run, users:, queue_jobs: true)
     return 0 if users.respond_to?(:none?) ? users.none? : users.empty?
 
     attrs = users.map do |user|
@@ -107,9 +110,10 @@ class DigestGenerationService
     new_count = users.respond_to?(:count) ? users.count : users.size
     run.update!(total_count: run.total_count + new_count) unless run.total_count == new_count
 
-    # Queue generation jobs for the new emails
-    run.user_emails.where(user_id: users.map(&:id), status: "pending")
-      .find_each { |e| UserEmailGenerationJob.perform_later(e.id) }
+    if queue_jobs
+      run.user_emails.where(user_id: users.map(&:id), status: "pending")
+        .find_each { |e| UserEmailGenerationJob.perform_later(e.id) }
+    end
 
     new_count
   end

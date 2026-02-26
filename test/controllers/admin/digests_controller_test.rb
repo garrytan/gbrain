@@ -1,6 +1,8 @@
 require "test_helper"
 
 class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
+  include ActiveJob::TestHelper
+
   setup do
     @admin = users(:admin_user)
     sign_in_as(@admin)
@@ -148,6 +150,67 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     data = JSON.parse(response.body)
     assert_equal "generating", data["status"]
     assert data.key?("total_count")
+  end
+
+  test "regenerate with scope all adds all eligible users not in run" do
+    stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
+
+    # Create a limited run so some eligible users are missing
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", limit: 1)
+    initial_count = run.digest_emails.count
+    assert_equal 1, initial_count
+
+    # Ensure there are more eligible users than what's in the run
+    total_eligible = User.real.where(email_frequency: "daily")
+      .where.not(email_address: [nil, ""])
+      .joins(:membership).where.not(memberships: { status: "rejected" }).distinct.count
+    skip "Need more than 1 eligible user" unless total_eligible > 1
+
+    post regenerate_admin_digest_path(run), params: { scope: "all" }, as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+
+    # Should have added users — total_count should now equal all eligible
+    run.reload
+    assert run.digest_emails.count > initial_count, "All scope should add missing eligible users"
+    assert_equal total_eligible, run.digest_emails.count
+  end
+
+  test "regenerate with scope all queues jobs for all emails" do
+    stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", limit: 1)
+
+    total_eligible = User.real.where(email_frequency: "daily")
+      .where.not(email_address: [nil, ""])
+      .joins(:membership).where.not(memberships: { status: "rejected" }).distinct.count
+    skip "Need more than 1 eligible user" unless total_eligible > 1
+
+    assert_enqueued_jobs total_eligible, only: UserEmailGenerationJob do
+      post regenerate_admin_digest_path(run), params: { scope: "all" }, as: :json
+    end
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal total_eligible, data["regenerating"]
+  end
+
+  test "regenerate with scope generated queues jobs after resetting statuses" do
+    run = digest_runs(:ready_for_review_run)
+    # Set up emails as generated/failed
+    run.digest_emails.first.update!(status: "generated")
+    run.digest_emails.last.update!(status: "failed", error_message: "timeout")
+    generated_count = run.digest_emails.where(status: %w[generated approved skipped failed]).count
+    assert generated_count > 0, "Precondition: need generated/failed emails"
+
+    assert_enqueued_jobs generated_count, only: UserEmailGenerationJob do
+      post regenerate_admin_digest_path(run), params: { scope: "generated" }, as: :json
+    end
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal generated_count, data["regenerating"]
   end
 
   test "regenerate clears stale fields on reset" do
