@@ -576,6 +576,22 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_includes result, "<iframe"
   end
 
+  test "markdown_with_chat_embeds handles card with title override" do
+    result = markdown_with_chat_embeds("{{card:https://nytimes.com/2025/article-slug|Real Article Title}}", [])
+
+    assert_includes result, "Real Article Title"
+    refute_includes result, "{{card:"
+    # Title in the card should be our override, not the URL-slug-derived "Article Slug"
+    refute_includes result, ">Article Slug<"
+  end
+
+  test "markdown_with_chat_embeds handles card without title (backward compat)" do
+    result = markdown_with_chat_embeds("{{card:https://example.com/article}}", [])
+
+    assert_includes result, "example.com"
+    refute_includes result, "{{card:"
+  end
+
   test "markdown_with_chat_embeds handles pdf embed syntax" do
     result = markdown_with_chat_embeds("Check out this document:\n\n{{pdf:https://example.com/doc.pdf}}", [])
 

@@ -4,14 +4,14 @@ class LinkCardRenderer
   class << self
     # Render a link card for a URL
     # Looks up ContentSource for og:image metadata
-    def render(url)
+    def render(url, title: nil)
       # Try to find the ContentSource for this URL
       source = ContentSource.find_by_url(url)
 
       # Get og:image from ContentMedia or metadata
       og_image_url = find_og_image(source)
 
-      raw_title = source&.title || extract_title_from_url(url)
+      raw_title = title || source&.title || extract_title_from_url(url)
       domain = extract_domain(url)
       title = clean_title_for_display(raw_title, domain)
 

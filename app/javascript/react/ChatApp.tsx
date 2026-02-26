@@ -481,10 +481,10 @@ function renderMarkdown(text: string): string {
     /\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+[^}]*)\}\}/gi,
     (_, url) => { embeds.push({ type: 'tweet', url }); return `STREAM_EMBED_${embeds.length - 1}`; }
   );
-  // {{card:URL}}
+  // {{card:URL}} or {{card:URL|Title}}
   processed = processed.replace(
-    /\{\{card:(https?:\/\/[^}]+)\}\}/g,
-    (_, url) => { embeds.push({ type: 'card', url }); return `STREAM_EMBED_${embeds.length - 1}`; }
+    /\{\{card:(https?:\/\/[^}|]+)(?:\|([^}]*))?\}\}/g,
+    (_, url, caption) => { embeds.push({ type: 'card', url: url.trim(), caption }); return `STREAM_EMBED_${embeds.length - 1}`; }
   );
   // {{youtube:URL_OR_ID|caption?}}
   processed = processed.replace(
@@ -515,7 +515,8 @@ function renderMarkdown(text: string): string {
         const escaped = escapeHtml(embed.url);
         let domain = 'View link';
         try { domain = new URL(embed.url).hostname; } catch { /* noop */ }
-        embedHtml = `<div class="my-2 p-3 rounded-lg border border-gray-200 bg-gray-50"><a href="${escaped}" target="_blank" rel="noopener" class="text-sm text-earth-dark hover:underline">${escapeHtml(domain)} &rarr;</a></div>`;
+        const label = embed.caption || domain;
+        embedHtml = `<div class="my-2 p-3 rounded-lg border border-gray-200 bg-gray-50"><a href="${escaped}" target="_blank" rel="noopener" class="text-sm text-earth-dark hover:underline">${escapeHtml(label)} &rarr;</a></div>`;
         break;
       }
       case 'youtube': {
