@@ -146,6 +146,18 @@ else
 fi
 
 export INSTANCE=$WORKSPACE_NAME
+
+# Write PORT to .env so mailer default_url_options picks up the correct port.
+# Conductor sets CONDUCTOR_PORT; worktrees compute a hash-based port later.
+if [ -n "$CONDUCTOR_PORT" ]; then
+  if grep -q "^PORT=" .env; then
+    sed -i '' "s/^PORT=.*/PORT=$CONDUCTOR_PORT/" .env
+    echo "  Updated PORT=$CONDUCTOR_PORT in .env"
+  else
+    echo "PORT=$CONDUCTOR_PORT" >> .env
+    echo "  Added PORT=$CONDUCTOR_PORT to .env"
+  fi
+fi
 echo ""
 
 # ─── Step 2b: Git hooks ──────────────────────────────────────
@@ -213,6 +225,15 @@ if [ "$IS_WORKTREE" = "1" ] || [ "$FORCE_RESTORE" = "1" ]; then
 EOF
   echo "  Port: $port (from hash of '$WORKSPACE_NAME')"
   echo "  Written to .claude/launch.json"
+
+  # Write PORT to .env so mailer default_url_options uses the worktree port
+  if grep -q "^PORT=" .env; then
+    sed -i '' "s/^PORT=.*/PORT=$port/" .env
+    echo "  Updated PORT=$port in .env"
+  else
+    echo "PORT=$port" >> .env
+    echo "  Added PORT=$port to .env"
+  fi
   echo ""
 fi
 
