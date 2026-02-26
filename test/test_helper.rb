@@ -103,6 +103,17 @@ module ActiveSupport
           metadata: {}
         })
 
+        # Stub Captain (news article datasets)
+        CaptainService.stubs(:available?).returns(false)
+        CaptainService.stubs(:fetch_article).returns({
+          title: "Stubbed Article", author: "Test Author", date: "2026-02-20",
+          content: "Stubbed article content", chars: 100, url: "https://example.com", dataset: "washpost"
+        })
+        CaptainService.stubs(:search).returns({
+          results: [], total_results: 0, query: "stubbed"
+        })
+        CaptainService.stubs(:search_all).returns({ results: [], errors: [] })
+
         # Stub Exa web search
         WebSearchService.stubs(:search).returns({
           results: [{ title: "Stubbed Web Result", url: "https://example.com/article",
