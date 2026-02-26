@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.10.2] - 2026-02-25
+
+### Fixed
+- **Story posts missing commentary after clustering cron** — `StoryReingestJob` clustered posts into stories daily but never triggered `StoryRegenerationJob` to generate per-post commentary. Now auto-enqueues regeneration for any touched story with missing commentary.
+
 ## [1.9.10.1] - 2026-02-25
 
 ### Fixed
