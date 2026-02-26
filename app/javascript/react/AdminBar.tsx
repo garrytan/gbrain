@@ -504,7 +504,9 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
-  const [tier, setTier] = useState<'quick' | 'lfg' | 'mega'>('quick');
+  const [tier, setTier] = useState<'quick' | 'lfg' | 'mega'>(
+    (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg'
+  );
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
@@ -987,12 +989,12 @@ Make the tone more measured`}
                     value={tier}
                     onChange={(e) => setTier(e.target.value as 'quick' | 'lfg' | 'mega')}
                     disabled={isGenerating}
-                    className="text-sm px-2 py-1 rounded bg-white/10 border border-white/20 text-white"
+                    className="text-sm px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
                     data-testid="tier-select"
                   >
-                    <option value="quick">Quick (Sonnet 4.6)</option>
-                    <option value="lfg">LFG (Opus 4.6 Max Thinking)</option>
-                    <option value="mega" disabled={(post.versions_count ?? 0) < 1}>
+                    <option value="quick" className="bg-gray-800 text-white">Quick (Sonnet 4.6)</option>
+                    <option value="lfg" className="bg-gray-800 text-white">LFG (Opus 4.6 Max Thinking)</option>
+                    <option value="mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) < 1}>
                       MEGA ULTRA LFG (Version Synthesis)
                     </option>
                   </select>

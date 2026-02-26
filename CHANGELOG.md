@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.10.3] - 2026-02-26
+
+### Fixed
+- **Quality tier dropdown invisible on dark admin bar** — native `<option>` elements didn't inherit white text on the dark background, rendering the dropdown blank. Added explicit dark background and white text to both `<select>` and `<option>` elements.
+
+### Changed
+- **Quality tier defaults to best available** — dropdown now defaults to MEGA (version synthesis) when the post has prior versions, otherwise LFG (Opus 4.6 max thinking), instead of always defaulting to Quick.
+
 ## [1.9.10.2] - 2026-02-25
 
 ### Fixed
