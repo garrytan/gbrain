@@ -45,6 +45,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ### Chat & RAG
 - [ ] **Agent meta prompt reliability** — Strengthen prompt instructions to always output agent_meta, add eval cases, validate JSON more strictly. **Depends on:** `/admin/chats` showing sparse data.
 - [ ] **ApplicantAffinityScorer RAG context** — Retrieve GL posts/tweets about applicant's stated issues to ground scoring in actual community positions.
+- [ ] **Captain → UrlContentFetcher integration** — Use Captain as primary fetcher for washingtonpost.com, nytimes.com, sfstandard.com URLs in the ingestion pipeline. Currently these hit Firecrawl → 403 → store URL only (no article content reaches RAG). With Captain, paywalled articles would get full content, chunking, and embeddings. Integration point: `UrlContentFetcher#fetch_article`, try Captain before Firecrawl for `CaptainService::DATASETS` domains. Start in `app/services/url_content_fetcher.rb` lines 195-243. **Depends on:** Captain chat tool proving reliable in production usage.
 - [ ] **Worthiness-aware RAG** — Use XPost worthiness classification to filter what goes into RAG. Prevent low-quality content from polluting search results.
 - [ ] **Media content in RAG** — Create ContentChunks for video transcripts, image OCR text. Add `content_media_id` to ContentChunk.
 
