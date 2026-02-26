@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.10.1] - 2026-02-25
+
+### Fixed
+- **CSS/style tag content leaking in inbox display** — `sanitize_html` stripped `<style>` tags but kept their text content, causing CSS rules to appear as visible text (e.g. conv-2446). Now pre-strips with Nokogiri before Rails sanitize.
+
+### Added
+- **Gmail-style reply quoting in response emails** — sent response emails now include the original message quoted below the reply with attribution ("On [date], [sender] wrote:"). HTML uses Gmail-compatible blockquote; text uses `>` prefix. Extracted `quote_original` to `UserEmailHelper` for shared use.
+
 ## [1.9.10.0] - 2026-02-25
 
 ### Added

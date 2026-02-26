@@ -240,4 +240,63 @@ class UserMailerTest < ActionMailer::TestCase
     assert_includes body_text, "-#{admin.first_name}"
     refute_includes body_text, "{{signoff}}"
   end
+
+  # ─── Reply quoting ──────────────────────────────────────────────
+
+  test "response email includes quoted original in HTML part" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to hear from you!", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id
+    )
+
+    mail = UserMailer.response(response)
+    html = mail.html_part.body.to_s
+    assert_includes html, "gmail_quote"
+    assert_includes html, "<blockquote"
+    assert_includes html, "Thanks Garry!"
+    assert_includes html, "verified@example.com wrote:"
+  end
+
+  test "response email includes quoted original in text part" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to hear from you!", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id
+    )
+
+    mail = UserMailer.response(response)
+    text = mail.text_part.body.to_s
+    assert_includes text, "> Thanks Garry!"
+    assert_includes text, "verified@example.com wrote:"
+  end
+
+  test "response email without in_response_to_reply has no blockquote" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Just checking in.",
+      conversation_id: @thread_root.id
+    )
+
+    mail = UserMailer.response(response)
+    html = mail.html_part.body.to_s
+    refute_includes html, "gmail_quote"
+    refute_includes html, "<blockquote"
+  end
+
+  test "response email strips style tags from quoted html_body" do
+    @reply.update!(html_body: '<style>.foo { color: red; }</style><p>Thanks Garry!</p>')
+
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "You're welcome!", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id
+    )
+
+    mail = UserMailer.response(response)
+    html = mail.html_part.body.to_s
+    assert_includes html, "Thanks Garry!"
+    refute_includes html, ".foo"
+    refute_includes html, "color: red"
+  end
 end

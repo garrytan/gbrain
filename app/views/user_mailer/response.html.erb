@@ -4,6 +4,9 @@
 <body style="margin: 0; padding: 0;">
   <div dir="ltr" style="font-size:small;font-family:arial,helvetica,sans-serif;color:#000000">
     <%= body_to_html(@body, magic_link_urls: @magic_link_urls) %>
+    <% if @quoted_html %>
+      <%= @quoted_html %>
+    <% end %>
   </div>
 </body>
 </html>

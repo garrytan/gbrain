@@ -12,6 +12,7 @@
 #
 class InboundEmailHandler
   include Rails.application.routes.url_helpers
+  include UserEmailHelper
 
   def initialize(reply, has_attachments: false)
     @reply = reply
@@ -103,13 +104,6 @@ class InboundEmailHandler
         #{quoted}
       BODY
     end
-  end
-
-  def quote_original(reply)
-    date = reply.received_at&.strftime("%b %d, %Y at %l:%M %p") || "recently"
-    body = reply.extracted_body || reply.raw_body || ""
-    quoted_lines = body.lines.map { |line| "> #{line}" }.join
-    "On #{date}, #{reply.from_email} wrote:\n#{quoted_lines}"
   end
 
   def magic_link_url_for_user
