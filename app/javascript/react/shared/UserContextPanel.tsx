@@ -124,6 +124,18 @@ export function UserContextPanel({
 
       {children}
 
+      {memories.length > 0 && (
+        <div className="border-t border-gray-200 pt-2 mb-2.5">
+          <div className="text-[11px] font-semibold text-gray-400 mb-1 uppercase tracking-wide">Memories</div>
+          {memories.map((m, i) => (
+            <div key={i} className="text-xs mb-[3px] flex gap-1">
+              <span className="text-gray-400 shrink-0">{m.category}:</span>
+              <span className="text-gray-700">{m.content}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {hasEssays && (
         <div className="border-t border-gray-200 pt-2">
           <div className="text-[11px] font-semibold text-gray-400 mb-1 uppercase tracking-wide">Essays</div>
@@ -143,17 +155,6 @@ export function UserContextPanel({
         </div>
       )}
 
-      {memories.length > 0 && (
-        <div className="border-t border-gray-200 pt-2 mt-2">
-          <div className="text-[11px] font-semibold text-gray-400 mb-1 uppercase tracking-wide">Memories</div>
-          {memories.map((m, i) => (
-            <div key={i} className="text-xs mb-[3px] flex gap-1">
-              <span className="text-gray-400 shrink-0">{m.category}:</span>
-              <span className="text-gray-700">{m.content}</span>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

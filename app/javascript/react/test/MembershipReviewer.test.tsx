@@ -44,6 +44,10 @@ const mockMemberships: MembershipData[] = [
     },
     applied_at: '2026-02-01T10:00:00Z',
     lifetime: false,
+    memories: [
+      { category: 'civic', content: 'Active in local housing advocacy' },
+      { category: 'voting', content: 'Voted for Measure A in 2025' },
+    ],
     screening: {
       affinity_score: 62,
       affinity_reasoning: 'Strong YIMBY alignment, pro-housing advocacy.',
@@ -96,6 +100,7 @@ const mockMemberships: MembershipData[] = [
     },
     applied_at: '2026-02-02T12:00:00Z',
     lifetime: false,
+    memories: [],
     screening: null,
     social_connections: [],
     welcome_email: null,
@@ -343,6 +348,21 @@ describe('MembershipReviewer', () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText(/"YIMBY tech founder, pro-housing, Oakland parent."/)).toBeInTheDocument();
+    });
+  });
+
+  it('renders memories above essays', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByText('Memories')).toBeInTheDocument();
+      expect(screen.getByText('Active in local housing advocacy')).toBeInTheDocument();
+      expect(screen.getByText('Voted for Measure A in 2025')).toBeInTheDocument();
+      // Verify memories appear before essays in the DOM
+      const contextPanel = document.querySelector('.w-\\[280px\\]');
+      const text = contextPanel!.textContent || '';
+      const memoriesIdx = text.indexOf('Memories');
+      const essaysIdx = text.indexOf('Essays');
+      expect(memoriesIdx).toBeLessThan(essaysIdx);
     });
   });
 

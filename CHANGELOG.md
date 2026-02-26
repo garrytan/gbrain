@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.10.0] - 2026-02-25
+
+### Added
+- **Memories in membership reviewer** — applicant context panel now shows user memories (civic, personal, voting, etc.) above essays, giving reviewers richer context when evaluating applications.
+
+### Fixed
+- **Admin dashboard slow load** — cached 6 nav-count queries (5-min TTL) in a single `Rails.cache.fetch`, replaced inline `XThread.scheduled.count` in layout with cached ivar, fixed N+1 on recent users, and removed duplicate `Membership.applied.count` query.
+
 ## [1.9.9.0] - 2026-02-25
 
 ### Fixed
