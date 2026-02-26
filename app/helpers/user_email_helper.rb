@@ -102,6 +102,52 @@ module UserEmailHelper
   alias_method :digest_body_to_html, :body_to_html
   alias_method :digest_body_to_text, :body_to_text
 
+  # Builds Gmail-style HTML blockquote for quoting the original message
+  # in response emails. Returns nil if reply is nil.
+  #
+  #   <div class="gmail_quote">
+  #     <div class="gmail_attr">On Feb 10, 2026, sender@example.com wrote:<br></div>
+  #     <blockquote style="margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex">
+  #       [original message]
+  #     </blockquote>
+  #   </div>
+  def quoted_reply_html(reply)
+    return nil if reply.nil?
+
+    date = reply.received_at&.strftime("%a, %b %-d, %Y at %-l:%M %p") || "recently"
+    sender = reply.from_email || "unknown sender"
+    attribution = "On #{date}, #{sender} wrote:"
+
+    content = if reply.html_body.present?
+      sanitize_quoted_html(reply.html_body)
+    else
+      plain = reply.extracted_body || reply.raw_body || ""
+      ERB::Util.html_escape(plain).gsub("\n", "<br>")
+    end
+
+    <<~HTML.html_safe
+      <div><br></div>
+      <div class="gmail_quote">
+        <div dir="ltr" class="gmail_attr">#{ERB::Util.html_escape(attribution)}<br></div>
+        <blockquote class="gmail_quote" style="margin:0 0 0 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+          #{content}
+        </blockquote>
+      </div>
+    HTML
+  end
+
+  # Builds plain-text quoted reply with > prefix for text email part.
+  # Shared by InboundEmailHandler (cold reply drafts) and UserMailer (sent emails).
+  # Returns nil if reply is nil.
+  def quote_original(reply)
+    return nil if reply.nil?
+
+    date = reply.received_at&.strftime("%b %d, %Y at %l:%M %p") || "recently"
+    body = reply.extracted_body || reply.raw_body || ""
+    quoted_lines = body.lines.map { |line| "> #{line.rstrip}" }.join("\n")
+    "On #{date}, #{reply.from_email} wrote:\n#{quoted_lines}"
+  end
+
   # Build magic link URLs for click-to-login authentication.
   # Shared by DigestMailer and UserMailer.
   def build_magic_link_urls(user)
@@ -117,6 +163,19 @@ module UserEmailHelper
   end
 
   private
+
+  # Strips dangerous elements from HTML before quoting in a blockquote.
+  # Removes <style>/<script>/<link> elements and HTML comments entirely
+  # (Rails sanitize strips the tag but keeps inner text, leaking CSS rules).
+  def sanitize_quoted_html(html)
+    doc = Nokogiri::HTML.fragment(html)
+    doc.css("style, script, link").remove
+    doc.xpath("//comment()").remove
+
+    ActionController::Base.helpers.sanitize(doc.to_html,
+      tags: %w[p br div span a b i em strong ul ol li blockquote pre code h1 h2 h3 h4 h5 h6 img hr table tr td th thead tbody],
+      attributes: %w[href src alt style target rel])
+  end
 
   # Add https:// to bare garryslist.org URLs that lack a protocol prefix.
   # LLMs often output "garryslist.org/chat" instead of "https://garryslist.org/chat".

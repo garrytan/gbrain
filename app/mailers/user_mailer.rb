@@ -37,6 +37,11 @@ class UserMailer < ApplicationMailer
     # Safety net: resolve any remaining {{signoff}} placeholder
     @body = UserEmail.resolve_signoff_in(user_email.body, admin&.first_name || "Garry")
 
+    # Build quoted original for Gmail-style reply threading
+    @reply = user_email.in_response_to_reply
+    @quoted_html = quoted_reply_html(@reply)
+    @quoted_text = quote_original(@reply)
+
     # Recipient: admin-edited final_to, or derive from user/reply
     default_recipient = [user_email.user&.email_address ||
                           user_email.in_response_to_reply&.from_email].compact

@@ -153,6 +153,100 @@ class UserEmailHelperTest < ActionView::TestCase
     refute_includes result, "garryslist.org/chat"
   end
 
+  # --- quoted_reply_html tests ---
+
+  test "quoted_reply_html returns nil for nil reply" do
+    assert_nil quoted_reply_html(nil)
+  end
+
+  test "quoted_reply_html uses html_body when available" do
+    reply = OpenStruct.new(
+      html_body: "<p>Hello <b>world</b></p>",
+      extracted_body: "Hello world",
+      raw_body: "Hello world",
+      from_email: "user@example.com",
+      received_at: Time.new(2026, 2, 10, 13, 30, 0)
+    )
+    result = quoted_reply_html(reply)
+    assert_includes result, "gmail_quote"
+    assert_includes result, "<blockquote"
+    assert_includes result, "Hello"
+    assert_includes result, "<b>world</b>"
+    assert_includes result, "user@example.com wrote:"
+  end
+
+  test "quoted_reply_html falls back to plain text when no html_body" do
+    reply = OpenStruct.new(
+      html_body: nil,
+      extracted_body: "Line one\nLine two",
+      raw_body: "Line one\nLine two",
+      from_email: "user@example.com",
+      received_at: Time.new(2026, 2, 10, 13, 30, 0)
+    )
+    result = quoted_reply_html(reply)
+    assert_includes result, "gmail_quote"
+    assert_includes result, "Line one<br>Line two"
+  end
+
+  test "quoted_reply_html strips style tags from html_body" do
+    reply = OpenStruct.new(
+      html_body: '<style>.foo { color: red; }</style><p>Actual text</p>',
+      extracted_body: "Actual text",
+      raw_body: "Actual text",
+      from_email: "user@example.com",
+      received_at: Time.new(2026, 2, 10, 13, 30, 0)
+    )
+    result = quoted_reply_html(reply)
+    assert_includes result, "Actual text"
+    refute_includes result, ".foo"
+    refute_includes result, "color: red"
+  end
+
+  test "quoted_reply_html strips HTML comments from html_body" do
+    reply = OpenStruct.new(
+      html_body: '<!-- comment --><p>Visible</p>',
+      extracted_body: "Visible",
+      raw_body: "Visible",
+      from_email: "user@example.com",
+      received_at: Time.new(2026, 2, 10, 13, 30, 0)
+    )
+    result = quoted_reply_html(reply)
+    assert_includes result, "Visible"
+    refute_includes result, "comment"
+  end
+
+  # --- quote_original tests ---
+
+  test "quote_original returns nil for nil reply" do
+    assert_nil quote_original(nil)
+  end
+
+  test "quote_original formats with > prefix and attribution" do
+    reply = OpenStruct.new(
+      extracted_body: "Thanks Garry!\nGreat stuff.",
+      raw_body: "Thanks Garry!\nGreat stuff.",
+      from_email: "user@example.com",
+      received_at: Time.new(2026, 2, 10, 13, 30, 0)
+    )
+    result = quote_original(reply)
+    assert_includes result, "On Feb 10, 2026"
+    assert_includes result, "user@example.com wrote:"
+    assert_includes result, "> Thanks Garry!"
+    assert_includes result, "> Great stuff."
+  end
+
+  test "quote_original uses raw_body when extracted_body is nil" do
+    reply = OpenStruct.new(
+      extracted_body: nil,
+      raw_body: "Raw content here",
+      from_email: "user@example.com",
+      received_at: nil
+    )
+    result = quote_original(reply)
+    assert_includes result, "> Raw content here"
+    assert_includes result, "recently"
+  end
+
   # --- full welcome email pipeline (realistic LLM output) ---
 
   test "realistic welcome email body renders all links correctly" do
