@@ -6,11 +6,23 @@ class Admin::BaseController < ApplicationController
   private
 
   def set_nav_counts
-    @pending_count = Post.pending_review.count
-    @generating_failed_count = Post.generating_or_failed.count
-    @pending_memberships_count = Membership.applied.count
-    @needs_review_replies_count = UserReply.where(inbox_status: %w[needs_review approved])
-      .where.not(conversation_id: nil).distinct.count(:conversation_id)
-    @draft_stories_count = Story.draft.count
+    counts = Rails.cache.fetch("admin/nav_counts", expires_in: 5.minutes) do
+      {
+        pending: Post.pending_review.count,
+        generating_failed: Post.generating_or_failed.count,
+        pending_memberships: Membership.applied.count,
+        needs_review_replies: UserReply.where(inbox_status: %w[needs_review approved])
+          .where.not(conversation_id: nil).distinct.count(:conversation_id),
+        draft_stories: Story.draft.count,
+        scheduled_threads: XThread.scheduled.count
+      }
+    end || {}
+
+    @pending_count = counts[:pending]
+    @generating_failed_count = counts[:generating_failed]
+    @pending_memberships_count = counts[:pending_memberships]
+    @needs_review_replies_count = counts[:needs_review_replies]
+    @draft_stories_count = counts[:draft_stories]
+    @scheduled_threads_count = counts[:scheduled_threads]
   end
 end
