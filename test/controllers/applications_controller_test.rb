@@ -12,6 +12,7 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
     get apply_path
     assert_response :success
     assert_select "h2", /Apply to Garry's List/
+    assert_match /never sell your data/i, response.body
   end
 
   test "new redirects to membership if already authenticated" do
