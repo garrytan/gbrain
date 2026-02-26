@@ -552,6 +552,9 @@ class Admin::MembershipsController < Admin::BaseController
         recommendation: screening.recommendation,
         flags: screening.flags
       } : nil,
+      memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
+        { category: m.category, content: m.content }
+      },
       social_connections: user.social_connections.map { |sc|
         { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified_at.present? }
       },

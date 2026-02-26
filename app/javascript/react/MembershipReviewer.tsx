@@ -9,7 +9,7 @@ import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import { UserContextPanel } from './shared/UserContextPanel';
 import DeliveryTimeline from './shared/DeliveryTimeline';
-import type { SocialConnection, ScreeningFlag } from './shared/types';
+import type { SocialConnection, ScreeningFlag, Memory } from './shared/types';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -68,6 +68,7 @@ interface MembershipData {
   approved_at: string | null;
   approved_by: { id: number; name: string } | null;
   lifetime: boolean;
+  memories: Memory[];
   screening: Screening | null;
   social_connections: SocialConnection[];
   welcome_email: WelcomeEmail | null;
@@ -1100,7 +1101,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         civic_anger_story: current.user.civic_anger_story,
       }}
       socialConnections={current.social_connections}
-      memories={[]}
+      memories={current.memories || []}
     />
   ) : (
     <div className="p-6 text-gray-400 text-[13px] text-center">Select an applicant</div>
