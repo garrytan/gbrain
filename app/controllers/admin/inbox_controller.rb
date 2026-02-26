@@ -488,7 +488,13 @@ class Admin::InboxController < Admin::BaseController
   end
 
   def sanitize_html(html)
-    ActionController::Base.helpers.sanitize(html,
+    # Pre-strip elements whose TEXT content leaks through Rails sanitize
+    # (sanitize strips the tag but keeps inner text — CSS rules become visible)
+    doc = Nokogiri::HTML.fragment(html)
+    doc.css("style, script, link").remove
+    doc.xpath("//comment()").remove
+
+    ActionController::Base.helpers.sanitize(doc.to_html,
       tags: %w[p br div span a b i em strong ul ol li blockquote pre code h1 h2 h3 h4 h5 h6 img hr table tr td th thead tbody],
       attributes: %w[href src alt class style target rel])
   end
