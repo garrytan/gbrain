@@ -1,0 +1,24 @@
+People you should meet
+======================
+
+Hey <%= @first_name %> — <%= @event.name %> is coming up<% if @event.event_date %> on <%= @event.event_date.strftime("%A, %B %d") %><% end %>. We matched you with some people we think you'd enjoy meeting.
+
+<%= @group.name %>
+<%= @group.connection_theme %>
+
+<% @other_members.each do |member| %>
+<%= member["name"] || member[:name] %>
+<% summary = member["summary"] || member[:summary] %><% if summary.present? %><%= summary %><% end %>
+
+<% end %>
+<% if @talking_points.present? %>
+Things to talk about:
+<% @talking_points.each do |point| %>
+- <%= point %>
+<% end %>
+<% end %>
+<% if @event.event_date %>
+<%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+<% end %><% if @event.location.present? %>
+<%= @event.location %>
+<% end %>

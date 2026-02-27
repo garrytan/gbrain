@@ -21,6 +21,18 @@ class EventMailer < ApplicationMailer
     send_template(:confirmation, default_subject: "You're confirmed: #{@event.name}", show_rsvp: false)
   end
 
+  def you_should_meet(event_meeting_email)
+    @email = event_meeting_email
+    @user = event_meeting_email.user
+    @group = event_meeting_email.event_meeting_group
+    @event = event_meeting_email.event
+    @first_name = @user.name&.split&.first || "there"
+    @other_members = @group.other_members(@user.id)
+    @talking_points = @group.talking_points
+
+    mail(to: @user.email_address, subject: @email.subject)
+  end
+
   private
 
   def set_invitation_vars(event_invitation)

@@ -103,6 +103,32 @@
     </div>
   </div>
 
+  <%# ═══ You Should Meet ═══ %>
+  <div class="card p-4 mb-4">
+    <div class="flex items-center justify-between">
+      <div>
+        <h2 class="text-sm font-semibold" style="color: var(--earth-mid, #4A4840);">You Should Meet</h2>
+        <% case @event.you_should_meet_status %>
+        <% when "generating" %>
+          <p class="text-xs text-muted mt-1">Generating groups...</p>
+        <% when "ready" %>
+          <p class="text-xs text-muted mt-1">
+            <%= @event.event_meeting_groups.count %> groups &middot;
+            <%= @event.event_meeting_emails.count %> emails
+            <% if @event.you_should_meet_generated_at %>
+              &middot; Generated <%= time_ago_in_words(@event.you_should_meet_generated_at) %> ago
+            <% end %>
+          </p>
+        <% when "failed" %>
+          <p class="text-xs mt-1" style="color: var(--bridge);">Generation failed</p>
+        <% else %>
+          <p class="text-xs text-muted mt-1">Not generated yet</p>
+        <% end %>
+      </div>
+      <%= link_to "Manage", admin_event_you_should_meet_path(@event), class: "btn btn-secondary btn-sm" %>
+    </div>
+  </div>
+
   <%# ═══ Stats Bar ═══ %>
   <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
     <div class="stat-card">
