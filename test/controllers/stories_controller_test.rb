@@ -150,12 +150,13 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_match(/proposed wealth tax/, response.body)
   end
 
-  test "show displays channel tags" do
+  test "show does not display channel tags" do
     @story.channels << channels(:housing) unless @story.channels.include?(channels(:housing))
 
     get story_path(@story)
     assert_response :success
-    assert_match(/Housing/, response.body)
+    # Channel chiclets removed from story show page for cleaner design
+    assert_no_match(/bg-fog.*Housing/, response.body)
   end
 
   test "show displays posts in the story" do
