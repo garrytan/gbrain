@@ -43,14 +43,14 @@ class FunnelSnapshotTest < ActiveSupport::TestCase
     assert_equal 0, totals[:applications]
   end
 
-  test "totals_for with 1 day range includes yesterday and today" do
+  test "totals_for with 1 day range includes today only" do
     FunnelSnapshot.create!(date: 1.day.ago.to_date, visitors: 500, signups: 50, applications: 25)
     FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
 
     totals = FunnelSnapshot.totals_for(1)
-    assert_equal 600, totals[:visitors]
-    assert_equal 60, totals[:signups]
-    assert_equal 30, totals[:applications]
+    assert_equal 100, totals[:visitors]
+    assert_equal 10, totals[:signups]
+    assert_equal 5, totals[:applications]
   end
 
   test "for_range scope returns correct records" do

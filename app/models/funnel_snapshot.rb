@@ -8,7 +8,8 @@ class FunnelSnapshot < ApplicationRecord
   validates :date, presence: true, uniqueness: true
   validates :signups, :applications, numericality: { greater_than_or_equal_to: 0 }
 
-  scope :for_range, ->(days) { where(date: days.days.ago.to_date..Date.current) }
+  # for_range(1) = today only, for_range(7) = last 7 calendar days, etc.
+  scope :for_range, ->(days) { where(date: (days - 1).days.ago.to_date..Date.current) }
 
   # Returns { visitors:, signups:, applications: } summed over the date range.
   # Single query using BOOL_OR to detect nil visitors.
