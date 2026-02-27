@@ -273,6 +273,11 @@ class DigestEmailEvalRunner
   # Evaluate all expectations from the YAML test case
   def evaluate_expectations(result)
     failures = []
+
+    # Auto-check banned phrases on every email (single source of truth, not YAML-dependent)
+    banned_failure = evaluate_banned_phrases(result)
+    failures << banned_failure if banned_failure
+
     expectations = @test_case["expectations"] || []
 
     expectations.each do |expectation|
@@ -436,6 +441,18 @@ class DigestEmailEvalRunner
     return nil if matched
 
     { type: :lead_story_url, error: "Expected lead story URL (#{urls.join(' or ')}) not found in top section" }
+  end
+
+  # Auto-check for banned AI phrases in body and subject.
+  # Single source of truth — runs on every email regardless of YAML expectations.
+  def evaluate_banned_phrases(result)
+    body = result[:body] || ""
+    subject = result[:subject] || ""
+    combined = "#{body}\n#{subject}".downcase
+    violations = GarryVoiceConcern::BANNED_PHRASES.select { |p| combined.include?(p) }
+    return nil if violations.empty?
+
+    { type: :banned_phrases, error: "Banned AI phrases found: #{violations.join(', ')}" }
   end
 
   def match_pattern?(text, pattern)
