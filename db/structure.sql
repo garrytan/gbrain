@@ -2000,7 +2000,8 @@ CREATE TABLE public.memberships (
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
     skipped_at timestamp(6) without time zone,
-    approved_by_id bigint
+    approved_by_id bigint,
+    team_notes text
 );
 
 
@@ -8267,6 +8268,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260225051005'),
+('20260224194333'),
 ('20260224164650'),
 ('20260224082133'),
 ('20260224081759'),

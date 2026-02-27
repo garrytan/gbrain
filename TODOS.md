@@ -45,6 +45,10 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ### Chat & RAG
 - [ ] **Agent meta prompt reliability** — Strengthen prompt instructions to always output agent_meta, add eval cases, validate JSON more strictly. **Depends on:** `/admin/chats` showing sparse data.
 - [ ] **ApplicantAffinityScorer RAG context** — Retrieve GL posts/tweets about applicant's stated issues to ground scoring in actual community positions.
+- [x] **Captain → UrlContentFetcher integration** — DONE: Captain-first fetch for WaPo/NYT/SF Standard in UrlContentFetcher, background RAG ingestion from chat via CaptainArticleIngestionJob, Captain augments Exa in PostResearchService/PostSourceFinderService/SourceAuditService.
+- [ ] **Captain supplement in NewsScanService** — Add Captain search_all per channel after Exa Phase 1 in daily news scan. Surfaces WaPo/NYT/SF Standard articles that Exa misses. ~40 LOC in `news_scan_service.rb`. **Depends on:** Captain integration proving value in production (Ships 1-3).
+- [ ] **Captain backfill for existing URL-only articles** — Rake task `captain:backfill` to find ContentSources with `paywall_blocked: true` + Captain-supported domains, fetch full content, ingest to RAG. Rate-limited. ~50 LOC. **Depends on:** Ship 1 in production, prod data confirming paywall-blocked records worth upgrading.
+- [ ] **Global Captain rate limiter** — Redis-based counter across all Captain consumers if usage approaches 100/hr API limit. Currently budgeted at ~60-90/hr worst case across chat + research + source finder + source audit. **Depends on:** Monitoring showing rate limit hits.
 - [ ] **Worthiness-aware RAG** — Use XPost worthiness classification to filter what goes into RAG. Prevent low-quality content from polluting search results.
 - [ ] **Media content in RAG** — Create ContentChunks for video transcripts, image OCR text. Add `content_media_id` to ContentChunk.
 

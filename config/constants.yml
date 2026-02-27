@@ -205,6 +205,10 @@ default: &default
     max_preprocess_searches_per_applicant: 2
     max_followup_searches_per_applicant: 3
 
+  captain:
+    chat_rate_limit_per_hour: 100
+    max_searches_per_research: 2
+
   rag:
     distance_threshold: 1.0
 

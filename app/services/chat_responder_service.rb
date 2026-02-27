@@ -12,6 +12,7 @@ class ChatResponderService
     ChatTools::SearchKnowledgeTool,
     ChatTools::NewsExplorerTool,
     (ChatTools::WebSearchTool if WebSearchService.available?),
+    (ChatTools::NewsArticleTool if CaptainService.available?),
     ChatTools::ElectionResultsTool,
     # User memory and profile tools
     ChatTools::UpdateProfileTool,
