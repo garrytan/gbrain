@@ -1,4 +1,19 @@
 class Admin::ContentMediaController < Admin::BaseController
+  def toggle_takedown
+    @media = ContentMedia.unscoped.find(params[:id])
+
+    if @media.taken_down?
+      @media.undo_takedown!
+      render json: { success: true, taken_down: false }
+    else
+      @media.takedown!
+      render json: { success: true, taken_down: true }
+    end
+  rescue => e
+    Rails.logger.error "[ContentMediaController] toggle_takedown failed: #{e.class} - #{e.message}"
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
   def set_thumbnail
     @media = ContentMedia.find(params[:id])
 

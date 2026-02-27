@@ -107,6 +107,46 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Unexpected error", json["error"]
   end
 
+  # ─────────────────────────────────────────────────────────
+  # toggle_takedown
+  # ─────────────────────────────────────────────────────────
+
+  test "toggle_takedown takes down a normal media" do
+    @photo.update!(content_hash: "toggle_td_hash_001")
+
+    post toggle_takedown_admin_content_medium_path(@photo), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["taken_down"]
+    assert @photo.reload.taken_down?
+    assert TakedownHash.exists?(content_hash: "toggle_td_hash_001")
+  end
+
+  test "toggle_takedown undoes takedown on already taken-down media" do
+    @photo.update!(content_hash: "toggle_td_hash_002")
+    @photo.takedown!
+
+    post toggle_takedown_admin_content_medium_path(@photo), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_not json["taken_down"]
+
+    media = ContentMedia.unscoped.find(@photo.id)
+    assert_not media.taken_down?
+    assert_not TakedownHash.exists?(content_hash: "toggle_td_hash_002")
+  end
+
+  test "toggle_takedown requires admin" do
+    delete session_path
+    sign_in_as(users(:verified_user))
+
+    post toggle_takedown_admin_content_medium_path(@photo), as: :json
+
+    assert_response :redirect
+  end
+
   private
 
   def sign_in_as(user)

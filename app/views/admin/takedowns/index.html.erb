@@ -1,0 +1,81 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Takedowns</h1>
+    <span class="text-xs text-light"><%= @pagy.count %> hash bans</span>
+  </div>
+
+  <% if @takedown_hashes.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No takedown hash bans recorded yet.</p>
+    </div>
+  <% else %>
+    <%# Desktop table %>
+    <div class="hidden md:block card">
+      <table>
+        <thead>
+          <tr>
+            <th>Thumbnail</th>
+            <th>Content Hash</th>
+            <th>Media ID</th>
+            <th>Source URL</th>
+            <th>Taken Down</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @takedown_hashes.each do |th| %>
+            <% media = th.content_media ? ContentMedia.unscoped.find_by(id: th.content_media_id) : nil %>
+            <tr>
+              <td class="w-16">
+                <% if media&.display_image_url %>
+                  <img src="<%= media.display_image_url %>" class="w-12 h-12 object-cover rounded" alt="">
+                <% else %>
+                  <div class="w-12 h-12 bg-gray-200 rounded flex items-center justify-center text-xs text-light">N/A</div>
+                <% end %>
+              </td>
+              <td class="font-mono text-xs"><%= th.content_hash.truncate(20) %></td>
+              <td><%= media&.id || "—" %></td>
+              <td class="text-xs max-w-xs break-all"><%= media&.original_url || "—" %></td>
+              <td class="text-xs"><%= th.created_at.strftime("%b %d, %Y %H:%M") %></td>
+              <td>
+                <%= button_to "Remove Hash Ban",
+                    admin_takedown_path(th),
+                    method: :delete,
+                    class: "btn btn-secondary text-xs",
+                    data: { turbo_confirm: "Remove this hash ban? The media will become visible again." } %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile cards %>
+    <div class="md:hidden space-y-3">
+      <% @takedown_hashes.each do |th| %>
+        <% media = th.content_media ? ContentMedia.unscoped.find_by(id: th.content_media_id) : nil %>
+        <div class="card p-3">
+          <div class="flex gap-3">
+            <% if media&.display_image_url %>
+              <img src="<%= media.display_image_url %>" class="w-12 h-12 object-cover rounded flex-shrink-0" alt="">
+            <% end %>
+            <div class="flex-1 min-w-0">
+              <div class="font-mono text-xs"><%= th.content_hash.truncate(20) %></div>
+              <div class="text-xs text-light mt-1">Media #<%= media&.id || "—" %></div>
+              <div class="text-xs text-light"><%= th.created_at.strftime("%b %d, %Y") %></div>
+            </div>
+          </div>
+          <div class="mt-2">
+            <%= button_to "Remove Hash Ban",
+                admin_takedown_path(th),
+                method: :delete,
+                class: "btn btn-secondary text-xs w-full",
+                data: { turbo_confirm: "Remove this hash ban? The media will become visible again." } %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+
+    <%== pagy_nav(@pagy) if @pagy.pages > 1 %>
+  <% end %>
+</div>
