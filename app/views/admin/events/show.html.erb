@@ -127,6 +127,40 @@
     </div>
   </div>
 
+  <%# ═══ Email Delivery Stats + Actions ═══ %>
+  <% if @sent_email_count > 0 || @failed_count > 0 || @bounced_count > 0 || @untracked_count > 0 %>
+    <div class="flex flex-wrap items-center gap-3 mb-4" style="font-size: 13px;">
+      <span class="text-muted">Email delivery:</span>
+      <span style="color: var(--earth-mid);"><%= @sent_email_count %> sent</span>
+      <% if @failed_count > 0 %>
+        <span style="color: #B91C1C;"><%= @failed_count %> failed</span>
+      <% end %>
+      <% if @bounced_count > 0 %>
+        <span style="color: #B91C1C;"><%= @bounced_count %> bounced</span>
+      <% end %>
+      <% if @untracked_count > 0 %>
+        <span class="text-muted"><%= @untracked_count %> untracked</span>
+      <% end %>
+
+      <% if @failed_count > 0 %>
+        <%= button_to "Retry #{@failed_count} Failed",
+          retry_failed_admin_event_path(@event),
+          method: :post,
+          class: "btn btn-sm",
+          style: "font-size: 12px; padding: 3px 10px; color: #92400E; background: #FEF3C7; border: 1px solid #F59E0B;",
+          data: { turbo_confirm: "Retry sending #{@failed_count} failed email#{'s' if @failed_count != 1}?" } %>
+      <% end %>
+      <% if @untracked_count > 0 %>
+        <%= button_to "Backfill #{@untracked_count} Untracked",
+          backfill_invitations_admin_event_path(@event),
+          method: :post,
+          class: "btn btn-sm",
+          style: "font-size: 12px; padding: 3px 10px; color: #1E40AF; background: #DBEAFE; border: 1px solid #3B82F6;",
+          data: { turbo_confirm: "Backfill #{@untracked_count} untracked invitation#{'s' if @untracked_count != 1}? This will check delivery status and re-send any that weren't delivered." } %>
+      <% end %>
+    </div>
+  <% end %>
+
   <%# ═══ Filter Tabs ═══ %>
   <div class="flex gap-1 flex-wrap mb-4">
     <%= link_to "All", admin_event_path(@event), class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
@@ -134,6 +168,9 @@
     <%= link_to "Awaiting Reply", admin_event_path(@event, status: "awaiting_reply"), class: "btn #{params[:status] == 'awaiting_reply' ? 'btn-tab-active' : 'btn-tab'}" %>
     <%= link_to "Confirmed", admin_event_path(@event, status: "confirmed"), class: "btn #{params[:status] == 'confirmed' ? 'btn-tab-active' : 'btn-tab'}" %>
     <%= link_to "Declined", admin_event_path(@event, status: "declined"), class: "btn #{params[:status] == 'declined' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <% if @failed_count > 0 %>
+      <%= link_to "Failed (#{@failed_count})", admin_event_path(@event, status: "failed"), class: "btn #{params[:status] == 'failed' ? 'btn-tab-active' : 'btn-tab'}", style: params[:status] == 'failed' ? '' : 'color: #B91C1C;' %>
+    <% end %>
   </div>
 
   <%# ═══ Members Table ═══ %>
@@ -152,6 +189,7 @@
             <th>Affinity Score</th>
             <th>DOB</th>
             <th>Status</th>
+            <th>Delivered</th>
             <th>Responded</th>
             <th></th>
           </tr>
@@ -194,6 +232,26 @@
                   <span class="badge badge-danger">Declined</span>
                 <% end %>
               </td>
+              <td>
+                <% inv_id = member.try(:invitation_id) %>
+                <% if inv_id %>
+                  <% email_record = @email_statuses[inv_id] %>
+                  <% if email_record %>
+                    <% case email_record.status %>
+                    <% when "sent" %>
+                      <span title="Sent <%= email_record.sent_at&.strftime('%b %d, %Y %l:%M %p') %>" style="color: #16A34A;">&#10003;</span>
+                    <% when "failed" %>
+                      <span title="<%= email_record.error_message %>" style="color: #DC2626; cursor: help;">&#9679; failed</span>
+                    <% when "bounced" %>
+                      <span title="<%= email_record.error_message %>" style="color: #DC2626; cursor: help;">&#9679; bounced</span>
+                    <% when "sending", "approved" %>
+                      <span title="Sending..." style="color: #D97706;">&#9679;</span>
+                    <% end %>
+                  <% else %>
+                    <span class="text-light">--</span>
+                  <% end %>
+                <% end %>
+              </td>
               <td class="text-muted">
                 <% responded = member.try(:invitation_responded_at) %>
                 <%= responded&.strftime("%b %d, %Y") %>
@@ -233,6 +291,15 @@
                 <span class="badge badge-success">Confirmed</span>
               <% elsif status == "declined" %>
                 <span class="badge badge-danger">Declined</span>
+              <% end %>
+              <% mobile_inv_id = member.try(:invitation_id) %>
+              <% if mobile_inv_id %>
+                <% mobile_email = @email_statuses[mobile_inv_id] %>
+                <% if mobile_email&.status == "failed" %>
+                  <span title="<%= mobile_email.error_message %>" style="color: #DC2626; font-size: 11px; cursor: help;">&#9679; failed</span>
+                <% elsif mobile_email&.status == "bounced" %>
+                  <span title="<%= mobile_email.error_message %>" style="color: #DC2626; font-size: 11px; cursor: help;">&#9679; bounced</span>
+                <% end %>
               <% end %>
             </div>
           </div>

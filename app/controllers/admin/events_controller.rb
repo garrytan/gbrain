@@ -1,5 +1,5 @@
 class Admin::EventsController < Admin::BaseController
-  before_action :set_event, only: %i[show edit update destroy invite reset_invitation campaign_settings update_drip_templates batch_invite_above_threshold]
+  before_action :set_event, only: %i[show edit update destroy invite reset_invitation campaign_settings update_drip_templates batch_invite_above_threshold retry_failed backfill_invitations]
 
   def index
     @events = Event.order(event_date: :desc)
@@ -25,6 +25,11 @@ class Admin::EventsController < Admin::BaseController
       members = members.where(event_invitations: { status: "confirmed" })
     when "declined"
       members = members.where(event_invitations: { status: "declined" })
+    when "failed"
+      failed_invitation_ids = UserEmail.where(email_type: "event_invitation", status: "failed")
+        .where(event_invitation_id: @event.event_invitation_ids)
+        .select(:event_invitation_id)
+      members = members.where(event_invitations: { id: failed_invitation_ids })
     end
 
     @members = members
@@ -36,6 +41,25 @@ class Admin::EventsController < Admin::BaseController
     @declined_count = @event.event_invitations.declined.count
     @not_invited_count = @total_members - @confirmed_count - @awaiting_count - @declined_count
     @eligible_count = @event.score_threshold.present? ? @event.auto_invite_eligible_users.count : 0
+
+    # Email delivery stats
+    event_user_emails = UserEmail.where(email_type: "event_invitation", event_invitation_id: @event.event_invitation_ids)
+    @sent_email_count = event_user_emails.where(status: "sent").count
+    @failed_count = event_user_emails.where(status: "failed").count
+    @bounced_count = event_user_emails.where(status: "bounced").count
+
+    # Untracked invitations (pre-migration, no UserEmail records)
+    @untracked_count = @event.event_invitations
+      .where("drip_step >= 1")
+      .where.not(id: UserEmail.where(email_type: "event_invitation").select(:event_invitation_id))
+      .count
+
+    # Eager-load user_emails for email status display (keyed by invitation_id)
+    invitation_ids = @event.event_invitation_ids
+    @email_statuses = UserEmail.where(email_type: "event_invitation", event_invitation_id: invitation_ids)
+      .order(created_at: :desc)
+      .group_by(&:event_invitation_id)
+      .transform_values(&:first)
   end
 
   def new
@@ -75,12 +99,14 @@ class Admin::EventsController < Admin::BaseController
 
     # Only start drip if not already in campaign
     if invitation.drip_step == 0
-      invitation.start_drip!(@event.drip_interval_days)
-      EventMailer.drip_1(invitation).deliver_later
+      EventEmailSendService.new.send_single!(invitation, drip_step: 1)
     end
 
     redirect_back fallback_location: admin_event_path(@event),
       notice: "Invitation sent to #{user.name || user.email_address}."
+  rescue => e
+    redirect_back fallback_location: admin_event_path(@event),
+      alert: "Failed to send invitation: #{e.message.truncate(200)}"
   end
 
   def reset_invitation
@@ -97,7 +123,7 @@ class Admin::EventsController < Admin::BaseController
       if @event.auto_invite_enabled && @event.score_threshold.present?
         count = invite_eligible_users!
         notice = "Campaign settings saved."
-        notice += " #{count} new invitation#{'s' if count != 1} sent." if count > 0
+        notice += " #{count} new invitation#{'s' if count != 1} queued — emails sending in background." if count > 0
       else
         notice = "Campaign settings saved."
       end
@@ -117,8 +143,33 @@ class Admin::EventsController < Admin::BaseController
 
   def batch_invite_above_threshold
     count = invite_eligible_users!
-    redirect_to admin_event_path(@event),
-      notice: "#{count} invitation#{'s' if count != 1} sent to members above threshold."
+    if count > 0
+      redirect_to admin_event_path(@event),
+        notice: "#{count} invitation#{'s' if count != 1} queued — emails sending in background."
+    else
+      redirect_to admin_event_path(@event), notice: "No new eligible members to invite."
+    end
+  end
+
+  def retry_failed
+    results = EventEmailSendService.retry_failed!(@event)
+    if results[:sent] > 0 || results[:failed] > 0
+      redirect_to admin_event_path(@event),
+        notice: "Retry complete: #{results[:sent]} sent, #{results[:failed]} failed."
+    else
+      redirect_to admin_event_path(@event), notice: "No failed emails to retry."
+    end
+  end
+
+  def backfill_invitations
+    results = EventEmailSendService.backfill!(@event)
+    parts = []
+    parts << "#{results[:confirmed]} confirmed as delivered" if results[:confirmed] > 0
+    parts << "#{results[:reset]} drip steps corrected" if results[:reset] > 0
+    parts << "#{results[:resent][:sent]} re-sent" if results[:resent][:sent] > 0
+    parts << "#{results[:resent][:failed]} failed to re-send" if results[:resent][:failed] > 0
+    notice = parts.any? ? "Backfill complete: #{parts.join(', ')}." : "No untracked invitations to backfill."
+    redirect_to admin_event_path(@event), notice: notice
   end
 
   private
@@ -145,17 +196,16 @@ class Admin::EventsController < Admin::BaseController
   end
 
   def invite_eligible_users!
-    count = 0
+    invitation_ids = []
     @event.auto_invite_eligible_users.find_each do |user|
-      invitation = EventInvitation.create!(
-        event: @event,
-        user: user,
-        status: "awaiting_reply"
-      )
-      invitation.start_drip!(@event.drip_interval_days)
-      EventMailer.drip_1(invitation).deliver_later
-      count += 1
+      invitation = EventInvitation.find_or_create_by!(event: @event, user: user) do |inv|
+        inv.status = "awaiting_reply"
+      end
+      # Only include new invitations (drip_step == 0 means not yet started)
+      invitation_ids << invitation.id if invitation.drip_step == 0
     end
-    count
+
+    EventBatchInviteJob.perform_later(@event.id, invitation_ids) if invitation_ids.any?
+    invitation_ids.size
   end
 end
