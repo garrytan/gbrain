@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.2.0] - 2026-02-27
+
+### Fixed
+- **Digest article deduplication** — users no longer receive the same article across consecutive daily digests. Per-user 7-day lookback filters out previously sent posts from each email. If all posts were already sent, the user is skipped (no email). Fallback catalog also excludes posts from recent runs to prevent run-level duplication.
+
 ## [1.10.1.1] - 2026-02-27
 
 ### Changed
