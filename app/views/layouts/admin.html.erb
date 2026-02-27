@@ -40,6 +40,10 @@
       .admin-sidebar .nav-item.active { background: rgba(255,255,255,0.08); color: white; border-left-color: var(--bridge); }
       .admin-sidebar .nav-item svg { width: 18px; height: 18px; margin-right: 10px; opacity: 0.7; }
       .admin-sidebar .nav-item:hover svg, .admin-sidebar .nav-item.active svg { opacity: 1; }
+      .admin-sidebar .nav-group-header { display: flex; align-items: center; padding: 8px 16px 4px; color: var(--water); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; cursor: pointer; user-select: none; transition: color 0.15s; border: none; background: none; width: 100%; }
+      .admin-sidebar .nav-group-header:hover { color: var(--fog-dark); }
+      .admin-sidebar .nav-group-header svg { width: 10px; height: 10px; margin-right: 6px; transition: transform 0.15s; }
+      .admin-sidebar .nav-group-separator { height: 1px; background: var(--earth-mid); margin: 8px 16px; opacity: 0.5; }
       .admin-sidebar .user-info { color: var(--water); font-size: 12px; }
       .admin-sidebar .back-link { color: var(--fog-dark); font-size: 12px; transition: color 0.15s; }
       .admin-sidebar .back-link:hover { color: white; }
@@ -251,7 +255,15 @@
             <% end %>
             <span class="brand-sub">Admin</span>
           </div>
+          <%
+            # ═══ Nav group active-page detection ═══
+            content_active = controller_name.in?(%w[posts stories content_bundles channels content_sources news_bias news_bias_figures news_bias_entities publications])
+            social_active = controller_name.in?(%w[x_accounts x_posts x_threads])
+            community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports])
+            system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns audit_events])
+          %>
           <nav class="mt-2 flex-1 overflow-y-auto">
+            <%# ═══ ALWAYS VISIBLE — daily driver items ═══ %>
             <%= link_to admin_root_path, class: "nav-item #{controller_name == 'dashboard' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
@@ -267,18 +279,6 @@
                 <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @needs_review_replies_count %></span>
               <% end %>
             <% end %>
-            <%= link_to admin_users_path, class: "nav-item #{controller_name == 'users' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
-              </svg>
-              Users
-            <% end %>
-            <%= link_to admin_chats_path, class: "nav-item #{controller_name == 'chats' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-              </svg>
-              Chats
-            <% end %>
             <%= link_to admin_memberships_path, class: "nav-item #{controller_name == 'memberships' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2" />
@@ -288,159 +288,223 @@
                 <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @pending_memberships_count %></span>
               <% end %>
             <% end %>
-            <%= link_to admin_posts_path, class: "nav-item #{controller_name == 'posts' && action_name != 'pending' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-              </svg>
-              Posts
-            <% end %>
-            <%= link_to pending_admin_posts_path, class: "nav-item #{action_name == 'pending' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-              <% if @pending_count&.positive? %>
-                <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @pending_count %></span>
-              <% end %>
-              Pending Review
-            <% end %>
-            <%= link_to published_admin_posts_path, class: "nav-item #{action_name == 'published' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-              Published
-            <% end %>
-            <%= link_to archived_admin_posts_path, class: "nav-item #{action_name == 'archived' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-              Archived
-            <% end %>
-            <%= link_to rejected_admin_posts_path, class: "nav-item #{action_name == 'rejected' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-              Rejected
-            <% end %>
-            <%= link_to generating_failed_admin_posts_path, class: "nav-item #{action_name == 'generating_failed' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-              <% if @generating_failed_count&.positive? %>
-                <span style="background: var(--sunset, #E65100); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @generating_failed_count %></span>
-              <% end %>
-              Generating & Failed
-            <% end %>
-            <%= link_to admin_stories_path, class: "nav-item #{controller_name == 'stories' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-              </svg>
-              Stories
-              <% if @draft_stories_count&.positive? %>
-                <span style="background: var(--water, #5C8FB0); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: 6px;"><%= @draft_stories_count %></span>
-              <% end %>
-            <% end %>
-            <%= link_to admin_team_members_path, class: "nav-item #{controller_name == 'team_members' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-              </svg>
-              Team
-            <% end %>
-            <%= link_to admin_organizations_path, class: "nav-item #{controller_name == 'organizations' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-              </svg>
-              Organizations
-            <% end %>
-            <%= link_to admin_publications_path, class: "nav-item #{controller_name == 'publications' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-              </svg>
-              Publications
-            <% end %>
-            <%= link_to admin_news_bias_path, class: "nav-item #{controller_name == 'news_bias' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3" />
-              </svg>
-              News Bias
-            <% end %>
-            <%= link_to admin_news_bias_figures_path, class: "nav-item #{controller_name == 'news_bias_figures' ? 'active' : ''}", style: "padding-left: 44px; font-size: 13px;" do %>
-              People
-            <% end %>
-            <%= link_to admin_news_bias_entities_path, class: "nav-item #{controller_name == 'news_bias_entities' ? 'active' : ''}", style: "padding-left: 44px; font-size: 13px;" do %>
-              Organizations
-            <% end %>
-            <%= link_to admin_content_bundles_path, class: "nav-item #{controller_name == 'content_bundles' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-              </svg>
-              Bundles
-            <% end %>
-            <%= link_to admin_x_accounts_path, class: "nav-item #{controller_name == 'x_accounts' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-              </svg>
-              X Accounts
-            <% end %>
-            <%= link_to admin_x_posts_path, class: "nav-item #{controller_name == 'x_posts' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
-              </svg>
-              X Posts
-            <% end %>
-            <%= link_to admin_x_threads_path, class: "nav-item #{controller_name == 'x_threads' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-              </svg>
-              X Threads
-              <% if @scheduled_threads_count&.positive? %>
-                <span class="ml-auto bg-amber-100 text-amber-800 text-xs font-medium px-2 py-0.5 rounded-full"><%= @scheduled_threads_count %></span>
-              <% end %>
-            <% end %>
-            <%= link_to admin_content_sources_path, class: "nav-item #{controller_name == 'content_sources' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
-              </svg>
-              RAG Sources
-            <% end %>
-            <%= link_to admin_channels_path, class: "nav-item #{controller_name == 'channels' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
-              </svg>
-              Channels
-            <% end %>
-            <%= link_to admin_processing_runs_path, class: "nav-item #{controller_name == 'processing_runs' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-              </svg>
-              Jobs
-            <% end %>
             <%= link_to admin_digests_path, class: "nav-item #{controller_name == 'digests' || controller_name == 'user_emails' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
               </svg>
               Batch Emails
             <% end %>
-            <%= link_to admin_events_path, class: "nav-item #{controller_name == 'events' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
-              Events
-            <% end %>
-            <%= link_to admin_action_groups_path, class: "nav-item #{controller_name == 'action_groups' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-              </svg>
-              Action Groups
-            <% end %>
-            <%= link_to admin_elections_path, class: "nav-item #{%w[elections candidacies ballot_measures ballotpedia_imports].include?(controller_name) ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-              </svg>
-              Elections
-            <% end %>
-            <%= link_to admin_highlighter_path, class: "nav-item #{controller_name == 'highlighter' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-              </svg>
-              Highlighter
-            <% end %>
-            <%= link_to admin_feature_flags_path, class: "nav-item #{controller_name == 'feature_flags' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 21v-4m0 0V5a2 2 0 012-2h6.5l1 1H21l-3 6 3 6h-8.5l-1-1H5a2 2 0 00-2 2zm9-13.5V9" />
-              </svg>
-              Feature Flags
-            <% end %>
-            <%= link_to admin_audit_events_path, class: "nav-item #{controller_name == 'audit_events' ? 'active' : ''}" do %>
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-              </svg>
-              Audit Log
-            <% end %>
+
+            <div class="nav-group-separator"></div>
+
+            <%# ═══ CONTENT group ═══ %>
+            <div data-controller="nav-group" data-nav-group-key-value="content" data-nav-group-force-open-value="<%= content_active %>">
+              <button type="button" class="nav-group-header" data-action="click->nav-group#toggle">
+                <svg data-nav-group-target="chevron" fill="currentColor" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+                Content
+              </button>
+              <div data-nav-group-target="items">
+                <%= link_to admin_posts_path, class: "nav-item #{controller_name == 'posts' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
+                  </svg>
+                  Posts
+                  <% if @pending_count&.positive? %>
+                    <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @pending_count %></span>
+                  <% end %>
+                <% end %>
+                <% if controller_name == 'posts' %>
+                  <%= link_to pending_admin_posts_path, class: "nav-item #{action_name == 'pending' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                    Pending Review
+                  <% end %>
+                  <%= link_to published_admin_posts_path, class: "nav-item #{action_name == 'published' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                    Published
+                  <% end %>
+                  <%= link_to archived_admin_posts_path, class: "nav-item #{action_name == 'archived' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                    Archived
+                  <% end %>
+                  <%= link_to rejected_admin_posts_path, class: "nav-item #{action_name == 'rejected' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                    Rejected
+                  <% end %>
+                  <%= link_to generating_failed_admin_posts_path, class: "nav-item #{action_name == 'generating_failed' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                    <% if @generating_failed_count&.positive? %>
+                      <span style="background: var(--sunset, #E65100); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @generating_failed_count %></span>
+                    <% end %>
+                    Generating & Failed
+                  <% end %>
+                <% end %>
+                <%= link_to admin_stories_path, class: "nav-item #{controller_name == 'stories' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                  </svg>
+                  Stories
+                  <% if @draft_stories_count&.positive? %>
+                    <span style="background: var(--water, #5C8FB0); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: 6px;"><%= @draft_stories_count %></span>
+                  <% end %>
+                <% end %>
+                <%= link_to admin_content_bundles_path, class: "nav-item #{controller_name == 'content_bundles' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                  </svg>
+                  Bundles
+                <% end %>
+                <%= link_to admin_channels_path, class: "nav-item #{controller_name == 'channels' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
+                  </svg>
+                  Channels
+                <% end %>
+                <%= link_to admin_content_sources_path, class: "nav-item #{controller_name == 'content_sources' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+                  </svg>
+                  RAG Sources
+                <% end %>
+                <%= link_to admin_news_bias_path, class: "nav-item #{controller_name == 'news_bias' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3" />
+                  </svg>
+                  News Bias
+                <% end %>
+                <% if controller_name.in?(%w[news_bias news_bias_figures news_bias_entities]) %>
+                  <%= link_to admin_news_bias_figures_path, class: "nav-item #{controller_name == 'news_bias_figures' ? 'active' : ''}", style: "padding-left: 44px; font-size: 13px;" do %>
+                    People
+                  <% end %>
+                  <%= link_to admin_news_bias_entities_path, class: "nav-item #{controller_name == 'news_bias_entities' ? 'active' : ''}", style: "padding-left: 44px; font-size: 13px;" do %>
+                    Organizations
+                  <% end %>
+                <% end %>
+                <%= link_to admin_publications_path, class: "nav-item #{controller_name == 'publications' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                  </svg>
+                  Publications
+                <% end %>
+              </div>
+            </div>
+
+            <%# ═══ X / SOCIAL group ═══ %>
+            <div data-controller="nav-group" data-nav-group-key-value="social" data-nav-group-force-open-value="<%= social_active %>">
+              <button type="button" class="nav-group-header" data-action="click->nav-group#toggle">
+                <svg data-nav-group-target="chevron" fill="currentColor" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+                X / Social
+              </button>
+              <div data-nav-group-target="items">
+                <%= link_to admin_x_accounts_path, class: "nav-item #{controller_name == 'x_accounts' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                  </svg>
+                  X Accounts
+                <% end %>
+                <%= link_to admin_x_posts_path, class: "nav-item #{controller_name == 'x_posts' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
+                  </svg>
+                  X Posts
+                <% end %>
+                <%= link_to admin_x_threads_path, class: "nav-item #{controller_name == 'x_threads' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                  </svg>
+                  X Threads
+                  <% if @scheduled_threads_count&.positive? %>
+                    <span class="ml-auto bg-amber-100 text-amber-800 text-xs font-medium px-2 py-0.5 rounded-full"><%= @scheduled_threads_count %></span>
+                  <% end %>
+                <% end %>
+              </div>
+            </div>
+
+            <%# ═══ COMMUNITY group ═══ %>
+            <div data-controller="nav-group" data-nav-group-key-value="community" data-nav-group-force-open-value="<%= community_active %>">
+              <button type="button" class="nav-group-header" data-action="click->nav-group#toggle">
+                <svg data-nav-group-target="chevron" fill="currentColor" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+                Community
+              </button>
+              <div data-nav-group-target="items">
+                <%= link_to admin_users_path, class: "nav-item #{controller_name == 'users' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
+                  </svg>
+                  Users
+                <% end %>
+                <%= link_to admin_chats_path, class: "nav-item #{controller_name == 'chats' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                  </svg>
+                  Chats
+                <% end %>
+                <%= link_to admin_team_members_path, class: "nav-item #{controller_name == 'team_members' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+                  </svg>
+                  Team
+                <% end %>
+                <%= link_to admin_organizations_path, class: "nav-item #{controller_name == 'organizations' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                  </svg>
+                  Organizations
+                <% end %>
+                <%= link_to admin_events_path, class: "nav-item #{controller_name == 'events' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                  </svg>
+                  Events
+                <% end %>
+                <%= link_to admin_action_groups_path, class: "nav-item #{controller_name == 'action_groups' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+                  </svg>
+                  Action Groups
+                <% end %>
+                <%= link_to admin_elections_path, class: "nav-item #{%w[elections candidacies ballot_measures ballotpedia_imports].include?(controller_name) ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+                  </svg>
+                  Elections
+                <% end %>
+              </div>
+            </div>
+
+            <%# ═══ SYSTEM group ═══ %>
+            <div data-controller="nav-group" data-nav-group-key-value="system" data-nav-group-force-open-value="<%= system_active %>">
+              <button type="button" class="nav-group-header" data-action="click->nav-group#toggle">
+                <svg data-nav-group-target="chevron" fill="currentColor" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+                System
+              </button>
+              <div data-nav-group-target="items">
+                <%= link_to admin_processing_runs_path, class: "nav-item #{controller_name == 'processing_runs' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                  </svg>
+                  Jobs
+                <% end %>
+                <%= link_to admin_feature_flags_path, class: "nav-item #{controller_name == 'feature_flags' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 21v-4m0 0V5a2 2 0 012-2h6.5l1 1H21l-3 6 3 6h-8.5l-1-1H5a2 2 0 00-2 2zm9-13.5V9" />
+                  </svg>
+                  Feature Flags
+                <% end %>
+                <%= link_to admin_highlighter_path, class: "nav-item #{controller_name == 'highlighter' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                  </svg>
+                  Highlighter
+                <% end %>
+                <%= link_to admin_takedowns_path, class: "nav-item #{controller_name == 'takedowns' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
+                  </svg>
+                  Takedowns
+                <% end %>
+                <%= link_to admin_audit_events_path, class: "nav-item #{controller_name == 'audit_events' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                  </svg>
+                  Audit Log
+                <% end %>
+              </div>
+            </div>
           </nav>
           <div class="shrink-0 p-4" style="border-top: 1px solid var(--earth-mid);">
             <div class="user-info mb-2"><%= current_user.email_address %></div>
