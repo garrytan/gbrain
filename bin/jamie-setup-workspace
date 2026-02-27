@@ -1,0 +1,9 @@
+#!/bin/bash
+set -e
+
+echo "▶ Pulling latest origin/main..."
+git fetch origin main
+git merge origin/main --no-edit
+echo ""
+
+exec bin/setup-workspace "$@"
