@@ -7,7 +7,7 @@ class InviteCodesControllerTest < ActionDispatch::IntegrationTest
 
       assert_redirected_to root_path
       assert_equal "Welcome to Garry's List!", flash[:notice]
-      assert_equal "true", cookies[:invited]
+      assert_equal "true", cookies[CookieNames.invited]
     end
   end
 
@@ -16,7 +16,7 @@ class InviteCodesControllerTest < ActionDispatch::IntegrationTest
       post invite_path, params: { code: "SECRETCODE" }
 
       assert_redirected_to root_path
-      assert_equal "true", cookies[:invited]
+      assert_equal "true", cookies[CookieNames.invited]
     end
   end
 
@@ -25,7 +25,7 @@ class InviteCodesControllerTest < ActionDispatch::IntegrationTest
       post invite_path, params: { code: "  secretcode  " }
 
       assert_redirected_to root_path
-      assert_equal "true", cookies[:invited]
+      assert_equal "true", cookies[CookieNames.invited]
     end
   end
 
@@ -35,7 +35,7 @@ class InviteCodesControllerTest < ActionDispatch::IntegrationTest
 
       assert_redirected_to root_path
       assert_equal "Invalid invite code.", flash[:alert]
-      assert_nil cookies[:invited]
+      assert_nil cookies[CookieNames.invited]
     end
   end
 

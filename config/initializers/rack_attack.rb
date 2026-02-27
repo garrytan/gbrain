@@ -56,7 +56,7 @@ class Rack::Attack
   # Limit chat messages to 30 per minute per user (via session cookie)
   throttle("chat/user", limit: 30, period: 1.minute) do |req|
     if req.path.include?("/chat/") && req.path.include?("/messages") && req.post?
-      req.cookies["session_id"]
+      req.cookies[CookieNames.session.to_s]
     end
   end
 
