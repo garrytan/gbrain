@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.0.1] - 2026-02-27
+
+### Fixed
+- **Takedown sibling propagation** — taking down a media now also takes down all other ContentMedia records sharing the same content_hash (duplicates from re-ingestion). Undo takedown likewise restores all siblings. Controller returns sibling IDs so chiclets update in the admin UI.
+
 ## [1.10.0.0] - 2026-02-27
 
 ### Added

@@ -199,6 +199,29 @@ export default class extends Controller {
         takedownBtn.style.color = 'var(--hills)'
       }
 
+      // Update sibling chiclets on the same page
+      if (data.sibling_ids?.length) {
+        data.sibling_ids.forEach(siblingId => {
+          const siblingEl = document.querySelector(
+            `[data-media-actions-media-id-value="${siblingId}"]`
+          )
+          if (!siblingEl) return
+
+          siblingEl.setAttribute('data-media-actions-taken-down-value', data.taken_down)
+          const sibImg = siblingEl.querySelector('.media-thumb-img')
+          const sibBadge = siblingEl.querySelector('.takedown-badge')
+
+          if (data.taken_down) {
+            if (sibImg) sibImg.style.border = '3px solid #DC2626'
+            if (sibBadge) sibBadge.style.display = 'inline'
+          } else {
+            const isSibFeatured = siblingEl.getAttribute('data-media-actions-featured-value') === 'true'
+            if (sibImg) sibImg.style.border = isSibFeatured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'
+            if (sibBadge) sibBadge.style.display = 'none'
+          }
+        })
+      }
+
       this._showToast(data.taken_down ? "Media taken down" : "Takedown removed")
     } catch (e) {
       this._showToast("Network error", true)

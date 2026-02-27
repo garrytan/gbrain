@@ -3,11 +3,13 @@ class Admin::ContentMediaController < Admin::BaseController
     @media = ContentMedia.unscoped.find(params[:id])
 
     if @media.taken_down?
+      sibling_ids = takedown_sibling_ids(@media)
       @media.undo_takedown!
-      render json: { success: true, taken_down: false }
+      render json: { success: true, taken_down: false, sibling_ids: sibling_ids }
     else
       @media.takedown!
-      render json: { success: true, taken_down: true }
+      sibling_ids = takedown_sibling_ids(@media)
+      render json: { success: true, taken_down: true, sibling_ids: sibling_ids }
     end
   rescue => e
     Rails.logger.error "[ContentMediaController] toggle_takedown failed: #{e.class} - #{e.message}"
@@ -40,5 +42,15 @@ class Admin::ContentMediaController < Admin::BaseController
     Rails.logger.error "[ContentMediaController] set_thumbnail failed: #{e.class} - #{e.message}"
     Rails.logger.error e.backtrace.first(5).join("\n")
     render json: { error: e.message }, status: :unprocessable_entity
+  end
+
+  private
+
+  def takedown_sibling_ids(media)
+    return [] if media.content_hash.blank?
+    ContentMedia.unscoped
+      .where(content_hash: media.content_hash)
+      .where.not(id: media.id)
+      .pluck(:id)
   end
 end

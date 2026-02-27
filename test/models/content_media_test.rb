@@ -2069,4 +2069,75 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     assert_equal 1, TakedownHash.where(content_hash: "takedown_hash_011").count
   end
+
+  test "takedown! propagates to siblings with same content_hash" do
+    media_a = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/sibling_a.jpg",
+      content_hash: "sibling_hash_001"
+    )
+    media_b = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 1,
+      original_url: "https://example.com/sibling_b.jpg",
+      content_hash: "sibling_hash_001",
+      duplicate_of: media_a
+    )
+
+    # Make media_b featured on a post
+    post = Post.create!(
+      title: "Sibling takedown test",
+      author: users(:admin_user),
+      status: :published,
+      featured_content_media: media_b
+    )
+
+    media_a.takedown!
+
+    # Both should be taken down
+    assert ContentMedia.unscoped.find(media_a.id).taken_down?
+    assert ContentMedia.unscoped.find(media_b.id).taken_down?
+
+    # Hash ban exists
+    assert TakedownHash.exists?(content_hash: "sibling_hash_001")
+
+    # Featured cleared on sibling's post
+    assert_nil post.reload.featured_content_media_id
+  end
+
+  test "undo_takedown! propagates to siblings with same content_hash" do
+    media_a = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/undo_sib_a.jpg",
+      content_hash: "sibling_hash_002"
+    )
+    media_b = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 1,
+      original_url: "https://example.com/undo_sib_b.jpg",
+      content_hash: "sibling_hash_002",
+      duplicate_of: media_a
+    )
+
+    # Take down both via media_a (which propagates to media_b)
+    media_a.takedown!
+    assert ContentMedia.unscoped.find(media_b.id).taken_down?
+
+    # Now undo via media_a
+    media_a_reloaded = ContentMedia.unscoped.find(media_a.id)
+    media_a_reloaded.undo_takedown!
+
+    # Both should be restored
+    assert_not ContentMedia.unscoped.find(media_a.id).taken_down?
+    assert_not ContentMedia.unscoped.find(media_b.id).taken_down?
+
+    # Hash ban removed
+    assert_not TakedownHash.exists?(content_hash: "sibling_hash_002")
+  end
 end

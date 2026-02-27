@@ -147,6 +147,27 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
   end
 
+  test "toggle_takedown returns sibling_ids and propagates to siblings" do
+    sibling = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      original_url: "https://pbs.twimg.com/media/sibling.jpg",
+      processing_status: :complete,
+      content_hash: "sibling_ctrl_hash_001"
+    )
+    @photo.update!(content_hash: "sibling_ctrl_hash_001")
+
+    post toggle_takedown_admin_content_medium_path(@photo), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["taken_down"]
+    assert_includes json["sibling_ids"], sibling.id
+
+    # Sibling should also be taken down
+    assert ContentMedia.unscoped.find(sibling.id).taken_down?
+  end
+
   private
 
   def sign_in_as(user)

@@ -517,17 +517,46 @@ class ContentMedia < ApplicationRecord
     taken_down_at.present?
   end
 
+  # ─── Takedown flow ───────────────────────────────────────
+  #
+  #   takedown!(media_A)
+  #     ├─ SET taken_down_at on self
+  #     ├─ CREATE TakedownHash (if content_hash present)
+  #     ├─ PROPAGATE: SET taken_down_at on all siblings with same hash
+  #     └─ CLEAR featured_content_media_id on posts using self OR siblings
+  #
+  #   undo_takedown!(media_A)
+  #     ├─ CLEAR taken_down_at on self
+  #     ├─ DELETE TakedownHash
+  #     └─ PROPAGATE: CLEAR taken_down_at on all siblings with same hash
+  #
   def takedown!
     transaction do
       update!(taken_down_at: Time.current)
 
-      if content_hash.present?
+      # Collect sibling IDs for bulk operations
+      sibling_ids = if content_hash.present?
         TakedownHash.find_or_create_by!(content_hash: content_hash) do |th|
           th.content_media = self
         end
+
+        ContentMedia.unscoped
+          .where(content_hash: content_hash)
+          .where.not(id: id)
+          .where(taken_down_at: nil)
+          .pluck(:id)
+      else
+        []
       end
 
-      Post.where(featured_content_media_id: id)
+      # Propagate takedown to siblings
+      if sibling_ids.any?
+        ContentMedia.unscoped.where(id: sibling_ids)
+          .update_all(taken_down_at: Time.current)
+      end
+
+      # Clear featured on self + all siblings in one query
+      Post.where(featured_content_media_id: [id] + sibling_ids)
           .update_all(featured_content_media_id: nil, updated_at: Time.current)
     end
   end
@@ -538,6 +567,13 @@ class ContentMedia < ApplicationRecord
 
       if content_hash.present?
         TakedownHash.where(content_hash: content_hash).delete_all
+
+        # Propagate undo to siblings
+        ContentMedia.unscoped
+          .where(content_hash: content_hash)
+          .where.not(id: id)
+          .where.not(taken_down_at: nil)
+          .update_all(taken_down_at: nil)
       end
     end
   end
