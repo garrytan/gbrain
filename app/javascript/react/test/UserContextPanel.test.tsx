@@ -1,6 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
+
+vi.mock('../shared/UserNotesWidget', () => ({
+  UserNotesWidget: ({ userId, csrfToken }: { userId: number; csrfToken: string }) => (
+    <div data-testid="user-notes-widget">Notes (userId={userId})</div>
+  ),
+}));
+
 import { UserContextPanel } from '../shared/UserContextPanel';
 import type { UserContextPanelProps } from '../shared/UserContextPanel';
 
@@ -138,5 +145,19 @@ describe('UserContextPanel', () => {
 
     // No lifetime badge
     expect(screen.queryByText('Lifetime')).toBeNull();
+  });
+
+  it('renders Notes widget when userId and csrfToken are present', () => {
+    render(<UserContextPanel {...fullProps} csrfToken="test-token" />);
+
+    const widget = screen.getByTestId('user-notes-widget');
+    expect(widget).toBeInTheDocument();
+    expect(widget.textContent).toContain('userId=10');
+  });
+
+  it('hides Notes widget when csrfToken is missing', () => {
+    render(<UserContextPanel {...fullProps} />);
+
+    expect(screen.queryByTestId('user-notes-widget')).toBeNull();
   });
 });

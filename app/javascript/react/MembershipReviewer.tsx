@@ -1102,6 +1102,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       }}
       socialConnections={current.social_connections}
       memories={current.memories || []}
+      csrfToken={csrfToken}
     />
   ) : (
     <div className="p-6 text-gray-400 text-[13px] text-center">Select an applicant</div>

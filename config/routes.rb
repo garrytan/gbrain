@@ -151,6 +151,7 @@ Rails.application.routes.draw do
     resources :audit_events, only: [:index]
     resources :organizations
     resources :users, only: %i[index show edit update] do
+      resources :user_notes, only: %i[index create destroy]
       collection do
         get :search
         get :export

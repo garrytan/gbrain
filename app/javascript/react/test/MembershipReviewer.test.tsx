@@ -267,6 +267,9 @@ function createServerMock(
     if (url.includes('/skip')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'skipped' }) });
     }
+    if (url.includes('/user_notes.json')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+    }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   });
 }
@@ -1825,4 +1828,12 @@ describe('MembershipReviewer', () => {
       expect(sidebar.textContent).not.toContain('Jane Chen');
     }, { timeout: 10000 });
   }, 15000);
+
+  it('context panel includes Notes section when detail is loaded', async () => {
+    render(<MembershipReviewer {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Team Notes')).toBeInTheDocument();
+    });
+  });
 });

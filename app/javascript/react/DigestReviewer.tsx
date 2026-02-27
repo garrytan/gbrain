@@ -1110,6 +1110,7 @@ function DigestReviewer({
         essays={detail.essays}
         socialConnections={detail.social_connections || []}
         memories={detail.memories || []}
+        csrfToken={csrfToken}
       >
         <div className="px-3">
           <ArticleSelectionPanel postData={detail.post_data} personalReferences={detail.personal_references} />
