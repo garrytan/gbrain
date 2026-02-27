@@ -7,18 +7,42 @@ class StoryClusteringService
   end
 
   # Main entry point: cluster all published posts into stories
-  # Returns { created: N, updated: N, archived: N }
+  # Returns { created: N, updated: N, archived: N, consolidated: N }
+  #
+  # Pipeline:
+  #   compute!
+  #     ├─ consolidate_duplicates! ──── Phase A (pre-clustering)
+  #     │    ├─ For each pair with >50% overlap:
+  #     │    │    ├─ Both admin_edited_at? (active) → SKIP
+  #     │    │    ├─ Bigger absorbs smaller (ties: lower ID wins)
+  #     │    │    └─ Calls Story#merge_from!
+  #     │    └─ Single-pass (next daily run catches cascades)
+  #     │
+  #     ├─ RELOAD existing_stories (stale after consolidation)
+  #     ├─ cluster_with_llm
+  #     │
+  #     └─ apply_results ──────────── Phase B (post-clustering)
+  #          ├─ story_id present? → update existing (unchanged)
+  #          └─ story_id null?
+  #               ├─ find_overlapping_story >50%? → merge into it
+  #               └─ no overlap → Story.create!
+  #
   # Optional revision_instructions: editor guidance appended to the LLM prompt
   def compute!(revision_instructions: nil)
     posts = Post.published.includes(:channels).order(display_date: :desc)
-    existing_stories = Story.active.includes(:posts, :channels)
-
-    log "[StoryClusteringService].compute! - #{posts.count} posts, #{existing_stories.count} existing stories"
 
     if posts.count < 2
       log "[StoryClusteringService].compute! - fewer than 2 posts, skipping"
-      return { created: 0, updated: 0, archived: 0 }
+      return { created: 0, updated: 0, archived: 0, consolidated: 0 }
     end
+
+    # Phase A: consolidate existing duplicates before LLM sees them
+    consolidated = consolidate_duplicates!
+
+    # Reload after consolidation (some stories may have been archived)
+    existing_stories = Story.active.includes(:posts, :channels)
+
+    log "[StoryClusteringService].compute! - #{posts.count} posts, #{existing_stories.count} existing stories (#{consolidated} consolidated)"
 
     # Build context for LLM
     post_context = format_posts(posts)
@@ -26,10 +50,11 @@ class StoryClusteringService
 
     # Single LLM call to cluster
     result = cluster_with_llm(post_context, story_context, revision_instructions)
-    return { created: 0, updated: 0, archived: 0 } unless result
+    return { created: 0, updated: 0, archived: 0, consolidated: consolidated } unless result
 
-    # Apply clustering results
-    apply_results(result, existing_stories, posts)
+    # Apply clustering results (Phase B: post-clustering guard included)
+    counts = apply_results(result, existing_stories, posts)
+    counts.merge(consolidated: consolidated)
   end
 
   private
@@ -63,16 +88,16 @@ class StoryClusteringService
   # ─────────────────────────────────────────────────────────
   # apply_results decision tree:
   #
-  #   story_id present? ─── NO ──→ Create new story
+  #   story_id present? ─── YES ──→ Update existing
+  #        │                          ├─ admin_edited_at? → preserve title/tldr, union posts
+  #        │                          └─ else → full update
+  #        NO
   #        │
-  #       YES
+  #   find_overlapping_story >50%?
   #        │
-  #   admin_edited_at? ─── NO ──→ Full update (title/tldr/posts)
+  #       YES ──→ Merge into existing (same as update branch)
   #        │
-  #       YES
-  #        │
-  #   ├─ Skip title/tldr overwrite
-  #   └─ Post IDs = (current ∪ llm_suggested) - excluded_post_ids
+  #        NO ──→ Create new story
   #
   #   For stories NOT in LLM output:
   #
@@ -117,19 +142,40 @@ class StoryClusteringService
         updated += 1
         log "[StoryClusteringService].apply - updated Story##{story.id}: #{story.title} (#{story.post_ids.length} posts)" unless story.admin_edited_at?
       else
-        # Create new story
-        story = Story.create!(
-          title: title,
-          tldr: tldr,
-          status: "published",
-          generated_at: Time.current
-        )
-        story.post_ids = post_ids
-        story.recompute_channels!
-        story.recompute_stats!
-        touched_story_ids << story.id
-        created += 1
-        log "[StoryClusteringService].apply - created Story##{story.id}: #{title} (#{post_ids.length} posts)"
+        # Phase B guard: check for overlap before creating new story
+        overlapping = find_overlapping_story(post_ids, existing_stories, touched_story_ids)
+
+        if overlapping
+          # Merge into existing story instead of creating a duplicate
+          if overlapping.admin_edited_at?
+            merged_post_ids = (overlapping.post_ids | post_ids) - (overlapping.excluded_post_ids || [])
+            overlapping.update!(status: "published", generated_at: Time.current)
+            overlapping.post_ids = merged_post_ids
+          else
+            merged_post_ids = (overlapping.post_ids | post_ids)
+            overlapping.update!(title: title, tldr: tldr, status: "published", generated_at: Time.current)
+            overlapping.post_ids = merged_post_ids
+          end
+          overlapping.recompute_channels!
+          overlapping.recompute_stats!
+          touched_story_ids << overlapping.id
+          updated += 1
+          log "[StoryClusteringService].apply - merged into Story##{overlapping.id}: #{overlapping.title} (#{overlapping.post_ids.length} posts, overlap guard)"
+        else
+          # No overlap — create new story
+          story = Story.create!(
+            title: title,
+            tldr: tldr,
+            status: "published",
+            generated_at: Time.current
+          )
+          story.post_ids = post_ids
+          story.recompute_channels!
+          story.recompute_stats!
+          touched_story_ids << story.id
+          created += 1
+          log "[StoryClusteringService].apply - created Story##{story.id}: #{title} (#{post_ids.length} posts)"
+        end
       end
     end
 
@@ -146,6 +192,77 @@ class StoryClusteringService
     end
 
     { created: created, updated: updated, archived: archived, touched_story_ids: touched_story_ids }
+  end
+
+  # Phase A: pre-clustering consolidation.
+  # Single-pass: merges stories with >50% post overlap.
+  # Bigger story absorbs smaller. Ties: lower ID wins.
+  # Admin-edited stories (<14d) are never absorbed; both admin-edited = skip.
+  def consolidate_duplicates!
+    stories = Story.active.includes(:posts).order(id: :asc).to_a
+    merged_count = 0
+    archived_ids = Set.new
+
+    stories.combination(2).each do |a, b|
+      next if archived_ids.include?(a.id) || archived_ids.include?(b.id)
+
+      a_ids = a.post_ids.to_set
+      b_ids = b.post_ids.to_set
+      next if a_ids.empty? || b_ids.empty?
+
+      overlap = (a_ids & b_ids).size
+      min_size = [a_ids.size, b_ids.size].min
+      next unless overlap.to_f / min_size > 0.5
+
+      # Determine winner (bigger) and loser (smaller)
+      winner, loser = if a.post_count > b.post_count
+        [a, b]
+      elsif b.post_count > a.post_count
+        [b, a]
+      else
+        a.id < b.id ? [a, b] : [b, a]  # tie: older wins
+      end
+
+      # Admin-edited stories (<14d) are never absorbed
+      if loser.admin_edited_at?
+        if winner.admin_edited_at?
+          log "[StoryClusteringService].consolidate - SKIP both admin-edited: Story##{a.id} vs Story##{b.id}"
+          next
+        else
+          # Swap: admin-edited story becomes winner
+          winner, loser = loser, winner
+        end
+      end
+
+      log "[StoryClusteringService].consolidate - merging Story##{loser.id} (#{loser.post_count}p) into Story##{winner.id} (#{winner.post_count}p)"
+      winner.merge_from!(loser)
+      archived_ids << loser.id
+      merged_count += 1
+    end
+
+    log "[StoryClusteringService].consolidate - #{merged_count} merges" if merged_count > 0
+    merged_count
+  end
+
+  # Find an existing active story with >50% post overlap with proposed_post_ids.
+  # Returns the story, or nil if no overlap found.
+  def find_overlapping_story(proposed_post_ids, existing_stories, already_touched_ids)
+    return nil if proposed_post_ids.empty?
+
+    proposed_set = proposed_post_ids.to_set
+
+    existing_stories.each do |story|
+      existing_set = story.post_ids.to_set
+      next if existing_set.empty?
+
+      overlap = (proposed_set & existing_set).size
+      min_size = [proposed_set.size, existing_set.size].min
+      next unless overlap.to_f / min_size > 0.5
+
+      return story
+    end
+
+    nil
   end
 
   def format_posts(posts)

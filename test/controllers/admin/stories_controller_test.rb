@@ -451,6 +451,33 @@ class Admin::StoriesControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Merge
+  # ─────────────────────────────────────────────────────────
+
+  test "merge transfers posts from source and archives it" do
+    source = Story.create!(title: "Source Story", status: "published", post_count: 0)
+    source_post = Post.create!(title: "Source Post", author: @admin, status: "published", visibility: "public", display_date: 1.day.ago)
+    source.add_post!(source_post)
+
+    post merge_admin_story_path(@story), params: { source_story_id: source.id }
+    assert_redirected_to admin_story_path(@story)
+
+    @story.reload
+    source.reload
+    assert_includes @story.post_ids, source_post.id
+    assert source.archived?
+    assert @story.admin_edited_at?
+  end
+
+  test "merge show page displays merge dropdown" do
+    other = Story.create!(title: "Other Active Story", status: "published")
+    get admin_story_path(@story)
+    assert_response :success
+    assert_includes response.body, "Merge Another Story"
+    assert_includes response.body, "Other Active Story"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Post Management Edge Cases
   # ─────────────────────────────────────────────────────────
 

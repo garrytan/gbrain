@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.2.0] - 2026-02-27
+
+### Added
+- **Idempotent story consolidation** — `StoryClusteringService.compute!` now runs a pre-clustering dedup pass (`consolidate_duplicates!`) that merges stories with >50% post overlap. Bigger story absorbs smaller; ties broken by older ID. Admin-edited stories (<14 days) are never absorbed. Post-clustering guard prevents the LLM from recreating duplicates.
+- **Story merge admin endpoint** — admins can manually merge any story into another from the story detail page. Source story's posts transfer (with commentary), source is archived.
+- **"More Stories" homepage section** — chronological post listing restored below Top Stories in both mobile and desktop layouts, showing posts not already featured elsewhere on the homepage.
+
+### Changed
+- **`admin_edited_at?` 14-day TTL** — admin edits on stories expire after 14 days, allowing automated consolidation to clean up stale duplicates.
+- **Top Stories dedup** — pinned stories excluded from Top Stories section; stories sharing the same `representative_post_id` are deduplicated.
+- **Full-width bleed hero on story pages** — story show page hero image now breaks out of the content container for edge-to-edge display (`max-h-[70vh]`).
+- **Async story rake task** — `bin/rails stories:regenerate` now enqueues async job by default. Use `SYNC=1` for inline verbose mode.
+
 ## [1.10.1.1] - 2026-02-27
 
 ### Changed

@@ -5,7 +5,7 @@ class Admin::StoriesController < Admin::BaseController
     :pin, :unpin, :pinned_positions,
     :regenerate, :generation_status,
     :add_post, :remove_post,
-    :set_representative,
+    :set_representative, :merge,
     :scan_channels, :scan_status
   ]
 
@@ -30,6 +30,7 @@ class Admin::StoriesController < Admin::BaseController
   def show
     @posts = @story.posts.includes(:channels, :featured_content_media).order(display_date: :desc)
     @story_posts_by_post_id = @story.story_posts.index_by(&:post_id)
+    @merge_candidates = Story.active.where.not(id: @story.id).by_latest
     load_suggested_posts
     load_story_finder
   end
@@ -199,6 +200,17 @@ class Admin::StoriesController < Admin::BaseController
     @story.update!(representative_post: post)
     mark_admin_edited!
     redirect_to admin_story_path(@story), notice: "Set \"#{post.title.truncate(30)}\" as primary post."
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Merge
+  # ─────────────────────────────────────────────────────────
+
+  def merge
+    source = Story.find(params[:source_story_id])
+    @story.merge_from!(source)
+    mark_admin_edited!
+    redirect_to admin_story_path(@story), notice: "Merged \"#{source.title.truncate(30)}\" into this story. Source archived."
   end
 
   # ─────────────────────────────────────────────────────────

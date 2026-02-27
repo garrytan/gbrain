@@ -459,6 +459,65 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Top Stories Deduplication
+  # ─────────────────────────────────────────────────────────
+
+  test "pinned story excluded from top stories section" do
+    story = Story.create!(title: "Pinned Story XYZ", status: "published", latest_post_at: 1.hour.ago)
+    story.pin_to_position!(1)
+
+    unpinned = Story.create!(title: "Unpinned Story ABC", status: "published", latest_post_at: 2.hours.ago)
+
+    get root_path
+    assert_response :success
+
+    # The unpinned story should appear in Top Stories
+    assert_includes response.body, "Unpinned Story ABC"
+    # Pinned story renders as hero (mobile+desktop = 2 occurrences max).
+    # If also in Top Stories, it would appear 4+ times (hero×2 + story_card×2).
+    occurrences = response.body.scan("Pinned Story XYZ").count
+    assert occurrences <= 2, "Pinned story should only appear in hero (max 2), not also in Top Stories (got #{occurrences})"
+  end
+
+  test "stories with same representative_post_id are deduped in top stories" do
+    rep_post = Post.create!(title: "Shared Rep", status: "published", visibility: "public", author: @admin, display_date: 1.day.ago)
+
+    story1 = Story.create!(title: "Story One Dedup", status: "published", representative_post: rep_post, latest_post_at: 1.hour.ago)
+    story2 = Story.create!(title: "Story Two Dedup", status: "published", representative_post: rep_post, latest_post_at: 2.hours.ago)
+
+    get root_path
+    assert_response :success
+
+    # Only one of the two stories should appear (first by latest)
+    has_story1 = response.body.include?("Story One Dedup")
+    has_story2 = response.body.include?("Story Two Dedup")
+    assert has_story1 || has_story2, "At least one story should appear"
+    assert_not(has_story1 && has_story2, "Both stories with same rep post should not appear")
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # More Stories Section
+  # ─────────────────────────────────────────────────────────
+
+  test "more stories section shows leftover posts" do
+    Post.destroy_all
+
+    # Create enough posts without images (no view data) so they fill
+    # hero + featured + latest but some spill into "More Stories"
+    40.times do |i|
+      Post.create!(
+        title: "More Test Post #{i}",
+        status: "published", visibility: "public",
+        display_date: (i + 1).hours.ago, author: @admin
+      )
+    end
+
+    get root_path
+    assert_response :success
+    assert_includes response.body, "More Stories"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Homepage Page Caching
   # ─────────────────────────────────────────────────────────
 

@@ -488,6 +488,34 @@ bin/rails x:test     # Test X API connection
 - x:reingest NEVER deletes posts - preserves Post IDs for URL stability
 - Old x.rake backup at `lib/tasks/x_old.rake`
 
+### Story Clustering & Regeneration
+
+Clusters published posts into Stories via LLM, then regenerates titles/TLDRs/commentary for touched stories. Includes automatic dedup (merges stories with >50% post overlap). Runs daily at 7am PT via cron, or manually via rake task.
+
+**Rake tasks:**
+```bash
+# Enqueue async job (default — returns immediately)
+bin/rails stories:regenerate
+
+# Run synchronously with verbose logging
+SYNC=1 bin/rails stories:regenerate
+
+# Regenerate a single story (always sync, skips clustering)
+bin/rails 'stories:regenerate[42]'
+```
+
+**Cron:** 7am PT daily (via `StoryReingestJob` in `recurring.yml`)
+
+**Log file:** `log/stories_regenerate.log` (sync mode only)
+
+**Pipeline:**
+1. **Consolidate duplicates** — merge stories with >50% post overlap (admin-edited <14d protected)
+2. **LLM clustering** — Sonnet groups published posts into stories
+3. **Overlap guard** — prevent LLM from recreating just-merged duplicates
+4. **Regeneration** — title, TLDR, per-post commentary for touched stories
+
+**Admin UI:** `/admin/stories` list, `/admin/stories/:id` detail (includes manual merge dropdown)
+
 ### News Scan (Story Finder)
 
 Scans the web via Exa API for news articles per channel, then uses Sonnet to cluster results into scored story pitches with editorial briefs. Runs automatically 3x/day via cron, or manually via rake task.
