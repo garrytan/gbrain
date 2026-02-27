@@ -497,7 +497,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [error, setError] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
   const [tier, setTier] = useState<Tier>(
-    (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg'
+    initialPost.generation_tier || 'lfg_mega'
   );
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);

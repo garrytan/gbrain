@@ -300,7 +300,7 @@ describe('AdminBar', () => {
       });
     });
 
-    it('tier dropdown defaults to lfg when no versions exist and sends tier in Regenerate fetch body', async () => {
+    it('tier dropdown defaults to lfg_mega and sends tier in Regenerate fetch body', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ status: 'draft' });
 
@@ -316,9 +316,9 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Regenerate'));
 
-      // Tier dropdown should default to lfg when no versions exist
+      // Tier dropdown should default to lfg_mega when no generation_tier set
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
-      expect(select.value).toBe('lfg');
+      expect(select.value).toBe('lfg_mega');
 
       // Click Regenerate with default tier
       fireEvent.click(screen.getByText('Regenerate'));
@@ -328,13 +328,13 @@ describe('AdminBar', () => {
         const regenCall = calls.find(c => (c[0] as string).includes('/regenerate'));
         expect(regenCall).toBeDefined();
         const body = JSON.parse(regenCall![1]!.body as string);
-        expect(body.tier).toBe('lfg');
+        expect(body.tier).toBe('lfg_mega');
       });
     });
 
-    it('tier dropdown defaults to mega when versions exist', async () => {
+    it('tier dropdown reflects post generation_tier when set', async () => {
       const { AdminBar } = await import('../AdminBar');
-      const post = createMockPost({ status: 'draft', versions_count: 2 });
+      const post = createMockPost({ status: 'draft', versions_count: 2, generation_tier: 'mega' });
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
