@@ -36,6 +36,8 @@ class User < ApplicationRecord
   has_many :response_emails, -> { where(email_type: "response") }, class_name: "UserEmail"
   has_many :digest_replies, class_name: "UserReply"
   has_many :follow_ups, dependent: :destroy
+  has_many :user_notes, dependent: :destroy
+  has_many :authored_notes, class_name: "UserNote", foreign_key: :author_id, dependent: :nullify
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days
