@@ -33,7 +33,10 @@
 }
 
 @layer base {
-  html, body {
+  /* overflow-x: hidden on <html> breaks position:sticky in iOS Safari —
+     the html element becomes a scroll container, so sticky navbars scroll away.
+     Keep it on body only; <main class="overflow-x-hidden"> handles content. */
+  body {
     overflow-x: hidden;
   }
 
