@@ -683,6 +683,7 @@ Automated daily backups to S3 with smart retention (7 daily, 3 weekly, 12 monthl
 bin/rails db:backup:create           # Create backup and upload to S3
 bin/rails db:backup:list             # List backups with retention status
 bin/rails db:backup:restore[file]    # Download and restore (prompts for confirmation)
+CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1  # Non-interactive restore of latest prod backup
 bin/rails db:backup:rotate           # Apply retention policy manually
 bin/rails db:backup:cron             # Create + rotate (what the scheduled job runs)
 bin/rails db:backup:cache:list       # Show locally cached backup files
@@ -697,10 +698,11 @@ bin/rails db:backup:cache:clear      # Delete all cached backups
 
 **Local S3 Cache:** Backup files downloaded from S3 are cached in `~/.garryslist_cache/prod_db_cache/`. When restoring the same backup across multiple worktrees, S3 is only hit once. Uses atomic downloads (`.downloading` → rename) to prevent corruption from interrupted transfers. Cache is shared across all Conductor workspaces/worktrees.
 
-**Restore example:**
+**Restore examples:**
 ```bash
-bin/rails db:backup:list                           # Find the backup
-bin/rails db:backup:restore[2026-01-31-a3f2x.sql]  # Restore it
+bin/rails db:backup:list                                              # Find the backup
+bin/rails db:backup:restore[2026-01-31-a3f2x.sql]                    # Restore specific backup (interactive)
+CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1    # Load latest prod backup (non-interactive)
 ```
 
 ### Production Database Proxy
