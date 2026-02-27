@@ -17,9 +17,15 @@ class DigestContextBuilder
   def build
     return nil unless eligible?
 
+    posts = enrich_posts
+    if posts.blank?
+      log "[DigestContextBuilder] No new posts for #{@user.name} after dedup — skipping"
+      return nil
+    end
+
     {
       user_context: build_user_context,
-      posts: enrich_posts
+      posts: posts
     }
   end
 
@@ -77,7 +83,10 @@ class DigestContextBuilder
       personalization_history: build_personalization_history,
 
       # How many digests this user has received (helps LLM calibrate tone)
-      digest_count: sent_digest_count
+      digest_count: sent_digest_count,
+
+      # Post IDs already emailed to this user (for auditing dedup)
+      previously_sent_post_ids: previously_sent_post_ids.to_a
     }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
@@ -181,11 +190,12 @@ class DigestContextBuilder
       end
   end
 
-  # Enrich post catalog with per-user data
+  # Enrich post catalog with per-user data, filtering out posts already sent
   def enrich_posts
     return @post_catalog if @post_catalog.blank?
 
     read_post_ids = @user.article_views.pluck(:post_id).to_set
+    sent_ids = previously_sent_post_ids
     user_channel_names = @user.channel_preferences
       .includes(:channel)
       .map { |p| p.channel.display_name }
@@ -193,9 +203,13 @@ class DigestContextBuilder
 
     relevance_scores = compute_relevance_scores
 
-    @post_catalog.map do |post_data|
+    @post_catalog.filter_map do |post_data|
       post_data = post_data.dup
       post_id = post_data[:id] || post_data["id"]
+
+      # Skip posts already emailed to this user in recent digests
+      next if sent_ids.include?(post_id)
+
       post_channels = post_data[:channels] || post_data["channels"] || []
 
       post_data[:user_has_read] = read_post_ids.include?(post_id)
@@ -228,6 +242,23 @@ class DigestContextBuilder
 
   def sent_digest_count
     @user.digest_emails.where(status: "sent").count
+  end
+
+  # Post IDs already emailed to this user in recent digests (7-day lookback).
+  # Covers both daily and weekly cadences.
+  def previously_sent_post_ids
+    @_previously_sent_post_ids ||= begin
+      recent = @user.digest_emails
+        .where(status: "sent")
+        .where("sent_at > ?", 7.days.ago)
+
+      ids = Set.new
+      recent.find_each do |email|
+        posts = email.post_data&.dig("posts") || []
+        posts.each { |p| ids << (p["id"] || p[:id]) }
+      end
+      ids
+    end
   end
 
   def has_interest_signals?
