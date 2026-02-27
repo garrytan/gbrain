@@ -418,4 +418,149 @@ class UrlContentFetcherTest < ActiveSupport::TestCase
     assert result.needs_summary?, "Article should need summary based on token count"
     assert summarizer_called, "ContentSummarizer should be called for long articles"
   end
+
+  # ============================================
+  # Captain-first for Supported Domains (A1-A5)
+  # ============================================
+
+  test "A1: routes Captain-supported URL to Captain and returns full content" do
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:supported_url?).with("https://www.washingtonpost.com/politics/test-article").returns(true)
+    CaptainService.stubs(:fetch_article).returns({
+      title: "Test WaPo Article",
+      author: "Jane Reporter",
+      date: "2026-02-15",
+      content: "Full article content from Captain about housing policy in DC.",
+      chars: 500,
+      url: "https://www.washingtonpost.com/politics/test-article",
+      dataset: "washpost"
+    })
+
+    # Firecrawl should NOT be called
+    FirecrawlService.expects(:scrape).never
+
+    unique_url = "https://www.washingtonpost.com/politics/test-article"
+    source = ContentSource.create!(source_url: unique_url, source_type: :article, crawl_status: :crawl_pending)
+
+    result = UrlContentFetcher.fetch(unique_url, source: source, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_complete", result.crawl_status
+    assert_equal "Test WaPo Article", result.title
+    assert_equal "Full article content from Captain about housing policy in DC.", result.raw_content
+    assert result.clean_content.present?, "clean_content should be set"
+    assert result.word_count.present?, "word_count should be calculated"
+    assert_equal "captain", result.metadata["fetched_via"]
+    assert_equal "washpost", result.metadata["captain_dataset"]
+    assert_equal 500, result.metadata["captain_chars"]
+  end
+
+  test "A2: falls back to Firecrawl when Captain fails" do
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:supported_url?).returns(true)
+    CaptainService.stubs(:fetch_article).raises(CaptainService::ServerError.new("503 Service Unavailable", status_code: 503))
+
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Firecrawl Fallback Article",
+      content: "Content via Firecrawl after Captain failure.",
+      markdown: "Content via Firecrawl after Captain failure."
+    })
+
+    unique_url = "https://www.nytimes.com/2026/02/15/fallback-test-#{SecureRandom.hex(4)}"
+    source = ContentSource.create!(source_url: unique_url, source_type: :article, crawl_status: :crawl_pending)
+
+    result = UrlContentFetcher.fetch(unique_url, source: source, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_complete", result.crawl_status
+    assert_equal "Firecrawl Fallback Article", result.title
+    assert_equal "Content via Firecrawl after Captain failure.", result.raw_content
+    assert_nil result.metadata["fetched_via"], "Should not have Captain metadata when Firecrawl fetched"
+  end
+
+  test "A3: Captain fails then Firecrawl 403 yields URL-only with metadata" do
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:supported_url?).returns(true)
+    CaptainService.stubs(:fetch_article).raises(CaptainService::ServerError.new("timeout", status_code: 0))
+
+    FirecrawlService.stubs(:scrape).raises(FirecrawlService::Error.new("403 Forbidden"))
+
+    unique_url = "https://www.washingtonpost.com/politics/double-fail-#{SecureRandom.hex(4)}"
+    source = ContentSource.create!(source_url: unique_url, source_type: :article, crawl_status: :crawl_pending)
+
+    result = UrlContentFetcher.fetch(unique_url, source: source, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_complete", result.crawl_status
+    assert_equal true, result.metadata["paywall_blocked"]
+    assert_nil result.raw_content, "Should have no raw content in URL-only mode"
+  end
+
+  test "A4: non-Captain URL goes straight to Firecrawl" do
+    unique_url = "https://www.bloomberg.com/test-article-#{SecureRandom.hex(4)}"
+
+    CaptainService.stubs(:available?).returns(true)
+    # bloomberg.com is in PAYWALLED_DOMAINS but NOT Captain-supported
+    CaptainService.stubs(:supported_url?).with(unique_url).returns(false)
+    CaptainService.expects(:fetch_article).never
+
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Bloomberg Article",
+      content: "Bloomberg content here.",
+      markdown: "Bloomberg content here."
+    })
+
+    result = UrlContentFetcher.fetch(unique_url, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "Bloomberg Article", result.title
+    assert_nil result.metadata["fetched_via"]
+  end
+
+  test "A5: Captain unavailable skips directly to Firecrawl" do
+    CaptainService.stubs(:available?).returns(false)
+    CaptainService.expects(:fetch_article).never
+
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Article When Captain Unavailable",
+      content: "Content from Firecrawl.",
+      markdown: "Content from Firecrawl."
+    })
+
+    unique_url = "https://www.washingtonpost.com/test-unavailable-#{SecureRandom.hex(4)}"
+    result = UrlContentFetcher.fetch(unique_url, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "Article When Captain Unavailable", result.title
+    assert_nil result.metadata["fetched_via"]
+  end
+
+  test "Captain empty content raises error and falls back to Firecrawl" do
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:supported_url?).returns(true)
+    CaptainService.stubs(:fetch_article).returns({
+      title: "Empty Article",
+      author: nil,
+      date: nil,
+      content: "",  # Empty content
+      chars: 0,
+      url: "https://www.washingtonpost.com/empty",
+      dataset: "washpost"
+    })
+
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Firecrawl Saves The Day",
+      content: "Content from Firecrawl after Captain returned empty.",
+      markdown: "Content from Firecrawl after Captain returned empty."
+    })
+
+    unique_url = "https://www.washingtonpost.com/empty-#{SecureRandom.hex(4)}"
+    source = ContentSource.create!(source_url: unique_url, source_type: :article, crawl_status: :crawl_pending)
+
+    result = UrlContentFetcher.fetch(unique_url, source: source, verbose: false)
+
+    assert_kind_of ContentSource, result
+    assert_equal "Firecrawl Saves The Day", result.title
+    assert_equal "Content from Firecrawl after Captain returned empty.", result.raw_content
+  end
 end

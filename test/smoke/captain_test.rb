@@ -247,6 +247,45 @@ class CaptainSmokeTest < ActiveSupport::TestCase
     end
   end
 
+  # ============================================
+  # Pipeline Integration (S1)
+  # ============================================
+
+  test "S1: UrlContentFetcher fetches Captain-supported URL via Captain" do
+    skip_unless_captain_configured
+
+    # Unstub Firecrawl too — we want to verify Captain is used, not Firecrawl
+    FirecrawlService.unstub(:scrape) rescue nil
+
+    # Search for a real article URL to test with
+    result, url = fetch_first_working_article("washpost", "politics")
+    skip "No fetchable WaPo articles found for pipeline test" unless result
+
+    # Now test through UrlContentFetcher (the pipeline entry point)
+    source = ContentSource.create!(
+      source_url: url,
+      source_type: :article,
+      crawl_status: :crawl_pending
+    )
+
+    fetched = UrlContentFetcher.fetch(url, source: source, verbose: true)
+
+    assert_kind_of ContentSource, fetched
+    assert_equal "crawl_complete", fetched.crawl_status
+    assert fetched.raw_content.present?, "Expected raw_content from Captain pipeline fetch"
+    assert fetched.title.present?, "Expected title from Captain pipeline fetch"
+    assert_equal "captain", fetched.metadata["fetched_via"], "Expected fetched_via=captain"
+    assert_equal "washpost", fetched.metadata["captain_dataset"]
+    assert fetched.word_count.present?, "Expected word_count to be calculated"
+
+    puts "  [PASS] UrlContentFetcher pipeline: \"#{fetched.title.truncate(60)}\" (#{fetched.raw_content.length} chars)"
+    puts "    URL: #{url}"
+    puts "    Metadata: fetched_via=#{fetched.metadata['fetched_via']}, dataset=#{fetched.metadata['captain_dataset']}"
+
+    # Cleanup
+    source.destroy!
+  end
+
   private
 
   def skip_unless_captain_configured
