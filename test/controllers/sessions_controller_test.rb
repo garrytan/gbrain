@@ -12,14 +12,14 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     post session_path, params: { email_address: @user.email_address, password: "password" }
 
     assert_redirected_to root_path
-    assert cookies[:session_id]
+    assert cookies[CookieNames.session]
   end
 
   test "create with invalid credentials" do
     post session_path, params: { email_address: @user.email_address, password: "wrong" }
 
     assert_redirected_to new_session_path
-    assert_nil cookies[:session_id]
+    assert_nil cookies[CookieNames.session]
   end
 
   test "create redirects blocked user to blocked page" do
@@ -27,7 +27,7 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     post session_path, params: { email_address: blocked.email_address, password: "password" }
 
     assert_redirected_to blocked_path
-    assert_nil cookies[:session_id]
+    assert_nil cookies[CookieNames.session]
   end
 
   test "blocked user with active session is logged out on next request" do
@@ -51,7 +51,7 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
 
     assert_redirected_to set_password_account_path
     # Session IS started (user is logged in, just redirected to set password)
-    assert cookies[:session_id].present?
+    assert cookies[CookieNames.session].present?
   end
 
   test "create does not redirect when force_password_reset is false" do
@@ -69,7 +69,7 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     delete session_path
 
     assert_redirected_to root_path
-    assert_empty cookies[:session_id]
+    assert_empty cookies[CookieNames.session]
   end
 
   test "destroy deletes ALL sessions for user (sign out everywhere)" do

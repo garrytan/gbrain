@@ -81,27 +81,27 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "homepage shows full content with invite code" do
-    cookies[:invited] = "true"
+    cookies[CookieNames.invited] = "true"
     get root_path
     assert_response :success
     assert_select "p", text: /under construction/, count: 0
   end
 
   test "posts index is accessible with invite code" do
-    cookies[:invited] = "true"
+    cookies[CookieNames.invited] = "true"
     get posts_path
     assert_response :success
     assert_select "h1", "News Feed"
   end
 
   test "about us page is accessible with invite code" do
-    cookies[:invited] = "true"
+    cookies[CookieNames.invited] = "true"
     get about_us_path
     assert_response :success
   end
 
   test "apply is accessible with invite code" do
-    cookies[:invited] = "true"
+    cookies[CookieNames.invited] = "true"
     get apply_path
     assert_response :success
     assert_select "form"
@@ -115,7 +115,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     ENV["INVITE_CODE"] = "testcode123"
     post invite_path, params: { code: "testcode123" }
     assert_redirected_to root_path
-    assert_equal "true", cookies[:invited]
+    assert_equal "true", cookies[CookieNames.invited]
   ensure
     ENV["INVITE_CODE"] = nil
   end
@@ -124,7 +124,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     ENV["INVITE_CODE"] = "testcode123"
     post invite_path, params: { code: "wrongcode" }
     assert_redirected_to root_path
-    assert_nil cookies[:invited]
+    assert_nil cookies[CookieNames.invited]
   ensure
     ENV["INVITE_CODE"] = nil
   end
@@ -133,7 +133,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     ENV["INVITE_CODE"] = "TestCode"
     post invite_path, params: { code: "testcode" }
     assert_redirected_to root_path
-    assert_equal "true", cookies[:invited]
+    assert_equal "true", cookies[CookieNames.invited]
   ensure
     ENV["INVITE_CODE"] = nil
   end
@@ -144,12 +144,12 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
 
   test "logged in user can access all pages without invite cookie" do
     # User needs invite to log in, but once logged in they don't need the cookie
-    cookies[:invited] = "true"
+    cookies[CookieNames.invited] = "true"
     user = users(:regular_user)
     sign_in_as(user)
 
     # Clear invite cookie to prove auth alone is sufficient
-    cookies.delete(:invited)
+    cookies.delete(CookieNames.invited)
 
     get posts_path
     assert_response :success

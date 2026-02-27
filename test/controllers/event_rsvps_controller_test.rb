@@ -94,7 +94,7 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
   test "update creates session for unauthenticated user" do
     post event_rsvp_path(token: @token), params: { response: "confirm", date_of_birth: "1990-01-15" }
     assert_response :success
-    assert cookies[:session_id].present?
+    assert cookies[CookieNames.session].present?
   end
 
   test "update handles expired token" do

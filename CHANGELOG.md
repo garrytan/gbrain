@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.3.0] - 2026-02-27
+
+### Added
+- **Port-scoped localhost cookies** — cookie names (`session_id`, `invited`, Rails session) now include the port number in non-production environments (e.g. `session_id_55060`). Multiple Conductor workspaces on different ports no longer share cookies or cause session conflicts.
+- **CookieNames module** — centralized cookie name resolution (`config/initializers/cookie_names.rb`) reads port from `.env` and scopes cookie names accordingly. Production/staging use plain names unchanged.
+
 ## [1.10.2.1] - 2026-02-27
 
 ### Added

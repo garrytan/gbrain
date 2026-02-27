@@ -56,7 +56,7 @@ module Authentication
       session_record = find_session_by_cookie
       if session_record&.user&.blocked?
         session_record.destroy
-        cookies.delete(:session_id)
+        cookies.delete(CookieNames.session)
         return nil
       end
 
@@ -64,7 +64,7 @@ module Authentication
     end
 
     def find_session_by_cookie
-      Session.find_by(id: cookies.signed[:session_id]) if cookies.signed[:session_id]
+      Session.find_by(id: cookies.signed[CookieNames.session]) if cookies.signed[CookieNames.session]
     end
 
     def request_authentication
@@ -79,13 +79,13 @@ module Authentication
     def start_new_session_for(user)
       user.sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip).tap do |new_session|
         Current.session = new_session
-        cookies.signed.permanent[:session_id] = { value: new_session.id, httponly: true, same_site: :lax }
+        cookies.signed.permanent[CookieNames.session] = { value: new_session.id, httponly: true, same_site: :lax }
       end
     end
 
     def terminate_session
       Current.session.user.sessions.delete_all
-      cookies.delete(:session_id)
+      cookies.delete(CookieNames.session)
     end
 
     def require_admin
