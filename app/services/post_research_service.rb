@@ -1557,13 +1557,38 @@ class PostResearchService
     when "year" then 1.year.ago.to_date.iso8601
     end
 
-    result = WebSearchService.search(query, num_results: num_results, category: category, start_date: start_date)
+    # Parallel: Exa + Captain newspaper archives
+    exa_future = Concurrent::Promises.future do
+      WebSearchService.search(query, num_results: num_results, category: category, start_date: start_date)
+    rescue WebSearchService::Error => e
+      Rails.logger.warn "[PostResearchService] Web search failed: #{e.message}"
+      { results: [] }
+    end
 
-    if result[:results].empty?
+    captain_future = if CaptainService.available? && captain_search_allowed?
+      @captain_search_count = (@captain_search_count || 0) + 1
+      Concurrent::Promises.future do
+        CaptainService.search_all(query, limit_per_dataset: 2)
+      rescue CaptainService::Error
+        { results: [] }
+      end
+    end
+
+    exa_result = exa_future.value(30) || { results: [] }
+    captain_result = captain_future&.value(15) || { results: [] }
+
+    # Merge: Exa results first, Captain appended
+    all_results = Array(exa_result[:results])
+    Array(captain_result[:results]).each do |cr|
+      all_results << { title: cr[:title], url: cr[:url], content: cr[:snippet],
+                       published_date: cr[:date], score: 0.0 }
+    end
+
+    if all_results.empty?
       return "No web results found for: \"#{query}\""
     end
 
-    formatted = result[:results].map.with_index(1) do |r, i|
+    formatted = all_results.map.with_index(1) do |r, i|
       parts = []
       parts << "**Result #{i}: #{r[:title] || 'Untitled'}**"
       parts << "URL: #{r[:url]}" if r[:url]
@@ -1576,13 +1601,15 @@ class PostResearchService
       parts.join("\n")
     end
 
-    formatted_text = "Found #{result[:results].size} web results for \"#{query}\":\n\n#{formatted.join("\n---\n")}"
+    formatted_text = "Found #{all_results.size} web results for \"#{query}\":\n\n#{formatted.join("\n---\n")}"
 
     # Return hash so caller can store raw results in tool_log for admin debugging
-    { text: formatted_text, raw_results: result[:results] }
-  rescue WebSearchService::Error => e
-    Rails.logger.warn "[PostResearchService] Web search failed: #{e.message}"
-    "Web search temporarily unavailable. Continue with search_knowledge for research."
+    { text: formatted_text, raw_results: all_results }
+  end
+
+  def captain_search_allowed?
+    max = AppConstants.captain[:max_searches_per_research] || 2
+    (@captain_search_count || 0) < max
   end
 
   def execute_discover_related_content(_input)

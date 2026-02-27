@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.11.0] - 2026-02-26
+
+### Added
+- **CaptainService for paywalled article access** — new service wraps runcaptain.com API to fetch full-text articles from Washington Post, NY Times, and SF Standard. Includes search and fetch_article endpoints with rate limiting.
+- **NewsArticleTool chat tool** — LLM tool lets users search and retrieve articles from major newspapers in chat. Non-admin users receive truncated excerpts; admins get full content.
+- **Captain-first fetch in UrlContentFetcher** — supported newspaper URLs now try Captain before falling back to Firecrawl, improving coverage for paywalled content.
+- **Background RAG ingestion from chat** — `CaptainArticleIngestionJob` persists articles fetched via chat into ContentSources and ingests them into the RAG knowledge base.
+- **Captain augments Exa in research pipeline** — PostResearchService runs Captain searches in parallel with Exa, PostSourceFinderService appends Captain results, and SourceAuditService uses Captain as fallback when Exa finds no match.
+- **Titled link cards** — `{{card:URL|Title}}` syntax now supports custom titles in rendered card components.
+- **Captain smoke tests** — real API integration tests for CaptainService search, fetch, and UrlContentFetcher pipeline.
+
+### Changed
+- **Chat rate limit bumped to 100/hr** — increased Captain chat rate limit from default to 100 requests per hour per user.
+
 ## [1.9.10.3] - 2026-02-26
 
 ### Fixed

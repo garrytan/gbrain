@@ -146,13 +146,15 @@
 }
 
 .trix-content a,
-.prose a {
+.prose a,
+.chat-message a:not(.no-underline) {
   color: var(--color-bridge);
   text-decoration: none;
 }
 
 .trix-content a:hover,
-.prose a:hover {
+.prose a:hover,
+.chat-message a:not(.no-underline):hover {
   text-decoration: underline;
 }
 

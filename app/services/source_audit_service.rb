@@ -146,6 +146,18 @@ class SourceAuditService
           &.select { |r| r[:score].to_f >= min_score }
           &.first
 
+        # Captain fallback when Exa finds no match
+        if best.nil? && CaptainService.available?
+          begin
+            captain = CaptainService.search_all(query, limit_per_dataset: 1)
+            best = captain[:results]&.first&.then { |r|
+              { title: r[:title], url: r[:url], content: r[:snippet], published_date: r[:date], score: 0.0 }
+            }
+          rescue CaptainService::Error
+            # Silent — Exa already failed, Captain is best-effort
+          end
+        end
+
         [claim[:factual_core], best]
       rescue => e
         log "[SourceAuditService].search - error for '#{claim[:factual_core].truncate(50)}': #{e.message}"
