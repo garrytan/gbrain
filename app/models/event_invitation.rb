@@ -5,6 +5,7 @@ class EventInvitation < ApplicationRecord
 
   belongs_to :event
   belongs_to :user
+  has_many :user_emails, dependent: :nullify
 
   validates :status, inclusion: { in: STATUSES }
 
@@ -61,6 +62,16 @@ class EventInvitation < ApplicationRecord
 
   def in_drip?
     drip_step > 0 && next_drip_at.present?
+  end
+
+  # Returns the status of the most recent UserEmail for display in admin UI
+  def latest_email_status
+    user_emails.order(created_at: :desc).pick(:status)
+  end
+
+  # Returns the error message of the most recent failed UserEmail
+  def latest_email_error
+    user_emails.where(status: "failed").order(created_at: :desc).pick(:error_message)
   end
 
   # Generate a signed token encoding user_id and event_id

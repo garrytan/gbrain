@@ -377,6 +377,8 @@ Rails.application.routes.draw do
         patch :campaign_settings
         patch :update_drip_templates
         post :batch_invite_above_threshold
+        post :retry_failed
+        post :backfill_invitations
       end
     end
     resources :elections, only: [:index, :show, :create] do

@@ -2,13 +2,14 @@ class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced].freeze
-  EMAIL_TYPES = %w[digest welcome response].freeze
+  EMAIL_TYPES = %w[digest welcome response event_invitation].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
   belongs_to :digest_run, optional: true
   belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
   belongs_to :edited_by, class_name: "User", optional: true
+  belongs_to :event_invitation, optional: true
   has_many :user_replies, dependent: :destroy
   has_many :digest_replies, class_name: "UserReply", foreign_key: :user_email_id
 
@@ -22,6 +23,7 @@ class UserEmail < ApplicationRecord
   scope :digests, -> { where(email_type: "digest") }
   scope :welcomes, -> { where(email_type: "welcome") }
   scope :responses, -> { where(email_type: "response") }
+  scope :event_invitations, -> { where(email_type: "event_invitation") }
 
   after_create :set_conversation_id
 

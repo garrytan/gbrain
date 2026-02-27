@@ -41,6 +41,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **Sticky navbar broken on iOS Safari** — `overflow-x: hidden` on `<html>` made it a scroll container, breaking `position: sticky` on iPhones with notch/Dynamic Island. Removed from `html`, kept on `body` only.
 
+## [1.9.12.0] - 2026-02-27
+
+### Added
+- **Event email delivery tracking** — all event invitation emails (initial + drips) now create `UserEmail` records via `EventEmailSendService`, providing per-email status tracking (sent/failed/bounced), error messages, and Resend message IDs. Reuses existing `ResendBatchSender` infrastructure for exponential backoff and bounce filtering.
+- **Backfill for pre-tracking invitations** — `EventEmailSendService.backfill!` cross-references `EmailEvent` webhook data to retroactively confirm which drip emails were delivered, creates tracking records, corrects over-counted `drip_step` values, and re-sends any truly undelivered emails.
+- **Admin event email stats** — event show page displays delivery stats (sent/failed/bounced/untracked counts), "Retry Failed" and "Backfill Untracked" action buttons, a "Delivered" column with checkmarks, and a "Failed" filter tab.
+- **`EventBatchInviteJob`** — background job for batch sending event invitations, keeping admin UI responsive during large campaigns.
+
+### Changed
+- **Event jobs use `EventEmailSendService`** — `EventAutoInviteJob` and `EventInvitationDripJob` now delegate to the service instead of calling mailers directly. Per-event error rescue in auto-invite prevents one failure from blocking others.
+
 ## [1.9.11.1] - 2026-02-27
 
 ### Changed
