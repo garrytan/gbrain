@@ -7,59 +7,7 @@ class Admin::EventsController < Admin::BaseController
   end
 
   def show
-    # All active members LEFT JOIN event_invitations for this event
-    members = User.joins(:membership).where(memberships: { status: ["approved", "active"] })
-      .includes(:membership, :applicant_screening)
-      .left_joins(:event_invitations)
-      .where("event_invitations.event_id = ? OR event_invitations.event_id IS NULL", @event.id)
-      .select("users.*, event_invitations.id AS invitation_id, event_invitations.status AS invitation_status, event_invitations.responded_at AS invitation_responded_at, event_invitations.drip_step AS invitation_drip_step")
-      .order("users.name ASC")
-
-    # Apply status filter
-    case params[:status]
-    when "not_invited"
-      members = members.where(event_invitations: { id: nil })
-    when "awaiting_reply"
-      members = members.where(event_invitations: { status: "awaiting_reply" })
-    when "confirmed"
-      members = members.where(event_invitations: { status: "confirmed" })
-    when "declined"
-      members = members.where(event_invitations: { status: "declined" })
-    when "failed"
-      failed_invitation_ids = UserEmail.where(email_type: "event_invitation", status: "failed")
-        .where(event_invitation_id: @event.event_invitation_ids)
-        .select(:event_invitation_id)
-      members = members.where(event_invitations: { id: failed_invitation_ids })
-    end
-
-    @members = members
-
-    # Stats
-    @total_members = User.joins(:membership).where(memberships: { status: ["approved", "active"] }).count
-    @confirmed_count = @event.event_invitations.confirmed.count
-    @awaiting_count = @event.event_invitations.awaiting_reply.count
-    @declined_count = @event.event_invitations.declined.count
-    @not_invited_count = @total_members - @confirmed_count - @awaiting_count - @declined_count
-    @eligible_count = @event.score_threshold.present? ? @event.auto_invite_eligible_users.count : 0
-
-    # Email delivery stats
-    event_user_emails = UserEmail.where(email_type: "event_invitation", event_invitation_id: @event.event_invitation_ids)
-    @sent_email_count = event_user_emails.where(status: "sent").count
-    @failed_count = event_user_emails.where(status: "failed").count
-    @bounced_count = event_user_emails.where(status: "bounced").count
-
-    # Untracked invitations (pre-migration, no UserEmail records)
-    @untracked_count = @event.event_invitations
-      .where("drip_step >= 1")
-      .where.not(id: UserEmail.where(email_type: "event_invitation").select(:event_invitation_id))
-      .count
-
-    # Eager-load user_emails for email status display (keyed by invitation_id)
-    invitation_ids = @event.event_invitation_ids
-    @email_statuses = UserEmail.where(email_type: "event_invitation", event_invitation_id: invitation_ids)
-      .order(created_at: :desc)
-      .group_by(&:event_invitation_id)
-      .transform_values(&:first)
+    @presenter = Admin::EventShowPresenter.new(@event, params[:status])
   end
 
   def new
