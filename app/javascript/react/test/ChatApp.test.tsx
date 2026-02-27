@@ -932,6 +932,25 @@ describe('ChatApp', () => {
       const link = container.querySelector('a[href="https://example.com/article"]');
       expect(link).not.toBeNull();
     });
+
+    it('converts {{card:URL|Title}} to titled link during streaming', async () => {
+      const msgWithCard = {
+        id: 12,
+        role: 'assistant' as const,
+        content: 'Read this: {{card:https://nytimes.com/article|Real Article Title}}',
+        created_at: '2026-01-01T00:00:01Z',
+      };
+
+      const { ChatApp } = await import('../ChatApp');
+      const { container } = render(
+        <ChatApp {...defaultProps} messages={[msgWithCard]} />
+      );
+
+      expect(container.textContent).not.toContain('{{card:');
+      expect(container.textContent).toContain('Real Article Title');
+      const link = container.querySelector('a[href="https://nytimes.com/article"]');
+      expect(link).not.toBeNull();
+    });
   });
 
   describe('Delete conversation', () => {

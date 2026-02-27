@@ -426,11 +426,11 @@ module ApplicationHelper
     # Clean up orphaned markers
     protected = protected.gsub(/\{\{tweet\s*/, "").gsub(/^\s*\}\}\s*$/m, "")
 
-    # Extract card placeholders
-    card_urls = []
-    protected = protected.gsub(/\{\{card:(https?:\/\/[^}]+)\}\}/) do |_match|
-      card_urls << $1
-      "CARD_EMBED_PLACEHOLDER_#{card_urls.length - 1}"
+    # Extract card placeholders (supports optional title: {{card:URL|Title}})
+    card_entries = []
+    protected = protected.gsub(/\{\{card:(https?:\/\/[^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
+      card_entries << { url: $1.strip, title: $2 }
+      "CARD_EMBED_PLACEHOLDER_#{card_entries.length - 1}"
     end
 
     # Extract YouTube placeholders
@@ -462,10 +462,10 @@ module ApplicationHelper
     end
 
     # Replace card placeholders (also strip blockquote wrappers from > {{card:URL}} markdown)
-    card_urls.each_with_index do |url, idx|
-      card_html = LinkCardRenderer.render(url)
+    card_entries.each_with_index do |entry, idx|
+      card_html = LinkCardRenderer.render(entry[:url], title: entry[:title])
       placeholder = "CARD_EMBED_PLACEHOLDER_#{idx}"
-      html = html.gsub(/<blockquote>\s*<p>\s*#{placeholder}\s*<\/p>\s*<\/blockquote>/, card_html)
+      html = html.gsub(/<blockquote>\s*(?:<p>)?\s*(?:<br\s*\/?>)?\s*#{placeholder}\s*(?:<br\s*\/?>)?\s*(?:<\/p>)?\s*<\/blockquote>/, card_html)
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, card_html)
       html = html.gsub(placeholder, card_html)
     end
@@ -493,6 +493,9 @@ module ApplicationHelper
       html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
       html = html.gsub(placeholder, embed_html)
     end
+
+    # Strip empty blockquotes left behind when LLM wraps embeds in > markers
+    html = html.gsub(/<blockquote>\s*<\/blockquote>/, "")
 
     @needs_twitter_widgets = tweet_urls.any?
     html.html_safe

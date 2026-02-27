@@ -4,7 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.9.10.2] - 2026-02-26
+## [1.9.11.1] - 2026-02-27
 
 ### Changed
 - **Terse iPhone-style digest emails** — target 100-250 words (under 150 ideal), fragment-length commentary, shorter questions. Click analysis showed personalization depth barely moves CTR; content quality matters most.
@@ -13,6 +13,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **4 banned phrases leaking in production** — added "glad you're here", "welcome aboard", "let me catch you up", "thanks for signing up" to GarryVoiceConcern ban list.
 - **Eval runner auto-checks banned phrases** — single source of truth via GarryVoiceConcern::BANNED_PHRASES, removing duplicated body_excludes from 20 YAML files.
+
+## [1.9.11.0] - 2026-02-26
+
+### Added
+- **CaptainService for paywalled article access** — new service wraps runcaptain.com API to fetch full-text articles from Washington Post, NY Times, and SF Standard. Includes search and fetch_article endpoints with rate limiting.
+- **NewsArticleTool chat tool** — LLM tool lets users search and retrieve articles from major newspapers in chat. Non-admin users receive truncated excerpts; admins get full content.
+- **Captain-first fetch in UrlContentFetcher** — supported newspaper URLs now try Captain before falling back to Firecrawl, improving coverage for paywalled content.
+- **Background RAG ingestion from chat** — `CaptainArticleIngestionJob` persists articles fetched via chat into ContentSources and ingests them into the RAG knowledge base.
+- **Captain augments Exa in research pipeline** — PostResearchService runs Captain searches in parallel with Exa, PostSourceFinderService appends Captain results, and SourceAuditService uses Captain as fallback when Exa finds no match.
+- **Titled link cards** — `{{card:URL|Title}}` syntax now supports custom titles in rendered card components.
+- **Captain smoke tests** — real API integration tests for CaptainService search, fetch, and UrlContentFetcher pipeline.
+
+### Changed
+- **Chat rate limit bumped to 100/hr** — increased Captain chat rate limit from default to 100 requests per hour per user.
+- **Blocked user emails auto-skip to skipped stack** — inbound emails from blocked users now automatically get `inbox_status: "skipped"` instead of silently dropping, so admins can still see them in the skipped filter.
+- **Red BLOCKED badge in inbox context panel** — blocked users now show a prominent red "Blocked" chiclet next to their name in the inbox right-hand sidebar.
+
+## [1.9.10.3] - 2026-02-26
+
+### Fixed
+- **Quality tier dropdown invisible on dark admin bar** — native `<option>` elements didn't inherit white text on the dark background, rendering the dropdown blank. Added explicit dark background and white text to both `<select>` and `<option>` elements.
+
+### Changed
+- **Quality tier defaults to best available** — dropdown now defaults to MEGA (version synthesis) when the post has prior versions, otherwise LFG (Opus 4.6 max thinking), instead of always defaulting to Quick.
+
+## [1.9.10.2] - 2026-02-25
+
+### Fixed
+- **Story posts missing commentary after clustering cron** — `StoryReingestJob` clustered posts into stories daily but never triggered `StoryRegenerationJob` to generate per-post commentary. Now auto-enqueues regeneration for any touched story with missing commentary.
 
 ## [1.9.10.1] - 2026-02-25
 

@@ -95,6 +95,11 @@ module AppConstants
     thread_ingestion[:max_quote_depth]
   end
 
+  # Captain (news article API)
+  def self.captain
+    CONFIG[:captain]
+  end
+
   # Web search
   def self.web_search
     CONFIG[:web_search]

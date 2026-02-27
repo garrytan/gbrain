@@ -3,7 +3,12 @@
 # Handles:
 #   - PDF URLs → PdfExtractionService + PdfHostingService
 #   - YouTube URLs → YoutubeTranscriptService (returns ContentSource)
-#   - Article URLs → FirecrawlService
+#   - Article URLs → CaptainService (WaPo/NYT/SF Standard) or FirecrawlService
+#
+# Article fetch priority:
+#   1. CaptainService for supported domains (washingtonpost.com, nytimes.com, sfstandard.com)
+#   2. FirecrawlService for everything else (or as fallback if Captain fails)
+#   3. URL-only storage for paywalled sites that block both
 #
 # Also handles redirects: if Firecrawl follows a redirect to a PDF/YouTube URL,
 # this service detects it and re-routes appropriately.
@@ -198,6 +203,18 @@ class UrlContentFetcher
     ensure_source!(source_type: :article)
     @source.mark_crawling!
 
+    # Captain-first for supported domains (WaPo, NYT, SF Standard)
+    if CaptainService.available? && CaptainService.supported_url?(@url)
+      begin
+        return fetch_via_captain
+      rescue CaptainService::Error => e
+        indent do
+          log "[UrlContentFetcher].fetch_article - Captain failed (#{e.class.name.demodulize}): #{e.message}, falling back to Firecrawl"
+        end
+        # Fall through to Firecrawl
+      end
+    end
+
     begin
       result = FirecrawlService.scrape(@url)
 
@@ -240,6 +257,47 @@ class UrlContentFetcher
         raise
       end
     end
+  end
+
+  def fetch_via_captain
+    indent do
+      log "[UrlContentFetcher].fetch_via_captain - #{@url.truncate(60)}"
+    end
+
+    result = CaptainService.fetch_article(@url)
+
+    # Guard: Captain returned no content — treat as failure, fall through to Firecrawl
+    if result[:content].blank?
+      raise CaptainService::Error, "Captain returned empty content for #{@url}"
+    end
+
+    normalized = normalize_captain_result(result)
+    update_source_with_article_data(normalized)
+
+    @source.summarize_if_needed!(verbose: @verbose)
+
+    indent do
+      log "[UrlContentFetcher].fetch_via_captain - complete, #{@source.raw_content&.length || 0} chars"
+    end
+
+    @source
+  end
+
+  # Map CaptainService response to the format update_source_with_article_data expects
+  def normalize_captain_result(result)
+    {
+      title: result[:title],
+      markdown: result[:content],
+      content: result[:content],
+      author: result[:author],
+      published_date: result[:date],
+      source_url: result[:url],
+      _captain_metadata: {
+        "fetched_via" => "captain",
+        "captain_dataset" => result[:dataset],
+        "captain_chars" => result[:chars]
+      }
+    }
   end
 
   def paywalled_domain?(url)
@@ -313,17 +371,22 @@ class UrlContentFetcher
   end
 
   def update_source_with_article_data(result)
+    merged_metadata = (@source.metadata || {}).merge(
+      description: result[:description],
+      og_image: result[:og_image],
+      author: result[:author],
+      published_date: result[:published_date],
+      source_url: result[:source_url]
+    )
+
+    # Merge Captain-specific metadata if present (fetched_via, captain_dataset, etc.)
+    merged_metadata.merge!(result[:_captain_metadata]) if result[:_captain_metadata]
+
     @source.update!(
       title: result[:title],
       raw_content: result[:markdown] || result[:content],
       clean_content: clean_markdown_content(result[:markdown] || result[:content]),
-      metadata: (@source.metadata || {}).merge(
-        description: result[:description],
-        og_image: result[:og_image],
-        author: result[:author],
-        published_date: result[:published_date],
-        source_url: result[:source_url]
-      ),
+      metadata: merged_metadata,
       crawl_status: :crawl_complete,
       last_fetched_at: Time.current
     )

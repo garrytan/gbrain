@@ -131,6 +131,62 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # C6: Captain supplements Exa results before clustering
+  # ─────────────────────────────────────────────────────────
+  test "search! appends Captain results to Exa results" do
+    ExaService.any_instance.stubs(:search).returns(few_exa_results(2))
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).with("housing query", limit_per_dataset: 3).returns({
+      results: [
+        { title: "WaPo Housing", url: "https://washingtonpost.com/housing", snippet: "Policy details.", date: "2026-02-19", source: "washpost" },
+        { title: "NYT Housing", url: "https://nytimes.com/housing", snippet: "NY perspective.", date: "2026-02-18", source: "nytimes" }
+      ],
+      errors: []
+    })
+
+    # 2 Exa + 2 Captain = 4 articles, above MIN_ARTICLES_FOR_CLUSTERING (3)
+    stub_clustering_llm([
+      { "headline" => "Housing Policy", "worthiness_score" => 75, "article_ids" => [1, 2],
+        "evidence_preview" => [{ "title" => "Source", "url" => "https://example.com/1" }] }
+    ])
+
+    result = @service.search!(query: "housing query")
+
+    # Should have clustered (got 4 articles, above the 3 minimum)
+    assert_equal 4, result[:article_count]
+    assert_equal 1, result[:clusters].length
+  end
+
+  test "search! works with Exa-only when Captain unavailable" do
+    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
+    CaptainService.stubs(:available?).returns(false)
+    CaptainService.expects(:search_all).never
+
+    stub_clustering_llm([
+      { "headline" => "Test", "worthiness_score" => 80, "article_ids" => [1],
+        "evidence_preview" => [{ "title" => "A", "url" => "https://example.com/1" }] }
+    ])
+
+    result = @service.search!(query: "test query")
+    assert_equal 5, result[:article_count]
+  end
+
+  test "search! handles Captain error gracefully" do
+    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).raises(CaptainService::Error.new("Service down"))
+
+    stub_clustering_llm([
+      { "headline" => "Test", "worthiness_score" => 80, "article_ids" => [1],
+        "evidence_preview" => [{ "title" => "A", "url" => "https://example.com/1" }] }
+    ])
+
+    # Should not raise — Captain failure is logged and ignored
+    result = @service.search!(query: "test query")
+    assert_equal 5, result[:article_count]
+  end
+
+  # ─────────────────────────────────────────────────────────
   # T21: search! propagates ExaService::Error
   # ─────────────────────────────────────────────────────────
   test "search! propagates ExaService::Error" do

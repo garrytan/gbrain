@@ -16,6 +16,7 @@ export interface UserContextPanelProps {
   lifetime?: boolean;
   recommendation?: string | null;
   affinityReasoning?: string | null;
+  blocked?: boolean;
   flags?: ScreeningFlag[] | null;
   essays?: Record<string, string | null> | null;
   socialConnections: SocialConnection[];
@@ -34,7 +35,7 @@ const ESSAY_LABELS: Record<string, string> = {
 export function UserContextPanel({
   name, email, userId, affinityScore, adminSummary, membershipStatus,
   location, appliedAt, approvedAt, approvedBy, lifetime,
-  recommendation, affinityReasoning, flags, essays,
+  recommendation, affinityReasoning, blocked, flags, essays,
   socialConnections, memories, children,
 }: UserContextPanelProps & { children?: React.ReactNode }) {
   const hasEssays = essays && Object.values(essays).some(v => v);
@@ -49,6 +50,9 @@ export function UserContextPanel({
             </a>
           ) : (
             <span className="text-sm font-semibold truncate">{name}</span>
+          )}
+          {blocked && (
+            <span className="text-xs bg-red-600 text-white px-1.5 py-px rounded font-semibold uppercase">Blocked</span>
           )}
           {lifetime && (
             <span className="text-xs bg-amber-400 text-amber-900 px-1.5 py-px rounded font-semibold">Lifetime</span>

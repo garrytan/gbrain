@@ -44,6 +44,20 @@ class PostSourceFinderService
 
     log "[PostSourceFinderService].search! - Exa returned #{articles.length} articles"
 
+    # Supplement with Captain newspaper archives (WaPo, NYT, SF Standard)
+    if CaptainService.available?
+      begin
+        captain = CaptainService.search_all(query, limit_per_dataset: 3)
+        captain[:results].each do |r|
+          articles << { title: r[:title], url: r[:url], published_date: r[:date],
+                        summary: r[:snippet], author: nil, image: nil }
+        end
+        log "[PostSourceFinderService].search! - Captain added #{captain[:results].length} articles"
+      rescue CaptainService::Error => e
+        log "[PostSourceFinderService].search! - Captain supplement failed: #{e.message}"
+      end
+    end
+
     if articles.length < MIN_ARTICLES_FOR_CLUSTERING
       log "[PostSourceFinderService].search! - too few articles for clustering (#{articles.length} < #{MIN_ARTICLES_FOR_CLUSTERING})"
       return { clusters: [], query: query, article_count: articles.length }
@@ -188,7 +202,7 @@ class PostSourceFinderService
       lines = ["[Article #{i} — ID: #{i}]"]
       lines << "Title: #{article[:title]}" if article[:title].present?
       lines << "URL: #{article[:url]}"
-      lines << "Published: #{article[:published_date]&.strftime('%Y-%m-%d')}" if article[:published_date]
+      lines << "Published: #{article[:published_date].respond_to?(:strftime) ? article[:published_date].strftime('%Y-%m-%d') : article[:published_date]}" if article[:published_date]
       lines << "Author: #{article[:author]}" if article[:author].present?
       lines << "Summary: #{article[:summary]}" if article[:summary].present?
       lines << "Text:\n#{article[:text].to_s.truncate(3000)}" if article[:text].present?
