@@ -13,7 +13,7 @@ class SocialAuthController < ApplicationController
       response_type: "code",
       client_id: x_client_id,
       redirect_uri: social_auth_x_callback_url,
-      scope: "tweet.read tweet.write media.write users.read offline.access block.read",
+      scope: current_user.admin? ? "tweet.read tweet.write media.write users.read offline.access block.read" : "tweet.read users.read",
       state: state,
       code_challenge: challenge,
       code_challenge_method: "S256"
