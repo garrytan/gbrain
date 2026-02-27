@@ -4,7 +4,17 @@
 #   1. PROCESS PENDING - Create ContentSources from URLs in user_prompt
 #   2. DISCOVER - Find new thread items, quotes from X API
 #   3. PARALLEL I/O - Crawl URLs, OCR images, transcribe videos in parallel
-#   4. REGENERATE - Regenerate post content
+#   4. REGENERATE - Regenerate post content (Research → Write → Source Audit)
+#
+# Supports chaining: when chain_next: :mega, after reingest completes
+# it enqueues a PostRegenerationJob with synthesis: true (MEGA).
+# This creates the LFG→MEGA two-pass workflow:
+#
+#   Part A (Reingest + LFG)              Part B (MEGA Regen)
+#   ┌──────────────────────────┐        ┌─────────────────────┐
+#   │ URLs → Discover → Fetch →│  ──→   │ Compare → Research → │
+#   │ Research → Write → Audit │  new   │ Write → Source Audit │
+#   └──────────────────────────┘  job   └─────────────────────┘
 #
 # Uses the same parallel I/O architecture as ProcessJob:
 #   - Concurrent::Promises for parallel execution
@@ -14,6 +24,7 @@
 #
 # Usage:
 #   PostReingestJob.perform_later(post.id)
+#   PostReingestJob.perform_later(post.id, thinking_mode: "max_thinking", chain_next: :mega)
 #
 class PostReingestJob < ApplicationJob
   include GracefulShutdown
@@ -37,9 +48,10 @@ class PostReingestJob < ApplicationJob
     "PostReingestJob(Post##{post_id})"
   end
 
-  def perform(post_id, thinking_mode: "standard", synthesis: false)
+  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil)
     @thinking_mode = thinking_mode.to_sym
     @synthesis = ActiveModel::Type::Boolean.new.cast(synthesis)
+    @chain_next = chain_next&.to_sym
     @post = Post.find(post_id)
     @bundle = @post.content_bundle
     @original_status = @post.status  # Preserve original status to restore after reingest
@@ -62,7 +74,8 @@ class PostReingestJob < ApplicationJob
 
     # Start tracking this job run
     start_processing_run!(target: @post, content_bundle: @bundle,
-                          metadata: { thinking_mode: @thinking_mode.to_s, synthesis: @synthesis })
+                          metadata: { thinking_mode: @thinking_mode.to_s, synthesis: @synthesis,
+                                      chain_next: @chain_next.to_s.presence }.compact)
 
     log "Starting PostReingestJob for Post##{@post.id}: #{@post.title.truncate(50)} (thinking_mode: #{@thinking_mode}, synthesis: #{@synthesis})"
     log "  Bundle: ##{@bundle.id} (#{@bundle.content_sources.count} sources)"
@@ -98,6 +111,9 @@ class PostReingestJob < ApplicationJob
 
     # Mark run as complete
     complete_processing_run!(final_step: "complete")
+
+    # Chain: enqueue Part B (MEGA) after Part A reingest succeeds
+    enqueue_chain_part_b! if @chain_next == :mega
 
   rescue Timeout::Error => e
     handle_overall_timeout(e)
@@ -196,9 +212,28 @@ class PostReingestJob < ApplicationJob
       processing_run: @processing_run,
       thinking_mode: @thinking_mode,
       snapshot_trigger: "reingest",
-      synthesis_context: comparison
+      synthesis_context: comparison,
+      preserve_async_fields: @chain_next.present?
     ).regenerate!
     log "  Done"
+  end
+
+  # Enqueue Part B of an LFG→MEGA chain. Part A (reingest) just completed;
+  # now kick off a MEGA regeneration (with version synthesis) as a new job.
+  # If enqueue fails, leave the post with Part A's content as a successful generation.
+  def enqueue_chain_part_b!
+    part_b_type = @post.async_job_type&.sub(/_a\z/, "_b") || "lfg_mega_reingest_b"
+
+    log "Chaining to Part B (MEGA) for Post##{@post.id} (async_job_type: #{part_b_type})"
+    @post.update!(
+      async_job_type: part_b_type,
+      async_job_started_at: Time.current,
+      generation_status: "generating"
+    )
+    PostRegenerationJob.perform_later(@post.id, thinking_mode: "max_thinking", synthesis: true)
+  rescue => e
+    Rails.logger.error("[PostReingestJob] Failed to enqueue Part B for Post##{@post&.id}: #{e.class}: #{e.message}")
+    @post&.update!(async_job_type: nil, async_job_started_at: nil)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

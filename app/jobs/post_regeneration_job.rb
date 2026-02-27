@@ -3,11 +3,22 @@
 # Unlike PostReingestJob (which re-fetches content + regenerates),
 # this job ONLY regenerates — no new content discovery or crawling.
 #
+# Supports chaining: when chain_next: :mega, after the LFG pass completes
+# it enqueues a second PostRegenerationJob with synthesis: true (MEGA).
+# This creates the LFG→MEGA two-pass workflow:
+#
+#   Part A (LFG)                    Part B (MEGA)
+#   ┌─────────────────────┐        ┌─────────────────────┐
+#   │ Research → Write →  │  ──→   │ Compare → Research → │
+#   │ Source Audit        │  new   │ Write → Source Audit │
+#   └─────────────────────┘  job   └─────────────────────┘
+#
 # Includes ProcessingRun tracking, timeout, and error recovery so
 # posts don't get stuck in "generating" state if the worker dies.
 #
 # Usage:
 #   PostRegenerationJob.perform_later(post.id)
+#   PostRegenerationJob.perform_later(post.id, thinking_mode: "max_thinking", chain_next: :mega)
 #
 class PostRegenerationJob < ApplicationJob
   include ProcessingRunnable
@@ -25,9 +36,10 @@ class PostRegenerationJob < ApplicationJob
     "PostRegenerationJob(Post##{post_id})"
   end
 
-  def perform(post_id, thinking_mode: "standard", synthesis: false)
+  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil)
     @thinking_mode = thinking_mode.to_sym
     @synthesis = ActiveModel::Type::Boolean.new.cast(synthesis)
+    @chain_next = chain_next&.to_sym
     timeout = @synthesis ? SYNTHESIS_TIMEOUT :
               @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
 
@@ -41,9 +53,10 @@ class PostRegenerationJob < ApplicationJob
     end
 
     start_processing_run!(target: @post, content_bundle: @bundle,
-                          metadata: { thinking_mode: @thinking_mode.to_s, synthesis: @synthesis })
+                          metadata: { thinking_mode: @thinking_mode.to_s, synthesis: @synthesis,
+                                      chain_next: @chain_next.to_s.presence }.compact)
 
-    log "Starting PostRegenerationJob for Post##{@post.id}: #{@post.title.truncate(50)} (thinking_mode: #{@thinking_mode}, synthesis: #{@synthesis})"
+    log "Starting PostRegenerationJob for Post##{@post.id}: #{@post.title.truncate(50)} (thinking_mode: #{@thinking_mode}, synthesis: #{@synthesis}, chain_next: #{@chain_next || 'nil'})"
 
     Timeout.timeout(timeout) do
       # MEGA ULTRA LFG: compare versions before regenerating
@@ -59,12 +72,16 @@ class PostRegenerationJob < ApplicationJob
         @post,
         processing_run: @processing_run,
         thinking_mode: @thinking_mode,
-        synthesis_context: comparison
+        synthesis_context: comparison,
+        preserve_async_fields: @chain_next.present?
       ).regenerate!
     end
 
     log "PostRegenerationJob complete for Post##{@post.id}"
     complete_processing_run!(final_step: "complete")
+
+    # Chain: enqueue Part B (MEGA) after Part A (LFG) succeeds
+    enqueue_chain_part_b! if @chain_next == :mega
 
   rescue Timeout::Error => e
     log "PostRegenerationJob timed out for Post##{@post&.id} (thinking_mode: #{@thinking_mode})"
@@ -95,5 +112,23 @@ class PostRegenerationJob < ApplicationJob
     @post&.update!(generation_status: "failed", async_job_type: nil, async_job_started_at: nil)
 
     raise  # Re-raise for Solid Queue retry
+  end
+
+  private
+
+  # Enqueue Part B of an LFG→MEGA chain. Part A just completed with content saved;
+  # now kick off a MEGA regeneration (with version synthesis) as a new job.
+  # If enqueue fails, leave the post with Part A's content as a successful generation.
+  def enqueue_chain_part_b!
+    # Derive Part B async_job_type from Part A's (e.g. "lfg_mega_regen_a" → "lfg_mega_regen_b")
+    part_b_type = @post.async_job_type&.sub(/_a\z/, "_b") || "lfg_mega_regen_b"
+
+    log "Chaining to Part B (MEGA) for Post##{@post.id} (async_job_type: #{part_b_type})"
+    @post.update!(async_job_type: part_b_type, async_job_started_at: Time.current)
+    PostRegenerationJob.perform_later(@post.id, thinking_mode: "max_thinking", synthesis: true)
+  rescue => e
+    # Enqueue failed (e.g. queue down). Post keeps Part A content with status "generated".
+    Rails.logger.error("[PostRegenerationJob] Failed to enqueue Part B for Post##{@post&.id}: #{e.class}: #{e.message}")
+    @post&.update!(async_job_type: nil, async_job_started_at: nil)
   end
 end

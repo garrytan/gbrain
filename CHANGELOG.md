@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.2.1] - 2026-02-27
+
+### Added
+- **LFG → MEGA chained regeneration** — new "LFG → MEGA (Two-Pass)" tier option chains an LFG regeneration (Part A) followed by a MEGA synthesis pass (Part B) in separate jobs. Lets users get MEGA quality even without prior versions.
+- **Unified step progress for all generation flows** — regenerate now shows a step progress bar (was just "Generating..."). All flows (regen 3 steps, reingest 6 steps, chained up to 10 steps) share a single server-driven progress system.
+
+### Changed
+- **Renamed async_job_type values** — `"synthesizing"` → `"regenerating_mega"` / `"reingesting_mega"` for clarity. Added `lfg_mega_regen_a/b` and `lfg_mega_reingest_a/b` for chain tracking.
+- **Timer resets between chain parts** — elapsed timer resets when Part B starts, so each pass shows its own duration.
+
+### Fixed
+- **phase_3_source_audit missing from frontend** — source audit phase was not in PROCESSING_STATUSES, causing premature redirect during audit.
+- **Extracted shared TypeScript types** — GenerationStatus, PROCESSING_STATUSES, StepInfo now in types.ts (was duplicated between AdminBar and AdminPostActions).
+
 ## [1.10.2.0] - 2026-02-27
 
 ### Added
