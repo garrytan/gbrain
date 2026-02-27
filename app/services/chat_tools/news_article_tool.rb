@@ -77,13 +77,38 @@ module ChatTools
 
       result = CaptainService.fetch_article(url)
 
+      # Background persist to RAG — chat discoveries grow the knowledge base
+      if result[:content].present?
+        CaptainArticleIngestionJob.perform_later(
+          url: url,
+          title: result[:title],
+          author: result[:author],
+          content: result[:content],
+          metadata: {
+            "fetched_via" => "captain",
+            "captain_dataset" => result[:dataset],
+            "captain_chars" => result[:chars],
+            "ingested_from" => "chat"
+          }
+        )
+      end
+
       parts = []
       parts << "**#{result[:title]}**" if result[:title].present?
       parts << "By #{result[:author]}" if result[:author].present?
       parts << "Published: #{result[:date]}" if result[:date].present?
-      parts << "#{result[:chars]} characters" if result[:chars]
-      parts << ""
-      parts << result[:content] if result[:content].present?
+
+      if user.admin?
+        parts << "#{result[:chars]} characters" if result[:chars]
+        parts << ""
+        parts << result[:content] if result[:content].present?
+      else
+        parts << ""
+        parts << result[:content].truncate(500) if result[:content].present?
+        parts << ""
+        parts << "Read the full article at the link below."
+      end
+
       parts << ""
       parts << "{{card:#{url}|#{result[:title] || 'Read full article'}}}"
 
