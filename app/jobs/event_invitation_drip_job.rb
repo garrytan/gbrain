@@ -9,13 +9,9 @@ class EventInvitationDripJob < ApplicationJob
     return unless invitation.status == "awaiting_reply"
     # Guard: already completed all drips
     return if invitation.drip_step >= EventInvitation::DRIP_STEPS
-    # Guard: bounce check
-    return if EmailEvent.bounced?(invitation.user.email_address)
+    # Bounce check handled by EventEmailSendService
 
     next_step = invitation.drip_step + 1
-    mailer_method = "drip_#{next_step}"
-
-    EventMailer.public_send(mailer_method, invitation).deliver_later
-    invitation.advance_drip!(invitation.event.drip_interval_days)
+    EventEmailSendService.new.send_single!(invitation, drip_step: next_step)
   end
 end
