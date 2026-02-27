@@ -108,6 +108,26 @@ class EventEmailSendServiceTest < ActiveSupport::TestCase
     assert_equal "sent", ue2.status
   end
 
+  test "unique index prevents duplicate UserEmails for same invitation+context" do
+    UserEmail.create!(
+      event_invitation: @invitation,
+      user: @user,
+      email_type: "event_invitation",
+      status: "sent",
+      user_context: { "drip_step" => 1 }
+    )
+
+    assert_raises(ActiveRecord::RecordNotUnique) do
+      UserEmail.create!(
+        event_invitation: @invitation,
+        user: @user,
+        email_type: "event_invitation",
+        status: "approved",
+        user_context: { "drip_step" => 1 }
+      )
+    end
+  end
+
   test "send_single! does not mask drip update failure" do
     EventInvitation.any_instance.stubs(:start_drip!).raises(ActiveRecord::RecordInvalid.new(@invitation))
 
