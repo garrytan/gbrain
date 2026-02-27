@@ -645,7 +645,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false }]) do
+    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil }]) do
       post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -687,7 +687,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "reingest enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false }]) do
+    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil }]) do
       post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -778,7 +778,39 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
     assert_equal true, enqueued["arguments"].last["synthesis"]
     post_with_bundle.reload
-    assert_equal "synthesizing", post_with_bundle.async_job_type
+    assert_equal "regenerating_mega", post_with_bundle.async_job_type
+  end
+
+  test "regenerate with tier=lfg_mega enqueues chained job" do
+    post_with_bundle = create_post_with_bundle("Regen LFG MEGA", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { tier: "lfg_mega" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+    assert_equal false, enqueued["arguments"].last["synthesis"]
+    # ActiveJob serializes symbols: { "_aj_serialized" => "...SymbolSerializer", "value" => "mega" }
+    chain_next = enqueued["arguments"].last["chain_next"]
+    assert_equal "mega", chain_next.is_a?(Hash) ? chain_next["value"] : chain_next
+    post_with_bundle.reload
+    assert_equal "lfg_mega_regen_a", post_with_bundle.async_job_type
+  end
+
+  test "regenerate with tier=lfg_mega skips version validation" do
+    post_with_bundle = create_post_with_bundle("Regen LFG MEGA No Versions", generation_status: "generated")
+    # No versions — this should still work (LFG creates the version MEGA needs)
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { tier: "lfg_mega" },
+        as: :json
+    end
+
+    assert_response :success
   end
 
   test "regenerate with tier=mega fails when no versions exist" do
@@ -838,7 +870,25 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
     assert_equal true, enqueued["arguments"].last["synthesis"]
     post_with_bundle.reload
-    assert_equal "synthesizing", post_with_bundle.async_job_type
+    assert_equal "reingesting_mega", post_with_bundle.async_job_type
+  end
+
+  test "reingest with tier=lfg_mega enqueues chained job" do
+    post_with_bundle = create_post_with_bundle("Reingest LFG MEGA", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle),
+        params: { tier: "lfg_mega" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostReingestJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+    assert_equal false, enqueued["arguments"].last["synthesis"]
+    chain_next = enqueued["arguments"].last["chain_next"]
+    assert_equal "mega", chain_next.is_a?(Hash) ? chain_next["value"] : chain_next
+    post_with_bundle.reload
+    assert_equal "lfg_mega_reingest_a", post_with_bundle.async_job_type
   end
 
   test "reingest with tier=mega fails when no versions exist" do
@@ -916,7 +966,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "generation_status returns step info for reingest steps" do
-    @new_post.update!(generation_status: "step_2_discovery")
+    @new_post.update!(generation_status: "step_2_discovery", async_job_type: "reingesting")
 
     get generation_status_admin_post_path(@new_post), as: :json
 
@@ -925,31 +975,69 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     step = json["step"]
     assert_not_nil step
     assert_equal 2, step["number"]
-    assert_equal 4, step["total"]
+    assert_equal 6, step["total"]
     assert_equal "Discovering content", step["label"]
   end
 
   test "generation_status returns step info for all reingest statuses" do
     expected = {
-      "step_1_urls"        => { "number" => 1, "label" => "Processing URLs" },
-      "step_2_discovery"   => { "number" => 2, "label" => "Discovering content" },
-      "step_3_parallel_io" => { "number" => 3, "label" => "Fetching content" },
-      "step_4_generation"  => { "number" => 4, "label" => "Writing post" },
-      "phase_1_research"   => { "number" => 4, "label" => "Researching" },
-      "phase_2_write"      => { "number" => 4, "label" => "Writing" },
-      "reingesting"        => { "number" => 0, "label" => "Starting reingest" },
+      "step_1_urls"          => { "number" => 1, "label" => "Processing URLs" },
+      "step_2_discovery"     => { "number" => 2, "label" => "Discovering content" },
+      "step_3_parallel_io"   => { "number" => 3, "label" => "Fetching content" },
+      "phase_1_research"     => { "number" => 4, "label" => "Researching" },
+      "phase_2_write"        => { "number" => 5, "label" => "Writing" },
+      "phase_3_source_audit" => { "number" => 6, "label" => "Auditing sources" },
+      "reingesting"          => { "number" => 1, "label" => "Processing URLs" },
     }
 
     expected.each do |status, info|
-      @new_post.update!(generation_status: status)
+      @new_post.update!(generation_status: status, async_job_type: "reingesting")
       get generation_status_admin_post_path(@new_post), as: :json
       json = JSON.parse(response.body)
 
       assert_not_nil json["step"], "Expected step info for status '#{status}'"
       assert_equal info["number"], json["step"]["number"], "Wrong step number for '#{status}'"
-      assert_equal 4, json["step"]["total"], "Wrong total for '#{status}'"
+      assert_equal 6, json["step"]["total"], "Wrong total for '#{status}'"
       assert_equal info["label"], json["step"]["label"], "Wrong label for '#{status}'"
     end
+  end
+
+  test "generation_status returns step info for regen statuses" do
+    expected = {
+      "phase_1_research"     => { "number" => 1, "label" => "Researching" },
+      "phase_2_write"        => { "number" => 2, "label" => "Writing" },
+      "phase_3_source_audit" => { "number" => 3, "label" => "Auditing sources" },
+      "generating"           => { "number" => 1, "label" => "Researching" },
+    }
+
+    expected.each do |status, info|
+      @new_post.update!(generation_status: status, async_job_type: "regenerating")
+      get generation_status_admin_post_path(@new_post), as: :json
+      json = JSON.parse(response.body)
+
+      assert_not_nil json["step"], "Expected step info for status '#{status}'"
+      assert_equal info["number"], json["step"]["number"], "Wrong step number for '#{status}'"
+      assert_equal 3, json["step"]["total"], "Wrong total for '#{status}'"
+      assert_equal info["label"], json["step"]["label"], "Wrong label for '#{status}'"
+    end
+  end
+
+  test "generation_status returns step info for lfg_mega_regen chain" do
+    # Part A: steps 1-3 of 7
+    @new_post.update!(generation_status: "phase_1_research", async_job_type: "lfg_mega_regen_a")
+    get generation_status_admin_post_path(@new_post), as: :json
+    json = JSON.parse(response.body)
+    assert_equal 1, json["step"]["number"]
+    assert_equal 7, json["step"]["total"]
+    assert_includes json["step"]["label"], "Part A"
+
+    # Part B: steps 4-7 of 7
+    @new_post.update!(generation_status: "comparing_versions", async_job_type: "lfg_mega_regen_b")
+    get generation_status_admin_post_path(@new_post), as: :json
+    json = JSON.parse(response.body)
+    assert_equal 4, json["step"]["number"]
+    assert_equal 7, json["step"]["total"]
+    assert_includes json["step"]["label"], "Part B"
   end
 
   test "generation_status returns nil step for non-step statuses" do

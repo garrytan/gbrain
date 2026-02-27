@@ -335,10 +335,12 @@ class Admin::PostsController < Admin::BaseController
     @post.update!(updates)
 
     tier = params[:tier] || "quick"
-    thinking_mode = tier.in?(%w[lfg mega]) ? "max_thinking" : "standard"
+    thinking_mode = tier.in?(%w[lfg mega lfg_mega]) ? "max_thinking" : "standard"
     synthesis = tier == "mega"
+    chain_next = tier == "lfg_mega" ? :mega : nil
 
     # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
+    # LFG→MEGA skips this — Part A creates the version that Part B needs
     if synthesis && @post.post_versions.count < 1
       respond_to do |format|
         format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
@@ -348,10 +350,15 @@ class Admin::PostsController < Admin::BaseController
     end
 
     # Set async_job_type based on tier
-    @post.update!(async_job_type: synthesis ? "synthesizing" : "regenerating")
+    async_type = case tier
+    when "mega"      then "regenerating_mega"
+    when "lfg_mega"  then "lfg_mega_regen_a"
+    else                  "regenerating"
+    end
+    @post.update!(async_job_type: async_type)
 
     begin
-      PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis)
+      PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis, chain_next: chain_next)
     rescue => e
       @post.update!(generation_status: previous_status, async_job_type: nil, async_job_started_at: nil)
       raise
@@ -388,10 +395,12 @@ class Admin::PostsController < Admin::BaseController
     @post.update!(updates)
 
     tier = params[:tier] || "quick"
-    thinking_mode = tier.in?(%w[lfg mega]) ? "max_thinking" : "standard"
+    thinking_mode = tier.in?(%w[lfg mega lfg_mega]) ? "max_thinking" : "standard"
     synthesis = tier == "mega"
+    chain_next = tier == "lfg_mega" ? :mega : nil
 
     # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
+    # LFG→MEGA skips this — Part A creates the version that Part B needs
     if synthesis && @post.post_versions.count < 1
       respond_to do |format|
         format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
@@ -401,10 +410,15 @@ class Admin::PostsController < Admin::BaseController
     end
 
     # Set async_job_type based on tier
-    @post.update!(async_job_type: synthesis ? "synthesizing" : "reingesting")
+    async_type = case tier
+    when "mega"      then "reingesting_mega"
+    when "lfg_mega"  then "lfg_mega_reingest_a"
+    else                  "reingesting"
+    end
+    @post.update!(async_job_type: async_type)
 
     begin
-      PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis)
+      PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis, chain_next: chain_next)
     rescue => e
       @post.update!(generation_status: previous_status, status: previous_post_status, async_job_type: nil, async_job_started_at: nil)
       raise
@@ -425,7 +439,7 @@ class Admin::PostsController < Admin::BaseController
       updated_at: @post.updated_at.iso8601,
       async_job_started_at: @post.async_job_started_at&.iso8601,
       async_job_type: @post.async_job_type,
-      step: reingest_step_info(@post.generation_status),
+      step: step_info(@post.generation_status, async_job_type: @post.async_job_type),
       processing_run: processing_run ? {
         work_items_total: processing_run.work_items_total,
         work_items_success: processing_run.work_items_success,
@@ -802,23 +816,106 @@ class Admin::PostsController < Admin::BaseController
 
   private
 
-  # Maps generation_status to structured step info for the progress indicator.
+  # Maps generation_status → { number:, total:, label: } for the progress bar.
+  # Server computes step number + total; frontend just renders.
   #
-  #   reingest:     step_1_urls → step_2_discovery → step_3_parallel_io → step_4_generation
-  #   step 4 subs:  phase_1_research → phase_2_write
+  # ┌──────────────────────┬────────────────────────────────────────────────┬───────┐
+  # │ async_job_type        │ Steps                                          │ Total │
+  # ├──────────────────────┼────────────────────────────────────────────────┼───────┤
+  # │ regenerating          │ Research → Write → Audit                       │   3   │
+  # │ regenerating_mega     │ Compare → Research → Write → Audit             │   4   │
+  # │ reingesting           │ URLs → Discover → Fetch → Research → Write → A │   6   │
+  # │ reingesting_mega      │ URLs → Disc → Fetch → Compare → Res → Wr → A  │   7   │
+  # │ lfg_mega_regen_a      │ Research → Write → Audit (of 7)               │   7   │
+  # │ lfg_mega_regen_b      │ Compare → Research → Write → Audit (of 7)     │   7   │
+  # │ lfg_mega_reingest_a   │ URLs → Disc → Fetch → Res → Wr → A (of 10)   │  10   │
+  # │ lfg_mega_reingest_b   │ Compare → Res → Wr → Audit (of 10)            │  10   │
+  # └──────────────────────┴────────────────────────────────────────────────┴───────┘
   #
-  def reingest_step_info(status)
-    {
-      "step_1_urls"          => { number: 1, total: 4, label: "Processing URLs" },
-      "step_2_discovery"     => { number: 2, total: 4, label: "Discovering content" },
-      "step_3_parallel_io"   => { number: 3, total: 4, label: "Fetching content" },
-      "step_4_generation"    => { number: 4, total: 4, label: "Writing post" },
-      "phase_1_research"     => { number: 4, total: 4, label: "Researching" },
-      "phase_2_write"        => { number: 4, total: 4, label: "Writing" },
-      "comparing_versions"   => { number: 0, total: 1, label: "Comparing versions" },
-      "reingesting"          => { number: 0, total: 4, label: "Starting reingest" },
-      "generating"           => { number: 0, total: 1, label: "Generating" },
-    }[status]
+  REGEN_PHASES = {
+    "phase_1_research"     => "Researching",
+    "phase_2_write"        => "Writing",
+    "phase_3_source_audit" => "Auditing sources",
+  }.freeze
+
+  REINGEST_STEPS = {
+    "step_1_urls"       => "Processing URLs",
+    "step_2_discovery"  => "Discovering content",
+    "step_3_parallel_io" => "Fetching content",
+  }.freeze
+
+  # Each config: { steps: [status_key, label], transitional: { status => step_index } }
+  # step_index is 0-based into the steps array.
+  STEP_CONFIGS = {
+    # ── Regen flows ──────────────────────────────────────────────────────────
+    "regenerating" => {
+      steps: REGEN_PHASES.map { |k, v| [k, v] },
+      transitional: { "generating" => 0 },
+    },
+    "regenerating_mega" => {
+      steps: [["comparing_versions", "Comparing versions"]] + REGEN_PHASES.map { |k, v| [k, v] },
+      transitional: { "generating" => 1 },
+    },
+
+    # ── Reingest flows ───────────────────────────────────────────────────────
+    "reingesting" => {
+      steps: REINGEST_STEPS.map { |k, v| [k, v] } + REGEN_PHASES.map { |k, v| [k, v] },
+      transitional: { "reingesting" => 0, "step_4_generation" => 3, "generating" => 3 },
+    },
+    "reingesting_mega" => {
+      steps: REINGEST_STEPS.map { |k, v| [k, v] } +
+             [["comparing_versions", "Comparing versions"]] +
+             REGEN_PHASES.map { |k, v| [k, v] },
+      transitional: { "reingesting" => 0, "step_4_generation" => 3, "generating" => 4 },
+    },
+
+    # ── LFG→MEGA Regen chain (7 steps across 2 jobs) ────────────────────────
+    "lfg_mega_regen_a" => {
+      steps: REGEN_PHASES.map { |k, v| [k, "Part A: #{v}"] },
+      total_override: 7,
+      transitional: { "generating" => 0 },
+    },
+    "lfg_mega_regen_b" => {
+      steps: [["comparing_versions", "Part B: Comparing versions"]] +
+             REGEN_PHASES.map { |k, v| [k, "Part B: #{v}"] },
+      total_override: 7,
+      offset: 3,
+      transitional: { "generating" => 1 },
+    },
+
+    # ── LFG→MEGA Reingest chain (10 steps across 2 jobs) ────────────────────
+    "lfg_mega_reingest_a" => {
+      steps: REINGEST_STEPS.map { |k, v| [k, "Part A: #{v}"] } +
+             REGEN_PHASES.map { |k, v| [k, "Part A: #{v}"] },
+      total_override: 10,
+      transitional: { "reingesting" => 0, "step_4_generation" => 3, "generating" => 3 },
+    },
+    "lfg_mega_reingest_b" => {
+      steps: [["comparing_versions", "Part B: Comparing versions"]] +
+             REGEN_PHASES.map { |k, v| [k, "Part B: #{v}"] },
+      total_override: 10,
+      offset: 6,
+      transitional: { "generating" => 1 },
+    },
+  }.freeze
+
+  def step_info(status, async_job_type:)
+    config = STEP_CONFIGS[async_job_type]
+    return nil unless config
+
+    steps = config[:steps]
+    total = config[:total_override] || steps.size
+    offset = config[:offset] || 0
+
+    # Find matching step by status key
+    step_index = steps.index { |key, _| key == status }
+
+    # Fall back to transitional status mapping
+    step_index ||= config[:transitional]&.dig(status)
+
+    return nil unless step_index
+
+    { number: step_index + 1 + offset, total: total, label: steps[step_index][1] }
   end
 
   def create_bundle_for_post(post)
