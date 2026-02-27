@@ -165,9 +165,37 @@ class PagesController < ApplicationController
     @latest_posts = all_latest.take(25)
 
     # ── Step 4: TOP STORIES (published Story objects) ───────────
-    @top_stories = Story.published.by_latest
+    # Exclude pinned stories (already shown in featured section) and
+    # deduplicate by representative_post_id to avoid showing same image twice.
+    top_story_candidates = Story.published.by_latest
+      .where.not(id: pinned_story_ids)
       .includes(:channels, representative_post: { featured_content_media: [file_attachment: :blob] })
-      .limit(5).to_a
+      .limit(10).to_a
+
+    seen_rep_ids = Set.new
+    pinned_page_positions.each do |pp|
+      if pp.positionable_type == "Post"
+        seen_rep_ids << pp.positionable_id
+      elsif pp.positionable_type == "Story"
+        rep_id = pinned_stories_by_id[pp.positionable_id]&.representative_post_id
+        seen_rep_ids << rep_id if rep_id
+      end
+    end
+    @top_stories = top_story_candidates.select { |s|
+      rep_id = s.representative_post_id
+      rep_id.nil? || seen_rep_ids.add?(rep_id)
+    }.first(5)
+
+    # ── Step 5: MORE STORIES (chronological posts not shown above) ───
+    # Collect IDs from all sections. Featured headlines/pair may contain
+    # Stories (which won't match Post IDs, harmless in except_ids).
+    all_used_ids = (featured_ids +
+      @featured_headlines.filter_map { |i| i.id if i.is_a?(Post) } +
+      @featured_pair.filter_map { |i| i.id if i.is_a?(Post) } +
+      @preview_posts.map(&:id) +
+      [@latest_lead&.id] + @latest_posts.map(&:id)).compact.uniq
+    @more_posts = base.except_ids(all_used_ids).newest_first
+      .includes(*homepage_includes).limit(8).to_a
 
     # Legacy compatibility
     @featured_headline = @featured_headlines.first
