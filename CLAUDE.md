@@ -125,7 +125,7 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 - Tests over console experiments
 - Setup instructions must be `bin/rails db:migrate` — no manual steps
 
-**After prod DB restore — structure.sql:** `db/structure.sql` may diverge after `db:backup:restore[latest,prod]` if main has migrations that were never deployed to prod. **Do NOT commit structure.sql from a feature branch** — it will just get overwritten. Instead: (1) `git checkout -- db/structure.sql` to silence the noise on your feature branch, (2) flag the divergence to Garry so it can be fixed on main directly. Check `.context/last_prod_load_time.yml` to confirm a recent restore caused the diff. Prod schema is the source of truth.
+**structure.sql must match prod.** A dev can accidentally commit a bad structure.sql if their local DB has vestigial columns from reverted PRs or undeployed migrations (e.g., dev adds a column, merges, then reverts the PR but the migration remains on main). If you notice `db/structure.sql` diverges from prod after a prod DB restore, flag it to Garry — the fix is a new migration to drop the orphaned columns, then commit the updated structure.sql. On your feature branch, `git checkout -- db/structure.sql` to silence noise from local DB restores.
 
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
