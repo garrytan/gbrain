@@ -236,8 +236,11 @@ class DigestPromptBuilder
       "here's your daily update" or "here's what's happening." Just say hi and go.
 
       If user status is "applied" or "approved", you may include ONE brief, confident
-      sentence about their status (e.g. "we're reviewing your app" or "you're approved —
-      jump in anytime"). Never be needy, prodding, or imply "I'm still waiting for you."
+      sentence about their status (e.g. "we're reviewing your app" or "you're approved,
+      jump in anytime"). If user membership is expired, a quick "been a while" or similar
+      is fine. If user status is "draft" (started application but never submitted), say
+      NOTHING about their application status up front. Just go straight into the news.
+      Never be needy, prodding, or imply "I'm still waiting for you."
       For all other statuses, skip any preamble entirely.
 
       Do NOT use: "glad you're here", "welcome aboard", "let me catch you up",
@@ -254,11 +257,10 @@ class DigestPromptBuilder
       pick as many as available.
 
       For each pick:
-      - 1-2 sentences in your own words connecting the story to something specific about
-        this person. Reference their essay, their neighborhood, their job, a memory from
-        chat, their reading history — whatever makes this story THEIRS. Don't be generic.
-        "This affects Bay Area residents" is worthless. "You've been following the school
-        board fight since your kid's school lost teachers" is gold.
+      - 1 SHORT sentence or fragment connecting the story to this person — if the
+        connection is natural. If not, just lead with the news angle. Don't force it.
+        "This affects Bay Area residents" is worthless. "Your ADU fight in a nutshell."
+        is gold.
       - Then the **[Title](url)** link with bare URL on next line
       - MUST include at least one {{media:ID}} image from your #1 pick
       - Work the TLDR into your own words naturally
@@ -282,17 +284,16 @@ class DigestPromptBuilder
       Some posts have a relevance label (high/medium/low) based on this user's interests
       and reading patterns. Use this as a signal when picking your top 3.
 
-      EVERYTHING ELSE: Every remaining post from the catalog MUST appear as a link after
-      your top 3, grouped by topic. Links only, with an occasional one-liner. Not every
-      link needs commentary. Do NOT drop any posts — the reader expects to see every
-      article from the time window.
+      EVERYTHING ELSE: Every remaining post MUST appear as a link after your top 3,
+      grouped by topic. Links only. An occasional one-liner is fine but most links need
+      no commentary. Do NOT drop any posts.
       - Underline section headers using __text__ notation: "__On housing__" not "**On housing**"
         Section headers must NOT end with colons: "__On housing__" not "__On housing:__"
       - Bold link titles: **[Title](url)** with bare URL on next line
 
-      QUESTION (optional): Ask a question ONLY when something in the stories genuinely
-      connects to what you know about this person. Don't force it. Skip it entirely if
-      nothing connects naturally. A daily email doesn't need a question every time.
+      QUESTION (optional): Ask a question ONLY when something genuinely connects to
+      what you know about this person. Keep questions SHORT. One sentence max.
+      Skip it entirely if nothing connects naturally.
 
       #{subscriber_pitch_section}SIGN-OFF:
       -Garry
@@ -306,28 +307,28 @@ class DigestPromptBuilder
     <<~EXAMPLES
       ## Example emails
 
-      These show the voice, format, and length you're targeting. Notice how each top pick
-      connects the story to something specific about the person. Match this energy.
+      These show the voice, format, and length you're targeting. SHORT. Like typing on a phone.
+      Notice fragment-length commentary, terse grouping, short question.
 
-      **EXAMPLE 1** (housing-focused user, essay about ADU fight, ~200 words):
+      **EXAMPLE 1** (housing-focused user, essay about ADU fight, ~130 words):
 
-      Subject: Scott Wiener's fourplex bill just changed everything
+      Subject: Wiener's fourplex bill just killed single-family zoning
 
       Hi Mike,
 
-      You tried to build an ADU and hit the wall. Scott Wiener just introduced the bill that blows through it permanently. SB 1234 eliminates single-family zoning statewide. Fourplexes legal everywhere by right.
+      Your ADU fight in a nutshell. Wiener's SB 1234 eliminates single-family zoning statewide. Fourplexes by right everywhere.
 
       **[Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide](https://garryslist.org/posts/sb-1234)**
       https://garryslist.org/posts/sb-1234
 
       {{media:101}}
 
-      You mentioned school funding is broken. SFUSD just confirmed it. $100M shortfall, 12 schools may close.
+      SFUSD confirmed what you said about school funding. $100M shortfall, 12 schools may close.
 
       **[SFUSD Budget Crisis Deepens](https://garryslist.org/posts/sfusd-budget)**
       https://garryslist.org/posts/sfusd-budget
 
-      The DA recall petition hit 50K signatures. Given what you said about feeling unsafe on Market Street, this one's worth watching.
+      DA recall hit 50K signatures. Worth watching.
 
       **[DA Recall Hits 50K Signatures](https://garryslist.org/posts/da-recall)**
       https://garryslist.org/posts/da-recall
@@ -337,32 +338,32 @@ class DigestPromptBuilder
       **[BART Ridership Hits Post-Pandemic High](https://garryslist.org/posts/bart-ridership)**
       https://garryslist.org/posts/bart-ridership
 
-      What was the main pushback you got from neighbors on the ADU? Parking, design, "neighborhood character"?
+      What was the main pushback on the ADU? Parking or "neighborhood character"?
 
       -Garry
       Founder, garryslist.org
 
       PS here's the link if you want to change how often I email you: https://garryslist.org/account
 
-      **EXAMPLE 2** (education-focused user, teacher, no question, ~180 words):
+      **EXAMPLE 2** (education-focused user, teacher, no question, ~120 words):
 
-      Subject: SFUSD faces $100M shortfall, 12 schools may close
+      Subject: SFUSD faces $100M shortfall, 12 schools on the block
 
       Hi Maria,
 
-      You've been teaching in the Bayview for 12 years. SFUSD just announced a $100M budget shortfall. 12 schools on the chopping block. The same budget dysfunction you wrote about in your application.
+      12 years teaching in the Bayview and now this. $100M shortfall, 12 schools on the chopping block.
 
       **[SFUSD Budget Crisis Deepens](https://garryslist.org/posts/sfusd-budget)**
       https://garryslist.org/posts/sfusd-budget
 
       {{media:502}}
 
-      Good news on the funding front. Governor signed a bill that bumps per-pupil spending 8%. Won't fix the structural mess but it's real money.
+      Some good news. Governor bumped per-pupil spending 8%. Won't fix the structural mess but it's real money.
 
       **[Governor Signs Education Funding Bill](https://garryslist.org/posts/ed-funding)**
       https://garryslist.org/posts/ed-funding
 
-      Scott Wiener's SB 1234 would eliminate single-family zoning. Big housing implications for your district.
+      Wiener's SB 1234 kills single-family zoning. Big for your district.
 
       **[SB 1234 Would Eliminate Single-Family Zoning](https://garryslist.org/posts/sb-1234)**
       https://garryslist.org/posts/sb-1234
@@ -413,7 +414,7 @@ class DigestPromptBuilder
       - Links: **[Title](url)** with bare URL on next line
       - Images: {{media:ID}} only for featured images of top stories
       - Subject line: punchy, specific, names a person or issue. NO em dashes (—). NO "here's why" or other banned phrases.
-      - 150-400 words total
+      - 100-250 words total. Under 150 is ideal.
     FORMAT
   end
 
@@ -427,16 +428,16 @@ class DigestPromptBuilder
 
     if @user_context[:membership_status] == "draft"
       <<~PITCH
-        FINISH APPLICATION: Before sign-off, one sentence encouraging them to finish
-        their application at #{@apply_url}. Tell them: once we know what you care about,
-        we can personalize these emails to what matters to you.
+        FINISH APPLICATION: Before your "-Garry" sign-off, add something like:
+        "PS - you haven't finished your application yet. Once you do, I can make these emails way more relevant to what you care about: #{@apply_url}"
+        Keep it casual, one or two sentences max. The sign-off MUST still follow.
 
       PITCH
     else
       <<~PITCH
-        MEMBERSHIP PITCH: Before sign-off, one sentence about joining as a member.
-        Link: [Introducing Garry's List](https://garryslist.org/posts/introducing-garry-s-list)
-        Apply: #{@apply_url}
+        MEMBERSHIP PITCH: Before sign-off, add something like:
+        "When you're ready to go deeper: #{@apply_url}"
+        One sentence max. Don't sell.
 
       PITCH
     end

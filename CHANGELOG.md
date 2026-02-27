@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.11.1] - 2026-02-27
+
+### Changed
+- **Terse iPhone-style digest emails** — target 100-250 words (under 150 ideal), fragment-length commentary, shorter questions. Click analysis showed personalization depth barely moves CTR; content quality matters most.
+- **Draft users skip status preamble** — draft users (started application but never submitted) no longer get "Still reviewing your application." Instead, a casual CTA at the end encourages finishing the application.
+
+### Fixed
+- **4 banned phrases leaking in production** — added "glad you're here", "welcome aboard", "let me catch you up", "thanks for signing up" to GarryVoiceConcern ban list.
+- **Eval runner auto-checks banned phrases** — single source of truth via GarryVoiceConcern::BANNED_PHRASES, removing duplicated body_excludes from 20 YAML files.
+
 ## [1.9.11.0] - 2026-02-26
 
 ### Added

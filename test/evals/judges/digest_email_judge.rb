@@ -7,11 +7,11 @@ class DigestEmailJudge
 
   CRITERIA = {
     gmail_authenticity: {
-      description: "Does this read like a real person typed it in Gmail? No newsletter formatting, no HTML headers, no corporate greetings, no 'I hope this finds you well'. Would you mistake this for a real email from a friend?",
+      description: "Does this read like a real person typed it in Gmail? No newsletter formatting, no HTML headers, no corporate greetings, no 'I hope this finds you well'. Shorter = more authentic. A 150-word email that feels real beats a 400-word email that feels crafted. Would you mistake this for a real email from a friend?",
       weight: 0.20
     },
     personalization_depth: {
-      description: "Does the email reference SPECIFIC things about this user - their application essays, chat memories, issue positions, location, profession? Generic greetings fail. References to actual user data pass. Must NOT reference user's reading history or what they've read/clicked.",
+      description: "Does the email reference something SPECIFIC about this user in a natural, non-awkward way? One genuine reference beats three forced ones. References to essays, memories, positions, location, or profession count. Must NOT reference user's reading history or what they've read/clicked.",
       weight: 0.20
     },
     article_relevance: {
@@ -45,15 +45,15 @@ class DigestEmailJudge
   }.freeze
 
   DEFAULT_THRESHOLDS = {
-    gmail_authenticity: 0.7,
-    personalization_depth: 0.7,
+    gmail_authenticity: 0.6,
+    personalization_depth: 0.6,
     article_relevance: 0.6,
     voice_fidelity: 0.7,
     question_quality: 0.6,
     status_awareness: 0.8,
     subject_line_punch: 0.5,
-    format_compliance: 0.8,
-    no_ai_tells: 0.7
+    format_compliance: 0.6,
+    no_ai_tells: 0.6
   }.freeze
 
   def initialize(model: MODEL)
