@@ -263,17 +263,91 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert_equal original_first, @post_catalog.first
   end
 
-  test "handles empty post catalog" do
+  test "skips user with empty post catalog" do
     result = DigestContextBuilder.build(@user, [])
-
-    assert_not_nil result
-    assert_empty result[:posts]
+    assert_nil result, "Should skip when no posts to send"
   end
 
-  test "handles nil post catalog" do
+  test "skips user with nil post catalog" do
     result = DigestContextBuilder.build(@user, nil)
+    assert_nil result, "Should skip when no posts to send"
+  end
 
-    assert_not_nil result
-    assert_nil result[:posts]
+  # ─── Deduplication ──────────────────────────────────────
+
+  test "filters out previously sent posts" do
+    run = DigestRun.create!(frequency: "daily", status: "sent", period_start: 2.days.ago, period_end: 1.day.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run, email_type: "digest", status: "sent", sent_at: 1.day.ago,
+      post_data: { "posts" => [{ "id" => 1, "title" => "Already Sent" }] }
+    )
+
+    catalog = [
+      { id: 1, title: "Already Sent", channels: [] },
+      { id: 99, title: "Brand New Post", channels: [] }
+    ]
+
+    result = DigestContextBuilder.build(@user, catalog)
+    post_ids = result[:posts].map { |p| p[:id] }
+
+    refute_includes post_ids, 1, "Previously sent post should be filtered out"
+    assert_includes post_ids, 99, "New post should remain"
+  end
+
+  test "7-day lookback window for dedup" do
+    run = DigestRun.create!(frequency: "daily", status: "sent", period_start: 10.days.ago, period_end: 9.days.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run, email_type: "digest", status: "sent", sent_at: 9.days.ago,
+      post_data: { "posts" => [{ "id" => 1, "title" => "Old Post" }] }
+    )
+
+    catalog = [{ id: 1, title: "Old Post", channels: [] }]
+    result = DigestContextBuilder.build(@user, catalog)
+
+    assert_not_nil result, "Post sent >7 days ago should not be filtered"
+    assert_equal 1, result[:posts].size
+  end
+
+  test "previously_sent_post_ids in user_context" do
+    run = DigestRun.create!(frequency: "daily", status: "sent", period_start: 2.days.ago, period_end: 1.day.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run, email_type: "digest", status: "sent", sent_at: 1.day.ago,
+      post_data: { "posts" => [{ "id" => 42, "title" => "Sent Post" }] }
+    )
+
+    catalog = [{ id: 99, title: "New Post", channels: [] }]
+    result = DigestContextBuilder.build(@user, catalog)
+
+    assert_includes result[:user_context][:previously_sent_post_ids], 42
+  end
+
+  test "all posts already sent returns nil — skip user" do
+    run = DigestRun.create!(frequency: "daily", status: "sent", period_start: 2.days.ago, period_end: 1.day.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run, email_type: "digest", status: "sent", sent_at: 1.day.ago,
+      post_data: { "posts" => [{ "id" => 1, "title" => "Post A" }, { "id" => 2, "title" => "Post B" }] }
+    )
+
+    catalog = [
+      { id: 1, title: "Post A", channels: [] },
+      { id: 2, title: "Post B", channels: [] }
+    ]
+
+    result = DigestContextBuilder.build(@user, catalog)
+    assert_nil result, "Should skip user when all posts were already sent"
+  end
+
+  test "only filters sent emails, not generated or pending" do
+    run = DigestRun.create!(frequency: "daily", status: "generating", period_start: 2.days.ago, period_end: 1.day.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run, email_type: "digest", status: "generated",
+      post_data: { "posts" => [{ "id" => 1, "title" => "Not Yet Sent" }] }
+    )
+
+    catalog = [{ id: 1, title: "Not Yet Sent", channels: [] }]
+    result = DigestContextBuilder.build(@user, catalog)
+
+    assert_not_nil result, "Should not filter posts from non-sent emails"
+    assert_equal 1, result[:posts].size
   end
 end

@@ -136,12 +136,33 @@ class DigestGenerationService
       .order(published_at: :desc)
 
     # Production fallback: if still nothing, use most recent posts
+    # but exclude posts already in recent runs' catalogs to avoid duplication
     if posts.none?
+      recent_catalog_ids = DigestRun.where("sent_count >= ?", 1)
+        .where("created_at > ?", 7.days.ago)
+        .pluck(:post_catalog)
+        .flat_map { |catalog|
+          catalog = JSON.parse(catalog) if catalog.is_a?(String)
+          next [] unless catalog.is_a?(Array)
+          catalog.map { |p| p["id"] || p[:id] }
+        }
+        .compact
+
       posts = Post.published
+        .where.not(id: recent_catalog_ids)
         .includes(:channels, :featured_content_media)
         .order(published_at: :desc)
         .limit(20)
-      log "[DigestGenerationService].build_post_catalog - no posts in window, falling back to 20 most recent"
+
+      # Final fallback: if nothing left after excluding recent, use all recent
+      if posts.none?
+        posts = Post.published
+          .includes(:channels, :featured_content_media)
+          .order(published_at: :desc)
+          .limit(20)
+      end
+
+      log "[DigestGenerationService].build_post_catalog - no posts in window, falling back to #{posts.size} most recent"
     end
 
     posts.map do |post|

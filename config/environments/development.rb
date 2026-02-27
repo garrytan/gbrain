@@ -71,6 +71,9 @@ Rails.application.configure do
   config.action_mailer.default_url_options = { host: "localhost", port: dev_port, protocol: "http" }
   config.action_mailer.asset_host = "http://localhost:#{dev_port}"
 
+  # Port-scoped session cookie so multiple Conductor workspaces don't conflict
+  config.session_store :cookie_store, key: "_garryslist_session_#{dev_port}"
+
   # Print deprecation notices to the Rails logger.
   config.active_support.deprecation = :log
 
