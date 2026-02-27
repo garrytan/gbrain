@@ -15,6 +15,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
   end
 
   test "creates new stories from LLM response" do
+    Story.destroy_all  # Clean slate so consolidation is no-op
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
 
@@ -73,6 +74,14 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     mahan = stories(:mahan_governor)
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+
+    # Give mahan distinct posts so consolidation doesn't merge it into wealth_tax
+    mahan.story_posts.destroy_all
+    post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "Mahan Post", status: "published", visibility: "public", author: users(:admin_user), display_date: 3.days.ago)
+    mahan.add_post!(post3)
+    mahan.add_post!(post4)
+    mahan.update!(status: "published")
 
     # Only return one story — the other should get archived
     stub_llm_response([
@@ -357,6 +366,241 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     # Also verify the new rules are in the prompt
     assert_includes prompt_text, "Stories marked [ADMIN EDITED]"
     assert_includes prompt_text, "Per-story editor notes apply to that story only"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Pre-Clustering Consolidation (Phase A)
+  # ─────────────────────────────────────────────────────────
+
+  test "consolidation merges subset story into superset" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+
+    big = Story.create!(title: "Big Story", status: "published")
+    big.post_ids = [post1.id, post2.id, post3.id]
+    big.recompute_stats!
+
+    small = Story.create!(title: "Small Story", status: "published")
+    small.post_ids = [post1.id, post2.id]  # 100% overlap with big
+    small.recompute_stats!
+
+    stub_llm_response([
+      { story_id: big.id, title: big.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
+    ])
+
+    result = @service.compute!
+    assert_equal 1, result[:consolidated]
+
+    small.reload
+    assert_equal "archived", small.status
+  end
+
+  test "consolidation is idempotent when no dupes exist" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+
+    s1 = Story.create!(title: "Story A", status: "published")
+    s1.post_ids = [post1.id, post2.id]
+    s1.recompute_stats!
+
+    s2 = Story.create!(title: "Story B", status: "published")
+    s2.post_ids = [post3.id, post1.id]  # only 50% overlap (1 of 2) — not > 50%
+    s2.recompute_stats!
+
+    stub_llm_response([
+      { story_id: s1.id, title: s1.title, tldr: "T", post_ids: [post1.id, post2.id] },
+      { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post3.id, post1.id] }
+    ])
+
+    result = @service.compute!
+    assert_equal 0, result[:consolidated]
+  end
+
+  test "consolidation skips when both stories are admin-edited within 14 days" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+
+    s1 = Story.create!(title: "Admin A", status: "published", admin_edited_at: 1.day.ago)
+    s1.post_ids = [post1.id, post2.id]
+    s1.recompute_stats!
+
+    s2 = Story.create!(title: "Admin B", status: "published", admin_edited_at: 2.days.ago)
+    s2.post_ids = [post1.id, post2.id]  # 100% overlap
+    s2.recompute_stats!
+
+    stub_llm_response([
+      { story_id: s1.id, title: s1.title, tldr: "T", post_ids: [post1.id, post2.id] },
+      { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post1.id, post2.id] }
+    ])
+
+    result = @service.compute!
+    assert_equal 0, result[:consolidated]
+
+    s1.reload
+    s2.reload
+    assert_equal "published", s1.status
+    assert_equal "published", s2.status
+  end
+
+  test "consolidation absorbs expired admin-edit (>14 days)" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+
+    big = Story.create!(title: "Big Story", status: "published")
+    big.post_ids = [post1.id, post2.id, post3.id]
+    big.recompute_stats!
+
+    expired = Story.create!(title: "Expired Edit", status: "published", admin_edited_at: 15.days.ago)
+    expired.post_ids = [post1.id, post2.id]  # 100% overlap
+    expired.recompute_stats!
+
+    stub_llm_response([
+      { story_id: big.id, title: big.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
+    ])
+
+    result = @service.compute!
+    assert_equal 1, result[:consolidated]
+
+    expired.reload
+    assert_equal "archived", expired.status
+  end
+
+  test "consolidation equal-size tiebreak: older story wins" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+
+    older = Story.create!(title: "Older", status: "published")
+    older.post_ids = [post1.id, post2.id]
+    older.recompute_stats!
+
+    newer = Story.create!(title: "Newer", status: "published")
+    newer.post_ids = [post1.id, post2.id]  # identical posts
+    newer.recompute_stats!
+
+    stub_llm_response([
+      { story_id: older.id, title: older.title, tldr: "T", post_ids: [post1.id, post2.id] }
+    ])
+
+    result = @service.compute!
+    assert_equal 1, result[:consolidated]
+
+    older.reload
+    newer.reload
+    assert_equal "published", older.status
+    assert_equal "archived", newer.status
+  end
+
+  test "consolidation preserves commentary during merge" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+
+    big = Story.create!(title: "Big Story", status: "published")
+    big.post_ids = [post1.id, post2.id, post3.id]
+    big.recompute_stats!
+
+    small = Story.create!(title: "Small Story", status: "published")
+    small.post_ids = [post1.id, post2.id]
+    small.recompute_stats!
+    small.story_posts.find_by(post_id: post1.id).update!(commentary: "Small commentary")
+
+    stub_llm_response([
+      { story_id: big.id, title: big.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
+    ])
+
+    @service.compute!
+
+    # Big story's post1 gets commentary from small (since big had none)
+    big.reload
+    sp = big.story_posts.find_by(post_id: post1.id)
+    assert_equal "Small commentary", sp.commentary
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Post-Clustering Overlap Guard (Phase B)
+  # ─────────────────────────────────────────────────────────
+
+  test "overlap guard merges into existing story instead of creating duplicate" do
+    story = stories(:wealth_tax)
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+
+    # LLM proposes a NEW story with >50% overlap with wealth_tax (2/2 on wealth_tax side)
+    stub_llm_response([
+      { story_id: story.id, title: story.title, tldr: story.tldr, post_ids: [post1.id, post2.id] },
+      { story_id: nil, title: "Duplicate Title", tldr: "Dup TLDR", post_ids: [post1.id, post2.id, post3.id] }
+    ])
+
+    result = @service.compute!
+    # Should merge into wealth_tax instead of creating new
+    assert_equal 0, result[:created]
+    assert_equal 2, result[:updated]  # wealth_tax updated twice (once by ID, once by overlap)
+
+    story.reload
+    assert_includes story.post_ids, post3.id
+  end
+
+  test "overlap guard creates new story when overlap is below threshold" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "Post4", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
+
+    existing = Story.create!(title: "Existing", status: "published")
+    existing.post_ids = [post1.id, post2.id, post3.id]
+    existing.recompute_stats!
+
+    # New story shares 1/3 with existing (33%) — below threshold
+    stub_llm_response([
+      { story_id: existing.id, title: existing.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] },
+      { story_id: nil, title: "New Story", tldr: "New TLDR", post_ids: [post3.id, post4.id] }
+    ])
+
+    result = @service.compute!
+    assert_equal 1, result[:created]
+
+    new_story = Story.find_by(title: "New Story")
+    assert new_story
+    assert_includes new_story.post_ids, post3.id
+    assert_includes new_story.post_ids, post4.id
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Admin Edit TTL in Clustering
+  # ─────────────────────────────────────────────────────────
+
+  test "admin-edit protection expires after 14 days allowing title/tldr update" do
+    story = stories(:wealth_tax)
+    story.update!(admin_edited_at: 15.days.ago, title: "Old Admin Title", tldr: "Old admin TLDR.")
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+
+    stub_llm_response([
+      {
+        story_id: story.id,
+        title: "LLM New Title",
+        tldr: "LLM new TLDR.",
+        post_ids: [post1.id, post2.id]
+      }
+    ])
+
+    @service.compute!
+    story.reload
+
+    # After 14 days, admin_edited_at? returns false so LLM can overwrite
+    assert_equal "LLM New Title", story.title
+    assert_equal "LLM new TLDR.", story.tldr
   end
 
   # ─────────────────────────────────────────────────────────

@@ -42,8 +42,10 @@ class Story < ApplicationRecord
   # Admin Edit Tracking
   # ─────────────────────────────────────────────────────────
 
+  # Admin edits expire after 14 days — after that, automated
+  # consolidation and clustering can freely modify the story.
   def admin_edited_at?
-    admin_edited_at.present?
+    admin_edited_at.present? && admin_edited_at > 14.days.ago
   end
 
   # ─────────────────────────────────────────────────────────
@@ -117,6 +119,23 @@ class Story < ApplicationRecord
       post_count: story_posts.count,
       latest_post_at: posts.maximum(:display_date) || posts.maximum(:published_at)
     )
+  end
+
+  # Merge another story into this one.
+  # Moves all posts from source, copies commentary for new posts,
+  # archives the source, and recomputes stats.
+  def merge_from!(source_story)
+    transaction do
+      source_story.story_posts.includes(:post).each do |source_sp|
+        target_sp = story_posts.find_or_create_by!(post: source_sp.post)
+        if target_sp.commentary.blank? && source_sp.commentary.present?
+          target_sp.update!(commentary: source_sp.commentary)
+        end
+      end
+      source_story.archive!
+      recompute_channels!
+      recompute_stats!
+    end
   end
 
   # Add a post to this story, recompute stats
