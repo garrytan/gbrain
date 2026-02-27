@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.11.4] - 2026-02-27
+
+### Changed
+- **Document non-interactive prod DB restore command** — MAINTENANCE.md and CLAUDE.md now show `CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1` as the correct command for loading latest prod backup without prompts.
+
 ## [1.9.11.3] - 2026-02-27
 
 ### Changed
