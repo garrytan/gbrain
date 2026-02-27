@@ -201,3 +201,111 @@ test.describe('Full application process', () => {
     await expect(page.getByText('Thanks for applying')).toBeVisible();
   });
 });
+
+// ═══════════════════════════════════════════════════════
+// Flow 5: Google OAuth TOS Gate
+// ═══════════════════════════════════════════════════════
+
+test.describe('Google OAuth TOS gate', () => {
+  test('OAuth button is disabled until TOS is accepted', async ({ page }) => {
+    await page.goto('/apply');
+    await page.waitForLoadState('domcontentloaded');
+
+    const oauthLink = page.locator('[data-apply-form-target="oauthLink"]');
+    const tosCheckbox = page.locator('[data-apply-form-target="tosCheckbox"]');
+
+    // Initial state: disabled (no href, visually dimmed)
+    await expect(oauthLink).not.toHaveAttribute('href');
+    await expect(oauthLink).toHaveClass(/opacity-50/);
+    await expect(oauthLink).toHaveClass(/pointer-events-none/);
+
+    // Check TOS: enabled (href restored, no longer dimmed)
+    await tosCheckbox.check();
+    await expect(oauthLink).toHaveAttribute('href', /auth\/google/);
+    await expect(oauthLink).not.toHaveClass(/opacity-50/);
+    await expect(oauthLink).not.toHaveClass(/pointer-events-none/);
+
+    // Uncheck TOS: disabled again
+    await tosCheckbox.uncheck();
+    await expect(oauthLink).not.toHaveAttribute('href');
+    await expect(oauthLink).toHaveClass(/opacity-50/);
+    await expect(oauthLink).toHaveClass(/pointer-events-none/);
+  });
+});
+
+// ═══════════════════════════════════════════════════════
+// Flow 6: Email Form Expand + Submit
+// ═══════════════════════════════════════════════════════
+
+test.describe('Email form expand', () => {
+  test('email button is dimmed before TOS, expands form on click, submits successfully', async ({ page }) => {
+    await page.goto('/apply');
+    await page.waitForLoadState('domcontentloaded');
+
+    const tosCheckbox = page.locator('[data-apply-form-target="tosCheckbox"]');
+    const emailButton = page.locator('[data-apply-form-target="emailButton"]');
+    const emailForm = page.locator('[data-apply-form-target="emailForm"]');
+
+    // Initial state: email button dimmed, form hidden
+    await expect(emailButton).toHaveClass(/opacity-50/);
+    await expect(emailButton).toHaveClass(/pointer-events-none/);
+    await expect(emailForm).toBeHidden();
+
+    // Check TOS: email button becomes active
+    await tosCheckbox.check();
+    await expect(emailButton).not.toHaveClass(/opacity-50/);
+    await expect(emailButton).not.toHaveClass(/pointer-events-none/);
+
+    // Click "Continue with email": button disappears, form appears
+    await emailButton.click();
+    await expect(emailButton).toBeHidden();
+    await expect(emailForm).toBeVisible();
+
+    // Fill name + email, submit
+    const email = `e2e-email-expand-${Date.now()}@example.com`;
+    await page.locator('#apply_name').fill('Email Test User');
+    await page.locator('#apply_email').fill(email);
+    await emailForm.locator('button[type="submit"]').click();
+
+    // Verify redirect to magic link sent
+    await page.waitForURL((url) => url.pathname.includes('/magic_link/sent'), { timeout: 5000 });
+  });
+});
+
+// ═══════════════════════════════════════════════════════
+// Flow 7: Uncheck TOS After Email Form Expand
+// ═══════════════════════════════════════════════════════
+
+test.describe('TOS uncheck after email expand', () => {
+  test('unchecking TOS dims submit button but keeps form visible, re-check restores', async ({ page }) => {
+    await page.goto('/apply');
+    await page.waitForLoadState('domcontentloaded');
+
+    const tosCheckbox = page.locator('[data-apply-form-target="tosCheckbox"]');
+    const emailButton = page.locator('[data-apply-form-target="emailButton"]');
+    const emailForm = page.locator('[data-apply-form-target="emailForm"]');
+    const oauthLink = page.locator('[data-apply-form-target="oauthLink"]');
+    const submitButton = page.locator('[data-apply-form-target="submitButton"]');
+
+    // Check TOS and expand email form
+    await tosCheckbox.check();
+    await emailButton.click();
+    await expect(emailForm).toBeVisible();
+    await expect(submitButton).not.toHaveClass(/opacity-50/);
+
+    // Uncheck TOS: form stays visible, submit dims, OAuth dims
+    await tosCheckbox.uncheck();
+    await expect(emailForm).toBeVisible();
+    await expect(submitButton).toHaveClass(/opacity-50/);
+    await expect(submitButton).toHaveClass(/pointer-events-none/);
+    await expect(oauthLink).toHaveClass(/opacity-50/);
+    await expect(oauthLink).not.toHaveAttribute('href');
+
+    // Re-check TOS: submit restores, OAuth restores
+    await tosCheckbox.check();
+    await expect(submitButton).not.toHaveClass(/opacity-50/);
+    await expect(submitButton).not.toHaveClass(/pointer-events-none/);
+    await expect(oauthLink).toHaveAttribute('href', /auth\/google/);
+    await expect(oauthLink).not.toHaveClass(/opacity-50/);
+  });
+});
