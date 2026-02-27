@@ -332,9 +332,9 @@ describe('AdminBar', () => {
       });
     });
 
-    it('tier dropdown reflects post generation_tier when set', async () => {
+    it('tier dropdown defaults to mega when versions exist', async () => {
       const { AdminBar } = await import('../AdminBar');
-      const post = createMockPost({ status: 'draft', versions_count: 2, generation_tier: 'mega' });
+      const post = createMockPost({ status: 'draft', versions_count: 2 });
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
@@ -437,6 +437,34 @@ describe('AdminBar', () => {
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
       const megaOption = select.querySelector('option[value="mega"]') as HTMLOptionElement;
       expect(megaOption.disabled).toBe(false);
+    });
+
+    it('LFG→MEGA option is disabled when versions_count >= 1', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', versions_count: 2 });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('tier-select'));
+
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      const lfgMegaOption = select.querySelector('option[value="lfg_mega"]') as HTMLOptionElement;
+      expect(lfgMegaOption.disabled).toBe(true);
+    });
+
+    it('LFG→MEGA option is enabled when versions_count < 1', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', versions_count: 0 });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('tier-select'));
+
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      const lfgMegaOption = select.querySelector('option[value="lfg_mega"]') as HTMLOptionElement;
+      expect(lfgMegaOption.disabled).toBe(false);
     });
 
     it('shows regenerate buttons when can_regenerate is true', async () => {

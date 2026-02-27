@@ -497,7 +497,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [error, setError] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
   const [tier, setTier] = useState<Tier>(
-    initialPost.generation_tier || 'lfg_mega'
+    (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg_mega'
   );
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
@@ -983,7 +983,7 @@ Make the tone more measured`}
                     <option value="mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) < 1}>
                       MEGA ULTRA LFG (Version Synthesis)
                     </option>
-                    <option value="lfg_mega" className="bg-gray-800 text-white">
+                    <option value="lfg_mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) >= 1}>
                       LFG → MEGA (Two-Pass)
                     </option>
                   </select>

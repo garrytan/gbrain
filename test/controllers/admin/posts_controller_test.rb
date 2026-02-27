@@ -826,6 +826,33 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.parsed_body["error"], "Need at least 1 past version"
   end
 
+  test "regenerate with tier=mega works with multiple versions" do
+    post_with_bundle = create_post_with_bundle("Regen MEGA Multi", generation_status: "generated")
+    # Simulate a post that already went through LFG→MEGA: 2 versions exist
+    PostVersion.create!(
+      post: post_with_bundle, version_number: 1,
+      snapshot_trigger: "regeneration",
+      content_snapshot: { "title" => "v1 (LFG)", "structured_content" => { "body" => "first LFG pass" } }
+    )
+    PostVersion.create!(
+      post: post_with_bundle, version_number: 2,
+      snapshot_trigger: "regeneration",
+      content_snapshot: { "title" => "v2 (LFG)", "structured_content" => { "body" => "second LFG pass" } }
+    )
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { tier: "mega" },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal true, enqueued["arguments"].last["synthesis"]
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+    post_with_bundle.reload
+    assert_equal "regenerating_mega", post_with_bundle.async_job_type
+  end
+
   test "regenerate defaults to quick when no tier param" do
     post_with_bundle = create_post_with_bundle("Regen Default", generation_status: "generated")
 
