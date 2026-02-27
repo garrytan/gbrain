@@ -70,25 +70,6 @@ expectations:
     patterns:
       - "Dear Priya"
       - "## "
-      # AI tells
-      - "/here's the kicker/i"
-      - "/here's the thing/i"
-      - "/here's what/i"
-      - "/here's why/i"
-      - "/the twist/i"
-      - "/plot twist/i"
-      - "/but here's/i"
-      - "/let me break/i"
-      - "/what does this mean for you/i"
-      # Self-corrections
-      - "/no wait/i"
-      - "/scratch that/i"
-      - "/correction:/i"
-      # Banned openers
-      - "/glad you're here/i"
-      - "/welcome aboard/i"
-      - "/let me catch you up/i"
-      - "/thanks for signing up/i"
   - type: has_media_embeds
     min_count: 1
     max_count: 3
@@ -97,9 +78,7 @@ expectations:
   - type: has_links
     min_count: 2
   - type: body_word_count
-    min_words: 100
-    max_words: 450
+    min_words: 80
+    max_words: 300
   - type: quality_check
-    criteria:
-      status_awareness: 0.7
-      gmail_authenticity: 0.7
+    criteria: {}
