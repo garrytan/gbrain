@@ -1,5 +1,6 @@
 import React from 'react';
 import { scoreColor, scoreBadge, timeAgo } from './helpers';
+import { UserNotesWidget } from './UserNotesWidget';
 import type { SocialConnection, Memory, ScreeningFlag } from './types';
 
 export interface UserContextPanelProps {
@@ -21,6 +22,7 @@ export interface UserContextPanelProps {
   essays?: Record<string, string | null> | null;
   socialConnections: SocialConnection[];
   memories: Memory[];
+  csrfToken?: string | null;
 }
 
 const ESSAY_LABELS: Record<string, string> = {
@@ -36,7 +38,7 @@ export function UserContextPanel({
   name, email, userId, affinityScore, adminSummary, membershipStatus,
   location, appliedAt, approvedAt, approvedBy, lifetime,
   recommendation, affinityReasoning, blocked, flags, essays,
-  socialConnections, memories, children,
+  socialConnections, memories, csrfToken, children,
 }: UserContextPanelProps & { children?: React.ReactNode }) {
   const hasEssays = essays && Object.values(essays).some(v => v);
 
@@ -127,6 +129,12 @@ export function UserContextPanel({
       )}
 
       {children}
+
+      {userId && csrfToken && (
+        <div className="border-t border-gray-200 pt-2 mb-2.5">
+          <UserNotesWidget userId={userId} csrfToken={csrfToken} />
+        </div>
+      )}
 
       {memories.length > 0 && (
         <div className="border-t border-gray-200 pt-2 mb-2.5">

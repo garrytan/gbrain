@@ -180,6 +180,9 @@ function applyDefaultApiFetchMock() {
     if (url.includes('/send_queued')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sending' }) });
     }
+    if (url.includes('/user_notes.json')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+    }
     // Default: return detail for any email ID
     return Promise.resolve({ ok: true, json: () => Promise.resolve(mockDetail) });
   });
@@ -1238,5 +1241,13 @@ describe('DigestReviewer', () => {
     const allRadio = screen.getByLabelText(/All — regenerate every/);
     fireEvent.click(allRadio);
     expect(countInput.disabled).toBe(true);
+  });
+
+  it('context panel includes Notes section when email is selected', async () => {
+    render(<DigestReviewer {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Team Notes')).toBeInTheDocument();
+    });
   });
 });
