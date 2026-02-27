@@ -125,6 +125,8 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 - Tests over console experiments
 - Setup instructions must be `bin/rails db:migrate` — no manual steps
 
+**After prod DB restore — structure.sql:** `db/structure.sql` may diverge after `db:backup:restore[latest,prod]` if main has migrations that were never deployed to prod. **Do NOT commit structure.sql from a feature branch** — it will just get overwritten. Instead: (1) `git checkout -- db/structure.sql` to silence the noise on your feature branch, (2) flag the divergence to Garry so it can be fixed on main directly. Check `.context/last_prod_load_time.yml` to confirm a recent restore caused the diff. Prod schema is the source of truth.
+
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
 

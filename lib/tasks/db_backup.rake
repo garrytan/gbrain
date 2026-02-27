@@ -289,6 +289,13 @@ namespace :db do
         puts "[#{Time.current.strftime('%H:%M:%S')}] Cleared #{cleared} sessions (prevents cookie collisions with restored sessions)"
         Rails.cache.clear
         puts "[#{Time.current.strftime('%H:%M:%S')}] Cleared Rails cache (prevents stale homepage/fragment data)"
+
+        # Record the restore timestamp so Claude knows structure.sql diffs are from prod
+        context_dir = Rails.root.join(".context")
+        if context_dir.directory?
+          File.write(context_dir.join("last_prod_load_time.yml"), { "loaded_at" => Time.current.iso8601, "backup_file" => resolved }.to_yaml)
+          puts "[#{Time.current.strftime('%H:%M:%S')}] Wrote .context/last_prod_load_time.yml"
+        end
       end
     end
 
