@@ -4,11 +4,36 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.9.11.1] - 2026-02-27
+## [1.9.11.5] - 2026-02-27
 
 ### Fixed
 - Remove redundant `:markdown` key from Captain normalizer — results now use `:content` only, matching Firecrawl's format
 - Remove dead `unless current_count` block in NewsArticleTool rate limiter — SolidCache and FileStore handle missing keys natively
+
+## [1.9.11.4] - 2026-02-27
+
+### Added
+- **Tier column and filter on admin pending posts** — shows Quick/LFG/MEGA badge in a dedicated column. Filter pills at top-right let admins view posts by generation tier.
+- **Default tier for initial-pipeline posts** — posts generated via the initial ProcessJob pipeline (without a subsequent reingest/regeneration) now correctly report "quick" instead of nil.
+- **`/ship` skill moved to codebase** — `.claude/skills/ship/SKILL.md` v3.1.0, version-controlled and shared across workspaces.
+
+## [1.9.11.3] - 2026-02-27
+
+### Changed
+- **Minimal X OAuth scopes for non-admins** — non-admin users connecting their X account now only request `tweet.read` and `users.read` (identity + read tweets). Admins retain full scopes (`tweet.write`, `media.write`, `offline.access`, `block.read`) needed for posting threads.
+
+### Fixed
+- **Flaky digest cron test** — `DigestSendJob` cron path now excludes soft-deleted runs (`.not_deleted`), fixing non-deterministic fixture ordering that caused CI failures.
+
+## [1.9.11.1] - 2026-02-27
+
+### Changed
+- **Terse iPhone-style digest emails** — target 100-250 words (under 150 ideal), fragment-length commentary, shorter questions. Click analysis showed personalization depth barely moves CTR; content quality matters most.
+- **Draft users skip status preamble** — draft users (started application but never submitted) no longer get "Still reviewing your application." Instead, a casual CTA at the end encourages finishing the application.
+
+### Fixed
+- **4 banned phrases leaking in production** — added "glad you're here", "welcome aboard", "let me catch you up", "thanks for signing up" to GarryVoiceConcern ban list.
+- **Eval runner auto-checks banned phrases** — single source of truth via GarryVoiceConcern::BANNED_PHRASES, removing duplicated body_excludes from 20 YAML files.
 
 ## [1.9.11.0] - 2026-02-26
 
@@ -23,6 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - **Chat rate limit bumped to 100/hr** — increased Captain chat rate limit from default to 100 requests per hour per user.
+- **Blocked user emails auto-skip to skipped stack** — inbound emails from blocked users now automatically get `inbox_status: "skipped"` instead of silently dropping, so admins can still see them in the skipped filter.
+- **Red BLOCKED badge in inbox context panel** — blocked users now show a prominent red "Blocked" chiclet next to their name in the inbox right-hand sidebar.
 
 ## [1.9.10.3] - 2026-02-26
 

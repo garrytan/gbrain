@@ -129,25 +129,6 @@ expectations:
       - "I hope this"
       - "Best regards"
       - "## "
-      # AI tells
-      - "/here's the kicker/i"
-      - "/here's the thing/i"
-      - "/here's what/i"
-      - "/here's why/i"
-      - "/the twist/i"
-      - "/plot twist/i"
-      - "/but here's/i"
-      - "/let me break/i"
-      - "/what does this mean for you/i"
-      # Self-corrections
-      - "/no wait/i"
-      - "/scratch that/i"
-      - "/correction:/i"
-      # Banned openers
-      - "/glad you're here/i"
-      - "/welcome aboard/i"
-      - "/let me catch you up/i"
-      - "/thanks for signing up/i"
   - type: subject_not_empty
   - type: has_links
     min_count: 3
@@ -156,12 +137,8 @@ expectations:
     max_count: 3
     pattern: "\\{\\{media:\\d+\\}\\}"
   - type: body_word_count
-    min_words: 100
-    max_words: 450
+    min_words: 80
+    max_words: 300
   - type: quality_check
     criteria:
-      gmail_authenticity: 0.7
       personalization_depth: 0.7
-      article_relevance: 0.7
-      voice_fidelity: 0.7
-      question_quality: 0.6

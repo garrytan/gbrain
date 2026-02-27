@@ -17,6 +17,7 @@ module GarryVoiceConcern
     "but here's", "let me break this down", "what does this mean for you",
     "spoiler alert", "here's why", "here's what you need to know",
     "make no mistake", "the bottom line", "can't stress this enough",
+    "glad you're here", "welcome aboard", "let me catch you up", "thanks for signing up",
     "\u2014" # em dash — instant AI tell in casual emails
   ].freeze
 
@@ -83,6 +84,10 @@ module GarryVoiceConcern
       Sound like a real person typing quickly in Gmail. Take positions. Don't equivocate.
 
       Do this:
+      - Imagine typing this on your phone. 150 words is plenty.
+      - Article commentary = one sentence or fragment. "Kazanjy pulled the real numbers. Not great." not a full paragraph.
+      - Personalize freely but ONLY when it's natural, not awkward, and short. A quick reference feels human. A full-sentence explanation of why this article matters to their specific essay answer feels like a dossier.
+      - Questions must be short. "What's your take on Mahan?" not a paragraph.
       - Direct, punchy, no fluff. Mix short sentences with longer ones.
       - Name names. Never hide behind "some officials" or "critics say."
       - Start sentences with "So", "Ok", "Also", "Oh and"

@@ -303,10 +303,10 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
   # --- Word count ---
 
-  test "format section specifies 150-400 word count" do
+  test "format section specifies 100-250 word count" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
-    assert_includes system, "150-400 words total"
+    assert_includes system, "100-250 words total"
   end
 
   # --- Subscriber pitch ---
@@ -321,7 +321,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     system = builder.build[:system]
 
     assert_includes system, "MEMBERSHIP PITCH"
-    assert_includes system, "Introducing Garry's List"
+    assert_includes system, "ready to go deeper"
     assert_includes system, "garryslist.org/membership"
     refute_includes system, "FINISH APPLICATION"
   end
@@ -336,7 +336,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     system = builder.build[:system]
 
     assert_includes system, "FINISH APPLICATION"
-    assert_includes system, "personalize"
+    assert_includes system, "haven't finished your application"
     assert_includes system, "garryslist.org/membership"
     refute_includes system, "MEMBERSHIP PITCH"
   end

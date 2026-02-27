@@ -91,6 +91,20 @@ describe('UserContextPanel', () => {
     expect(screen.getByText('ADU project ongoing in the Mission')).toBeInTheDocument();
   });
 
+  it('renders Blocked badge when user is blocked', () => {
+    render(<UserContextPanel {...fullProps} blocked={true} />);
+
+    const badge = screen.getByText('Blocked');
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveClass('bg-red-600', 'text-white');
+  });
+
+  it('does not render Blocked badge when user is not blocked', () => {
+    render(<UserContextPanel {...fullProps} blocked={false} />);
+
+    expect(screen.queryByText('Blocked')).toBeNull();
+  });
+
   it('handles missing/null optional fields gracefully', () => {
     const minimalProps: UserContextPanelProps = {
       name: 'Tom Park',

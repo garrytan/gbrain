@@ -23,7 +23,7 @@ class DigestSendJob < ApplicationJob
 
   # Cron behavior: find the most recent ready run and auto-approve generated emails
   def cron_find_and_approve!(frequency = nil)
-    scope = DigestRun.where(status: %w[ready_for_review])
+    scope = DigestRun.not_deleted.where(status: %w[ready_for_review])
     scope = scope.where(frequency: frequency) if frequency
     run = scope.order(created_at: :desc).first
 

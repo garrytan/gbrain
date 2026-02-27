@@ -2,14 +2,15 @@ require "test_helper"
 
 class InboundEmailHandlerTest < ActiveSupport::TestCase
   # ============================================
-  # Blocked / rejected users → dropped
+  # Blocked / rejected users
   # ============================================
 
-  test "drops inbound from blocked user" do
+  test "auto-skips inbound from blocked user" do
     reply = create_reply(user: users(:blocked_user))
     result = InboundEmailHandler.new(reply).handle!
 
-    assert_equal :dropped, result
+    assert_equal :skipped, result
+    assert_equal "skipped", reply.reload.inbox_status
   end
 
   test "drops inbound from rejected membership" do

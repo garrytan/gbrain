@@ -39,7 +39,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
 
   # ─── X OAuth tests ────────────────────────────────────────
 
-  test "GET /auth/x redirects to x.com with OAuth params including block.read scope" do
+  test "GET /auth/x for non-admin requests only tweet.read and users.read scopes" do
     sign_in_as(@user)
     get social_auth_x_path
 
@@ -49,6 +49,29 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert_includes location, "client_id=test_client_id"
     assert_includes location, "code_challenge="
     assert_includes location, "state="
+    # Non-admin gets minimal scopes
+    assert_includes location, "tweet.read"
+    assert_includes location, "users.read"
+    refute_includes location, "tweet.write"
+    refute_includes location, "media.write"
+    refute_includes location, "offline.access"
+    refute_includes location, "block.read"
+  end
+
+  test "GET /auth/x for admin requests full scopes including tweet.write and media.write" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+    get social_auth_x_path
+
+    assert_response :redirect
+    location = response.location
+    assert_includes location, "x.com/i/oauth2/authorize"
+    assert_includes location, "tweet.read"
+    assert_includes location, "tweet.write"
+    assert_includes location, "media.write"
+    assert_includes location, "users.read"
+    assert_includes location, "offline.access"
     assert_includes location, "block.read"
   end
 

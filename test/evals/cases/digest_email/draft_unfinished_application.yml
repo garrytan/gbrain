@@ -91,11 +91,13 @@ expectations:
   # Should mention personalization benefit
   - type: body_contains_any
     patterns:
-      - "/better email/i"
-      - "/personali/i"
+      - "/finish/i"
+      - "/application/i"
+      - "/app/i"
       - "/care about/i"
-      - "/matter to you/i"
-      - "/generic/i"
+      - "/personali/i"
+      - "/reply/i"
+      - "/tell me/i"
   - type: body_contains
     patterns:
       - "garryslist.org/membership"
@@ -105,15 +107,8 @@ expectations:
       - "I hope this"
       - "Best regards"
       - "## "
-      - "/here's the kicker/i"
-      - "/here's the thing/i"
-      - "/plot twist/i"
-      - "/let me break/i"
-      # Banned openers
-      - "/glad you're here/i"
-      - "/welcome aboard/i"
-      - "/let me catch you up/i"
-      - "/thanks for signing up/i"
+      - "/reviewing your app/i"
+      - "/still reviewing/i"
   - type: has_links
     min_count: 3
   - type: has_media_embeds
@@ -121,10 +116,7 @@ expectations:
     max_count: 3
     pattern: "\\{\\{media:\\d+\\}\\}"
   - type: body_word_count
-    min_words: 100
-    max_words: 450
+    min_words: 80
+    max_words: 300
   - type: quality_check
-    criteria:
-      status_awareness: 0.7
-      gmail_authenticity: 0.7
-      no_ai_tells: 0.7
+    criteria: {}

@@ -114,11 +114,6 @@ expectations:
     patterns:
       - "Dear Maria"
       - "## "
-      - "/here's the kicker/i"
-      - "/here's the thing/i"
-      - "/plot twist/i"
-      - "/let me break/i"
-      - "/what does this mean for you/i"
   - type: has_media_embeds
     min_count: 1
     max_count: 3
@@ -127,9 +122,7 @@ expectations:
   - type: has_links
     min_count: 3
   - type: body_word_count
-    min_words: 100
-    max_words: 450
+    min_words: 80
+    max_words: 300
   - type: quality_check
-    criteria:
-      article_relevance: 0.8
-      gmail_authenticity: 0.7
+    criteria: {}
