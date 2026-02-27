@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.11.2] - 2026-02-27
+
+### Changed
+- **Minimal X OAuth scopes for non-admins** — non-admin users connecting their X account now only request `tweet.read` and `users.read` (identity + read tweets). Admins retain full scopes (`tweet.write`, `media.write`, `offline.access`, `block.read`) needed for posting threads.
+
 ## [1.9.11.1] - 2026-02-27
 
 ### Changed
