@@ -252,6 +252,78 @@ class EventInvitationTest < ActiveSupport::TestCase
     assert_equal @user.id, payload[:user_id]
   end
 
+  # ─── UserEmail association ────────────────────────────────
+
+  test "has_many user_emails" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    ue = UserEmail.create!(
+      event_invitation: invitation,
+      user: @user,
+      email_type: "event_invitation",
+      status: "sent",
+      user_context: { "drip_step" => 1 }
+    )
+
+    assert_includes invitation.user_emails, ue
+  end
+
+  test "latest_email_status returns most recent UserEmail status" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    UserEmail.create!(
+      event_invitation: invitation, user: @user,
+      email_type: "event_invitation", status: "sent",
+      user_context: { "drip_step" => 1 }, created_at: 2.days.ago
+    )
+    UserEmail.create!(
+      event_invitation: invitation, user: @user,
+      email_type: "event_invitation", status: "failed",
+      error_message: "API error",
+      user_context: { "drip_step" => 2 }, created_at: 1.day.ago
+    )
+
+    assert_equal "failed", invitation.latest_email_status
+  end
+
+  test "latest_email_status returns nil when no UserEmails" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    assert_nil invitation.latest_email_status
+  end
+
+  test "latest_email_error returns most recent failed error" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    UserEmail.create!(
+      event_invitation: invitation, user: @user,
+      email_type: "event_invitation", status: "failed",
+      error_message: "Resend timeout",
+      user_context: { "drip_step" => 1 }
+    )
+
+    assert_equal "Resend timeout", invitation.latest_email_error
+  end
+
+  test "latest_email_error returns nil when no failures" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    UserEmail.create!(
+      event_invitation: invitation, user: @user,
+      email_type: "event_invitation", status: "sent",
+      user_context: { "drip_step" => 1 }
+    )
+
+    assert_nil invitation.latest_email_error
+  end
+
+  test "destroying invitation nullifies user_emails" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    ue = UserEmail.create!(
+      event_invitation: invitation, user: @user,
+      email_type: "event_invitation", status: "sent",
+      user_context: { "drip_step" => 1 }
+    )
+
+    invitation.destroy
+    assert_nil ue.reload.event_invitation_id
+  end
+
   # ─── Event methods ───────────────────────────────────────
 
   test "event confirmed_count" do

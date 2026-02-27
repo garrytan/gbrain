@@ -4,10 +4,39 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.9.11.4] - 2026-02-27
+## [1.10.1.1] - 2026-02-27
 
 ### Changed
 - **Document non-interactive prod DB restore command** — MAINTENANCE.md and CLAUDE.md now show `CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1` as the correct command for loading latest prod backup without prompts.
+
+## [1.10.1.0] - 2026-02-27
+
+### Added
+- **User CRM Notes** — lightweight notes system on User model for admin team. Google Docs comment-style blurbs with author attribution and timestamps. Available in MembershipReviewer, InboxQueue, DigestReviewer sidebars and admin user show page. Supports optimistic add/delete with error recovery.
+
+## [1.10.0.1] - 2026-02-27
+
+### Fixed
+- **Takedown sibling propagation** — taking down a media now also takes down all other ContentMedia records sharing the same content_hash (duplicates from re-ingestion). Undo takedown likewise restores all siblings. Controller returns sibling IDs so chiclets update in the admin UI.
+
+## [1.10.0.0] - 2026-02-27
+
+### Added
+- **Content takedown system** — admins can mark any photo, video, or PDF as "takedown" from the post editor chiclet bar. Taken-down media is hidden everywhere (public pages, post generation, featured images). Content hash is banned so re-ingestion of the same file auto-takedowns. New `/admin/takedowns` panel lists all hash bans with thumbnails and lets admins remove bans.
+- **Collapsible admin sidebar** — 25+ flat nav items grouped into 4 collapsible sections (Content, X/Social, Community, System) with frequently-used items (Dashboard, Inbox, Memberships, Batch Emails) always visible. Collapse state persists in localStorage; active page auto-expands its group.
+
+## [1.9.11.5] - 2026-02-27
+
+### Fixed
+- Remove redundant `:markdown` key from Captain normalizer — results now use `:content` only, matching Firecrawl's format
+- Remove dead `unless current_count` block in NewsArticleTool rate limiter — SolidCache and FileStore handle missing keys natively
+
+## [1.9.11.4] - 2026-02-27
+
+### Added
+- **Tier column and filter on admin pending posts** — shows Quick/LFG/MEGA badge in a dedicated column. Filter pills at top-right let admins view posts by generation tier.
+- **Default tier for initial-pipeline posts** — posts generated via the initial ProcessJob pipeline (without a subsequent reingest/regeneration) now correctly report "quick" instead of nil.
+- **`/ship` skill moved to codebase** — `.claude/skills/ship/SKILL.md` v3.1.0, version-controlled and shared across workspaces.
 
 ## [1.9.11.3] - 2026-02-27
 
@@ -16,6 +45,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - **Flaky digest cron test** — `DigestSendJob` cron path now excludes soft-deleted runs (`.not_deleted`), fixing non-deterministic fixture ordering that caused CI failures.
+
+## [1.9.11.2] - 2026-02-27
+
+### Fixed
+- **Sticky navbar broken on iOS Safari** — `overflow-x: hidden` on `<html>` made it a scroll container, breaking `position: sticky` on iPhones with notch/Dynamic Island. Removed from `html`, kept on `body` only.
+
+## [1.9.12.0] - 2026-02-27
+
+### Added
+- **Event email delivery tracking** — all event invitation emails (initial + drips) now create `UserEmail` records via `EventEmailSendService`, providing per-email status tracking (sent/failed/bounced), error messages, and Resend message IDs. Reuses existing `ResendBatchSender` infrastructure for exponential backoff and bounce filtering.
+- **Backfill for pre-tracking invitations** — `EventEmailSendService.backfill!` cross-references `EmailEvent` webhook data to retroactively confirm which drip emails were delivered, creates tracking records, corrects over-counted `drip_step` values, and re-sends any truly undelivered emails.
+- **Admin event email stats** — event show page displays delivery stats (sent/failed/bounced/untracked counts), "Retry Failed" and "Backfill Untracked" action buttons, a "Delivered" column with checkmarks, and a "Failed" filter tab.
+- **`EventBatchInviteJob`** — background job for batch sending event invitations, keeping admin UI responsive during large campaigns.
+
+### Changed
+- **Event jobs use `EventEmailSendService`** — `EventAutoInviteJob` and `EventInvitationDripJob` now delegate to the service instead of calling mailers directly. Per-event error rescue in auto-invite prevents one failure from blocking others.
 
 ## [1.9.11.1] - 2026-02-27
 

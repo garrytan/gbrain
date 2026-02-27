@@ -4,6 +4,8 @@ class InlineMediaRenderer
   class << self
     # Render an inline media embed (image, video, or YouTube)
     def render(media, caption: nil)
+      # Skip taken-down media (DMCA, copyright, etc.)
+      return "" if media.taken_down?
       # Skip media that failed to download (no file, in error state)
       return "" if media.status_error? && !media.attached_file.attached?
 

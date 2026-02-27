@@ -151,6 +151,7 @@ Rails.application.routes.draw do
     resources :audit_events, only: [:index]
     resources :organizations
     resources :users, only: %i[index show edit update] do
+      resources :user_notes, only: %i[index create destroy]
       collection do
         get :search
         get :export
@@ -365,8 +366,10 @@ Rails.application.routes.draw do
     resources :content_media, only: [] do
       member do
         post :set_thumbnail
+        post :toggle_takedown
       end
     end
+    resources :takedowns, only: [:index, :destroy]
     resources :action_groups
     resources :events do
       member do
@@ -375,6 +378,8 @@ Rails.application.routes.draw do
         patch :campaign_settings
         patch :update_drip_templates
         post :batch_invite_above_threshold
+        post :retry_failed
+        post :backfill_invitations
       end
     end
     resources :elections, only: [:index, :show, :create] do

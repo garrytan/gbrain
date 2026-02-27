@@ -4,6 +4,7 @@
   is_video = media.video? || is_youtube
   is_native_video = media.video? && !is_youtube
   is_photo = media.photo? || media.pdf_chart?
+  is_taken_down = media.taken_down?
   display_url = media.display_image_url
   embed_code = (media.respond_to?(:virtual_youtube?) && media.virtual_youtube?) ? "{{youtube:#{media.content_source&.source_url}}}" : "{{media:#{media.id}}}"
 %>
@@ -15,17 +16,19 @@
   data-media-actions-post-id-value="<%= post.id %>"
   <% if is_native_video && media.public_url.present? %>data-media-actions-video-url-value="<%= media.public_url %>"<% end %>
   data-media-actions-featured-value="<%= is_featured %>"
+  data-media-actions-taken-down-value="<%= is_taken_down %>"
 >
   <%# ═══ Image Thumbnail — click opens dialog ═══ %>
   <div style="cursor: pointer;" data-action="click->media-actions#openDetail">
     <div style="position: relative; width: 200px; display: inline-block;">
+      <% border = is_taken_down ? '3px solid #DC2626' : (is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)') %>
       <% if display_url.present? %>
         <%= image_tag display_url,
           class: "media-thumb-img",
-          style: "width: 200px; height: 150px; object-fit: cover; border-radius: 4px; border: #{is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'};",
+          style: "width: 200px; height: 150px; object-fit: cover; border-radius: 4px; border: #{border};",
           loading: "lazy" %>
       <% else %>
-        <div class="media-thumb-img" style="width: 200px; height: 150px; background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--fog-dark);">
+        <div class="media-thumb-img" style="width: 200px; height: 150px; background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center; border: #{border};">
           <span style="color: var(--hills); font-size: 10px;">No preview</span>
         </div>
       <% end %>
@@ -39,6 +42,7 @@
 
   <%# ═══ Media info line ═══ %>
   <div style="font-size: 11px; color: var(--hills); margin-top: 4px;">
+    <span class="takedown-badge" style="color: #DC2626; font-weight: 600; <%= is_taken_down ? '' : 'display:none;' %>">TAKEDOWN &middot; </span>
     <span class="featured-badge" style="color: #2E7D32; font-weight: 600; <%= is_featured ? '' : 'display:none;' %>">FEATURED &middot; </span>
     <% if is_youtube %>
       <span style="color: #FF0000;">YouTube</span>
@@ -105,6 +109,13 @@
         <% end %>
       </button>
     <% end %>
+
+    <%# Takedown — all media types %>
+    <button type="button" data-action="click->media-actions#toggleTakedown" title="Takedown Everywhere"
+      style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: <%= is_taken_down ? '#DC2626' : 'var(--hills)' %>; border-radius: 3px; display: flex; align-items: center;"
+      onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='none'">
+      <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+    </button>
   </div>
 
   <%# ═══ Media Detail Dialog ═══ %>

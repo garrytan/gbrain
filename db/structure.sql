@@ -1261,7 +1261,8 @@ CREATE TABLE public.content_media (
     thumbnail_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
     visual_description text,
-    generated_summary text
+    generated_summary text,
+    taken_down_at timestamp(6) without time zone
 );
 
 
@@ -2000,8 +2001,7 @@ CREATE TABLE public.memberships (
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
     skipped_at timestamp(6) without time zone,
-    approved_by_id bigint,
-    team_notes text
+    approved_by_id bigint
 );
 
 
@@ -3008,6 +3008,38 @@ ALTER SEQUENCE public.stripe_payments_id_seq OWNED BY public.stripe_payments.id;
 
 
 --
+-- Name: takedown_hashes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.takedown_hashes (
+    id bigint NOT NULL,
+    content_hash character varying NOT NULL,
+    content_media_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: takedown_hashes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.takedown_hashes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: takedown_hashes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.takedown_hashes_id_seq OWNED BY public.takedown_hashes.id;
+
+
+--
 -- Name: team_members; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3214,6 +3246,39 @@ CREATE SEQUENCE public.user_memories_id_seq
 --
 
 ALTER SEQUENCE public.user_memories_id_seq OWNED BY public.user_memories.id;
+
+
+--
+-- Name: user_notes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_notes (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    author_id bigint,
+    body text NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: user_notes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.user_notes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: user_notes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.user_notes_id_seq OWNED BY public.user_notes.id;
 
 
 --
@@ -4087,6 +4152,13 @@ ALTER TABLE ONLY public.stripe_payments ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: takedown_hashes id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.takedown_hashes ALTER COLUMN id SET DEFAULT nextval('public.takedown_hashes_id_seq'::regclass);
+
+
+--
 -- Name: team_members id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4119,6 +4191,13 @@ ALTER TABLE ONLY public.user_emails ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.user_memories ALTER COLUMN id SET DEFAULT nextval('public.user_memories_id_seq'::regclass);
+
+
+--
+-- Name: user_notes id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_notes ALTER COLUMN id SET DEFAULT nextval('public.user_notes_id_seq'::regclass);
 
 
 --
@@ -4762,6 +4841,14 @@ ALTER TABLE ONLY public.stripe_payments
 
 
 --
+-- Name: takedown_hashes takedown_hashes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.takedown_hashes
+    ADD CONSTRAINT takedown_hashes_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: team_members team_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4799,6 +4886,14 @@ ALTER TABLE ONLY public.user_emails
 
 ALTER TABLE ONLY public.user_memories
     ADD CONSTRAINT user_memories_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: user_notes user_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_notes
+    ADD CONSTRAINT user_notes_pkey PRIMARY KEY (id);
 
 
 --
@@ -5542,6 +5637,13 @@ CREATE INDEX index_content_media_on_processing_status_and_error_count ON public.
 --
 
 CREATE INDEX index_content_media_on_source_id ON public.content_media USING btree (source_id);
+
+
+--
+-- Name: index_content_media_on_taken_down; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_content_media_on_taken_down ON public.content_media USING btree (taken_down_at) WHERE (taken_down_at IS NOT NULL);
 
 
 --
@@ -6707,6 +6809,20 @@ CREATE INDEX index_stripe_payments_on_user_id ON public.stripe_payments USING bt
 
 
 --
+-- Name: index_takedown_hashes_on_content_hash; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_takedown_hashes_on_content_hash ON public.takedown_hashes USING btree (content_hash);
+
+
+--
+-- Name: index_takedown_hashes_on_content_media_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_takedown_hashes_on_content_media_id ON public.takedown_hashes USING btree (content_media_id);
+
+
+--
 -- Name: index_team_members_on_display_order; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6872,6 +6988,27 @@ CREATE INDEX index_user_memories_on_user_id_and_memory_type ON public.user_memor
 --
 
 CREATE INDEX index_user_memories_on_user_id_and_superseded ON public.user_memories USING btree (user_id, superseded);
+
+
+--
+-- Name: index_user_notes_on_author_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_notes_on_author_id ON public.user_notes USING btree (author_id);
+
+
+--
+-- Name: index_user_notes_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_notes_on_user_id ON public.user_notes USING btree (user_id);
+
+
+--
+-- Name: index_user_notes_on_user_id_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_notes_on_user_id_and_created_at ON public.user_notes USING btree (user_id, created_at);
 
 
 --
@@ -7709,6 +7846,14 @@ ALTER TABLE ONLY public.stripe_payments
 
 
 --
+-- Name: takedown_hashes fk_rails_7936995360; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.takedown_hashes
+    ADD CONSTRAINT fk_rails_7936995360 FOREIGN KEY (content_media_id) REFERENCES public.content_media(id);
+
+
+--
 -- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7821,6 +7966,14 @@ ALTER TABLE ONLY public.active_storage_variant_records
 
 
 --
+-- Name: user_notes fk_rails_9bcd528c60; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_notes
+    ADD CONSTRAINT fk_rails_9bcd528c60 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: ballot_measures fk_rails_9d1106d978; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7922,6 +8075,14 @@ ALTER TABLE ONLY public.story_posts
 
 ALTER TABLE ONLY public.user_emails
     ADD CONSTRAINT fk_rails_bbf5d68d3e FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: user_notes fk_rails_bc3922f34f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_notes
+    ADD CONSTRAINT fk_rails_bc3922f34f FOREIGN KEY (author_id) REFERENCES public.users(id);
 
 
 --
@@ -8267,8 +8428,10 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260227061919'),
+('20260227015710'),
+('20260227015709'),
 ('20260225051005'),
-('20260224194333'),
 ('20260224164650'),
 ('20260224082133'),
 ('20260224081759'),

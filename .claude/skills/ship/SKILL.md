@@ -1,8 +1,8 @@
 ---
 name: ship
-version: 2.1.0
+version: 3.1.0
 description: |
-  Ship workflow: run tests, bump VERSION, update CHANGELOG, commit, push, merge main, create PR.
+  Ship workflow: merge main, run tests, bump VERSION, update CHANGELOG, commit, push, create PR.
 allowed-tools:
   - Bash
   - Read
@@ -19,13 +19,13 @@ You are running the `/ship` workflow. This is a **non-interactive, fully automat
 
 **Only stop for:**
 - On `main` branch (abort)
-- Test failures (stop, show failures)
 - Merge conflicts that can't be auto-resolved (stop, show conflicts)
-- MINOR or MAJOR version bump needed (ask — see Step 3)
+- Test failures (stop, show failures)
+- MINOR or MAJOR version bump needed (ask — see Step 4)
 
 **Never stop for:**
 - Uncommitted changes (always include them)
-- Version bump choice (auto-pick MICRO or PATCH — see Step 3)
+- Version bump choice (auto-pick MICRO or PATCH — see Step 4)
 - CHANGELOG content (auto-generate from diff)
 - Commit message approval (auto-commit)
 - Multi-file changesets (auto-split into bisectable commits)
@@ -42,7 +42,21 @@ You are running the `/ship` workflow. This is a **non-interactive, fully automat
 
 ---
 
-## Step 2: Run tests
+## Step 2: Merge origin/main (BEFORE tests)
+
+Fetch and merge `origin/main` into the feature branch so tests run against the merged state:
+
+```bash
+git fetch origin main && git merge origin/main --no-edit
+```
+
+**If there are merge conflicts:** Try to auto-resolve if they are simple (VERSION, schema.rb, CHANGELOG ordering). If conflicts are complex or ambiguous, **STOP** and show them.
+
+**If already up to date:** Continue silently.
+
+---
+
+## Step 3: Run tests (on merged code)
 
 First, migrate the test database to ensure the schema is current:
 
@@ -66,7 +80,7 @@ After both complete, read the output files and check pass/fail.
 
 ---
 
-## Step 3: Version bump (auto-decide)
+## Step 4: Version bump (auto-decide)
 
 1. Read the current `VERSION` file (4-digit format: `MAJOR.MINOR.PATCH.MICRO`)
 
@@ -85,11 +99,15 @@ After both complete, read the output files and check pass/fail.
 
 ---
 
-## Step 4: CHANGELOG (auto-generate)
+## Step 5: CHANGELOG (auto-generate)
 
 1. Read `CHANGELOG.md` header to know the format.
 
-2. Auto-generate the entry from the diff and commit history:
+2. Auto-generate the entry from **ALL commits on the branch** (not just recent ones):
+   - Use `git log main..HEAD --oneline` to see every commit being shipped
+   - Use `git diff main...HEAD` to see the full diff against main
+   - The CHANGELOG entry must be comprehensive of ALL changes going into the PR
+   - If existing CHANGELOG entries on the branch already cover some commits, replace them with one unified entry for the new version
    - Categorize changes into applicable sections:
      - `### Added` — new features
      - `### Changed` — changes to existing functionality
@@ -99,11 +117,11 @@ After both complete, read the output files and check pass/fail.
    - Insert after the file header (line 5), dated today
    - Format: `## [X.Y.Z.W] - YYYY-MM-DD`
 
-**Do NOT ask the user to describe changes.** Infer from the diff.
+**Do NOT ask the user to describe changes.** Infer from the diff and commit history.
 
 ---
 
-## Step 5: Commit (bisectable chunks)
+## Step 6: Commit (bisectable chunks)
 
 **Goal:** Create small, logical commits that work well with `git bisect` and help LLMs understand what changed.
 
@@ -141,30 +159,12 @@ EOF
 
 ---
 
-## Step 6: Push
+## Step 7: Push
 
 Push to the remote with upstream tracking:
 
 ```bash
 git push -u origin <branch-name>
-```
-
----
-
-## Step 7: Merge origin/main
-
-Fetch and merge `origin/main` into the feature branch:
-
-```bash
-git fetch origin main && git merge origin/main --no-edit
-```
-
-**If there are merge conflicts:** Try to auto-resolve if they are simple (VERSION, schema.rb, CHANGELOG ordering). If conflicts are complex or ambiguous, **STOP** and show them.
-
-**If the merge brings in new commits:** Push the merge commit:
-
-```bash
-git push
 ```
 
 ---

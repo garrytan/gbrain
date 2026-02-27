@@ -1,8 +1,6 @@
 require "test_helper"
 
 class EventInvitationDripJobTest < ActiveJob::TestCase
-  include ActionMailer::TestHelper
-
   setup do
     @event = events(:launch_party)
     @user = users(:regular_user)
@@ -13,79 +11,53 @@ class EventInvitationDripJobTest < ActiveJob::TestCase
       drip_step: 1,
       next_drip_at: 1.hour.ago
     )
+    # Stub service — drip job delegates to EventEmailSendService
+    @mock_service = mock("event_email_send_service")
+    @mock_service.stubs(:send_single!)
+    EventEmailSendService.stubs(:new).returns(@mock_service)
   end
 
-  test "sends drip_2 for step 1 invitation" do
-    assert_enqueued_emails 1 do
-      EventInvitationDripJob.perform_now(@invitation.id)
-    end
+  # ─── Delegation to service ──────────────────────────────
 
-    @invitation.reload
-    assert_equal 2, @invitation.drip_step
-    assert_not_nil @invitation.last_drip_at
+  test "sends drip_2 for step 1 invitation via service" do
+    @mock_service.expects(:send_single!).with(@invitation, drip_step: 2)
+
+    EventInvitationDripJob.perform_now(@invitation.id)
   end
 
-  test "sends drip_3 for step 2 invitation" do
+  test "sends drip_3 for step 2 invitation via service" do
     @invitation.update!(drip_step: 2)
+    @mock_service.expects(:send_single!).with(@invitation, drip_step: 3)
 
-    assert_enqueued_emails 1 do
-      EventInvitationDripJob.perform_now(@invitation.id)
-    end
-
-    @invitation.reload
-    assert_equal 3, @invitation.drip_step
-    assert_nil @invitation.next_drip_at # final step
+    EventInvitationDripJob.perform_now(@invitation.id)
   end
+
+  # ─── Guards (RSVP status + drip state) ──────────────────
 
   test "skips confirmed invitations" do
     @invitation.update!(status: "confirmed")
+    @mock_service.expects(:send_single!).never
 
-    assert_no_enqueued_emails do
-      EventInvitationDripJob.perform_now(@invitation.id)
-    end
+    EventInvitationDripJob.perform_now(@invitation.id)
   end
 
   test "skips declined invitations" do
     @invitation.update!(status: "declined")
+    @mock_service.expects(:send_single!).never
 
-    assert_no_enqueued_emails do
-      EventInvitationDripJob.perform_now(@invitation.id)
-    end
+    EventInvitationDripJob.perform_now(@invitation.id)
   end
 
   test "skips completed drip campaigns" do
     @invitation.update!(drip_step: 3)
+    @mock_service.expects(:send_single!).never
 
-    assert_no_enqueued_emails do
-      EventInvitationDripJob.perform_now(@invitation.id)
-    end
-  end
-
-  test "skips bounced email addresses" do
-    EmailEvent.create!(
-      email_address: @user.email_address,
-      event_type: "bounced",
-      resend_email_id: "test_123"
-    )
-
-    assert_no_enqueued_emails do
-      EventInvitationDripJob.perform_now(@invitation.id)
-    end
+    EventInvitationDripJob.perform_now(@invitation.id)
   end
 
   test "handles missing invitation gracefully" do
     assert_nothing_raised do
       EventInvitationDripJob.perform_now(-1)
     end
-  end
-
-  test "uses event drip_interval_days for advance_drip" do
-    @event.update!(drip_interval_days: 7)
-
-    EventInvitationDripJob.perform_now(@invitation.id)
-
-    @invitation.reload
-    assert_equal 2, @invitation.drip_step
-    assert_in_delta 7.days.from_now, @invitation.next_drip_at, 5.seconds
   end
 end

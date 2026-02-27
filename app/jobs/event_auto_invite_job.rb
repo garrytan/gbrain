@@ -17,8 +17,9 @@ class EventAutoInviteJob < ApplicationJob
         user: user,
         status: "awaiting_reply"
       )
-      invitation.start_drip!(event.drip_interval_days)
-      EventMailer.drip_1(invitation).deliver_later
+      EventEmailSendService.new.send_single!(invitation, drip_step: 1)
+    rescue => e
+      Rails.logger.error("[EventAutoInviteJob] Failed for event ##{event.id}, user ##{user_id}: #{e.class}: #{e.message}")
     end
   end
 end

@@ -223,7 +223,7 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
   if (successMessage) {
     return (
       <tr id={`post_row_${currentPost.id}`} style={rowStyle}>
-        <td colSpan={6} className="px-3 py-4 border-b border-fog">
+        <td colSpan={10} className="px-3 py-4 border-b border-fog">
           <div className="flex items-center gap-2 text-emerald-700">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -248,6 +248,9 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
             {currentPost.tldr.length > 100 ? `${currentPost.tldr.slice(0, 100)}...` : currentPost.tldr}
           </div>
         )}
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog align-top">
+        <ListTierBadge post={currentPost} />
       </td>
       <td className="px-3 py-2.5 border-b border-fog align-top">
         {currentPost.channels.length > 0 ? (
@@ -654,8 +657,43 @@ interface AdminPostTableProps {
   csrfToken: string;
 }
 
+type TierFilter = 'all' | 'quick' | 'lfg' | 'mega';
+
+function TierFilterPills({ value, onChange, counts }: { value: TierFilter; onChange: (v: TierFilter) => void; counts: Record<TierFilter, number> }) {
+  const pills: { key: TierFilter; label: string; cls: string }[] = [
+    { key: 'all', label: `All (${counts.all})`, cls: 'bg-fog text-earth-mid border-fog-dark' },
+    { key: 'quick', label: `Quick (${counts.quick})`, cls: 'bg-sky-100 text-sky-700 border-sky-200' },
+    { key: 'lfg', label: `LFG (${counts.lfg})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
+    { key: 'mega', label: `MEGA (${counts.mega})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
+  ];
+
+  return (
+    <div className="flex items-center gap-1.5">
+      {pills.map(({ key, label, cls }) => (
+        <button
+          key={key}
+          onClick={() => onChange(key)}
+          className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${value === key ? cls + ' ring-1 ring-offset-1 ring-current' : 'bg-white text-hills border-fog hover:bg-fog'}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
+  const [tierFilter, setTierFilter] = useState<TierFilter>('all');
+
+  const tierCounts: Record<TierFilter, number> = {
+    all: posts.length,
+    quick: posts.filter((p) => p.generation_tier === 'quick').length,
+    lfg: posts.filter((p) => p.generation_tier === 'lfg').length,
+    mega: posts.filter((p) => p.generation_tier === 'mega').length,
+  };
+
+  const filteredPosts = tierFilter === 'all' ? posts : posts.filter((p) => p.generation_tier === tierFilter);
 
   const handleRemove = useCallback((postId: number) => {
     setPosts((current) => current.filter((p) => p.id !== postId));
@@ -679,12 +717,20 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
 
   return (
     <>
+      {/* Tier filter */}
+      {context === 'pending' && (
+        <div className="flex justify-end px-3 py-2 border-b border-fog">
+          <TierFilterPills value={tierFilter} onChange={setTierFilter} counts={tierCounts} />
+        </div>
+      )}
+
       {/* Desktop table */}
       <div className="hidden md:block">
         <table className="w-full">
           <thead>
             <tr className="bg-fog">
               <th className={`${thBase} text-left`}>Title</th>
+              <th className={`${thBase} text-left`}>Tier</th>
               <th className={`${thBase} text-left`}>Channels</th>
               <th className={`${thBase} text-left`}>Published</th>
               <th className={`${thBase} text-left`}>Status</th>
@@ -696,7 +742,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
             </tr>
           </thead>
           <tbody>
-            {posts.map((post) => (
+            {filteredPosts.map((post) => (
               <AdminPostRow
                 key={post.id}
                 post={post}
@@ -712,7 +758,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
 
       {/* Mobile card layout */}
       <div className="md:hidden">
-        {posts.map((post) => (
+        {filteredPosts.map((post) => (
           <AdminPostCard
             key={post.id}
             post={post}
@@ -723,6 +769,12 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
           />
         ))}
       </div>
+
+      {filteredPosts.length === 0 && (
+        <div className="text-center py-8 text-hills">
+          <p>No {tierFilter.toUpperCase()} posts on this page</p>
+        </div>
+      )}
     </>
   );
 }

@@ -188,6 +188,9 @@ function createFetchMock(convs: Conversation[] = mockConversations) {
     if (url.includes('/send_single')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved', sent: true }) });
     }
+    if (url.includes('/user_notes.json')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+    }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   });
 }
@@ -502,8 +505,9 @@ describe('InboxQueue', () => {
       expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
     });
 
-    const textarea = document.querySelector('textarea');
-    expect(textarea).toBeNull();
+    // Only check for editor textarea (no placeholder), not the notes widget textarea
+    const editorTextarea = document.querySelector('textarea:not([placeholder])');
+    expect(editorTextarea).toBeNull();
   });
 
   it('rollback on skip failure restores conversation status', async () => {
@@ -1779,4 +1783,12 @@ describe('InboxQueue', () => {
       expect(sidebarText).not.toContain('Sarah Martinez');
     }, { timeout: 10000 });
   }, 15000);
+
+  it('context panel includes Notes section when conversation is selected', async () => {
+    render(<InboxQueue {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Team Notes')).toBeInTheDocument();
+    });
+  });
 });

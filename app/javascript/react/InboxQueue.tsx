@@ -1221,6 +1221,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       essays={detail.user.essays}
       socialConnections={detail.user.social_connections}
       memories={detail.user.memories}
+      csrfToken={csrfToken}
     />
   ) : (
     <div className="p-6 text-gray-400 text-[13px] text-center">

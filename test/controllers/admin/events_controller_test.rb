@@ -5,6 +5,10 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     @admin = users(:admin_user)
     @event = events(:launch_party)
     sign_in_as @admin
+    # Stub service for actions that send emails inline (invite)
+    @mock_service = mock("event_email_send_service")
+    @mock_service.stubs(:send_single!)
+    EventEmailSendService.stubs(:new).returns(@mock_service)
   end
 
   # ─── Index ────────────────────────────────────────────────
@@ -32,7 +36,6 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
   test "show displays active members with invitation status" do
     get admin_event_path(@event)
     assert_response :success
-    # Admin user has a confirmed invitation (fixture)
     assert_select ".badge-success", text: "Confirmed"
   end
 
@@ -54,6 +57,38 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
   test "show filters by declined" do
     get admin_event_path(@event, status: "declined")
     assert_response :success
+  end
+
+  test "show filters by failed" do
+    invitation = event_invitations(:verified_user_launch)
+    UserEmail.create!(
+      event_invitation: invitation,
+      user: invitation.user,
+      email_type: "event_invitation",
+      status: "failed",
+      error_message: "Resend timeout",
+      user_context: { "drip_step" => 1 }
+    )
+
+    get admin_event_path(@event, status: "failed")
+    assert_response :success
+  end
+
+  test "show loads email delivery stats" do
+    invitation = event_invitations(:verified_user_launch)
+    UserEmail.create!(
+      event_invitation: invitation,
+      user: invitation.user,
+      email_type: "event_invitation",
+      status: "sent",
+      sent_at: 1.day.ago,
+      user_context: { "drip_step" => 1 }
+    )
+
+    get admin_event_path(@event)
+    assert_response :success
+    # Email delivery section should be visible
+    assert_select "span", text: /sent/
   end
 
   test "show displays campaign settings section" do
@@ -80,30 +115,37 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Invite Action ──────────────────────────────────────
 
-  test "invite creates invitation and starts drip" do
+  test "invite creates invitation and sends via service" do
     user = users(:regular_user)
+    @mock_service.expects(:send_single!).once
+
     assert_difference "EventInvitation.count", 1 do
-      assert_enqueued_emails 1 do
-        post invite_admin_event_path(@event), params: { user_id: user.id }
-      end
+      post invite_admin_event_path(@event), params: { user_id: user.id }
     end
 
     assert_redirected_to admin_event_path(@event)
     invitation = EventInvitation.find_by(event: @event, user: user)
     assert_equal "awaiting_reply", invitation.status
-    assert_equal 1, invitation.drip_step
-    assert_not_nil invitation.next_drip_at
-    assert_not_nil invitation.invited_at
   end
 
   test "invite does not re-send for already invited user" do
-    user = users(:verified_user) # already has an invitation fixture
+    user = users(:verified_user) # already has an invitation fixture with drip_step: 1
+    @mock_service.expects(:send_single!).never
+
     assert_no_difference "EventInvitation.count" do
-      assert_no_enqueued_emails do
-        post invite_admin_event_path(@event), params: { user_id: user.id }
-      end
+      post invite_admin_event_path(@event), params: { user_id: user.id }
     end
     assert_redirected_to admin_event_path(@event)
+  end
+
+  test "invite shows error flash on service failure" do
+    user = users(:regular_user)
+    @mock_service.stubs(:send_single!).raises(RuntimeError, "Resend API timeout")
+
+    post invite_admin_event_path(@event), params: { user_id: user.id }
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "Failed to send invitation", flash[:alert]
   end
 
   test "invite requires admin" do
@@ -135,61 +177,63 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Failed to save", flash[:alert]
   end
 
-  test "campaign_settings with auto_invite backfills eligible users" do
+  test "campaign_settings with auto_invite creates invitations and enqueues job" do
     user = users(:regular_user)
     Membership.create!(
-      user: user,
-      status: "active",
-      membership_type: "standard",
-      activation_source: "admin",
-      activated_at: Time.current,
+      user: user, status: "active", membership_type: "standard",
+      activation_source: "admin", activated_at: Time.current,
       expires_at: 1.year.from_now
     )
     ApplicantScreening.create!(
-      user: user,
-      screening_status: "completed",
-      affinity_score: 75,
-      screened_at: Time.current
+      user: user, screening_status: "completed",
+      affinity_score: 75, screened_at: Time.current
     )
 
     assert_difference "EventInvitation.count" do
-      patch campaign_settings_admin_event_path(@event), params: {
-        event: { score_threshold: 50, auto_invite_enabled: true }
-      }
+      assert_enqueued_with(job: EventBatchInviteJob) do
+        patch campaign_settings_admin_event_path(@event), params: {
+          event: { score_threshold: 50, auto_invite_enabled: true }
+        }
+      end
     end
 
     assert_redirected_to admin_event_path(@event)
-    assert_match "1 new invitation sent", flash[:notice]
+    assert_match "queued", flash[:notice]
+  end
+
+  test "campaign_settings accepts drip_interval_days" do
+    patch campaign_settings_admin_event_path(@event), params: {
+      event: { drip_interval_days: 5 }
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    @event.reload
+    assert_equal 5, @event.drip_interval_days
   end
 
   # ─── Batch Invite ───────────────────────────────────────
 
-  test "batch_invite_above_threshold invites eligible members" do
+  test "batch_invite_above_threshold creates invitations and enqueues job" do
     @event.update!(score_threshold: 50)
     user = users(:regular_user)
     Membership.create!(
-      user: user,
-      status: "active",
-      membership_type: "standard",
-      activation_source: "admin",
-      activated_at: Time.current,
+      user: user, status: "active", membership_type: "standard",
+      activation_source: "admin", activated_at: Time.current,
       expires_at: 1.year.from_now
     )
     ApplicantScreening.create!(
-      user: user,
-      screening_status: "completed",
-      affinity_score: 75,
-      screened_at: Time.current
+      user: user, screening_status: "completed",
+      affinity_score: 75, screened_at: Time.current
     )
 
     assert_difference "EventInvitation.count" do
-      assert_enqueued_emails 1 do
+      assert_enqueued_with(job: EventBatchInviteJob) do
         post batch_invite_above_threshold_admin_event_path(@event)
       end
     end
 
     assert_redirected_to admin_event_path(@event)
-    assert_match "invitation", flash[:notice]
+    assert_match "queued", flash[:notice]
   end
 
   test "batch_invite_above_threshold with no eligible members" do
@@ -200,6 +244,56 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_redirected_to admin_event_path(@event)
+    assert_match "No new eligible", flash[:notice]
+  end
+
+  # ─── Retry Failed ───────────────────────────────────────
+
+  test "retry_failed retries failed emails" do
+    EventEmailSendService.expects(:retry_failed!).with(@event).returns({ sent: 2, failed: 1, skipped: 0, errors: [] })
+
+    post retry_failed_admin_event_path(@event)
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "2 sent", flash[:notice]
+    assert_match "1 failed", flash[:notice]
+  end
+
+  test "retry_failed with no failed emails" do
+    EventEmailSendService.expects(:retry_failed!).with(@event).returns({ sent: 0, failed: 0, skipped: 0, errors: [] })
+
+    post retry_failed_admin_event_path(@event)
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "No failed emails", flash[:notice]
+  end
+
+  # ─── Backfill Invitations ───────────────────────────────
+
+  test "backfill_invitations runs backfill and shows results" do
+    EventEmailSendService.expects(:backfill!).with(@event).returns({
+      confirmed: 5, reset: 2,
+      resent: { sent: 3, failed: 1, skipped: 0, errors: [] }
+    })
+
+    post backfill_invitations_admin_event_path(@event)
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "5 confirmed as delivered", flash[:notice]
+    assert_match "2 drip steps corrected", flash[:notice]
+    assert_match "3 re-sent", flash[:notice]
+  end
+
+  test "backfill_invitations with nothing to backfill" do
+    EventEmailSendService.expects(:backfill!).with(@event).returns({
+      confirmed: 0, reset: 0,
+      resent: { sent: 0, failed: 0, skipped: 0, errors: [] }
+    })
+
+    post backfill_invitations_admin_event_path(@event)
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "No untracked invitations", flash[:notice]
   end
 
   # ─── Drip Templates ──────────────────────────────────────
@@ -238,26 +332,6 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     @event.reload
     assert_equal "", @event.drip_1_subject
     assert_equal "", @event.drip_1_body
-  end
-
-  test "campaign_settings accepts drip_interval_days" do
-    patch campaign_settings_admin_event_path(@event), params: {
-      event: { drip_interval_days: 5 }
-    }
-
-    assert_redirected_to admin_event_path(@event)
-    @event.reload
-    assert_equal 5, @event.drip_interval_days
-  end
-
-  test "invite uses event drip_interval_days" do
-    @event.update!(drip_interval_days: 5)
-    user = users(:regular_user)
-
-    post invite_admin_event_path(@event), params: { user_id: user.id }
-
-    invitation = EventInvitation.find_by(event: @event, user: user)
-    assert_in_delta 5.days.from_now, invitation.next_drip_at, 5.seconds
   end
 
   # ─── Location ──────────────────────────────────────────

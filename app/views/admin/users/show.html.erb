@@ -429,6 +429,13 @@
             <% end %>
           </div>
 
+          <%# Notes (React widget) %>
+          <div class="card p-4"
+               data-react-component="UserNotesWidget"
+               data-user-id="<%= @user.id %>"
+               data-csrf-token="<%= form_authenticity_token %>">
+          </div>
+
           <%# Comments - no horizontal rules %>
           <div class="card p-4">
             <h2 class="text-sm font-semibold mb-3">Recent Comments</h2>

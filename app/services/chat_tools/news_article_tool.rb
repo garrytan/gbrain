@@ -48,11 +48,7 @@ module ChatTools
       # Rate limit
       rate_limit_key = "captain_rate/user/#{@user.id}/#{Time.current.strftime('%Y%m%d%H')}"
       max_per_hour = AppConstants.captain[:chat_rate_limit_per_hour] || 10
-      current_count = Rails.cache.increment(rate_limit_key, 1, expires_in: 1.hour)
-      unless current_count
-        Rails.cache.write(rate_limit_key, 1, expires_in: 1.hour)
-        current_count = 1
-      end
+      current_count = Rails.cache.increment(rate_limit_key, 1, expires_in: 1.hour) || 1
 
       if current_count > max_per_hour
         return "News article search rate limit reached (#{max_per_hour} per hour). Try again later."
