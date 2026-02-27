@@ -692,6 +692,17 @@ class ContentMediaProcessor
       # Compute content hash for deduplication
       content_hash = Digest::SHA256.hexdigest(result[:body])
 
+      # Auto-takedown: if this content hash has been previously taken down, mark immediately
+      if TakedownHash.exists?(content_hash: content_hash)
+        log "  [ContentMedia:#{content_media.id}] AUTO-TAKEDOWN (hash #{content_hash[0..7]}... matches TakedownHash)"
+        content_media.update!(
+          content_hash: content_hash,
+          taken_down_at: Time.current,
+          processing_status: :complete
+        )
+        return content_media
+      end
+
       # Extract image dimensions and merge into metadata
       if media_type.to_s == "photo"
         dimensions = extract_image_dimensions(result[:body])

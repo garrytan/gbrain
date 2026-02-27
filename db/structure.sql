@@ -1261,7 +1261,8 @@ CREATE TABLE public.content_media (
     thumbnail_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
     visual_description text,
-    generated_summary text
+    generated_summary text,
+    taken_down_at timestamp(6) without time zone
 );
 
 
@@ -3008,6 +3009,38 @@ ALTER SEQUENCE public.stripe_payments_id_seq OWNED BY public.stripe_payments.id;
 
 
 --
+-- Name: takedown_hashes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.takedown_hashes (
+    id bigint NOT NULL,
+    content_hash character varying NOT NULL,
+    content_media_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: takedown_hashes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.takedown_hashes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: takedown_hashes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.takedown_hashes_id_seq OWNED BY public.takedown_hashes.id;
+
+
+--
 -- Name: team_members; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4087,6 +4120,13 @@ ALTER TABLE ONLY public.stripe_payments ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: takedown_hashes id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.takedown_hashes ALTER COLUMN id SET DEFAULT nextval('public.takedown_hashes_id_seq'::regclass);
+
+
+--
 -- Name: team_members id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4759,6 +4799,14 @@ ALTER TABLE ONLY public.story_posts
 
 ALTER TABLE ONLY public.stripe_payments
     ADD CONSTRAINT stripe_payments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: takedown_hashes takedown_hashes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.takedown_hashes
+    ADD CONSTRAINT takedown_hashes_pkey PRIMARY KEY (id);
 
 
 --
@@ -5542,6 +5590,13 @@ CREATE INDEX index_content_media_on_processing_status_and_error_count ON public.
 --
 
 CREATE INDEX index_content_media_on_source_id ON public.content_media USING btree (source_id);
+
+
+--
+-- Name: index_content_media_on_taken_down; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_content_media_on_taken_down ON public.content_media USING btree (taken_down_at) WHERE (taken_down_at IS NOT NULL);
 
 
 --
@@ -6707,6 +6762,20 @@ CREATE INDEX index_stripe_payments_on_user_id ON public.stripe_payments USING bt
 
 
 --
+-- Name: index_takedown_hashes_on_content_hash; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_takedown_hashes_on_content_hash ON public.takedown_hashes USING btree (content_hash);
+
+
+--
+-- Name: index_takedown_hashes_on_content_media_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_takedown_hashes_on_content_media_id ON public.takedown_hashes USING btree (content_media_id);
+
+
+--
 -- Name: index_team_members_on_display_order; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7709,6 +7778,14 @@ ALTER TABLE ONLY public.stripe_payments
 
 
 --
+-- Name: takedown_hashes fk_rails_7936995360; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.takedown_hashes
+    ADD CONSTRAINT fk_rails_7936995360 FOREIGN KEY (content_media_id) REFERENCES public.content_media(id);
+
+
+--
 -- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8267,6 +8344,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260227015710'),
+('20260227015709'),
 ('20260225051005'),
 ('20260224194333'),
 ('20260224164650'),

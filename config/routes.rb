@@ -365,8 +365,10 @@ Rails.application.routes.draw do
     resources :content_media, only: [] do
       member do
         post :set_thumbnail
+        post :toggle_takedown
       end
     end
+    resources :takedowns, only: [:index, :destroy]
     resources :action_groups
     resources :events do
       member do
