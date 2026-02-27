@@ -1,15 +1,12 @@
 import React, { useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
-
-type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
+import type { PostStatus, GenerationStatus } from './types';
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds % 60);
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
-
-type GenerationStatus = 'pending' | 'generating' | 'generated' | 'failed' | 'reingesting' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | null;
 
 interface Post {
   id: number;

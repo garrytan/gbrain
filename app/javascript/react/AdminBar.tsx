@@ -1,10 +1,7 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-
-type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
-type GenerationStatus = 'manual' | 'generating' | 'reingesting' | 'comparing_versions' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | 'generated' | 'edited' | 'failed' | null;
-
-const PROCESSING_STATUSES: GenerationStatus[] = ['generating', 'reingesting', 'comparing_versions', 'step_1_urls', 'step_2_discovery', 'step_3_parallel_io', 'step_4_generation', 'phase_1_research', 'phase_2_write'];
+import type { PostStatus, GenerationStatus, StepInfo, Tier } from './types';
+import { PROCESSING_STATUSES } from './types';
 
 interface Channel {
   id: number;
@@ -48,7 +45,7 @@ interface Post {
   can_design_thread: boolean;
   versions_url?: string;
   versions_count?: number;
-  generation_tier?: 'quick' | 'lfg' | 'mega' | null;
+  generation_tier?: Tier | null;
 }
 
 interface EvidenceItem {
@@ -74,12 +71,6 @@ interface SearchResult {
 }
 
 type SearchStatus = 'idle' | 'searching' | 'clustering' | 'complete' | 'failed';
-
-interface StepInfo {
-  number: number;
-  total: number;
-  label: string;
-}
 
 interface AdminBarProps {
   post: Post;
@@ -147,13 +138,14 @@ function StatusBadge({ status }: { status: PostStatus }) {
   );
 }
 
-function TierBadge({ tier }: { tier: 'quick' | 'lfg' | 'mega' | null | undefined }) {
+function TierBadge({ tier }: { tier: Tier | null | undefined }) {
   if (!tier) return null;
 
   const config: Record<string, { label: string; bg: string }> = {
     quick: { label: 'Quick', bg: 'bg-sky-600/80' },
     lfg: { label: 'LFG', bg: 'bg-violet-600/80' },
     mega: { label: 'MEGA', bg: 'bg-amber-600/80' },
+    lfg_mega: { label: 'LFG\u2192MEGA', bg: 'bg-gradient-to-r from-violet-600/80 to-amber-600/80' },
   };
 
   const { label, bg } = config[tier] || { label: tier, bg: 'bg-gray-500' };
@@ -181,13 +173,13 @@ function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
   );
 }
 
-function ReingestProgress({ step, elapsedTime }: { step: StepInfo | null; elapsedTime: number }) {
-  const totalSteps = step?.total || 4;
+function StepProgress({ step, elapsedTime }: { step: StepInfo | null; elapsedTime: number }) {
+  const totalSteps = step?.total || 3;
   const currentStep = step?.number || 0;
   const label = step?.label || 'Starting...';
 
   return (
-    <div className="flex items-center gap-3" data-testid="reingest-progress">
+    <div className="flex items-center gap-3" data-testid="step-progress">
       <Spinner />
       <div className="flex items-center gap-2">
         {/* 4-segment progress bar */}
@@ -504,12 +496,15 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revisionInstructions, setRevisionInstructions] = useState(initialPost.user_prompt || '');
-  const [tier, setTier] = useState<'quick' | 'lfg' | 'mega'>(
+  const [tier, setTier] = useState<Tier>(
     (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg'
   );
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
+  const [startMs, setStartMs] = useState<number>(
+    post.generation_started_at ? Date.parse(post.generation_started_at) : Date.now()
+  );
   const pollingRef = useRef<number | null>(null);
   const revisionRef = useRef<HTMLTextAreaElement>(null);
 
@@ -523,11 +518,8 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   }, [revisionInstructions]);
 
   const isGenerating = post.generation_status !== null && PROCESSING_STATUSES.includes(post.generation_status);
-  const isReingesting = isGenerating && (
-    post.generation_status === 'reingesting' ||
-    post.generation_status?.startsWith('step_') ||
-    post.generation_status?.startsWith('phase_')
-  );
+  // Show step progress bar for all generating flows (server provides step info)
+  const isShowingStepProgress = isGenerating;
 
   // Polling for generation status
   useEffect(() => {
@@ -539,11 +531,6 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       setElapsedTime(0);
       return;
     }
-
-    // Use server-provided start time (survives reload), fallback to now
-    const startMs = post.generation_started_at
-      ? Date.parse(post.generation_started_at)
-      : Date.now();
 
     const poll = async () => {
       try {
@@ -557,13 +544,22 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           setStepInfo(data.step);
         }
 
+        // Timer reset: when async_job_started_at changes (Part A → Part B transition)
+        if (data.async_job_started_at) {
+          const serverStartMs = Date.parse(data.async_job_started_at);
+          setStartMs(prev => prev !== serverStartMs ? serverStartMs : prev);
+        }
+
         if (!PROCESSING_STATUSES.includes(data.status)) {
+          // Don't redirect if this is a chain and Part B hasn't started yet
+          // (brief "generated" state between Part A completing and Part B starting)
+          const isChainInProgress = data.async_job_type?.startsWith('lfg_mega');
+          if (isChainInProgress) return;
+
           // Generation complete - redirect or reload based on context
           if (context === 'edit') {
-            // From edit page, redirect to show page
             window.location.href = post.view_url;
           } else {
-            // From show page, reload to see updated content
             window.location.reload();
           }
         }
@@ -584,7 +580,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       if (pollingRef.current) clearInterval(pollingRef.current);
       clearInterval(timeInterval);
     };
-  }, [isGenerating, post.id, post.generation_started_at, csrfToken]);
+  }, [isGenerating, post.id, startMs, csrfToken]);
 
   const performAction = useCallback(async (action: string, method: string = 'PATCH', body?: Record<string, unknown>) => {
     setLoading(action);
@@ -723,15 +719,12 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium opacity-80">Admin</span>
           <StatusBadge status={post.status} />
-          {isReingesting ? (
-            <ReingestProgress step={stepInfo} elapsedTime={elapsedTime} />
+          {isShowingStepProgress ? (
+            <StepProgress step={stepInfo} elapsedTime={elapsedTime} />
           ) : (
             <>
               <GenerationStatusBadge status={post.generation_status} />
               <TierBadge tier={post.generation_tier} />
-              {isGenerating && elapsedTime > 0 && (
-                <span className="text-xs opacity-70">{formatTime(elapsedTime)}</span>
-              )}
             </>
           )}
         </div>
@@ -740,14 +733,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         <div className="flex flex-wrap items-center gap-2">
           {error && <span className="text-xs text-red-400 mr-2">{error}</span>}
 
-          {isGenerating ? (
-            !isReingesting && (
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-white/10 rounded">
-                <Spinner />
-                <span className="text-sm">Generating...</span>
-              </div>
-            )
-          ) : (
+          {isGenerating ? null : (
             <>
               {/* Navigation */}
               {context === 'edit' ? (
@@ -987,7 +973,7 @@ Make the tone more measured`}
                   <select
                     id="tier-select"
                     value={tier}
-                    onChange={(e) => setTier(e.target.value as 'quick' | 'lfg' | 'mega')}
+                    onChange={(e) => setTier(e.target.value as Tier)}
                     disabled={isGenerating}
                     className="text-sm px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
                     data-testid="tier-select"
@@ -996,6 +982,9 @@ Make the tone more measured`}
                     <option value="lfg" className="bg-gray-800 text-white">LFG (Opus 4.6 Max Thinking)</option>
                     <option value="mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) < 1}>
                       MEGA ULTRA LFG (Version Synthesis)
+                    </option>
+                    <option value="lfg_mega" className="bg-gray-800 text-white">
+                      LFG → MEGA (Two-Pass)
                     </option>
                   </select>
                 </div>
