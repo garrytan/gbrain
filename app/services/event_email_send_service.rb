@@ -15,6 +15,11 @@
 class EventEmailSendService
   include VerboseLogging
 
+  # EmailEvent.mailer_class values are set by ResendWebhookController as
+  # "EventMailer_drip_1", "EventMailer_drip_2", etc. If the naming convention
+  # changes, update this constant — backfill! will silently find nothing otherwise.
+  DRIP_MAILER_PREFIX = "EventMailer_drip_"
+
   # Batch send emails to a list of invitations via ResendBatchSender.
   # Creates UserEmail records (idempotent via find_or_create_by!), then sends
   # in chunks of 100 with exponential backoff on rate limits.
@@ -117,7 +122,7 @@ class EventEmailSendService
     delivered_lookup = EmailEvent.where(
       email_address: email_addresses,
       event_type: %w[sent delivered]
-    ).where("mailer_class LIKE 'EventMailer_drip_%'")
+    ).where("mailer_class LIKE '#{DRIP_MAILER_PREFIX}%'")
       .pluck(:email_address, :mailer_class, :resend_email_id, :created_at)
 
     # Build lookup: { "user@example.com" => { "EventMailer_drip_1" => { resend_email_id:, created_at: }, ... } }
@@ -141,12 +146,12 @@ class EventEmailSendService
 
       # Count how many drip steps were actually delivered
       delivered_steps = (1..EventInvitation::DRIP_STEPS).select do |step|
-        user_deliveries.key?("EventMailer_drip_#{step}")
+        user_deliveries.key?("#{DRIP_MAILER_PREFIX}#{step}")
       end
 
       # Create "sent" UserEmail records for each confirmed delivery
       delivered_steps.each do |step|
-        event_record = user_deliveries["EventMailer_drip_#{step}"]
+        event_record = user_deliveries["#{DRIP_MAILER_PREFIX}#{step}"]
         UserEmail.find_or_create_by!(
           event_invitation: inv,
           email_type: "event_invitation",
