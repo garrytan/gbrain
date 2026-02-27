@@ -219,9 +219,9 @@ test.describe('Google OAuth TOS gate', () => {
     await expect(oauthLink).toHaveClass(/opacity-50/);
     await expect(oauthLink).toHaveClass(/pointer-events-none/);
 
-    // Check TOS: enabled (href restored, no longer dimmed)
+    // Check TOS: enabled (href restored with accept_tos param, no longer dimmed)
     await tosCheckbox.check();
-    await expect(oauthLink).toHaveAttribute('href', /auth\/google/);
+    await expect(oauthLink).toHaveAttribute('href', /auth\/google\?accept_tos=1/);
     await expect(oauthLink).not.toHaveClass(/opacity-50/);
     await expect(oauthLink).not.toHaveClass(/pointer-events-none/);
 
@@ -305,7 +305,7 @@ test.describe('TOS uncheck after email expand', () => {
     await tosCheckbox.check();
     await expect(submitButton).not.toHaveClass(/opacity-50/);
     await expect(submitButton).not.toHaveClass(/pointer-events-none/);
-    await expect(oauthLink).toHaveAttribute('href', /auth\/google/);
+    await expect(oauthLink).toHaveAttribute('href', /auth\/google\?accept_tos=1/);
     await expect(oauthLink).not.toHaveClass(/opacity-50/);
   });
 });

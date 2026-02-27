@@ -2,6 +2,12 @@ class OauthController < ApplicationController
   allow_unauthenticated_access
 
   def google
+    unless params[:accept_tos] == "1"
+      redirect_to apply_path, alert: "You must accept the Terms of Service to continue."
+      return
+    end
+    session[:accepted_tos] = true
+
     state = SecureRandom.hex(32)
     session[:oauth_state] = state
 
@@ -46,6 +52,7 @@ class OauthController < ApplicationController
       return
     end
 
+    user.update!(accepted_tos_at: Time.current) if session.delete(:accepted_tos) && user.accepted_tos_at.blank?
     user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
     user.update!(signup_metadata: build_signup_metadata(source: "oauth")) if is_new_user && user.signup_metadata.blank?
     start_new_session_for user
