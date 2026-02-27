@@ -55,6 +55,12 @@ class UserNoteTest < ActiveSupport::TestCase
     assert_not_includes admin.authored_notes, user_notes(:garry_note_on_regular)
   end
 
+  test "invalid when body exceeds 5000 characters" do
+    note = UserNote.new(user: users(:regular_user), author: users(:admin_user), body: "x" * 5001)
+    assert_not note.valid?
+    assert_includes note.errors[:body], "is too long (maximum is 5000 characters)"
+  end
+
   test "dependent destroy removes notes when user is deleted" do
     user = User.create!(email_address: "temp-note-target@example.com", password: "password12345", name: "Temp User")
     note = UserNote.create!(user: user, author: users(:admin_user), body: "Will be deleted")
