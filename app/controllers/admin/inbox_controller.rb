@@ -432,6 +432,7 @@ class Admin::InboxController < Admin::BaseController
           memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
             { category: m.category, content: m.content }
           },
+          blocked: user.blocked?,
           location: membership&.location,
           applied_at: membership&.applied_at&.iso8601,
           approved_at: membership&.approved_at&.iso8601,
@@ -456,6 +457,7 @@ class Admin::InboxController < Admin::BaseController
           affinity_score: nil,
           admin_summary: nil,
           membership_status: nil,
+          blocked: false,
           social_connections: [],
           memories: []
         }

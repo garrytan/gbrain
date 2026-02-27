@@ -1210,6 +1210,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       affinityScore={detail.user.affinity_score}
       adminSummary={detail.user.admin_summary}
       membershipStatus={detail.user.membership_status}
+      blocked={detail.user.blocked}
       location={detail.user.location}
       appliedAt={detail.user.applied_at}
       approvedAt={detail.user.approved_at}
