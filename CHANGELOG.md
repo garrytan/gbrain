@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.11.4] - 2026-02-27
+
+### Added
+- **Tier column and filter on admin pending posts** — shows Quick/LFG/MEGA badge in a dedicated column. Filter pills at top-right let admins view posts by generation tier.
+- **Default tier for initial-pipeline posts** — posts generated via the initial ProcessJob pipeline (without a subsequent reingest/regeneration) now correctly report "quick" instead of nil.
+
 ## [1.9.11.3] - 2026-02-27
 
 ### Changed
