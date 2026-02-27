@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { PostStatus, GenerationStatus } from './types';
+import type { PostStatus, GenerationStatus, Tier } from './types';
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -26,7 +26,7 @@ interface Post {
   view_url: string;
   pin_url?: string;
   unpin_url?: string;
-  generation_tier?: 'quick' | 'lfg' | 'mega' | null;
+  generation_tier?: Tier | null;
   versions_url?: string;
 }
 
@@ -509,6 +509,7 @@ function ListTierBadge({ post }: { post: Post }) {
     quick: { label: 'Quick', cls: 'bg-sky-100 text-sky-700' },
     lfg: { label: 'LFG', cls: 'bg-violet-100 text-violet-700' },
     mega: { label: 'MEGA', cls: 'bg-amber-100 text-amber-700' },
+    lfg_mega: { label: 'LFG\u2192MEGA', cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700' },
   };
 
   const { label, cls } = config[post.generation_tier] || { label: post.generation_tier, cls: 'bg-gray-100 text-gray-700' };
@@ -654,7 +655,7 @@ interface AdminPostTableProps {
   csrfToken: string;
 }
 
-type TierFilter = 'all' | 'quick' | 'lfg' | 'mega';
+type TierFilter = 'all' | 'quick' | 'lfg' | 'mega' | 'lfg_mega';
 
 function TierFilterPills({ value, onChange, counts }: { value: TierFilter; onChange: (v: TierFilter) => void; counts: Record<TierFilter, number> }) {
   const pills: { key: TierFilter; label: string; cls: string }[] = [
@@ -662,6 +663,7 @@ function TierFilterPills({ value, onChange, counts }: { value: TierFilter; onCha
     { key: 'quick', label: `Quick (${counts.quick})`, cls: 'bg-sky-100 text-sky-700 border-sky-200' },
     { key: 'lfg', label: `LFG (${counts.lfg})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
     { key: 'mega', label: `MEGA (${counts.mega})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
+    { key: 'lfg_mega', label: `LFG\u2192MEGA (${counts.lfg_mega})`, cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700 border-violet-200' },
   ];
 
   return (
@@ -688,6 +690,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
     quick: posts.filter((p) => p.generation_tier === 'quick').length,
     lfg: posts.filter((p) => p.generation_tier === 'lfg').length,
     mega: posts.filter((p) => p.generation_tier === 'mega').length,
+    lfg_mega: posts.filter((p) => p.generation_tier === 'lfg_mega').length,
   };
 
   const filteredPosts = tierFilter === 'all' ? posts : posts.filter((p) => p.generation_tier === tierFilter);
