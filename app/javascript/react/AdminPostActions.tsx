@@ -1,15 +1,12 @@
 import React, { useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
-
-type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
+import type { PostStatus, GenerationStatus, Tier } from './types';
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds % 60);
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
-
-type GenerationStatus = 'pending' | 'generating' | 'generated' | 'failed' | 'reingesting' | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation' | 'phase_1_research' | 'phase_2_write' | null;
 
 interface Post {
   id: number;
@@ -29,8 +26,9 @@ interface Post {
   view_url: string;
   pin_url?: string;
   unpin_url?: string;
-  generation_tier?: 'quick' | 'lfg' | 'mega' | null;
+  generation_tier?: Tier | null;
   versions_url?: string;
+  source_audit?: { claims_found: number; claims_sourced: number; claims_unverifiable: number; warnings_count: number; error?: string; skipped?: string } | null;
 }
 
 interface ActionButtonProps {
@@ -251,6 +249,9 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
       </td>
       <td className="px-3 py-2.5 border-b border-fog align-top">
         <ListTierBadge post={currentPost} />
+      </td>
+      <td className="px-3 py-2.5 border-b border-fog align-top">
+        <SourceAuditBadge post={currentPost} />
       </td>
       <td className="px-3 py-2.5 border-b border-fog align-top">
         {currentPost.channels.length > 0 ? (
@@ -501,6 +502,7 @@ function StatusBadge({ post }: { post: Post }) {
       {post.generation_status === 'failed' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Gen Failed</span>}
       {post.pinned && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-bridge text-white rounded">HERO</span>}
       <ListTierBadge post={post} />
+      <SourceAuditBadge post={post} />
     </span>
   );
 }
@@ -512,6 +514,7 @@ function ListTierBadge({ post }: { post: Post }) {
     quick: { label: 'Quick', cls: 'bg-sky-100 text-sky-700' },
     lfg: { label: 'LFG', cls: 'bg-violet-100 text-violet-700' },
     mega: { label: 'MEGA', cls: 'bg-amber-100 text-amber-700' },
+    lfg_mega: { label: 'LFG\u2192MEGA', cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700' },
   };
 
   const { label, cls } = config[post.generation_tier] || { label: post.generation_tier, cls: 'bg-gray-100 text-gray-700' };
@@ -520,6 +523,37 @@ function ListTierBadge({ post }: { post: Post }) {
     return <a href={post.versions_url} className={`inline-block px-2 py-0.5 text-xs font-medium rounded hover:opacity-80 ${cls}`}>{label}</a>;
   }
   return <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded ${cls}`}>{label}</span>;
+}
+
+function SourceAuditBadge({ post }: { post: Post }) {
+  const audit = post.source_audit;
+  if (!audit) return <span className="text-hills text-xs">-</span>;
+
+  if (audit.error) {
+    return <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded" title={audit.error}>Error</span>;
+  }
+  if (audit.skipped) {
+    return <span className="text-hills text-xs" title={audit.skipped}>Skipped</span>;
+  }
+
+  const hasWarnings = audit.warnings_count > 0;
+  const sourced = audit.claims_sourced;
+  const found = audit.claims_found;
+
+  if (found === 0) {
+    return <span className="text-hills text-xs">No claims</span>;
+  }
+
+  return (
+    <div className="flex flex-col gap-0.5">
+      <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded ${hasWarnings ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
+        {sourced}/{found} sourced
+      </span>
+      {hasWarnings && (
+        <span className="text-xs text-amber-600">{audit.warnings_count} unverified</span>
+      )}
+    </div>
+  );
 }
 
 function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPostRowProps) {
@@ -657,7 +691,7 @@ interface AdminPostTableProps {
   csrfToken: string;
 }
 
-type TierFilter = 'all' | 'quick' | 'lfg' | 'mega';
+type TierFilter = 'all' | 'quick' | 'lfg' | 'mega' | 'lfg_mega';
 
 function TierFilterPills({ value, onChange, counts }: { value: TierFilter; onChange: (v: TierFilter) => void; counts: Record<TierFilter, number> }) {
   const pills: { key: TierFilter; label: string; cls: string }[] = [
@@ -665,6 +699,7 @@ function TierFilterPills({ value, onChange, counts }: { value: TierFilter; onCha
     { key: 'quick', label: `Quick (${counts.quick})`, cls: 'bg-sky-100 text-sky-700 border-sky-200' },
     { key: 'lfg', label: `LFG (${counts.lfg})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
     { key: 'mega', label: `MEGA (${counts.mega})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
+    { key: 'lfg_mega', label: `LFG\u2192MEGA (${counts.lfg_mega})`, cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700 border-violet-200' },
   ];
 
   return (
@@ -691,6 +726,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
     quick: posts.filter((p) => p.generation_tier === 'quick').length,
     lfg: posts.filter((p) => p.generation_tier === 'lfg').length,
     mega: posts.filter((p) => p.generation_tier === 'mega').length,
+    lfg_mega: posts.filter((p) => p.generation_tier === 'lfg_mega').length,
   };
 
   const filteredPosts = tierFilter === 'all' ? posts : posts.filter((p) => p.generation_tier === tierFilter);
@@ -731,6 +767,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
             <tr className="bg-fog">
               <th className={`${thBase} text-left`}>Title</th>
               <th className={`${thBase} text-left`}>Tier</th>
+              <th className={`${thBase} text-left`}>Sources</th>
               <th className={`${thBase} text-left`}>Channels</th>
               <th className={`${thBase} text-left`}>Published</th>
               <th className={`${thBase} text-left`}>Status</th>

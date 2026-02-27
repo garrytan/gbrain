@@ -202,4 +202,79 @@ class PostRegenerationJobTest < ActiveJob::TestCase
     assert_equal "timeout", run.status
     assert_equal "timeout", run.final_step
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CHAIN: LFG → MEGA
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "chain_next mega enqueues Part B after Part A succeeds" do
+    @post.update!(async_job_type: "lfg_mega_regen_a")
+
+    PostRegenerationJob.perform_now(@post.id, thinking_mode: "max_thinking", chain_next: :mega)
+
+    # Verify Part B was enqueued with correct args
+    enqueued = queue_adapter.enqueued_jobs.select { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal 1, enqueued.size, "Expected exactly 1 Part B job enqueued"
+
+    @post.reload
+    assert_equal "lfg_mega_regen_b", @post.async_job_type
+    assert_not_nil @post.async_job_started_at
+  end
+
+  test "chain_next mega passes preserve_async_fields to service" do
+    @post.update!(async_job_type: "lfg_mega_regen_a")
+
+    received_preserve = nil
+    original_new = PostRegenerationService.method(:new)
+    PostRegenerationService.define_singleton_method(:new) do |*args, **kwargs|
+      received_preserve = kwargs[:preserve_async_fields]
+      original_new.call(*args, **kwargs)
+    end
+
+    PostRegenerationJob.perform_now(@post.id, thinking_mode: "max_thinking", chain_next: :mega)
+
+    assert_equal true, received_preserve
+  ensure
+    PostRegenerationService.define_singleton_method(:new, original_new)
+  end
+
+  test "chain_next mega does not enqueue Part B on failure" do
+    @post.update!(async_job_type: "lfg_mega_regen_a")
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.stubs(:regenerate!).raises(StandardError, "LLM error")
+
+    assert_raises StandardError do
+      PostRegenerationJob.perform_now(@post.id, thinking_mode: "max_thinking", chain_next: :mega)
+    end
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
+
+    # No Part B enqueued
+    assert_enqueued_jobs 0, only: PostRegenerationJob
+  end
+
+  test "chain_next nil does not enqueue Part B" do
+    # Start with no async_job_type so we can verify it stays nil
+    @post.update!(async_job_type: nil, async_job_started_at: nil)
+
+    PostRegenerationJob.perform_now(@post.id)
+
+    # No Part B enqueued
+    assert_enqueued_jobs 0, only: PostRegenerationJob
+
+    @post.reload
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
+  end
+
+  test "chain_next mega stores chain_next in ProcessingRun metadata" do
+    @post.update!(async_job_type: "lfg_mega_regen_a")
+    PostRegenerationJob.perform_now(@post.id, thinking_mode: "max_thinking", chain_next: :mega)
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "mega", run.metadata["chain_next"]
+  end
 end

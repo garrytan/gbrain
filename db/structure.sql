@@ -3183,7 +3183,8 @@ CREATE TABLE public.user_emails (
     final_cc jsonb DEFAULT '[]'::jsonb,
     final_bcc jsonb DEFAULT '[]'::jsonb,
     retry_count integer DEFAULT 0 NOT NULL,
-    edited_by_id bigint
+    edited_by_id bigint,
+    event_invitation_id bigint
 );
 
 
@@ -5073,6 +5074,13 @@ CREATE UNIQUE INDEX idx_story_posts_unique ON public.story_posts USING btree (st
 
 
 --
+-- Name: idx_user_emails_unique_event_invitation_context; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_user_emails_unique_event_invitation_context ON public.user_emails USING btree (event_invitation_id, email_type, user_context) WHERE (event_invitation_id IS NOT NULL);
+
+
+--
 -- Name: idx_worthy_needs_bundle; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6914,6 +6922,13 @@ CREATE INDEX index_user_emails_on_email_type ON public.user_emails USING btree (
 
 
 --
+-- Name: index_user_emails_on_event_invitation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_event_invitation_id ON public.user_emails USING btree (event_invitation_id);
+
+
+--
 -- Name: index_user_emails_on_in_response_to_reply_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7918,6 +7933,14 @@ ALTER TABLE ONLY public.x_threads
 
 
 --
+-- Name: user_emails fk_rails_8e47553f4e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_8e47553f4e FOREIGN KEY (event_invitation_id) REFERENCES public.event_invitations(id);
+
+
+--
 -- Name: ballot_measures fk_rails_9305a41755; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8428,7 +8451,9 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260227070359'),
 ('20260227061919'),
+('20260227052940'),
 ('20260227015710'),
 ('20260227015709'),
 ('20260225051005'),

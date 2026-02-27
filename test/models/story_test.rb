@@ -29,9 +29,14 @@ class StoryTest < ActiveSupport::TestCase
   # Admin Edit Tracking
   # ─────────────────────────────────────────────────────────
 
-  test "admin_edited_at? returns true when set" do
-    story = Story.create!(title: "T", status: "draft", admin_edited_at: Time.current)
+  test "admin_edited_at? returns true when within 14 days" do
+    story = Story.create!(title: "T", status: "draft", admin_edited_at: 1.day.ago)
     assert story.admin_edited_at?
+  end
+
+  test "admin_edited_at? returns false when older than 14 days" do
+    story = Story.create!(title: "T", status: "draft", admin_edited_at: 15.days.ago)
+    assert_not story.admin_edited_at?
   end
 
   test "admin_edited_at? returns false when nil" do
@@ -166,6 +171,89 @@ class StoryTest < ActiveSupport::TestCase
 
     assert_equal 0, story.post_count
     assert_not_includes story.posts, post
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # merge_from!
+  # ─────────────────────────────────────────────────────────
+
+  test "merge_from! moves posts and archives source" do
+    target = Story.create!(title: "Target", status: "published", post_count: 0)
+    source = Story.create!(title: "Source", status: "published", post_count: 0)
+
+    post1 = Post.create!(title: "P1", author: @author, status: "published", visibility: "public", display_date: 1.day.ago)
+    post2 = Post.create!(title: "P2", author: @author, status: "published", visibility: "public", display_date: 2.days.ago)
+    post3 = Post.create!(title: "P3", author: @author, status: "published", visibility: "public", display_date: 3.days.ago)
+
+    target.add_post!(post1)
+    source.add_post!(post2)
+    source.add_post!(post3)
+
+    target.merge_from!(source)
+    target.reload
+    source.reload
+
+    assert_includes target.post_ids, post1.id
+    assert_includes target.post_ids, post2.id
+    assert_includes target.post_ids, post3.id
+    assert_equal 3, target.post_count
+    assert source.archived?
+  end
+
+  test "merge_from! does not duplicate shared posts" do
+    target = Story.create!(title: "Target", status: "published", post_count: 0)
+    source = Story.create!(title: "Source", status: "published", post_count: 0)
+
+    shared_post = Post.create!(title: "Shared", author: @author, status: "published", visibility: "public", display_date: 1.day.ago)
+    target.add_post!(shared_post)
+    source.add_post!(shared_post)
+
+    target.merge_from!(source)
+    target.reload
+
+    assert_equal 1, target.story_posts.where(post: shared_post).count
+    assert_equal 1, target.post_count
+  end
+
+  test "merge_from! copies commentary from source for new posts only" do
+    target = Story.create!(title: "Target", status: "published", post_count: 0)
+    source = Story.create!(title: "Source", status: "published", post_count: 0)
+
+    shared = Post.create!(title: "Shared", author: @author, status: "published", visibility: "public", display_date: 1.day.ago)
+    new_post = Post.create!(title: "New", author: @author, status: "published", visibility: "public", display_date: 2.days.ago)
+
+    target.add_post!(shared)
+    target.story_posts.find_by(post: shared).update!(commentary: "Target commentary")
+
+    source.add_post!(shared)
+    source.story_posts.find_by(post: shared).update!(commentary: "Source commentary")
+    source.add_post!(new_post)
+    source.story_posts.find_by(post: new_post).update!(commentary: "New post commentary")
+
+    target.merge_from!(source)
+    target.reload
+
+    # Shared post keeps target's commentary (not overwritten)
+    assert_equal "Target commentary", target.story_posts.find_by(post: shared).commentary
+    # New post gets source's commentary
+    assert_equal "New post commentary", target.story_posts.find_by(post: new_post).commentary
+  end
+
+  test "merge_from! unpins source story" do
+    target = Story.create!(title: "Target", status: "published", post_count: 0)
+    source = Story.create!(title: "Source", status: "published", post_count: 0)
+    source.pin_to_position!(1)
+
+    post1 = Post.create!(title: "P1", author: @author, status: "published", visibility: "public", display_date: 1.day.ago)
+    post2 = Post.create!(title: "P2", author: @author, status: "published", visibility: "public", display_date: 2.days.ago)
+    source.add_post!(post1)
+    source.add_post!(post2)
+
+    target.merge_from!(source)
+    source.reload
+
+    assert_not source.pinned?
+    assert source.archived?
   end
 
   # ─────────────────────────────────────────────────────────

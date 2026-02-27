@@ -257,7 +257,7 @@
           </div>
           <%
             # ═══ Nav group active-page detection ═══
-            content_active = controller_name.in?(%w[posts stories content_bundles channels content_sources news_bias news_bias_figures news_bias_entities publications])
+            content_active = controller_name.in?(%w[stories content_bundles channels content_sources news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads])
             community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports])
             system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns audit_events])
@@ -288,6 +288,35 @@
                 <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @pending_memberships_count %></span>
               <% end %>
             <% end %>
+            <%= link_to admin_posts_path, class: "nav-item #{controller_name == 'posts' ? 'active' : ''}" do %>
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
+              </svg>
+              Posts
+            <% end %>
+            <% if controller_name == 'posts' %>
+              <%= link_to pending_admin_posts_path, class: "nav-item #{action_name == 'pending' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                Pending Review
+                <% if @pending_count&.positive? %>
+                  <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @pending_count %></span>
+                <% end %>
+              <% end %>
+              <%= link_to published_admin_posts_path, class: "nav-item #{action_name == 'published' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                Published
+              <% end %>
+              <%= link_to archived_admin_posts_path, class: "nav-item #{action_name == 'archived' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                Archived
+              <% end %>
+              <%= link_to rejected_admin_posts_path, class: "nav-item #{action_name == 'rejected' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                Rejected
+              <% end %>
+              <%= link_to generating_failed_admin_posts_path, class: "nav-item #{action_name == 'generating_failed' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                <% if @generating_failed_count&.positive? %>
+                  <span style="background: var(--sunset, #E65100); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @generating_failed_count %></span>
+                <% end %>
+                Generating & Failed
+              <% end %>
+            <% end %>
             <%= link_to admin_digests_path, class: "nav-item #{controller_name == 'digests' || controller_name == 'user_emails' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
@@ -304,35 +333,6 @@
                 Content
               </button>
               <div data-nav-group-target="items">
-                <%= link_to admin_posts_path, class: "nav-item #{controller_name == 'posts' ? 'active' : ''}" do %>
-                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-                  </svg>
-                  Posts
-                  <% if @pending_count&.positive? %>
-                    <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @pending_count %></span>
-                  <% end %>
-                <% end %>
-                <% if controller_name == 'posts' %>
-                  <%= link_to pending_admin_posts_path, class: "nav-item #{action_name == 'pending' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-                    Pending Review
-                  <% end %>
-                  <%= link_to published_admin_posts_path, class: "nav-item #{action_name == 'published' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-                    Published
-                  <% end %>
-                  <%= link_to archived_admin_posts_path, class: "nav-item #{action_name == 'archived' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-                    Archived
-                  <% end %>
-                  <%= link_to rejected_admin_posts_path, class: "nav-item #{action_name == 'rejected' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-                    Rejected
-                  <% end %>
-                  <%= link_to generating_failed_admin_posts_path, class: "nav-item #{action_name == 'generating_failed' ? 'active' : ''}", style: "padding-left: 44px;" do %>
-                    <% if @generating_failed_count&.positive? %>
-                      <span style="background: var(--sunset, #E65100); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-right: 6px;"><%= @generating_failed_count %></span>
-                    <% end %>
-                    Generating & Failed
-                  <% end %>
-                <% end %>
                 <%= link_to admin_stories_path, class: "nav-item #{controller_name == 'stories' ? 'active' : ''}" do %>
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />

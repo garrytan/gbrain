@@ -372,6 +372,25 @@
         <% end %>
       </div>
 
+      <%# Merge %>
+      <% if @merge_candidates.any? %>
+        <div class="card p-4">
+          <h3 class="text-xs text-slate-500 mb-2">Merge Another Story</h3>
+          <%= form_with url: merge_admin_story_path(@story), method: :post, class: "space-y-2" do |f| %>
+            <select name="source_story_id" class="w-full text-sm border rounded p-2 border-slate-200">
+              <option value="">Select a story to merge in...</option>
+              <% @merge_candidates.each do |candidate| %>
+                <option value="<%= candidate.id %>"><%= candidate.title.truncate(50) %> (<%= candidate.post_count %>p, <%= candidate.status %>)</option>
+              <% end %>
+            </select>
+            <button type="submit" class="btn btn-secondary w-full text-sm" data-turbo-submits-with="Merging..." data-turbo-confirm="Merge the selected story into this one? The source story will be archived.">
+              Merge Into This Story
+            </button>
+          <% end %>
+          <p class="text-xs text-slate-400 mt-2">Moves all posts from the selected story into this one. Source story is archived.</p>
+        </div>
+      <% end %>
+
       <%# Meta %>
       <div class="card p-4 text-xs text-slate-500 space-y-1">
         <p>ID: <%= @story.id %></p>

@@ -4,10 +4,41 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.10.2.0] - 2026-02-27
+## [1.10.3.0] - 2026-02-27
+
+### Added
+- **Port-scoped localhost cookies** — cookie names (`session_id`, `invited`, Rails session) now include the port number in non-production environments (e.g. `session_id_55060`). Multiple Conductor workspaces on different ports no longer share cookies or cause session conflicts.
+- **CookieNames module** — centralized cookie name resolution (`config/initializers/cookie_names.rb`) reads port from `.env` and scopes cookie names accordingly. Production/staging use plain names unchanged.
 
 ### Fixed
 - **Digest article deduplication** — users no longer receive the same article across consecutive daily digests. Per-user 7-day lookback filters out previously sent posts from each email. If all posts were already sent, the user is skipped (no email). Fallback catalog also excludes posts from recent runs to prevent run-level duplication.
+
+## [1.10.2.1] - 2026-02-27
+
+### Added
+- **LFG → MEGA chained regeneration** — new "LFG → MEGA (Two-Pass)" tier option chains an LFG regeneration (Part A) followed by a MEGA synthesis pass (Part B) in separate jobs. Lets users get MEGA quality even without prior versions.
+- **Unified step progress for all generation flows** — regenerate now shows a step progress bar (was just "Generating..."). All flows (regen 3 steps, reingest 6 steps, chained up to 10 steps) share a single server-driven progress system.
+
+### Changed
+- **Renamed async_job_type values** — `"synthesizing"` → `"regenerating_mega"` / `"reingesting_mega"` for clarity. Added `lfg_mega_regen_a/b` and `lfg_mega_reingest_a/b` for chain tracking.
+- **Timer resets between chain parts** — elapsed timer resets when Part B starts, so each pass shows its own duration.
+
+### Fixed
+- **phase_3_source_audit missing from frontend** — source audit phase was not in PROCESSING_STATUSES, causing premature redirect during audit.
+- **Extracted shared TypeScript types** — GenerationStatus, PROCESSING_STATUSES, StepInfo now in types.ts (was duplicated between AdminBar and AdminPostActions).
+
+## [1.10.2.0] - 2026-02-27
+
+### Added
+- **Idempotent story consolidation** — `StoryClusteringService.compute!` now runs a pre-clustering dedup pass (`consolidate_duplicates!`) that merges stories with >50% post overlap. Bigger story absorbs smaller; ties broken by older ID. Admin-edited stories (<14 days) are never absorbed. Post-clustering guard prevents the LLM from recreating duplicates.
+- **Story merge admin endpoint** — admins can manually merge any story into another from the story detail page. Source story's posts transfer (with commentary), source is archived.
+- **"More Stories" homepage section** — chronological post listing restored below Top Stories in both mobile and desktop layouts, showing posts not already featured elsewhere on the homepage.
+
+### Changed
+- **`admin_edited_at?` 14-day TTL** — admin edits on stories expire after 14 days, allowing automated consolidation to clean up stale duplicates.
+- **Top Stories dedup** — pinned stories excluded from Top Stories section; stories sharing the same `representative_post_id` are deduplicated.
+- **Full-width bleed hero on story pages** — story show page hero image now breaks out of the content container for edge-to-edge display (`max-h-[70vh]`).
+- **Async story rake task** — `bin/rails stories:regenerate` now enqueues async job by default. Use `SYNC=1` for inline verbose mode.
 
 ## [1.10.1.1] - 2026-02-27
 

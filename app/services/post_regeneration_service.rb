@@ -8,13 +8,14 @@ class PostRegenerationService
     generation_status
   ].freeze
 
-  def initialize(post, llm: nil, processing_run: nil, thinking_mode: :standard, snapshot_trigger: "regeneration", synthesis_context: nil)
+  def initialize(post, llm: nil, processing_run: nil, thinking_mode: :standard, snapshot_trigger: "regeneration", synthesis_context: nil, preserve_async_fields: false)
     @post = post
     @bundle = post.content_bundle
     @original_status = post.status  # Preserve to restore after regeneration
     @thinking_mode = thinking_mode
     @snapshot_trigger = snapshot_trigger
     @synthesis_context = synthesis_context
+    @preserve_async_fields = preserve_async_fields
     model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
     @processing_run = processing_run
@@ -40,7 +41,7 @@ class PostRegenerationService
       end
 
       # Update post with regenerated content (restore original status)
-      @post.update!(
+      update_attrs = {
         title: result[:structured][:title],
         subtitle: result[:structured][:subtitle],
         structured_content: build_structured_content(result[:structured], outline: result[:outline]),
@@ -50,10 +51,15 @@ class PostRegenerationService
         generation_response: result[:raw_response],
         generation_status: :generated,
         status: @original_status,
-        generated_at: Time.current,
-        async_job_type: nil,
-        async_job_started_at: nil
-      )
+        generated_at: Time.current
+      }
+      # When chaining jobs (LFG→MEGA), preserve async fields so the next job can transition.
+      # The calling job handles setting async_job_type for Part B.
+      unless @preserve_async_fields
+        update_attrs[:async_job_type] = nil
+        update_attrs[:async_job_started_at] = nil
+      end
+      @post.update!(update_attrs)
 
       # Attach new featured image and caption from outline (Phase 1 decisions)
       featured_media_id = result[:outline]&.dig(:featured_media_id)

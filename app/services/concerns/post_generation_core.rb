@@ -21,8 +21,11 @@ module PostGenerationCore
 
   private
 
-  # Run the 2-phase generation pipeline: Research → Write
+  # Run the 3-phase generation pipeline: Research → Write → Source Audit
   # Returns: { research:, outline:, structured:, raw_response:, generation_prompt: }
+  #
+  # When called from PostRegenerationJob with chain_next: :mega, Phase 3 runs
+  # in Part A (LFG), then Part B (MEGA) runs Compare → Research → Write → Audit.
   def run_generation_pipeline
     bundle_id = @bundle.id
     post_id = @post&.id

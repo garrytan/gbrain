@@ -241,7 +241,7 @@ describe('AdminBar', () => {
       });
     });
 
-    it('clicking Regenerate shows generating state', async () => {
+    it('clicking Regenerate shows step progress', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ status: 'published' });
 
@@ -259,11 +259,11 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Regenerate'));
 
       await waitFor(() => {
-        expect(screen.getByText('Generating...')).toBeInTheDocument();
+        expect(screen.getByTestId('step-progress')).toBeInTheDocument();
       });
     });
 
-    it('clicking Reingest shows reingest progress indicator', async () => {
+    it('clicking Reingest shows step progress indicator', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ status: 'published' });
 
@@ -281,7 +281,7 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Reingest'));
 
       await waitFor(() => {
-        expect(screen.getByTestId('reingest-progress')).toBeInTheDocument();
+        expect(screen.getByTestId('step-progress')).toBeInTheDocument();
       });
     });
 
@@ -300,7 +300,7 @@ describe('AdminBar', () => {
       });
     });
 
-    it('tier dropdown defaults to lfg when no versions exist and sends tier in Regenerate fetch body', async () => {
+    it('tier dropdown defaults to lfg_mega and sends tier in Regenerate fetch body', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ status: 'draft' });
 
@@ -316,9 +316,9 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Regenerate'));
 
-      // Tier dropdown should default to lfg when no versions exist
+      // Tier dropdown should default to lfg_mega when no generation_tier set
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
-      expect(select.value).toBe('lfg');
+      expect(select.value).toBe('lfg_mega');
 
       // Click Regenerate with default tier
       fireEvent.click(screen.getByText('Regenerate'));
@@ -328,7 +328,7 @@ describe('AdminBar', () => {
         const regenCall = calls.find(c => (c[0] as string).includes('/regenerate'));
         expect(regenCall).toBeDefined();
         const body = JSON.parse(regenCall![1]!.body as string);
-        expect(body.tier).toBe('lfg');
+        expect(body.tier).toBe('lfg_mega');
       });
     });
 
@@ -437,6 +437,34 @@ describe('AdminBar', () => {
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
       const megaOption = select.querySelector('option[value="mega"]') as HTMLOptionElement;
       expect(megaOption.disabled).toBe(false);
+    });
+
+    it('LFG→MEGA option is disabled when versions_count >= 1', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', versions_count: 2 });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('tier-select'));
+
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      const lfgMegaOption = select.querySelector('option[value="lfg_mega"]') as HTMLOptionElement;
+      expect(lfgMegaOption.disabled).toBe(true);
+    });
+
+    it('LFG→MEGA option is enabled when versions_count < 1', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', versions_count: 0 });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByTestId('tier-select'));
+
+      const select = screen.getByTestId('tier-select') as HTMLSelectElement;
+      const lfgMegaOption = select.querySelector('option[value="lfg_mega"]') as HTMLOptionElement;
+      expect(lfgMegaOption.disabled).toBe(false);
     });
 
     it('shows regenerate buttons when can_regenerate is true', async () => {
@@ -669,7 +697,7 @@ describe('AdminBar', () => {
     });
   });
 
-  describe('Reingest progress indicator', () => {
+  describe('Step progress indicator', () => {
     it('shows progress bar with step info during reingest', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ generation_status: 'step_2_discovery' });
@@ -679,20 +707,19 @@ describe('AdminBar', () => {
         ok: true,
         json: async () => ({
           status: 'step_2_discovery',
-          step: { number: 2, total: 4, label: 'Discovering content' },
+          step: { number: 2, total: 6, label: 'Discovering content' },
         }),
       } as Response);
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Should show the reingest progress component
-      const progress = screen.getByTestId('reingest-progress');
+      // Should show the step progress component
+      const progress = screen.getByTestId('step-progress');
       expect(progress).toBeInTheDocument();
 
-      // Should show progress segments
+      // Should show progress segments (default 3 before poll returns)
       const segments = screen.getByTestId('progress-segments');
       expect(segments).toBeInTheDocument();
-      expect(segments.children).toHaveLength(4);
     });
 
     it('shows step label from polling response', async () => {
@@ -717,7 +744,7 @@ describe('AdminBar', () => {
       }, { timeout: 5000 });
     });
 
-    it('does not show reingest progress for simple generating status', async () => {
+    it('shows step progress for simple generating status too', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ generation_status: 'generating' });
 
@@ -728,10 +755,8 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Should NOT show reingest progress
-      expect(screen.queryByTestId('reingest-progress')).not.toBeInTheDocument();
-      // Should show regular generating indicator
-      expect(screen.getByText('Generating...')).toBeInTheDocument();
+      // All generating flows now show step progress (unified)
+      expect(screen.getByTestId('step-progress')).toBeInTheDocument();
     });
   });
 
