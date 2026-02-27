@@ -92,6 +92,115 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  # ── Moderation ──
+
+  test "T12: approval-required user creates comment as pending_approval" do
+    sign_in_as @verified
+    @verified.update!(comments_require_approval: true)
+    assert_difference "Comment.count", 1 do
+      post post_comments_path(@post.slug), params: { comment: { body: "Pending comment" } }
+    end
+    assert_equal "pending_approval", Comment.last.moderation_status
+  end
+
+  test "T22: post show page hides hidden/pending comments from non-admin" do
+    visible = @post.comments.create!(body: "VISIBLE_COMMENT_BODY", user: @verified)
+    hidden = @post.comments.create!(body: "HIDDEN_COMMENT_BODY", user: @verified)
+    hidden.hide!(by: @admin)
+    @verified.update!(comments_require_approval: true)
+    pending = @post.comments.create!(body: "PENDING_COMMENT_BODY", user: @verified)
+
+    sign_in_as @regular
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "VISIBLE_COMMENT_BODY"
+    assert_not_includes response.body, "HIDDEN_COMMENT_BODY"
+    assert_not_includes response.body, "PENDING_COMMENT_BODY"
+  end
+
+  # ── View-level moderation visibility ──
+
+  test "admin sees hidden comment with Hidden badge and moderator info" do
+    sign_in_as @admin
+    comment = @post.comments.create!(body: "ADMIN_SEES_HIDDEN_BODY", user: @verified)
+    comment.hide!(by: @admin)
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "ADMIN_SEES_HIDDEN_BODY"
+    assert_includes response.body, "Hidden"
+    assert_includes response.body, @admin.display_name
+  end
+
+  test "admin sees pending comment with Pending Approval badge" do
+    sign_in_as @admin
+    @verified.update!(comments_require_approval: true)
+    @post.comments.create!(body: "ADMIN_SEES_PENDING_BODY", user: @verified)
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "ADMIN_SEES_PENDING_BODY"
+    assert_includes response.body, "Pending Approval"
+  end
+
+  test "admin sees Hide button on visible comments" do
+    sign_in_as @admin
+    @post.comments.create!(body: "VISIBLE_WITH_HIDE_BUTTON", user: @verified)
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "VISIBLE_WITH_HIDE_BUTTON"
+    assert_includes response.body, "Hide"
+  end
+
+  test "admin sees Approve and Reject buttons on pending comments" do
+    sign_in_as @admin
+    @verified.update!(comments_require_approval: true)
+    @post.comments.create!(body: "PENDING_WITH_BUTTONS", user: @verified)
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "Approve"
+    assert_includes response.body, "Reject"
+  end
+
+  test "author sees own hidden comment body without Hidden badge" do
+    sign_in_as @verified
+    comment = @post.comments.create!(body: "AUTHOR_HIDDEN_BODY", user: @verified)
+    comment.hide!(by: @admin)
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "AUTHOR_HIDDEN_BODY"
+    assert_not_includes response.body, ">Hidden<"
+  end
+
+  test "author sees own pending comment body without Pending badge" do
+    @verified.update!(comments_require_approval: true)
+    sign_in_as @verified
+    @post.comments.create!(body: "AUTHOR_PENDING_BODY", user: @verified)
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "AUTHOR_PENDING_BODY"
+    assert_not_includes response.body, "Pending Approval"
+  end
+
+  test "unauthenticated user cannot see hidden or pending comments" do
+    visible = @post.comments.create!(body: "ANON_VISIBLE_BODY", user: @verified)
+    hidden = @post.comments.create!(body: "ANON_HIDDEN_BODY", user: @verified)
+    hidden.hide!(by: @admin)
+    @verified.update!(comments_require_approval: true)
+    pending = @post.comments.create!(body: "ANON_PENDING_BODY", user: @verified)
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "ANON_VISIBLE_BODY"
+    assert_not_includes response.body, "ANON_HIDDEN_BODY"
+    assert_not_includes response.body, "ANON_PENDING_BODY"
+  end
+
   # ── Edge cases ──
 
   test "comment on nonexistent post returns 404" do

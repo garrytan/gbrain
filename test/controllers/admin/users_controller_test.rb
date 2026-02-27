@@ -417,6 +417,51 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
   end
 
+  # ── Comment Approval (T19, T20) ──
+
+  test "T19: toggle_comment_approval flips flag and logs audit event" do
+    user = users(:verified_user)
+    assert_not user.comments_require_approval
+
+    assert_difference "AdminAuditEvent.count", 1 do
+      post toggle_comment_approval_admin_user_path(user)
+    end
+
+    user.reload
+    assert user.comments_require_approval
+    assert_equal "enable_comment_approval", AdminAuditEvent.last.action
+
+    # Toggle back
+    assert_difference "AdminAuditEvent.count", 1 do
+      post toggle_comment_approval_admin_user_path(user)
+    end
+
+    user.reload
+    assert_not user.comments_require_approval
+    assert_equal "disable_comment_approval", AdminAuditEvent.last.action
+  end
+
+  test "T20: update with comments_require_approval change logs audit event" do
+    user = users(:verified_user)
+    assert_not user.comments_require_approval
+
+    assert_difference "AdminAuditEvent.count", 1 do
+      patch admin_user_path(user), params: { user: { name: user.name, comments_require_approval: "1" } }
+    end
+
+    user.reload
+    assert user.comments_require_approval
+    assert_equal "enable_comment_approval", AdminAuditEvent.last.action
+  end
+
+  test "update without changing comments_require_approval does not log audit" do
+    user = users(:verified_user)
+
+    assert_no_difference "AdminAuditEvent.count" do
+      patch admin_user_path(user), params: { user: { name: "New Name" } }
+    end
+  end
+
   private
 
   def sign_in_as(user)
