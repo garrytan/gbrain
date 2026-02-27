@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.11.1] - 2026-02-27
+
+### Fixed
+- Remove redundant `:markdown` key from Captain normalizer — results now use `:content` only, matching Firecrawl's format
+- Remove dead `unless current_count` block in NewsArticleTool rate limiter — SolidCache and FileStore handle missing keys natively
+
 ## [1.9.11.0] - 2026-02-26
 
 ### Added
