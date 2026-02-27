@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.10.4] - 2026-02-26
+
+### Changed
+- **Blocked user emails auto-skip to skipped stack** — inbound emails from blocked users now automatically get `inbox_status: "skipped"` instead of silently dropping, so admins can still see them in the skipped filter.
+- **Red BLOCKED badge in inbox context panel** — blocked users now show a prominent red "Blocked" chiclet next to their name in the inbox right-hand sidebar.
+
 ## [1.9.10.3] - 2026-02-26
 
 ### Fixed

@@ -2,7 +2,7 @@
 #
 #   INBOUND DISPATCH
 #
-#   blocked?       → :dropped
+#   blocked?       → :skipped  (auto-skip to inbox)
 #   rejected?      → :dropped
 #   known user     → :ai_response  (any membership status, cold or reply)
 #   unknown        → :cold_reply   (no user record)
@@ -21,7 +21,10 @@ class InboundEmailHandler
   end
 
   def handle!
-    return :dropped if @user&.blocked?
+    if @user&.blocked?
+      @reply.update!(inbox_status: "skipped")
+      return :skipped
+    end
     return :dropped if @user&.membership&.rejected?
 
     if should_ai_generate?
