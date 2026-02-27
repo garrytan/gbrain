@@ -1,0 +1,53 @@
+<div class="admin-panel p-6">
+  <h1 class="text-xl font-semibold mb-4">Comments Pending Approval</h1>
+
+  <% if @comments.any? %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>User</th>
+            <th>Comment</th>
+            <th>Post</th>
+            <th>Submitted</th>
+            <th style="text-align: right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @comments.each do |comment| %>
+            <tr id="<%= dom_id(comment) %>">
+              <td>
+                <div class="font-medium text-primary"><%= link_to comment.user.display_name, admin_user_path(comment.user), class: "link" %></div>
+                <div class="text-xs text-light"><%= comment.user.email_address %></div>
+              </td>
+              <td style="max-width: 400px;">
+                <p class="text-primary"><%= comment.body %></p>
+              </td>
+              <td>
+                <%= link_to comment.post.title, post_path(comment.post), class: "link", target: "_blank" %>
+              </td>
+              <td class="text-muted">
+                <%= time_ago_in_words(comment.created_at) %> ago
+              </td>
+              <td style="text-align: right;">
+                <div class="flex items-center justify-end gap-2">
+                  <%= button_to approve_admin_comment_path(comment), method: :patch, class: "btn btn-success", data: { turbo_submits_with: "Approving..." } do %>
+                    Approve
+                  <% end %>
+                  <%= button_to reject_admin_comment_path(comment), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Reject this comment?", turbo_submits_with: "Rejecting..." } do %>
+                    Reject
+                  <% end %>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+    <%== pagy_nav(@pagy) if @pagy.pages > 1 %>
+  <% else %>
+    <div class="text-muted text-center py-12">
+      <p>No comments awaiting approval.</p>
+    </div>
+  <% end %>
+</div>

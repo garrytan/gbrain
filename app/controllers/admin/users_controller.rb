@@ -163,6 +163,18 @@ class Admin::UsersController < Admin::BaseController
     redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been unblocked."
   end
 
+  def toggle_comment_approval
+    @user = User.find(params[:id])
+    new_value = !@user.comments_require_approval
+    @user.update!(comments_require_approval: new_value)
+    action = new_value ? "enable_comment_approval" : "disable_comment_approval"
+    AdminAuditEvent.log!(action: action, target: @user)
+    notice = new_value ?
+      "#{@user.display_name}'s comments now require approval." :
+      "#{@user.display_name}'s comments no longer require approval."
+    redirect_to admin_user_path(@user), notice: notice
+  end
+
   def clear_bounce
     @user = User.find(params[:id])
     EmailEvent.clear_bounce!(@user.email_address, cleared_by: current_user.email_address)
@@ -208,7 +220,18 @@ class Admin::UsersController < Admin::BaseController
     @user.assign_attributes(user_params)
     @user.admin = params[:user][:admin] == "1" if params[:user].key?(:admin)
 
+    # Handle comments_require_approval separately (like admin flag)
+    if params[:user].key?(:comments_require_approval)
+      @user.comments_require_approval = params[:user][:comments_require_approval] == "1"
+    end
+
+    approval_changed = @user.comments_require_approval_changed?
+
     if @user.save
+      if approval_changed
+        action = @user.comments_require_approval ? "enable_comment_approval" : "disable_comment_approval"
+        AdminAuditEvent.log!(action: action, target: @user)
+      end
       redirect_to admin_user_path(@user), notice: "User updated successfully."
     else
       render :edit, status: :unprocessable_entity

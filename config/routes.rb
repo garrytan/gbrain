@@ -164,10 +164,19 @@ Rails.application.routes.draw do
         post :clear_bounce
         post :mark_replies_read
         post :toggle_reply_read
+        post :toggle_comment_approval
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
     resources :chats, only: %i[index show]
+    resources :comments, only: [:index] do
+      member do
+        patch :hide
+        patch :unhide
+        patch :approve
+        patch :reject
+      end
+    end
     resources :posts do
       member do
         patch :approve
