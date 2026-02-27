@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.10.3.0] - 2026-02-27
 
 ### Added
+- **Comment moderation (shadow)** — admins can hide comments and require per-user approval. Hidden/pending comments are invisible to other users but still visible to the author (shadow moderation — authors never know). Admins see "Hidden" and "Pending Approval" badges with moderator info.
+- **Admin comment queue** — new `/admin/comments` page lists all pending-approval comments with Approve/Reject actions. Pending count badge in admin nav.
+- **Per-user approval mode** — toggle `comments_require_approval` on any user via admin user show/edit pages. New comments from flagged users auto-enter pending state.
+- **Admin user link in comments** — comment author names link to their admin user page for admins.
+- **E2E tests for comment moderation** — 13 Playwright browser tests covering hide/unhide, approval flow, shadow visibility, and admin queue.
 - **Port-scoped localhost cookies** — cookie names (`session_id`, `invited`, Rails session) now include the port number in non-production environments (e.g. `session_id_55060`). Multiple Conductor workspaces on different ports no longer share cookies or cause session conflicts.
 - **CookieNames module** — centralized cookie name resolution (`config/initializers/cookie_names.rb`) reads port from `.env` and scopes cookie names accordingly. Production/staging use plain names unchanged.
 

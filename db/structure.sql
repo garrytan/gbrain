@@ -1092,7 +1092,10 @@ CREATE TABLE public.comments (
     parent_id bigint,
     post_id bigint NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    user_id bigint NOT NULL
+    user_id bigint NOT NULL,
+    moderation_status character varying DEFAULT 'visible'::character varying NOT NULL,
+    moderated_at timestamp(6) without time zone,
+    moderated_by_id bigint
 );
 
 
@@ -3451,7 +3454,8 @@ CREATE TABLE public.users (
     discovered_at timestamp(6) without time zone,
     force_password_reset boolean DEFAULT false NOT NULL,
     comment_notifications boolean DEFAULT true NOT NULL,
-    date_of_birth date
+    date_of_birth date,
+    comments_require_approval boolean DEFAULT false NOT NULL
 );
 
 
@@ -5498,6 +5502,13 @@ CREATE INDEX index_comment_subscriptions_on_user_id ON public.comment_subscripti
 --
 
 CREATE UNIQUE INDEX index_comment_subscriptions_on_user_id_and_post_id ON public.comment_subscriptions USING btree (user_id, post_id);
+
+
+--
+-- Name: index_comments_on_moderation_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_comments_on_moderation_status ON public.comments USING btree (moderation_status);
 
 
 --
@@ -7701,6 +7712,14 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 
 --
+-- Name: comments fk_rails_4c620d9d6c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comments
+    ADD CONSTRAINT fk_rails_4c620d9d6c FOREIGN KEY (moderated_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: article_analyses fk_rails_4f2fa1dab3; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8451,6 +8470,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260227152534'),
 ('20260227070359'),
 ('20260227061919'),
 ('20260227052940'),

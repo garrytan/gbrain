@@ -14,7 +14,8 @@ class Admin::BaseController < ApplicationController
         needs_review_replies: UserReply.where(inbox_status: %w[needs_review approved])
           .where.not(conversation_id: nil).distinct.count(:conversation_id),
         draft_stories: Story.draft.count,
-        scheduled_threads: XThread.scheduled.count
+        scheduled_threads: XThread.scheduled.count,
+        pending_comments: Comment.pending_approval.count
       }
     end || {}
 
@@ -24,5 +25,6 @@ class Admin::BaseController < ApplicationController
     @needs_review_replies_count = counts[:needs_review_replies]
     @draft_stories_count = counts[:draft_stories]
     @scheduled_threads_count = counts[:scheduled_threads]
+    @pending_comments_count = counts[:pending_comments]
   end
 end

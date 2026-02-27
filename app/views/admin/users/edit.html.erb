@@ -45,6 +45,14 @@
           <div class="form-hint">When checked, user will be redirected to change their password on next login.</div>
         </div>
 
+        <div class="form-group">
+          <label class="flex items-center gap-2 cursor-pointer" style="margin-bottom: 0;">
+            <%= form.check_box :comments_require_approval %>
+            <span>Require comment approval</span>
+          </label>
+          <div class="form-hint">When checked, this user's comments must be approved by an admin before they are visible.</div>
+        </div>
+
         <div class="flex items-center gap-3 mt-6">
           <%= form.submit "Update User", class: "btn btn-primary" %>
           <%= link_to "Cancel", admin_user_path(@user), class: "btn btn-secondary" %>

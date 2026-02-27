@@ -10,6 +10,11 @@
         <%= button_to "Block", block_admin_user_path(@user), method: :post, class: "btn btn-danger", data: { turbo_submits_with: "Blocking...", turbo_confirm: "Block this user? They will be immediately logged out, unable to log back in, and will receive no further emails." } %>
       <% end %>
       <% unless @user.admin? || @user.blocked? %>
+        <% if @user.comments_require_approval %>
+          <%= button_to "Remove Comment Approval", toggle_comment_approval_admin_user_path(@user), method: :post, class: "btn btn-secondary", data: { turbo_submits_with: "Updating...", turbo_confirm: "Allow this user to comment freely again?" } %>
+        <% else %>
+          <%= button_to "Require Comment Approval", toggle_comment_approval_admin_user_path(@user), method: :post, class: "btn btn-warning", data: { turbo_submits_with: "Updating...", turbo_confirm: "This user's comments will require admin approval before being visible." } %>
+        <% end %>
         <%= button_to "Impersonate", impersonate_admin_user_path(@user), method: :post, class: "btn btn-primary", data: { turbo_submits_with: "Impersonating...", turbo_confirm: "Impersonate this user? You'll be logged in as them." } %>
       <% end %>
       <%= link_to "Edit", edit_admin_user_path(@user), class: "btn btn-secondary" %>
@@ -22,6 +27,15 @@
         <strong>This user is blocked.</strong>
         Blocked <%= time_ago_in_words(@user.blocked_at) %> ago<% if @user.blocked_by %> by <%= @user.blocked_by.name || @user.blocked_by.email_address %><% end %>.
         They cannot log in and receive no emails.
+      </div>
+    </div>
+  <% end %>
+
+  <% if @user.comments_require_approval %>
+    <div class="card p-3 mb-3" style="background: #fffbeb; border-color: #fde68a;">
+      <div style="color: #92400e; font-size: 13px;">
+        <strong>Comment approval required.</strong>
+        This user's comments must be approved by an admin before they are visible to other members.
       </div>
     </div>
   <% end %>

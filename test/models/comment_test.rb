@@ -5,6 +5,7 @@ class CommentTest < ActiveSupport::TestCase
   setup do
     @admin = users(:admin_user)
     @verified_user = users(:verified_user)
+    @other_user = users(:regular_user)
     @post = Post.create!(
       title: "Comment Test Post",
       author: @admin,
@@ -21,6 +22,131 @@ class CommentTest < ActiveSupport::TestCase
     assert_enqueued_with(job: ProcessCommentJob) do
       Comment.create!(body: "Test enqueue", user: @verified_user, post: @post)
     end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Moderation: initial status (T1, T2, T3)
+  # ─────────────────────────────────────────────────────────
+
+  test "T1: comment from approval-required user is pending_approval" do
+    @verified_user.update!(comments_require_approval: true)
+    comment = Comment.create!(body: "Pending comment", user: @verified_user, post: @post)
+    assert_equal "pending_approval", comment.moderation_status
+  end
+
+  test "T2: comment from normal user defaults to visible" do
+    comment = Comment.create!(body: "Normal comment", user: @verified_user, post: @post)
+    assert_equal "visible", comment.moderation_status
+  end
+
+  test "T3: pending comment does not enqueue ProcessCommentJob" do
+    @verified_user.update!(comments_require_approval: true)
+    assert_no_enqueued_jobs(only: ProcessCommentJob) do
+      Comment.create!(body: "Should not notify", user: @verified_user, post: @post)
+    end
+  end
+
+  test "admin user bypasses comments_require_approval" do
+    @admin.update!(comments_require_approval: true)
+    comment = Comment.create!(body: "Admin comment", user: @admin, post: @post)
+    assert_equal "visible", comment.moderation_status
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Moderation: state transitions (T4, T5, T6, T7)
+  # ─────────────────────────────────────────────────────────
+
+  test "T4: hide! sets moderation_status, moderated_at, moderated_by" do
+    comment = Comment.create!(body: "To hide", user: @verified_user, post: @post)
+    comment.hide!(by: @admin)
+
+    assert_equal "hidden", comment.moderation_status
+    assert_not_nil comment.moderated_at
+    assert_equal @admin, comment.moderated_by
+  end
+
+  test "T5: unhide! resets to visible and clears moderation fields" do
+    comment = Comment.create!(body: "Hidden", user: @verified_user, post: @post)
+    comment.hide!(by: @admin)
+    comment.unhide!(by: @admin)
+
+    assert_equal "visible", comment.moderation_status
+    assert_nil comment.moderated_at
+    assert_nil comment.moderated_by
+  end
+
+  test "T6: approve! sets visible with moderation fields" do
+    @verified_user.update!(comments_require_approval: true)
+    comment = Comment.create!(body: "Pending", user: @verified_user, post: @post)
+    comment.approve!(by: @admin)
+
+    assert_equal "visible", comment.moderation_status
+    assert_not_nil comment.moderated_at
+    assert_equal @admin, comment.moderated_by
+  end
+
+  test "T7: reject! sets hidden with moderation fields" do
+    @verified_user.update!(comments_require_approval: true)
+    comment = Comment.create!(body: "Pending", user: @verified_user, post: @post)
+    comment.reject!(by: @admin)
+
+    assert_equal "hidden", comment.moderation_status
+    assert_not_nil comment.moderated_at
+    assert_equal @admin, comment.moderated_by
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Moderation: visible_to scope (T8, T9, T10, T11)
+  # ─────────────────────────────────────────────────────────
+
+  test "T8: visible_to(admin) returns all comments" do
+    visible = Comment.create!(body: "Visible", user: @verified_user, post: @post)
+    hidden = Comment.create!(body: "Hidden", user: @verified_user, post: @post)
+    hidden.hide!(by: @admin)
+    @verified_user.update!(comments_require_approval: true)
+    pending = Comment.create!(body: "Pending", user: @verified_user, post: @post)
+
+    results = @post.comments.visible_to(@admin)
+    assert_includes results, visible
+    assert_includes results, hidden
+    assert_includes results, pending
+  end
+
+  test "T9: visible_to(author) returns visible + own hidden/pending" do
+    visible = Comment.create!(body: "Visible", user: @verified_user, post: @post)
+    hidden = Comment.create!(body: "Hidden by me", user: @verified_user, post: @post)
+    hidden.hide!(by: @admin)
+    @verified_user.update!(comments_require_approval: true)
+    pending = Comment.create!(body: "My pending", user: @verified_user, post: @post)
+
+    results = @post.comments.visible_to(@verified_user)
+    assert_includes results, visible
+    assert_includes results, hidden
+    assert_includes results, pending
+  end
+
+  test "T10: visible_to(other_user) returns visible only" do
+    visible = Comment.create!(body: "Visible", user: @verified_user, post: @post)
+    hidden = Comment.create!(body: "Hidden", user: @verified_user, post: @post)
+    hidden.hide!(by: @admin)
+    @verified_user.update!(comments_require_approval: true)
+    pending = Comment.create!(body: "Pending", user: @verified_user, post: @post)
+
+    other = users(:regular_user)
+    results = @post.comments.visible_to(other)
+    assert_includes results, visible
+    assert_not_includes results, hidden
+    assert_not_includes results, pending
+  end
+
+  test "T11: visible_to(nil) returns visible only" do
+    visible = Comment.create!(body: "Visible", user: @verified_user, post: @post)
+    hidden = Comment.create!(body: "Hidden", user: @verified_user, post: @post)
+    hidden.hide!(by: @admin)
+
+    results = @post.comments.visible_to(nil)
+    assert_includes results, visible
+    assert_not_includes results, hidden
   end
 
   # ─────────────────────────────────────────────────────────

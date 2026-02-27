@@ -57,7 +57,7 @@ class PostsController < ApplicationController
     if current_user&.admin?
       # Admin: full fresh render (admin bar + all content)
       preload_associations
-      @comments = @post.comments.top_level.includes(user: { avatar_attachment: :blob }, replies: { user: { avatar_attachment: :blob } }).recent
+      @comments = @post.comments.top_level.visible_to(current_user).includes(:moderated_by, user: { avatar_attachment: :blob }, replies: [:moderated_by, { user: { avatar_attachment: :blob } }]).recent
       @comment = Comment.new
       @subscribed = current_user.comment_notifications
 
@@ -83,7 +83,7 @@ class PostsController < ApplicationController
       end
       Rails.logger.info "[CACHE] Post show '#{@post.slug}' #{cache_hit ? 'HIT' : 'MISS'}"
       # Comments always loaded fresh (outside cache)
-      @comments = @post.comments.top_level.includes(user: { avatar_attachment: :blob }, replies: { user: { avatar_attachment: :blob } }).recent
+      @comments = @post.comments.top_level.visible_to(current_user).includes(user: { avatar_attachment: :blob }, replies: { user: { avatar_attachment: :blob } }).recent
       @comment = Comment.new if current_user&.member?
       @subscribed = current_user&.comment_notifications != false
     end
