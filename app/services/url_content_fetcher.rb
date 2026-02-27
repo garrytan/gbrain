@@ -287,7 +287,6 @@ class UrlContentFetcher
   def normalize_captain_result(result)
     {
       title: result[:title],
-      markdown: result[:content],
       content: result[:content],
       author: result[:author],
       published_date: result[:date],
