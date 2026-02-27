@@ -192,6 +192,47 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # C7: Captain fallback when Exa finds no match
+  # ─────────────────────────────────────────────────────────
+
+  test "falls back to Captain when Exa returns no matching results" do
+    # Exa returns results but none pass the min_score filter
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Low Score", url: "https://example.com/low", content: "...", score: 0.1 }]
+    })
+
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).returns({
+      results: [
+        { title: "WaPo Source", url: "https://washingtonpost.com/vote", snippet: "Vote details.", date: "2026-01-15", source: "washpost" }
+      ],
+      errors: []
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "Board of Supervisors", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "WaPo Source", results["voted 8-3"][:title]
+    assert_equal "https://washingtonpost.com/vote", results["voted 8-3"][:url]
+  end
+
+  test "does not call Captain when Exa finds a match" do
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Good Exa Source", url: "https://sfchronicle.com/vote", content: "Details.", score: 0.8 }]
+    })
+
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.expects(:search_all).never
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "Good Exa Source", results["voted 8-3"][:title]
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Audit report
   # ─────────────────────────────────────────────────────────
 

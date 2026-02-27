@@ -207,6 +207,7 @@ default: &default
 
   captain:
     chat_rate_limit_per_hour: 100
+    max_searches_per_research: 2
 
   rag:
     distance_threshold: 1.0

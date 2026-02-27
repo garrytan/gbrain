@@ -703,6 +703,99 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # C1-C5: Captain augments search_web results
+  # ─────────────────────────────────────────────────────────
+
+  # C1: Captain results merged into search_web output
+  test "execute_search_web merges Captain results with Exa results" do
+    WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "Exa Article", url: "https://example.com/exa", content: "Exa content.", published_date: "2026-02-20", score: 0.9 }
+      ],
+      query: "housing policy", total: 1
+    })
+
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).with("housing policy", limit_per_dataset: 2).returns({
+      results: [
+        { title: "WaPo Housing", url: "https://washingtonpost.com/housing", snippet: "WaPo content.", date: "2026-02-19", source: "washpost" }
+      ],
+      errors: []
+    })
+
+    result = @service.send(:execute_search_web, { "query" => "housing policy" })
+
+    assert_kind_of Hash, result
+    assert_equal 2, result[:raw_results].size
+    assert_equal "Exa Article", result[:raw_results][0][:title]
+    assert_equal "WaPo Housing", result[:raw_results][1][:title]
+    assert_includes result[:text], "Found 2 web results"
+  end
+
+  # C2: Captain called when under per-research cap
+  test "execute_search_web calls Captain when under search cap" do
+    WebSearchService.stubs(:search).returns({ results: [], query: "test", total: 0 })
+    CaptainService.stubs(:available?).returns(true)
+
+    CaptainService.expects(:search_all).with("test query", limit_per_dataset: 2).returns({
+      results: [{ title: "Captain Result", url: "https://nytimes.com/article", snippet: "Content.", date: "2026-02-20", source: "nytimes" }],
+      errors: []
+    })
+
+    result = @service.send(:execute_search_web, { "query" => "test query" })
+
+    assert_equal 1, result[:raw_results].size
+    assert_equal "Captain Result", result[:raw_results].first[:title]
+  end
+
+  # C3: Captain skipped when over per-research cap
+  test "execute_search_web skips Captain when over search cap" do
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Exa", url: "https://example.com", content: "...", score: 0.8 }],
+      query: "test", total: 1
+    })
+    CaptainService.stubs(:available?).returns(true)
+
+    # Simulate already at cap
+    @service.instance_variable_set(:@captain_search_count, 2)
+
+    CaptainService.expects(:search_all).never
+
+    result = @service.send(:execute_search_web, { "query" => "test query" })
+    assert_equal 1, result[:raw_results].size
+  end
+
+  # C4: Captain unavailable — Exa-only results
+  test "execute_search_web returns Exa-only when Captain unavailable" do
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Exa Only", url: "https://example.com", content: "...", published_date: "2026-02-20", score: 0.9 }],
+      query: "test", total: 1
+    })
+    CaptainService.stubs(:available?).returns(false)
+
+    CaptainService.expects(:search_all).never
+
+    result = @service.send(:execute_search_web, { "query" => "test query" })
+    assert_equal 1, result[:raw_results].size
+    assert_equal "Exa Only", result[:raw_results].first[:title]
+  end
+
+  # C5: Captain error — Exa results still returned
+  test "execute_search_web returns Exa results when Captain errors" do
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Exa Result", url: "https://example.com", content: "...", published_date: "2026-02-20", score: 0.9 }],
+      query: "test", total: 1
+    })
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).raises(CaptainService::Error.new("Service down"))
+
+    result = @service.send(:execute_search_web, { "query" => "test query" })
+
+    assert_equal 1, result[:raw_results].size
+    assert_equal "Exa Result", result[:raw_results].first[:title]
+  end
+
+  # ─────────────────────────────────────────────────────────
   # discover_related_content tool
   # ─────────────────────────────────────────────────────────
 
