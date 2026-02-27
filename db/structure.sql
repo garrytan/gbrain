@@ -1664,6 +1664,80 @@ ALTER SEQUENCE public.event_invitations_id_seq OWNED BY public.event_invitations
 
 
 --
+-- Name: event_meeting_emails; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.event_meeting_emails (
+    id bigint NOT NULL,
+    event_id bigint NOT NULL,
+    event_meeting_group_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    subject character varying,
+    status character varying DEFAULT 'draft'::character varying,
+    error_message character varying,
+    sent_at timestamp(6) without time zone,
+    sent_message_id character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: event_meeting_emails_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.event_meeting_emails_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: event_meeting_emails_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.event_meeting_emails_id_seq OWNED BY public.event_meeting_emails.id;
+
+
+--
+-- Name: event_meeting_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.event_meeting_groups (
+    id bigint NOT NULL,
+    event_id bigint NOT NULL,
+    name character varying NOT NULL,
+    connection_theme text,
+    talking_points jsonb DEFAULT '[]'::jsonb,
+    member_profiles jsonb DEFAULT '[]'::jsonb,
+    "position" integer DEFAULT 0,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: event_meeting_groups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.event_meeting_groups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: event_meeting_groups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.event_meeting_groups_id_seq OWNED BY public.event_meeting_groups.id;
+
+
+--
 -- Name: events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1686,7 +1760,9 @@ CREATE TABLE public.events (
     drip_3_body text,
     location character varying,
     confirmation_subject character varying,
-    confirmation_body text
+    confirmation_body text,
+    you_should_meet_generated_at timestamp(6) without time zone,
+    you_should_meet_status character varying DEFAULT 'idle'::character varying
 );
 
 
@@ -3919,6 +3995,20 @@ ALTER TABLE ONLY public.event_invitations ALTER COLUMN id SET DEFAULT nextval('p
 
 
 --
+-- Name: event_meeting_emails id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_emails ALTER COLUMN id SET DEFAULT nextval('public.event_meeting_emails_id_seq'::regclass);
+
+
+--
+-- Name: event_meeting_groups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_groups ALTER COLUMN id SET DEFAULT nextval('public.event_meeting_groups_id_seq'::regclass);
+
+
+--
 -- Name: events id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4563,6 +4653,22 @@ ALTER TABLE ONLY public.entities
 
 ALTER TABLE ONLY public.event_invitations
     ADD CONSTRAINT event_invitations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: event_meeting_emails event_meeting_emails_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_emails
+    ADD CONSTRAINT event_meeting_emails_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: event_meeting_groups event_meeting_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_groups
+    ADD CONSTRAINT event_meeting_groups_pkey PRIMARY KEY (id);
 
 
 --
@@ -5950,6 +6056,34 @@ CREATE INDEX index_event_invitations_on_next_drip_at ON public.event_invitations
 --
 
 CREATE INDEX index_event_invitations_on_user_id ON public.event_invitations USING btree (user_id);
+
+
+--
+-- Name: index_event_meeting_emails_on_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_meeting_emails_on_event_id ON public.event_meeting_emails USING btree (event_id);
+
+
+--
+-- Name: index_event_meeting_emails_on_event_meeting_group_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_meeting_emails_on_event_meeting_group_id ON public.event_meeting_emails USING btree (event_meeting_group_id);
+
+
+--
+-- Name: index_event_meeting_emails_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_meeting_emails_on_user_id ON public.event_meeting_emails USING btree (user_id);
+
+
+--
+-- Name: index_event_meeting_groups_on_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_meeting_groups_on_event_id ON public.event_meeting_groups USING btree (event_id);
 
 
 --
@@ -7432,6 +7566,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: event_meeting_emails fk_rails_0985c6f299; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_emails
+    ADD CONSTRAINT fk_rails_0985c6f299 FOREIGN KEY (event_meeting_group_id) REFERENCES public.event_meeting_groups(id);
+
+
+--
 -- Name: x_threads fk_rails_0a289097a8; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7720,6 +7862,14 @@ ALTER TABLE ONLY public.comments
 
 
 --
+-- Name: event_meeting_groups fk_rails_4cd6cdd9f5; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_groups
+    ADD CONSTRAINT fk_rails_4cd6cdd9f5 FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+
+--
 -- Name: article_analyses fk_rails_4f2fa1dab3; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7749,6 +7899,14 @@ ALTER TABLE ONLY public.offices
 
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_55fd177c14 FOREIGN KEY (pdf_hosted_file_id) REFERENCES public.pdf_hosted_files(id);
+
+
+--
+-- Name: event_meeting_emails fk_rails_58d1d1b9a4; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_emails
+    ADD CONSTRAINT fk_rails_58d1d1b9a4 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -8144,6 +8302,14 @@ ALTER TABLE ONLY public.content_bundles
 
 
 --
+-- Name: event_meeting_emails fk_rails_c2418bc645; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_meeting_emails
+    ADD CONSTRAINT fk_rails_c2418bc645 FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+
+--
 -- Name: user_replies fk_rails_c28a26a62e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8476,6 +8642,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260227052940'),
 ('20260227015710'),
 ('20260227015709'),
+('20260227015045'),
 ('20260225051005'),
 ('20260224164650'),
 ('20260224082133'),
