@@ -43,7 +43,7 @@ class FunnelSnapshotTest < ActiveSupport::TestCase
     assert_equal 0, totals[:applications]
   end
 
-  test "totals_for with 1 day range only includes today" do
+  test "totals_for with 1 day range includes yesterday and today" do
     FunnelSnapshot.create!(date: 1.day.ago.to_date, visitors: 500, signups: 50, applications: 25)
     FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
 
@@ -60,5 +60,26 @@ class FunnelSnapshotTest < ActiveSupport::TestCase
     assert_includes FunnelSnapshot.for_range(7), recent
     assert_not_includes FunnelSnapshot.for_range(7), old
     assert_includes FunnelSnapshot.for_range(30), old
+  end
+
+  # ─── Validations ───────────────────────────────────────────
+
+  test "rejects duplicate dates" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    duplicate = FunnelSnapshot.new(date: Date.current, visitors: 200, signups: 20, applications: 10)
+    assert_not duplicate.valid?
+    assert_includes duplicate.errors[:date], "has already been taken"
+  end
+
+  test "rejects negative signups" do
+    snapshot = FunnelSnapshot.new(date: Date.current, visitors: 100, signups: -1, applications: 5)
+    assert_not snapshot.valid?
+    assert_includes snapshot.errors[:signups], "must be greater than or equal to 0"
+  end
+
+  test "rejects negative applications" do
+    snapshot = FunnelSnapshot.new(date: Date.current, visitors: 100, signups: 10, applications: -1)
+    assert_not snapshot.valid?
+    assert_includes snapshot.errors[:applications], "must be greater than or equal to 0"
   end
 end

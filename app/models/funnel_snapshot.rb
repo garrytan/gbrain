@@ -5,16 +5,28 @@
 #   # => { visitors: 12345, signups: 200, applications: 50 }
 #
 class FunnelSnapshot < ApplicationRecord
+  validates :date, presence: true, uniqueness: true
+  validates :signups, :applications, numericality: { greater_than_or_equal_to: 0 }
+
   scope :for_range, ->(days) { where(date: days.days.ago.to_date..Date.current) }
 
   # Returns { visitors:, signups:, applications: } summed over the date range.
-  # Visitors is nil if any row in range has nil visitors (PostHog was down).
+  # Single query using BOOL_OR to detect nil visitors.
   # Empty table returns { visitors: nil, signups: 0, applications: 0 }.
   def self.totals_for(days)
-    snapshots = for_range(days)
-    signups = snapshots.sum(:signups)
-    applications = snapshots.sum(:applications)
-    visitors = snapshots.where(visitors: nil).exists? || !snapshots.exists? ? nil : snapshots.sum(:visitors)
-    { visitors: visitors, signups: signups, applications: applications }
+    row = for_range(days).pick(
+      Arel.sql("SUM(signups)"),
+      Arel.sql("SUM(applications)"),
+      Arel.sql("SUM(visitors)"),
+      Arel.sql("BOOL_OR(visitors IS NULL)"),
+      Arel.sql("COUNT(*)")
+    )
+    return { visitors: nil, signups: 0, applications: 0 } unless row&.last&.positive?
+    sum_signups, sum_apps, sum_visitors, has_nil, _count = row
+    {
+      visitors: has_nil ? nil : sum_visitors,
+      signups: sum_signups || 0,
+      applications: sum_apps || 0
+    }
   end
 end
