@@ -85,28 +85,28 @@
     <% first_story_post = @story_posts.first %>
     <% rest_story_posts = @story_posts.drop(1) %>
 
-    <%# === HERO: First post, large — top-aligned, full card clickable === %>
+    <%# === HERO: First post — full-width bleed image + commentary below === %>
     <% post = first_story_post.post %>
-    <article class="group relative flex flex-col md:flex-row gap-6 md:gap-10 mb-12">
-      <% if (img_url = post.featured_content_media&.display_image_url).present? %>
-        <div class="w-full md:w-[520px] md:flex-shrink-0 overflow-hidden rounded-lg">
-          <%= link_to post_path(post), tabindex: "-1", aria: { hidden: true } do %>
-            <%= image_tag img_url,
-                class: "w-full aspect-[16/10] object-cover rounded-lg group-hover:scale-105 transition-transform duration-300",
-                loading: "lazy",
-                alt: post.title %>
-          <% end %>
-        </div>
-      <% end %>
-      <div class="flex-1 flex flex-col">
-        <%= link_to post_path(post), class: "after:absolute after:inset-0 after:z-10" do %><% end %>
-        <% if first_story_post.commentary.present? %>
-          <div class="text-earth text-base sm:text-lg leading-relaxed mb-2"><%= markdown(first_story_post.commentary) %></div>
+    <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+      </div><%# /max-w-7xl: break out for full-bleed hero image %>
+      <div class="w-full overflow-hidden">
+        <%= link_to post_path(post) do %>
+          <%= image_tag img_url,
+              class: "w-full max-h-[70vh] object-cover hover:brightness-95 transition-all duration-300",
+              loading: "lazy",
+              alt: post.title %>
         <% end %>
-        <p class="text-hills text-sm relative z-20">
-          <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min read<% end %>
-        </p>
       </div>
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><%# resume container %>
+    <% end %>
+    <article class="group relative mt-6 mb-12">
+      <%= link_to post_path(post), class: "after:absolute after:inset-0 after:z-10" do %><% end %>
+      <% if first_story_post.commentary.present? %>
+        <div class="text-earth text-base sm:text-lg leading-relaxed mb-2 max-w-3xl"><%= markdown(first_story_post.commentary) %></div>
+      <% end %>
+      <p class="text-hills text-sm">
+        <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min read<% end %>
+      </p>
     </article>
 
     <%# === GRID: Remaining posts, 2-col — full card clickable === %>
