@@ -125,6 +125,8 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 - Tests over console experiments
 - Setup instructions must be `bin/rails db:migrate` — no manual steps
 
+**structure.sql must match prod.** A dev can accidentally commit a bad structure.sql if their local DB has vestigial columns from reverted PRs or undeployed migrations (e.g., dev adds a column, merges, then reverts the PR but the migration remains on main). If you notice `db/structure.sql` diverges from prod after a prod DB restore, flag it to Garry — the fix is a new migration to drop the orphaned columns, then commit the updated structure.sql. On your feature branch, `git checkout -- db/structure.sql` to silence noise from local DB restores.
+
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
 
