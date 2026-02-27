@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.3.0] - 2026-02-27
+
+### Added
+- **Comment moderation (shadow)** — admins can hide comments and require per-user approval. Hidden/pending comments are invisible to other users but still visible to the author (shadow moderation — authors never know). Admins see "Hidden" and "Pending Approval" badges with moderator info.
+- **Admin comment queue** — new `/admin/comments` page lists all pending-approval comments with Approve/Reject actions. Pending count badge in admin nav.
+- **Per-user approval mode** — toggle `comments_require_approval` on any user via admin user show/edit pages. New comments from flagged users auto-enter pending state.
+- **Admin user link in comments** — comment author names link to their admin user page for admins.
+- **E2E tests for comment moderation** — 13 Playwright browser tests covering hide/unhide, approval flow, shadow visibility, and admin queue.
+
 ## [1.10.2.1] - 2026-02-27
 
 ### Added
