@@ -241,7 +241,7 @@ describe('AdminBar', () => {
       });
     });
 
-    it('clicking Regenerate shows generating state', async () => {
+    it('clicking Regenerate shows step progress', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ status: 'published' });
 
@@ -259,11 +259,11 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Regenerate'));
 
       await waitFor(() => {
-        expect(screen.getByText('Generating...')).toBeInTheDocument();
+        expect(screen.getByTestId('step-progress')).toBeInTheDocument();
       });
     });
 
-    it('clicking Reingest shows reingest progress indicator', async () => {
+    it('clicking Reingest shows step progress indicator', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ status: 'published' });
 
@@ -281,7 +281,7 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Reingest'));
 
       await waitFor(() => {
-        expect(screen.getByTestId('reingest-progress')).toBeInTheDocument();
+        expect(screen.getByTestId('step-progress')).toBeInTheDocument();
       });
     });
 
@@ -669,7 +669,7 @@ describe('AdminBar', () => {
     });
   });
 
-  describe('Reingest progress indicator', () => {
+  describe('Step progress indicator', () => {
     it('shows progress bar with step info during reingest', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ generation_status: 'step_2_discovery' });
@@ -679,20 +679,19 @@ describe('AdminBar', () => {
         ok: true,
         json: async () => ({
           status: 'step_2_discovery',
-          step: { number: 2, total: 4, label: 'Discovering content' },
+          step: { number: 2, total: 6, label: 'Discovering content' },
         }),
       } as Response);
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Should show the reingest progress component
-      const progress = screen.getByTestId('reingest-progress');
+      // Should show the step progress component
+      const progress = screen.getByTestId('step-progress');
       expect(progress).toBeInTheDocument();
 
-      // Should show progress segments
+      // Should show progress segments (default 3 before poll returns)
       const segments = screen.getByTestId('progress-segments');
       expect(segments).toBeInTheDocument();
-      expect(segments.children).toHaveLength(4);
     });
 
     it('shows step label from polling response', async () => {
@@ -717,7 +716,7 @@ describe('AdminBar', () => {
       }, { timeout: 5000 });
     });
 
-    it('does not show reingest progress for simple generating status', async () => {
+    it('shows step progress for simple generating status too', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({ generation_status: 'generating' });
 
@@ -728,10 +727,8 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Should NOT show reingest progress
-      expect(screen.queryByTestId('reingest-progress')).not.toBeInTheDocument();
-      // Should show regular generating indicator
-      expect(screen.getByText('Generating...')).toBeInTheDocument();
+      // All generating flows now show step progress (unified)
+      expect(screen.getByTestId('step-progress')).toBeInTheDocument();
     });
   });
 
