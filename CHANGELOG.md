@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.0.0] - 2026-02-27
+
+### Added
+- **Content takedown system** — admins can mark any photo, video, or PDF as "takedown" from the post editor chiclet bar. Taken-down media is hidden everywhere (public pages, post generation, featured images). Content hash is banned so re-ingestion of the same file auto-takedowns. New `/admin/takedowns` panel lists all hash bans with thumbnails and lets admins remove bans.
+- **Collapsible admin sidebar** — 25+ flat nav items grouped into 4 collapsible sections (Content, X/Social, Community, System) with frequently-used items (Dashboard, Inbox, Memberships, Batch Emails) always visible. Collapse state persists in localStorage; active page auto-expands its group.
+
 ## [1.9.11.5] - 2026-02-27
 
 ### Fixed
