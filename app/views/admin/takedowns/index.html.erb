@@ -9,69 +9,104 @@
       <p class="text-light">No takedown hash bans recorded yet.</p>
     </div>
   <% else %>
-    <%# Desktop table %>
-    <div class="hidden md:block card">
-      <table>
-        <thead>
-          <tr>
-            <th>Thumbnail</th>
-            <th>Content Hash</th>
-            <th>Media ID</th>
-            <th>Source URL</th>
-            <th>Taken Down</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @takedown_hashes.each do |th| %>
-            <% media = th.content_media ? ContentMedia.unscoped.find_by(id: th.content_media_id) : nil %>
-            <tr>
-              <td class="w-16">
-                <% if media&.display_image_url %>
-                  <img src="<%= media.display_image_url %>" class="w-12 h-12 object-cover rounded" alt="">
-                <% else %>
-                  <div class="w-12 h-12 bg-gray-200 rounded flex items-center justify-center text-xs text-light">N/A</div>
-                <% end %>
-              </td>
-              <td class="font-mono text-xs"><%= th.content_hash.truncate(20) %></td>
-              <td><%= media&.id || "—" %></td>
-              <td class="text-xs max-w-xs break-all"><%= media&.original_url || "—" %></td>
-              <td class="text-xs"><%= th.created_at.strftime("%b %d, %Y %H:%M") %></td>
-              <td>
-                <%= button_to "Remove Hash Ban",
-                    admin_takedown_path(th),
-                    method: :delete,
-                    class: "btn btn-secondary text-xs",
-                    data: { turbo_confirm: "Remove this hash ban? The media will become visible again." } %>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-
-    <%# Mobile cards %>
-    <div class="md:hidden space-y-3">
+    <div class="space-y-4">
       <% @takedown_hashes.each do |th| %>
-        <% media = th.content_media ? ContentMedia.unscoped.find_by(id: th.content_media_id) : nil %>
-        <div class="card p-3">
-          <div class="flex gap-3">
-            <% if media&.display_image_url %>
-              <img src="<%= media.display_image_url %>" class="w-12 h-12 object-cover rounded flex-shrink-0" alt="">
-            <% end %>
-            <div class="flex-1 min-w-0">
-              <div class="font-mono text-xs"><%= th.content_hash.truncate(20) %></div>
-              <div class="text-xs text-light mt-1">Media #<%= media&.id || "—" %></div>
-              <div class="text-xs text-light"><%= th.created_at.strftime("%b %d, %Y") %></div>
+        <% affected_media = @media_by_hash[th.content_hash] || [] %>
+        <div class="card p-4">
+          <div class="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 mb-3">
+            <div>
+              <span class="font-mono text-xs"><%= th.content_hash %></span>
+              <span class="text-xs text-light ml-2">Taken down <%= th.created_at.strftime("%b %d, %Y %H:%M") %></span>
             </div>
-          </div>
-          <div class="mt-2">
-            <%= button_to "Remove Hash Ban",
+            <%= button_to "Un-takedown All (#{affected_media.size})",
                 admin_takedown_path(th),
                 method: :delete,
-                class: "btn btn-secondary text-xs w-full",
-                data: { turbo_confirm: "Remove this hash ban? The media will become visible again." } %>
+                class: "btn btn-secondary text-xs",
+                data: { turbo_confirm: "Un-takedown all #{affected_media.size} media with this hash? They will become visible again." } %>
           </div>
+
+          <% if affected_media.any? %>
+            <%# Desktop table %>
+            <div class="hidden md:block">
+              <table class="text-sm">
+                <thead>
+                  <tr>
+                    <th class="w-16">Thumb</th>
+                    <th>ID</th>
+                    <th>Type</th>
+                    <th>Source</th>
+                    <th>Original URL</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <% affected_media.each do |media| %>
+                    <tr>
+                      <td>
+                        <% if media.display_image_url %>
+                          <img src="<%= media.display_image_url %>" class="w-12 h-12 object-cover rounded" alt="">
+                        <% else %>
+                          <div class="w-12 h-12 bg-gray-200 rounded flex items-center justify-center text-xs text-light">N/A</div>
+                        <% end %>
+                      </td>
+                      <td><%= media.id %></td>
+                      <td class="text-xs"><%= media.media_type %></td>
+                      <td class="text-xs"><%= media.content_source&.source_type %></td>
+                      <td class="text-xs break-all"><%= media.original_url %></td>
+                      <td class="text-xs">
+                        <% if media.taken_down_at.present? %>
+                          <span class="text-red-600 font-medium">Taken down</span>
+                        <% else %>
+                          <span class="text-green-600">Visible</span>
+                        <% end %>
+                      </td>
+                    </tr>
+                  <% end %>
+                </tbody>
+              </table>
+            </div>
+
+            <%# Mobile cards %>
+            <div class="md:hidden space-y-2">
+              <% affected_media.each do |media| %>
+                <div class="flex gap-3 p-2 rounded bg-gray-50">
+                  <% if media.display_image_url %>
+                    <img src="<%= media.display_image_url %>" class="w-12 h-12 object-cover rounded flex-shrink-0" alt="">
+                  <% end %>
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs">
+                      <span class="font-medium">#<%= media.id %></span>
+                      <span class="text-light"><%= media.media_type %></span>
+                      <% if media.taken_down_at.present? %>
+                        <span class="text-red-600 ml-1">Taken down</span>
+                      <% else %>
+                        <span class="text-green-600 ml-1">Visible</span>
+                      <% end %>
+                    </div>
+                    <div class="text-xs text-light break-all mt-1"><%= media.original_url %></div>
+                  </div>
+                </div>
+              <% end %>
+            </div>
+          <% else %>
+            <p class="text-xs text-light">No media found with this hash (may have been deleted).</p>
+          <% end %>
+
+          <% posts = @posts_by_hash[th.content_hash] || [] %>
+          <% if posts.any? %>
+            <div class="mt-3 pt-3 border-t border-gray-200">
+              <div class="text-xs font-medium text-light mb-2">Affected Posts (<%= posts.size %>)</div>
+              <div class="space-y-1">
+                <% posts.each do |post| %>
+                  <div class="text-xs flex gap-2 items-baseline">
+                    <span class="text-light">#<%= post.id %></span>
+                    <%= link_to post.title, edit_admin_post_path(post), class: "link" %>
+                    <span class="text-light"><%= post.status %></span>
+                  </div>
+                <% end %>
+              </div>
+            </div>
+          <% end %>
         </div>
       <% end %>
     </div>
