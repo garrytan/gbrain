@@ -4,6 +4,27 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.9.10.3] - 2026-02-26
+
+### Fixed
+- **Quality tier dropdown invisible on dark admin bar** — native `<option>` elements didn't inherit white text on the dark background, rendering the dropdown blank. Added explicit dark background and white text to both `<select>` and `<option>` elements.
+
+### Changed
+- **Quality tier defaults to best available** — dropdown now defaults to MEGA (version synthesis) when the post has prior versions, otherwise LFG (Opus 4.6 max thinking), instead of always defaulting to Quick.
+
+## [1.9.10.2] - 2026-02-25
+
+### Fixed
+- **Story posts missing commentary after clustering cron** — `StoryReingestJob` clustered posts into stories daily but never triggered `StoryRegenerationJob` to generate per-post commentary. Now auto-enqueues regeneration for any touched story with missing commentary.
+
+## [1.9.10.1] - 2026-02-25
+
+### Fixed
+- **CSS/style tag content leaking in inbox display** — `sanitize_html` stripped `<style>` tags but kept their text content, causing CSS rules to appear as visible text (e.g. conv-2446). Now pre-strips with Nokogiri before Rails sanitize.
+
+### Added
+- **Gmail-style reply quoting in response emails** — sent response emails now include the original message quoted below the reply with attribution ("On [date], [sender] wrote:"). HTML uses Gmail-compatible blockquote; text uses `>` prefix. Extracted `quote_original` to `UserEmailHelper` for shared use.
+
 ## [1.9.10.0] - 2026-02-25
 
 ### Added
