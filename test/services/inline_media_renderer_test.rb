@@ -233,6 +233,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render returns empty for error media with no file attached" do
     attached_file = stub(attached?: false)
     media = stub(
+      taken_down?: false,
       status_error?: true,
       attached_file: attached_file
     )
@@ -247,6 +248,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     attached_file = stub(attached?: true)
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      taken_down?: false,
       status_error?: true,
       attached_file: attached_file,
       youtube?: false,
@@ -271,6 +273,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_image for photos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      taken_down?: false,
       status_error?: false,
       attached_file: stub(attached?: true),
       youtube?: false,
@@ -290,6 +293,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_video for videos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      taken_down?: false,
       status_error?: false,
       attached_file: stub(attached?: true),
       youtube?: false,
@@ -308,6 +312,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render passes caption to renderer" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      taken_down?: false,
       status_error?: false,
       attached_file: stub(attached?: true),
       youtube?: false,
@@ -327,6 +332,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_image with optimized URL for photos" do
     source = stub(source_url: "https://example.com/article")
     media = stub(
+      taken_down?: false,
       status_error?: false,
       attached_file: stub(attached?: true),
       youtube?: false,
@@ -351,6 +357,7 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
   test "render dispatches to render_youtube for youtube media" do
     source = stub(source_url: "https://x.com/user/status/123")
     media = stub(
+      taken_down?: false,
       status_error?: false,
       attached_file: stub(attached?: true),
       youtube?: true,
@@ -460,5 +467,28 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     assert_includes result, "<iframe"
     assert_includes result, "youtube.com/embed/xyz789"
     assert_includes result, 'title="YouTube Video"'  # Default title
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Takedown guard
+  # ─────────────────────────────────────────────────────────
+
+  test "render returns empty string for taken-down media" do
+    source = content_sources(:garry_tweet)
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/taken-down.jpg",
+      content_hash: "td_renderer_hash_001",
+      processing_status: :complete
+    )
+    media.takedown!
+
+    # Need unscoped to get the taken-down record
+    media = ContentMedia.unscoped.find(media.id)
+    result = InlineMediaRenderer.render(media)
+
+    assert_equal "", result
   end
 end

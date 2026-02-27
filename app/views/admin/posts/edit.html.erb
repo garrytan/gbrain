@@ -78,7 +78,7 @@
         </div>
 
         <%# Media Gallery %>
-        <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media : [] %>
+        <% all_media = @post.content_bundle.present? ? ContentBundleFormatter.new(@post.content_bundle).all_bundle_media(include_taken_down: true) : [] %>
         <div class="admin-card" data-scroll-sync-section="hero"
              data-controller="image-upload"
              data-image-upload-url-value="<%= upload_media_admin_post_path(@post) %>"

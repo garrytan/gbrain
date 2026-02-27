@@ -7,10 +7,10 @@ import { insertAtCursor } from "utils/textarea_insert"
 // │   Image Thumbnail    │──click──► <dialog> (large image + metadata)
 // │   (200x150)          │
 // └──────────────────────┘
-// ┌──────┬──────┬──────┬──────┐
-// │  📋  │  🖊  │  🎬  │  ⭐  │  Icon Action Bar
-// │ Copy │ High │ VidT │ Star │
-// └──────┴──────┴──────┴──────┘
+// ┌──────┬──────┬──────┬──────┬──────┐
+// │  📋  │  🖊  │  🎬  │  ⭐  │  ⊘  │  Icon Action Bar
+// │ Copy │ High │ VidT │ Star │ Take │
+// └──────┴──────┴──────┴──────┴──────┘
 //
 // Targets:
 //   dialog - native <dialog> element for media detail
@@ -21,6 +21,7 @@ import { insertAtCursor } from "utils/textarea_insert"
 //   postId      - Post ID (for set_featured_media)
 //   videoUrl    - video CDN URL (for video thumbnail selector)
 //   featured    - boolean, whether this is the current featured media
+//   takenDown   - boolean, whether this media has a takedown notice
 
 export default class extends Controller {
   static targets = ["dialog"]
@@ -30,6 +31,7 @@ export default class extends Controller {
     postId: Number,
     videoUrl: String,
     featured: Boolean,
+    takenDown: Boolean,
   }
 
   // ─── Copy embed code (or insert at cursor if body textarea exists) ───
@@ -129,6 +131,75 @@ export default class extends Controller {
       if (data.caption_cache_key) {
         this._pollCaption(data.caption_cache_key)
       }
+    } catch (e) {
+      this._showToast("Network error", true)
+    } finally {
+      btn.disabled = false
+      btn.style.opacity = ''
+    }
+  }
+
+  // ─── Toggle takedown via AJAX ───
+  async toggleTakedown(event) {
+    event.preventDefault()
+    event.stopPropagation()
+
+    const action = this.takenDownValue ? "undo takedown" : "take down"
+    const message = this.takenDownValue
+      ? "Remove takedown? This media will become visible again everywhere."
+      : "Are you sure? This will hide this media everywhere and ban its content hash."
+    if (!confirm(message)) return
+
+    const btn = event.currentTarget
+    if (btn.disabled) return
+    btn.disabled = true
+    btn.style.opacity = '0.5'
+
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || ''
+
+    try {
+      const res = await fetch(`/admin/content_media/${this.mediaIdValue}/toggle_takedown`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'Accept': 'application/json',
+        },
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        this._showToast(data.error || `Failed to ${action}`, true)
+        return
+      }
+
+      this.takenDownValue = data.taken_down
+      this.element.setAttribute('data-media-actions-taken-down-value', data.taken_down)
+
+      // Update visual state
+      const img = this.element.querySelector('.media-thumb-img')
+      const badge = this.element.querySelector('.takedown-badge')
+      const takedownBtn = btn.querySelector('svg')?.parentElement || btn
+
+      if (data.taken_down) {
+        if (img) img.style.border = '3px solid #DC2626'
+        if (badge) badge.style.display = 'inline'
+        takedownBtn.style.color = '#DC2626'
+
+        // Clear featured if it was featured
+        if (this.featuredValue) {
+          this.element.setAttribute('data-media-actions-featured-value', 'false')
+          this.featuredValue = false
+          const featBadge = this.element.querySelector('.featured-badge')
+          if (featBadge) featBadge.style.display = 'none'
+        }
+      } else {
+        if (img) img.style.border = this.featuredValue ? '3px solid #2E7D32' : '1px solid var(--fog-dark)'
+        if (badge) badge.style.display = 'none'
+        takedownBtn.style.color = 'var(--hills)'
+      }
+
+      this._showToast(data.taken_down ? "Media taken down" : "Takedown removed")
     } catch (e) {
       this._showToast("Network error", true)
     } finally {

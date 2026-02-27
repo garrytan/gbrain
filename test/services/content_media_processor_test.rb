@@ -417,4 +417,34 @@ class ContentMediaProcessorTest < ActiveSupport::TestCase
     assert_includes processed_keys, "3_article_inline"
     assert_includes processed_keys, "3_article_cover"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Auto-takedown on re-ingestion
+  # ─────────────────────────────────────────────────────────
+
+  test "auto-takedown marks media when content_hash matches TakedownHash" do
+    # Create a takedown hash ban
+    image_bytes = "banned image bytes #{SecureRandom.hex}"
+    banned_hash = Digest::SHA256.hexdigest(image_bytes)
+    TakedownHash.create!(content_hash: banned_hash)
+
+    # Stub download to return the banned content
+    processor = ContentMediaProcessor.new(@source)
+    processor.stubs(:fetch_url).returns({
+      success: true,
+      body: image_bytes,
+      content_type: "image/jpeg"
+    })
+
+    # Call download_and_attach_media which triggers auto-takedown
+    url = "https://example.com/banned-#{SecureRandom.hex}.jpg"
+    result = processor.send(:download_and_attach_media, url: url, position: 0, media_type: :photo, metadata: {})
+
+    # Media should be auto-taken-down
+    assert result.present?, "Should return the media record"
+    media = ContentMedia.unscoped.find(result.id)
+    assert media.taken_down?, "Media with banned hash should be auto-taken-down"
+    assert_equal "complete", media.processing_status
+    assert_equal banned_hash, media.content_hash
+  end
 end

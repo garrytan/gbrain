@@ -57,9 +57,13 @@ class ContentBundleFormatter
 
   # Get ALL media (photos + videos + youtube) for admin selection
   # This is the unified method for the new featured_content_media system
-  def all_bundle_media
+  # Pass include_taken_down: true in admin editor so admins can see/undo takedowns
+  def all_bundle_media(include_taken_down: false)
     media = []
     youtube_sources = []  # Track YouTube sources to create virtual media entries
+
+    # When admin needs to see taken-down media, unscope the takedown filter
+    source_scope = include_taken_down ? :include_taken_down : nil
 
     bundle.content_sources.includes(:content_media, linked_articles: :content_media).each do |source|
       # Track YouTube sources specially (they don't have youtube-type ContentMedia)
@@ -68,18 +72,21 @@ class ContentBundleFormatter
         next  # Don't add the thumbnail photo separately
       end
 
+      # Apply include_taken_down scope if needed
+      cm = source_scope ? source.content_media.send(source_scope) : source.content_media
+
       # All photos (excluding video thumbnails)
-      source.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+      cm.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
         media << m
       end
 
       # All videos (native, not YouTube - YouTube handled via source_type)
-      source.content_media.where(media_type: [:video, :animated_gif]).each do |m|
+      cm.where(media_type: [:video, :animated_gif]).each do |m|
         media << m
       end
 
       # PDF charts
-      source.content_media.pdf_charts.each do |m|
+      cm.pdf_charts.each do |m|
         media << m
       end
 
@@ -91,31 +98,34 @@ class ContentBundleFormatter
           next
         end
 
-        article.content_media.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
+        acm = source_scope ? article.content_media.send(source_scope) : article.content_media
+        acm.photos.where("COALESCE(metadata->>'source', '') != ?", "video_thumbnail").each do |m|
           media << m
         end
-        article.content_media.where(media_type: [:video, :animated_gif]).each { |m| media << m }
-        article.content_media.pdf_charts.each { |m| media << m }
+        acm.where(media_type: [:video, :animated_gif]).each { |m| media << m }
+        acm.pdf_charts.each { |m| media << m }
       end
     end
 
     # Add YouTube sources - use their thumbnail photo but mark as youtube
     # Create a youtube-type ContentMedia if one doesn't exist, or find existing
     youtube_sources.uniq(&:id).each do |yt_source|
+      yt_cm = source_scope ? yt_source.content_media.send(source_scope) : yt_source.content_media
       # Look for existing youtube-type media
-      yt_media = yt_source.content_media.find_by(media_type: :youtube)
+      yt_media = yt_cm.find_by(media_type: :youtube)
       if yt_media
         media << yt_media
       else
         # Use the photo thumbnail but we'll detect youtube via content_source.source_type
-        thumb = yt_source.content_media.photos.first
+        thumb = yt_cm.photos.first
         media << thumb if thumb
       end
     end
 
     # Uploaded images
     bundle.content_bundle_items.where(role: :uploaded_image).each do |item|
-      item.content_source.content_media.each { |m| media << m unless media.include?(m) }
+      ucm = source_scope ? item.content_source.content_media.send(source_scope) : item.content_source.content_media
+      ucm.each { |m| media << m unless media.include?(m) }
     end
 
     result = media.compact.uniq(&:id)
