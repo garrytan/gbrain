@@ -228,6 +228,15 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_select "div", /This user is blocked/
   end
 
+  test "show page renders UserNotesWidget mount div" do
+    user = users(:regular_user)
+    get admin_user_path(user)
+    assert_response :success
+    assert_select '[data-react-component="UserNotesWidget"]' do
+      assert_select "[data-user-id=\"#{user.id}\"]"
+    end
+  end
+
   # ─────────────────────────────────────────────────
   # Clear bounce
   # ─────────────────────────────────────────────────
