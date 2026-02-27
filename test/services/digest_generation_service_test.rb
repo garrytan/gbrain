@@ -434,4 +434,31 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert run.post_catalog.present?, "Post catalog should not be empty when fallback is used"
     assert run.post_catalog.size <= 20
   end
+
+  test "fallback excludes posts from recent runs catalogs" do
+    # Make all posts old so fallback triggers
+    Post.published.update_all(published_at: 60.days.ago)
+
+    # Create a recent sent run with known posts in its catalog
+    recent_post_ids = Post.published.order(published_at: :desc).limit(3).pluck(:id)
+    DigestRun.create!(
+      frequency: "daily", status: "sent", triggered_by: "cron",
+      post_catalog: recent_post_ids.map { |id| { "id" => id } },
+      sent_count: 200, created_at: 1.day.ago,
+      period_start: 2.days.ago, period_end: 1.day.ago
+    )
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual")
+
+    catalog_ids = run.post_catalog.map { |p| p[:id] || p["id"] }
+
+    # If there are enough other posts, the recently-cataloged ones should be excluded
+    remaining_posts = Post.published.where.not(id: recent_post_ids).count
+    if remaining_posts > 0
+      recent_post_ids.each do |id|
+        refute_includes catalog_ids, id, "Post #{id} from recent run should be excluded from fallback"
+      end
+    end
+  end
 end

@@ -123,14 +123,14 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_includes @digest_email.generated_body, "[Test Post](https://garryslist.org/posts/test)"
   end
 
-  test "handles empty post catalog" do
+  test "skips user when post catalog is empty" do
     @run.update!(post_catalog: [])
 
     service = DigestWriterService.new(@digest_email)
     service.generate!
 
     @digest_email.reload
-    assert_equal "generated", @digest_email.status
+    assert_equal "skipped", @digest_email.status
   end
 
   # ─── Section 2b: No-membership users ─────────────────────

@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Port-scoped localhost cookies** — cookie names (`session_id`, `invited`, Rails session) now include the port number in non-production environments (e.g. `session_id_55060`). Multiple Conductor workspaces on different ports no longer share cookies or cause session conflicts.
 - **CookieNames module** — centralized cookie name resolution (`config/initializers/cookie_names.rb`) reads port from `.env` and scopes cookie names accordingly. Production/staging use plain names unchanged.
 
+### Fixed
+- **Digest article deduplication** — users no longer receive the same article across consecutive daily digests. Per-user 7-day lookback filters out previously sent posts from each email. If all posts were already sent, the user is skipped (no email). Fallback catalog also excludes posts from recent runs to prevent run-level duplication.
+
 ## [1.10.2.1] - 2026-02-27
 
 ### Added
