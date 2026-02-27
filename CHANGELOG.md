@@ -36,6 +36,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **Flaky digest cron test** — `DigestSendJob` cron path now excludes soft-deleted runs (`.not_deleted`), fixing non-deterministic fixture ordering that caused CI failures.
 
+## [1.9.11.2] - 2026-02-27
+
+### Fixed
+- **Sticky navbar broken on iOS Safari** — `overflow-x: hidden` on `<html>` made it a scroll container, breaking `position: sticky` on iPhones with notch/Dynamic Island. Removed from `html`, kept on `body` only.
+
 ## [1.9.11.1] - 2026-02-27
 
 ### Changed
