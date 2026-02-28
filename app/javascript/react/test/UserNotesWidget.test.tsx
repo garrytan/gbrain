@@ -289,7 +289,7 @@ describe('UserNotesWidget', () => {
     });
 
     expect(screen.getByPlaceholderText('1-5')).toBeInTheDocument();
-    expect(screen.getByText('rating')).toBeInTheDocument();
+    expect(screen.getByText(/rating/)).toBeInTheDocument();
   });
 
   it('shows rating badge on notes that have a rating', async () => {

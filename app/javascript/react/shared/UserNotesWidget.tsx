@@ -236,7 +236,7 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
                 className="w-10 text-[11px] text-center border border-gray-200 rounded px-1 py-0.5 focus:outline-none focus:border-gray-400 placeholder:text-gray-400"
                 disabled={submitting}
               />
-              <span className="text-[10px] text-gray-400">rating</span>
+              <span className="text-[10px] text-gray-400 cursor-help" title="1 terrible · 2 bad · 3 ok · 4 good · 5 amazing">rating &#9432;</span>
             </div>
             <button
               onClick={handleSubmit}
