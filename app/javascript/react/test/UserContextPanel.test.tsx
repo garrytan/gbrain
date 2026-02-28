@@ -160,4 +160,27 @@ describe('UserContextPanel', () => {
 
     expect(screen.queryByTestId('user-notes-widget')).toBeNull();
   });
+
+  it('renders admin rating chiclet when adminRating is provided', () => {
+    render(<UserContextPanel {...fullProps} adminRating={1.5} />);
+
+    const chiclet = screen.getByText(/★1\.5/);
+    expect(chiclet).toBeInTheDocument();
+    // Low rating → red color
+    expect(chiclet).toHaveStyle({ color: '#dc2626' });
+  });
+
+  it('renders green admin rating chiclet for high ratings', () => {
+    render(<UserContextPanel {...fullProps} adminRating={4.5} />);
+
+    const chiclet = screen.getByText(/★4\.5/);
+    expect(chiclet).toBeInTheDocument();
+    expect(chiclet).toHaveStyle({ color: '#059669' });
+  });
+
+  it('does not render admin rating chiclet when adminRating is null', () => {
+    render(<UserContextPanel {...fullProps} adminRating={null} />);
+
+    expect(screen.queryByText(/★/)).toBeNull();
+  });
 });

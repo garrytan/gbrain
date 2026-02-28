@@ -454,6 +454,7 @@ class Admin::InboxController < Admin::BaseController
           name: user.name || user.email_address,
           email: user.email_address,
           affinity_score: screening&.affinity_score,
+          admin_rating: user.admin_rating != User::DEFAULT_ADMIN_RATING ? user.admin_rating : nil,
           admin_summary: screening&.admin_summary,
           membership_status: membership&.status,
           social_connections: user.social_connections.map { |sc|

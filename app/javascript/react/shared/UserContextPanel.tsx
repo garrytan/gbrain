@@ -3,11 +3,18 @@ import { scoreColor, scoreBadge, timeAgo } from './helpers';
 import { UserNotesWidget } from './UserNotesWidget';
 import type { SocialConnection, Memory, ScreeningFlag } from './types';
 
+function ratingColor(rating: number): string {
+  if (rating <= 2) return '#dc2626';
+  if (rating >= 4) return '#059669';
+  return '#6b7280';
+}
+
 export interface UserContextPanelProps {
   name: string;
   email: string;
   userId?: number | null;
   affinityScore: number | null;
+  adminRating?: number | null;
   adminSummary: string | null;
   membershipStatus?: string | null;
   location?: string | null;
@@ -35,7 +42,7 @@ const ESSAY_LABELS: Record<string, string> = {
 };
 
 export function UserContextPanel({
-  name, email, userId, affinityScore, adminSummary, membershipStatus,
+  name, email, userId, affinityScore, adminRating, adminSummary, membershipStatus,
   location, appliedAt, approvedAt, approvedBy, lifetime,
   recommendation, affinityReasoning, blocked, flags, essays,
   socialConnections, memories, csrfToken, children,
@@ -83,6 +90,13 @@ export function UserContextPanel({
             background: scoreColor(affinityScore) + '18', color: scoreColor(affinityScore),
           }}>
             {affinityScore} - {scoreBadge(affinityScore)}
+          </span>
+        )}
+        {adminRating != null && (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold" style={{
+            background: ratingColor(adminRating) + '18', color: ratingColor(adminRating),
+          }}>
+            {'\u2605'}{adminRating}
           </span>
         )}
         {recommendation && (
