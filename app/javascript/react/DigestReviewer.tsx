@@ -555,6 +555,7 @@ function DigestReviewer({
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editSubject, setEditSubject] = useState('');
   const [editBody, setEditBody] = useState('');
+  const actionInFlightRef = useRef(false);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const bodyFocusedRef = useRef(false);
   const [simulateReplyText, setSimulateReplyText] = useState('');
@@ -731,7 +732,8 @@ function DigestReviewer({
   };
 
   const handleApprove = useCallback(async () => {
-    if (!selectedId || !detail || loadingAction || !isActionable || currentStatus === 'approved') return;
+    if (!selectedId || !detail || actionInFlightRef.current || !isActionable || currentStatus === 'approved') return;
+    actionInFlightRef.current = true;
     const approveId = selectedId;
     const prevSt = currentStatus || 'generated';
     // Optimistic advance
@@ -753,11 +755,13 @@ function DigestReviewer({
       showActionToast('Error approving');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [selectedId, detail, loadingAction, isActionable, currentStatus, editSubject, editBody, csrfToken, emailsUrl]);
+  }, [selectedId, detail, isActionable, currentStatus, editSubject, editBody, csrfToken, emailsUrl]);
 
   const handleSkip = useCallback(async () => {
-    if (!selectedId || loadingAction || !isActionable) return;
+    if (!selectedId || actionInFlightRef.current || !isActionable) return;
+    actionInFlightRef.current = true;
     const skipId = selectedId;
     const prevSt = currentStatus || 'generated';
     const isUnskip = prevSt === 'skipped';
@@ -794,11 +798,13 @@ function DigestReviewer({
       showActionToast(isUnskip ? 'Error unskipping' : 'Error skipping');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [selectedId, loadingAction, isActionable, currentStatus, digestFilter, removeItem, emails, csrfToken, emailsUrl]);
+  }, [selectedId, isActionable, currentStatus, digestFilter, removeItem, emails, csrfToken, emailsUrl]);
 
   const handleSendSingle = async () => {
-    if (!selectedId || !detail || loadingAction || !isActionable || currentStatus !== 'generated') return;
+    if (!selectedId || !detail || actionInFlightRef.current || !isActionable || currentStatus !== 'generated') return;
+    actionInFlightRef.current = true;
     setLoadingAction('send');
     try {
       const emailUrl = emailsUrl.replace('.json', `/${selectedId}/send_single.json`);
@@ -810,11 +816,13 @@ function DigestReviewer({
       showActionToast('Sending');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
   };
 
   const handleRegenerate = useCallback(async () => {
-    if (!selectedId || loadingAction || !isActionable) return;
+    if (!selectedId || actionInFlightRef.current || !isActionable) return;
+    actionInFlightRef.current = true;
     const prevSt = currentStatus || 'generated';
     setLoadingAction('regenerate');
     try {
@@ -826,8 +834,9 @@ function DigestReviewer({
       setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, status: 'pending' } : prev);
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [selectedId, loadingAction, isActionable, currentStatus, csrfToken, emailsUrl]);
+  }, [selectedId, isActionable, currentStatus, csrfToken, emailsUrl]);
 
   const handleSendQueued = async () => {
     const count = approvedCount;
@@ -924,7 +933,7 @@ function DigestReviewer({
   //
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (loadingAction) return;
+      if (actionInFlightRef.current) return;
 
       const target = e.target as HTMLElement;
       const isEditing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
@@ -988,7 +997,7 @@ function DigestReviewer({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [emails, selectedId, editSubject, editBody, loadingAction, isActionable, handleApprove, handleSkip, handleRegenerate]);
+  }, [emails, selectedId, editSubject, editBody, isActionable, handleApprove, handleSkip, handleRegenerate]);
 
   // Derive local counts for status-specific UI elements (approved queue, sending spinner)
   const approvedCount = emails.filter(e => e.status === 'approved').length;
