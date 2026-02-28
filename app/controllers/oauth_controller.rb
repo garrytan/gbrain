@@ -2,11 +2,7 @@ class OauthController < ApplicationController
   allow_unauthenticated_access
 
   def google
-    unless params[:accept_tos] == "1"
-      redirect_to apply_path, alert: "You must accept the Terms of Service to continue."
-      return
-    end
-    session[:accepted_tos] = true
+    session[:accepted_tos] = true if params[:accept_tos] == "1"
 
     state = SecureRandom.hex(32)
     session[:oauth_state] = state
