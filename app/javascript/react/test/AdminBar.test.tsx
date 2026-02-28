@@ -1438,4 +1438,156 @@ describe('AdminBar', () => {
       window.location = originalLocation;
     });
   });
+
+  describe('Fact Check', () => {
+    it('shows Generate Factcheck button when no fact-check data', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ fact_check_summary: null });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Generate Factcheck')).toBeInTheDocument();
+      });
+    });
+
+    it('shows Apply Factcheck button with count when pending review', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        fact_check_summary: {
+          status: 'pending_review',
+          actionable: 3,
+          advisory: 2,
+          red: 1,
+          yellow: 4,
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Apply Factcheck (5)')).toBeInTheDocument();
+      });
+    });
+
+    it('shows Factcheck Applied when reviewed', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        fact_check_summary: {
+          status: 'reviewed',
+          actionable: 0,
+          advisory: 0,
+          red: 0,
+          yellow: 0,
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Factcheck Applied')).toBeInTheDocument();
+        expect(screen.getByText('Re-run')).toBeInTheDocument();
+      });
+    });
+
+    it('fact_checking status shows spinner (included in PROCESSING_STATUSES)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generation_status: 'fact_checking' });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: 'fact_checking' }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByText('Generating...')).toBeInTheDocument();
+    });
+
+    it('approve with pending fact-check shows confirm dialog', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        status: 'draft',
+        fact_check_summary: {
+          status: 'pending_review',
+          actionable: 2,
+          advisory: 1,
+          red: 1,
+          yellow: 2,
+        },
+      });
+
+      vi.mocked(confirm).mockReturnValueOnce(false);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Approve'));
+
+      expect(confirm).toHaveBeenCalledWith(
+        expect.stringContaining('3 unreviewed fact-check issue(s)')
+      );
+      // Should NOT have called fetch since confirm returned false
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('approve without fact-check proceeds directly', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', fact_check_summary: null });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'published' } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Approve'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/approve'),
+          expect.any(Object)
+        );
+      });
+      // confirm should NOT have been called
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it('approve with reviewed fact-check proceeds directly (no confirm)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        status: 'draft',
+        fact_check_summary: {
+          status: 'reviewed',
+          actionable: 0,
+          advisory: 0,
+          red: 0,
+          yellow: 0,
+        },
+      });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'published' } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Approve'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/approve'),
+          expect.any(Object)
+        );
+      });
+      expect(confirm).not.toHaveBeenCalled();
+    });
+  });
 });

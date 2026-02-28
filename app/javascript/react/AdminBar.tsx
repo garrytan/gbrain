@@ -46,6 +46,13 @@ interface Post {
   versions_url?: string;
   versions_count?: number;
   generation_tier?: Tier | null;
+  fact_check_summary?: {
+    status: 'pending_review' | 'reviewed' | null;
+    actionable: number;
+    advisory: number;
+    red: number;
+    yellow: number;
+  } | null;
 }
 
 interface EvidenceItem {
@@ -707,6 +714,47 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     }
   }, [post.id, csrfToken, revisionInstructions]);
 
+  const handleGenerateFactCheck = useCallback(async () => {
+    setLoading('fact_check');
+    setError(null);
+
+    try {
+      const response = await fetch(`/admin/posts/${post.id}/generate_fact_check`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'Accept': 'application/json',
+        },
+      });
+
+      if (!response.ok) throw new Error('Failed to start fact-check');
+
+      const data = await response.json();
+      if (data.post) {
+        setPost(data.post);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start fact-check');
+      setTimeout(() => setError(null), 5000);
+    } finally {
+      setLoading(null);
+    }
+  }, [post.id, csrfToken]);
+
+  const handleApprove = useCallback(() => {
+    const fc = post.fact_check_summary;
+    if (fc && fc.status === 'pending_review') {
+      const total = (fc.actionable || 0) + (fc.advisory || 0);
+      const red = fc.red || 0;
+      const yellow = fc.yellow || 0;
+      const detail = red > 0 ? ` (${red} red, ${yellow} yellow)` : yellow > 0 ? ` (${yellow} yellow)` : '';
+      const msg = `This post has ${total} unreviewed fact-check issue(s)${detail}.\n\nApprove anyway?`;
+      if (!window.confirm(msg)) return;
+    }
+    performAction('approve');
+  }, [post.fact_check_summary, performAction]);
+
   const btnNav = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors";
   const btnGreen = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors";
   const btnRed = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors";
@@ -749,7 +797,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               {post.status === 'draft' && (
                 <>
                   <ActionButton
-                    onClick={() => performAction('approve')}
+                    onClick={handleApprove}
                     loading={loading === 'approve'}
                     loadingText="Publishing..."
                     className={btnGreen}
@@ -1029,6 +1077,59 @@ Make the tone more measured`}
                       )}
                     </>
                   )}
+                </div>
+
+                {/* FACT CHECK section */}
+                <div className="flex items-center gap-2 mt-4 mb-2">
+                  <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Fact Check</span>
+                  <div className="flex-1 border-t border-white/10" />
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  {(() => {
+                    const fc = post.fact_check_summary;
+                    if (!fc) {
+                      return (
+                        <ActionButton
+                          onClick={handleGenerateFactCheck}
+                          loading={loading === 'fact_check'}
+                          loadingText="Starting..."
+                          className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 border border-blue-400/50 rounded transition-colors text-sm"
+                          disabled={isGenerating}
+                        >
+                          Generate Factcheck
+                        </ActionButton>
+                      );
+                    }
+                    if (fc.status === 'pending_review') {
+                      const count = (fc.actionable || 0) + (fc.advisory || 0);
+                      return (
+                        <a
+                          href={`/admin/posts/${post.id}/fact_check`}
+                          className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors text-sm"
+                        >
+                          Apply Factcheck ({count})
+                        </a>
+                      );
+                    }
+                    if (fc.status === 'reviewed') {
+                      return (
+                        <>
+                          <span className="inline-flex items-center gap-1 px-4 py-2 text-sm font-medium bg-green-600/30 rounded opacity-80 cursor-default">
+                            Factcheck Applied
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleGenerateFactCheck}
+                            className="text-xs text-blue-300 hover:text-blue-200 hover:underline"
+                            disabled={isGenerating}
+                          >
+                            Re-run
+                          </button>
+                        </>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
               </>
             ) : (

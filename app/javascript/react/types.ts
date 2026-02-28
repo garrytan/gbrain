@@ -7,7 +7,7 @@ export type GenerationStatus =
   | 'pending' | 'manual'
   | 'generating' | 'reingesting' | 'comparing_versions'
   | 'step_1_urls' | 'step_2_discovery' | 'step_3_parallel_io' | 'step_4_generation'
-  | 'phase_1_research' | 'phase_2_write' | 'phase_3_source_audit'
+  | 'phase_1_research' | 'phase_2_write' | 'phase_3_source_audit' | 'phase_3_fact_check' | 'fact_checking'
   | 'generated' | 'edited' | 'failed'
   | null;
 
@@ -16,7 +16,7 @@ export type GenerationStatus =
 export const PROCESSING_STATUSES: GenerationStatus[] = [
   'generating', 'reingesting', 'comparing_versions',
   'step_1_urls', 'step_2_discovery', 'step_3_parallel_io', 'step_4_generation',
-  'phase_1_research', 'phase_2_write', 'phase_3_source_audit',
+  'phase_1_research', 'phase_2_write', 'phase_3_source_audit', 'phase_3_fact_check', 'fact_checking',
 ];
 
 export interface StepInfo {

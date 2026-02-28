@@ -1,7 +1,7 @@
 class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check]
 
   def index
     posts = Post.newest_first.includes(:author, post_authors: :user)
@@ -474,6 +474,87 @@ class Admin::PostsController < Admin::BaseController
       Rails.logger.info("[SourceSearch] Cache MISS for #{cache_key}")
       render json: { status: "not_found" }
     end
+  end
+
+  # POST /admin/posts/:id/generate_fact_check
+  # Follows same async pattern as regenerate/reingest
+  def generate_fact_check
+    body = @post.structured_content&.dig("body")
+
+    if body.blank?
+      respond_to do |format|
+        format.json { render json: { error: "Post has no body to fact-check" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Post has no body to fact-check" }
+      end
+      return
+    end
+
+    previous_status = @post.generation_status
+    @post.update!(
+      generation_status: "fact_checking",
+      async_job_type: "fact_checking",
+      async_job_started_at: Time.current
+    )
+
+    begin
+      FactCheckJob.perform_later(@post.id, previous_status: previous_status)
+    rescue => e
+      @post.update!(generation_status: previous_status, async_job_type: nil, async_job_started_at: nil)
+      raise
+    end
+
+    respond_to do |format|
+      format.json { render json: { post: post_json_full(@post) } }
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Fact-check started..." }
+    end
+  end
+
+  # GET /admin/posts/:id/fact_check
+  def fact_check
+    @fact_check = @post.structured_content&.dig("fact_check")
+
+    unless @fact_check&.dig("items").present?
+      redirect_to edit_admin_post_path(@post), alert: "No fact-check data"
+      nil
+    end
+  end
+
+  # PATCH /admin/posts/:id/apply_fact_check
+  def apply_fact_check
+    decisions = params[:decisions]&.to_unsafe_h || {}
+
+    accepted_count, applied = @post.with_lock do
+      PostVersion.snapshot_fact_check!(@post)
+
+      body = @post.structured_content["body"]
+      accepted_items = @post.structured_content.dig("fact_check", "items")
+        &.select { |item| decisions[item["id"]] == "accepted" && item["proposed_text"].present? }
+
+      patches = (accepted_items || []).map { |item|
+        { original_text: item["current_text"], patched_text: item["proposed_text"] }
+      }
+      patch_result = SafeTextPatcher.apply_patches(body, patches)
+
+      @post.structured_content["body"] = patch_result[:patched_body]
+      @post.structured_content["fact_check"]["decisions"] = decisions
+      @post.structured_content["fact_check"]["status"] = "reviewed"
+      @post.structured_content["fact_check"]["reviewed_at"] = Time.current.iso8601
+      @post.structured_content["fact_check"]["reviewed_by_user_id"] = current_user.id
+      @post.fact_check_reviewed_at = Time.current
+      @post.save!
+
+      [patches.size, patch_result[:applied_count]]
+    end
+
+    notice = if accepted_count == 0
+      "Fact-check reviewed (no corrections accepted)"
+    elsif applied == accepted_count
+      "#{applied} fact-check correction(s) applied"
+    else
+      "Applied #{applied} of #{accepted_count} corrections (#{accepted_count - applied} skipped — body may have been edited since fact-check ran)"
+    end
+
+    redirect_to edit_admin_post_path(@post), notice: notice
   end
 
   def set_featured_media
@@ -991,6 +1072,7 @@ class Admin::PostsController < Admin::BaseController
       pinned_position_name: post.pinned_position_name,
       view_count: post.view_count,
       view_count_7d: post.view_count_7d,
+      fact_check_summary: fact_check_summary(post),
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
     }
@@ -1033,8 +1115,23 @@ class Admin::PostsController < Admin::BaseController
           post_edit_url: linked_post ? edit_admin_post_path(linked_post) : nil
         }
       end,
+      fact_check_summary: fact_check_summary(post),
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
+    }
+  end
+
+  def fact_check_summary(post)
+    fc = post.structured_content&.dig("fact_check")
+    return nil unless fc
+
+    summary = fc["summary"] || {}
+    {
+      status: fc["status"],
+      actionable: summary["actionable"] || 0,
+      advisory: summary["advisory"] || 0,
+      red: summary["red"] || 0,
+      yellow: summary["yellow"] || 0
     }
   end
 end

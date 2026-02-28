@@ -210,6 +210,10 @@ Rails.application.routes.draw do
         post :generate_image
         get :caption_status
         get "render_media_card/:media_id", action: :render_media_card, as: :render_media_card
+        # Fact check
+        post :generate_fact_check
+        get :fact_check
+        patch :apply_fact_check
         # Editor preview + rendered media
         get :preview
         get "rendered_media/:media_id", action: :rendered_media, as: :rendered_media
