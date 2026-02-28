@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.8.1] - 2026-02-28
+
+### Fixed
+- Style markdown tables in post `.prose` content — adds padding, header borders, row separators, and hover highlights so tables are readable
+
 ## [1.10.8.0] - 2026-02-28
 
 ### Added
