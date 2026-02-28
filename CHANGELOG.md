@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.6.1] - 2026-02-27
+
+### Changed
+- **Increase default parallel test workers from 8 to 16** — matches available CPU cores, cuts local test suite from 4:12 to 1:37
+- **CI uses 16-core GitHub Actions runner** — `ubuntu-latest-16-cores` with 16 parallel workers for faster CI
+
 ## [1.10.6.0] - 2026-02-27
 
 ### Added
