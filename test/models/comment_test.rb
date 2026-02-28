@@ -39,10 +39,10 @@ class CommentTest < ActiveSupport::TestCase
     assert_equal "visible", comment.moderation_status
   end
 
-  test "T3: pending comment does not enqueue ProcessCommentJob" do
+  test "T3: pending comment still enqueues ProcessCommentJob for AI scoring" do
     @verified_user.update!(comments_require_approval: true)
-    assert_no_enqueued_jobs(only: ProcessCommentJob) do
-      Comment.create!(body: "Should not notify", user: @verified_user, post: @post)
+    assert_enqueued_with(job: ProcessCommentJob) do
+      Comment.create!(body: "Should still score", user: @verified_user, post: @post)
     end
   end
 
@@ -199,5 +199,56 @@ class CommentTest < ActiveSupport::TestCase
 
       assert_equal "cached homepage", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should NOT be invalidated by comments"
     end
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Moderation: validation
+  # ─────────────────────────────────────────────────────────
+
+  test "moderation_status validation rejects invalid values" do
+    comment = Comment.new(body: "Test", user: @verified_user, post: @post, moderation_status: "bogus")
+    assert_not comment.valid?
+    assert_includes comment.errors[:moderation_status], "is not included in the list"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Moderation: from_moderated_users scope
+  # ─────────────────────────────────────────────────────────
+
+  test "from_moderated_users scope returns visible comments from flagged users" do
+    @verified_user.update!(comments_require_approval: true)
+    # Create as pending (callback), then admin approves it
+    flagged_comment = Comment.create!(body: "Approved flagged", user: @verified_user, post: @post)
+    assert flagged_comment.pending_approval?, "Should start pending_approval"
+    flagged_comment.update!(moderation_status: "visible")
+
+    Comment.create!(body: "Normal visible", user: @admin, post: @post)
+
+    moderated = Comment.from_moderated_users
+    assert_includes moderated, flagged_comment
+    assert_equal 1, moderated.count
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Moderation: notify_subscribers
+  # ─────────────────────────────────────────────────────────
+
+  test "notify_subscribers sends to subscribed users only when visible" do
+    subscriber = users(:admin_user)
+    CommentSubscription.create!(user: subscriber, post: @post)
+
+    # Visible comment: subscribers notified
+    visible = Comment.create!(body: "Visible", user: @verified_user, post: @post)
+    mailer_mock = mock()
+    mailer_mock.expects(:deliver_later).once
+    CommentMailer.expects(:subscriber_notification).with(visible, subscriber).returns(mailer_mock).once
+    EmailEvent.stubs(:bounced?).returns(false)
+    Comment.notify_subscribers(visible)
+
+    # Pending comment: subscribers NOT notified
+    @verified_user.update!(comments_require_approval: true)
+    pending_c = Comment.create!(body: "Pending", user: @verified_user, post: @post)
+    CommentMailer.expects(:subscriber_notification).never
+    Comment.notify_subscribers(pending_c)
   end
 end
