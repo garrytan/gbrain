@@ -167,6 +167,44 @@
   font-weight: 600;
 }
 
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 1.75rem;
+  margin-bottom: 1.75rem;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.prose thead {
+  border-bottom: 2px solid var(--color-fog-dark);
+}
+
+.prose th {
+  color: var(--color-earth-dark);
+  font-weight: 600;
+  text-align: left;
+  padding: 0.625rem 1rem;
+  font-size: 0.85rem;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+}
+
+.prose td {
+  color: var(--color-earth);
+  padding: 0.625rem 1rem;
+  border-bottom: 1px solid var(--color-fog);
+  vertical-align: top;
+}
+
+.prose tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.prose tbody tr:hover {
+  background-color: var(--color-fog);
+}
+
 /* Safety net: constrain any video/iframe in prose content.
    InlineMediaRenderer already applies max-height inline, but this catches
    videos/iframes from other rendering paths (markdown, ActionText, etc.) */
