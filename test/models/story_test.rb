@@ -310,4 +310,36 @@ class StoryTest < ActiveSupport::TestCase
     assert_includes active, draft
     assert_not_includes active, archived
   end
+
+  # ─────────────────────────────────────────────────────────
+  # On Deck Status
+  # ─────────────────────────────────────────────────────────
+
+  test "on_deck? returns true for on_deck status" do
+    story = Story.create!(title: "T", status: "on_deck")
+    assert story.on_deck?
+  end
+
+  test "on_deck? returns false for other statuses" do
+    story = Story.create!(title: "T", status: "draft")
+    assert_not story.on_deck?
+  end
+
+  test "on_deck stories excluded from published scope" do
+    on_deck = Story.create!(title: "OD", status: "on_deck")
+    assert_not_includes Story.published, on_deck
+  end
+
+  test "on_deck stories included in active scope" do
+    on_deck = Story.create!(title: "OD", status: "on_deck")
+    assert_includes Story.active, on_deck
+  end
+
+  test "on_deck scope returns only on_deck stories" do
+    on_deck = Story.create!(title: "OD", status: "on_deck")
+    pub = Story.create!(title: "Pub", status: "published")
+
+    assert_includes Story.on_deck, on_deck
+    assert_not_includes Story.on_deck, pub
+  end
 end

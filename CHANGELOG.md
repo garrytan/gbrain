@@ -13,6 +13,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `LongModeSessionStorage` service — saves comprehensive session JSON locally to `~/.claude/long_mode_history/` and uploads to S3 under `long-mode-session-history/` prefix, mirroring `EvalResultStorage` patterns
 - Hard blocker rules with concrete heuristics (ambiguity test, $50 API cost threshold, 3-failure architecture check)
 - Scope expansion rules (auto-expand for dependencies, stop for >2x scope growth)
+- On-deck system for story clustering — stories with 1-2 posts are tracked as `on_deck` status, visible to admins but not users, and auto-promoted when new posts arrive
+- `on_deck` status to Story model with scopes (`on_deck`, `active`), state machine transitions, and admin badge
+- Promote action in admin stories controller — publishes on-deck stories and enqueues regeneration
+- On-deck tab in admin stories index
+- `sizing_quality` eval criterion for story clustering judge (weight 0.10) — scores whether stories hit the 3-8 post sweet spot
+- `title_quality` eval criterion for story regeneration judge (weight 0.10) — penalizes titles that restate individual article headlines
+- `narrative_thread` field in clustering tool output for auditability
+
+### Changed
+- Story clustering prompt rewritten with narrative coherence "acid test", min-3 post requirement, max-8 cap, post overlap limits, trend-based title rules, and on-deck instructions
+- Story regeneration prompt updated with trend-based title rules — titles must capture developing patterns, not restate article headlines
+- Clustering service `apply_results` enforces min-3 posts (auto-redirects sub-threshold stories to on-deck)
+- Clustering service returns on-deck counts in compute results
+- Eval judge weights rebalanced: clustering_coherence raised to 0.30, title_specificity to 0.20
+- Admin add/remove post warning threshold changed from <2 to <3
+
+### Fixed
+- Eval runner bug: `Post.create!(tldr:)` — tldr is a structured_content accessor, not a DB column
+- Eval judge bugs: `@client.messages()` → `@client.messages.create()`, hash dig on SDK response objects, EvalLogger format mismatch
 
 ## [1.10.10.1] - 2026-02-28
 
