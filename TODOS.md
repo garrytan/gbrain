@@ -29,6 +29,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ## P2: Important but Can Wait
 
+### Engagement Ratings
+- [ ] **Profile `admin_rating` performance in production** — `User#admin_rating` loads all rated notes into Ruby and iterates. For users with many notes this could be slow. SQL `SUM(CASE WHEN...)` would be faster but harder to maintain. The `loaded?` check mitigates N+1 case. Monitor after launch — if p99 of `admin_rating` exceeds 10ms, switch to SQL aggregate. **Depends on:** v1.10.2.0 shipping and generating real usage data.
+
 ### X Thread Posting
 - [ ] **Chunked media upload for videos >5MB** — `XApiService#upload_media` now uses INIT/APPEND/FINALIZE for all uploads (v1.7.0.0), but only sends a single APPEND segment. For large videos, add multi-segment APPEND loop (5MB chunks). **Depends on:** video tweet demand.
 

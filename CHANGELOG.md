@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `sizing_quality` eval criterion for story clustering judge (weight 0.10) — scores whether stories hit the 3-8 post sweet spot
 - `title_quality` eval criterion for story regeneration judge (weight 0.10) — penalizes titles that restate individual article headlines
 - `narrative_thread` field in clustering tool output for auditability
+- **Admin engagement ratings** — Admin team can rate members 1-5 on notes. Ratings influence AI tone across all surfaces (chat, response emails, digest emails) without ever revealing to members that ratings exist. Low-rated members get brief professional responses and skip digests; high-rated members get warm, proactive treatment. Garry's ratings weighted 3x.
+- **Engagement tier concern** — `EngagementTierConcern` injects behavioral directives into system prompts for ChatResponderService, ResponsePromptBuilder, and DigestPromptBuilder.
+- **Admin rating chiclet** — Star-rated badge displayed next to affinity scores in admin views (memberships index, inbox, user emails, context panel sidebars).
+- **Engagement tier eval cases** — 4 new eval cases testing tone modulation and leakage prevention across response email, digest email, and chat surfaces.
 
 ### Changed
 - Story clustering prompt rewritten with narrative coherence "acid test", min-3 post requirement, max-8 cap, post overlap limits, trend-based title rules, and on-deck instructions
