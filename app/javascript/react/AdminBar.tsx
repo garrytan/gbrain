@@ -613,7 +613,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       if (data.redirect) {
         window.location.href = data.redirect;
       } else if (data.post) {
-        setPost(data.post);
+        setPost(prev => ({ ...prev, ...data.post }));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed');

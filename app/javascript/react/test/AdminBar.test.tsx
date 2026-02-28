@@ -1507,7 +1507,7 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      expect(screen.getByText('Generating...')).toBeInTheDocument();
+      expect(screen.getByTestId('step-progress')).toBeInTheDocument();
     });
 
     it('approve with pending fact-check shows confirm dialog', async () => {
