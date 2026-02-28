@@ -231,6 +231,23 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
     assert result[:errors][:undersized].any? { |g| g[:name] == "Tiny" }
   end
 
+  test "validate_clustering detects oversized groups" do
+    attendee_ids = Set.new
+    user_ids = []
+    13.times do |i|
+      u = User.create!(email_address: "oversized#{i}@example.com", name: "User #{i}")
+      attendee_ids.add(u.id)
+      user_ids << u.id
+    end
+    groups_data = [{ "name" => "Huge", "user_ids" => user_ids }]
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:validate_clustering, groups_data, attendee_ids)
+
+    assert_not result[:valid]
+    assert result[:errors][:oversized].any? { |g| g[:name] == "Huge" }
+  end
+
   test "validate_clustering returns valid for clean clustering" do
     admin = users(:admin_user)
     verified = users(:verified_user)
@@ -350,6 +367,48 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
     emails = @event.event_meeting_emails.reload
     assert_not emails.map(&:user_id).include?(999999)
     assert_includes emails.map(&:user_id), admin.id
+  end
+
+  test "generate! falls back to programmatic fixes when repair returns nil" do
+    admin = users(:admin_user)
+    verified = users(:verified_user)
+
+    bad_clustering = {
+      tool_use: [{
+        name: "cluster_attendees",
+        input: {
+          "groups" => [{
+            "name" => "Test Group",
+            "connection_theme" => "Testing",
+            "talking_points" => ["Topic"],
+            "user_ids" => [admin.id, verified.id, 999999]
+          }]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+
+    # Repair returns nil (no tool_use)
+    nil_repair = {
+      content: "I can't fix this",
+      tool_use: nil,
+      stop_reason: "end_turn"
+    }
+
+    summary_response = stub_summary_for(admin, verified)
+
+    AnthropicAdapter.any_instance.stubs(:chat)
+      .returns(bad_clustering)
+      .then.returns(nil_repair)
+      .then.returns(summary_response)
+
+    service = YouShouldMeetService.new(event: @event)
+    service.generate!
+
+    @event.reload
+    assert_equal "ready", @event.you_should_meet_status
+    assert_not @event.event_meeting_emails.map(&:user_id).include?(999999)
+    assert_includes @event.event_meeting_emails.map(&:user_id), admin.id
   end
 
   test "generate! sets status to validating during repair" do
