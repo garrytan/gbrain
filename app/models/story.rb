@@ -12,13 +12,22 @@ class Story < ApplicationRecord
   #                     └───── │ archived │
   #                            └──────────┘
   #
-  #     Regenerate: draft or published (active)
+  #     ┌──────────┐  promote   ┌───────────┐
+  #     │ on_deck  │ ─────────► │ published │
+  #     └──────────┘            └───────────┘
+  #          │ archive
+  #          ▼
+  #     ┌──────────┐
+  #     │ archived │
+  #     └──────────┘
+  #
+  #     Regenerate: draft, published, or on_deck (active)
   #     Reingest:   global (re-clusters all)
 
   include Positionable
   include Featurable
 
-  STATUSES = %w[draft published archived].freeze
+  STATUSES = %w[draft published archived on_deck].freeze
 
   belongs_to :representative_post, class_name: "Post", optional: true
   has_many :story_posts, dependent: :destroy
@@ -32,7 +41,8 @@ class Story < ApplicationRecord
   scope :published, -> { where(status: "published") }
   scope :draft, -> { where(status: "draft") }
   scope :archived, -> { where(status: "archived") }
-  scope :active, -> { where(status: %w[draft published]) }
+  scope :on_deck, -> { where(status: "on_deck") }
+  scope :active, -> { where(status: %w[draft published on_deck]) }
   scope :by_latest, -> { order(latest_post_at: :desc) }
   scope :by_position, -> { order(position: :asc) }
 
@@ -62,6 +72,10 @@ class Story < ApplicationRecord
 
   def archived?
     status == "archived"
+  end
+
+  def on_deck?
+    status == "on_deck"
   end
 
   def publish!

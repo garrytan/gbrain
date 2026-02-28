@@ -149,7 +149,7 @@ class StoryClusteringEvalRunner
     (@test_case["posts"] || []).each do |post_data|
       post = Post.create!(
         title: post_data["title"],
-        tldr: post_data["tldr"],
+        structured_content: { "tldr" => post_data["tldr"], "body" => post_data["tldr"] },
         status: "published",
         visibility: "public",
         author: author,

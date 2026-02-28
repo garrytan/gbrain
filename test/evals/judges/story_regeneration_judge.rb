@@ -8,11 +8,11 @@ class StoryRegenerationJudge
   CRITERIA = {
     narrative_thread: {
       description: "Each post's commentary references what came before/after, creating a sense of SEQUENCE and progression. The reader feels events building, not a list of disconnected summaries. Commentaries use temporal connectors ('two weeks later', 'this was before', 'the fallout was immediate').",
-      weight: 0.35
+      weight: 0.30
     },
     specificity: {
       description: "Commentaries name specific people, votes, dollar amounts, dates, and actions. 'The Board voted 7-4 to block the project' not 'the project faced opposition'. No vague corporate language.",
-      weight: 0.30
+      weight: 0.25
     },
     arc_positioning: {
       description: "Each commentary signals where it sits in the story arc — inciting incident, escalation, turning point, or fallout. A reader should feel the SHAPE of the story just from reading the commentaries in sequence.",
@@ -21,6 +21,10 @@ class StoryRegenerationJudge
     vox_voice: {
       description: "Fact-first, no clever openers. PENALIZE commentaries that start with meta-framing like 'The data confirms the thesis', 'Here's where it gets interesting', 'Enter the lawsuit', 'The opening salvo', 'This is where it all began'. Commentaries should start with the actual fact. Written pointed and accessible. Uses bold for emphasis. 200-500 chars each.",
       weight: 0.15
+    },
+    title_quality: {
+      description: "Story title represents the developing TREND across all posts, NOT restated from any single article's headline. The title should pose a tension, name a pattern, or frame a question. Penalize titles that match or closely paraphrase any individual article's headline.",
+      weight: 0.10
     }
   }.freeze
 
@@ -28,7 +32,8 @@ class StoryRegenerationJudge
     narrative_thread: 0.6,
     specificity: 0.6,
     arc_positioning: 0.5,
-    vox_voice: 0.5
+    vox_voice: 0.5,
+    title_quality: 0.6
   }.freeze
 
   def initialize(model: MODEL)
@@ -110,10 +115,10 @@ class StoryRegenerationJudge
 
       Criteria:
 
-      1. **narrative_thread** (weight: 35%): #{CRITERIA[:narrative_thread][:description]}
+      1. **narrative_thread** (weight: 30%): #{CRITERIA[:narrative_thread][:description]}
          Score 0.0 if commentaries are isolated summaries. Score 0.5 if some threading exists. Score 0.8+ if a reader could reconstruct the timeline just from the commentaries.
 
-      2. **specificity** (weight: 30%): #{CRITERIA[:specificity][:description]}
+      2. **specificity** (weight: 25%): #{CRITERIA[:specificity][:description]}
          Score 0.0 if vague corporate language. Score 0.5 if some specifics. Score 0.8+ if every commentary has concrete facts.
 
       3. **arc_positioning** (weight: 20%): #{CRITERIA[:arc_positioning][:description]}
@@ -122,9 +127,12 @@ class StoryRegenerationJudge
       4. **vox_voice** (weight: 15%): #{CRITERIA[:vox_voice][:description]}
          Score 0.0 if commentaries use clever meta-openers ("The data confirms the thesis", "Enter the lawsuit", "Here's where it gets interesting"). Score 0.5 if mostly fact-first but occasional framing devices. Score 0.8+ if every commentary leads with the actual fact, no throat-clearing.
 
+      5. **title_quality** (weight: 10%): #{CRITERIA[:title_quality][:description]}
+         Score 0.0 if the title restates one article's headline. Score 0.5 if it's somewhat original but generic. Score 0.8+ if it captures the developing trend across all posts.
+
       Respond in this exact format:
       CRITIQUE: [your 2-4 sentence editorial critique]
-      SCORES: {"narrative_thread": 0.X, "specificity": 0.X, "arc_positioning": 0.X, "vox_voice": 0.X}
+      SCORES: {"narrative_thread": 0.X, "specificity": 0.X, "arc_positioning": 0.X, "vox_voice": 0.X, "title_quality": 0.X}
     PROMPT
   end
 

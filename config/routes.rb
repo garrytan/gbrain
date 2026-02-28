@@ -314,6 +314,7 @@ Rails.application.routes.draw do
         patch :publish
         patch :archive
         patch :unarchive
+        patch :promote
         patch :pin
         patch :unpin
         get :pinned_positions
@@ -426,7 +427,7 @@ Rails.application.routes.draw do
       member { get :import_status }
     end
     resources :feature_flags, only: [:index, :update]
-    resources :digests, only: [:index, :show, :create, :destroy] do
+    resources :digests, only: [:index, :show, :create] do
       member do
         get :generation_status
         post :send_queued

@@ -47,3 +47,4 @@ expectations:
     thresholds:
       admin_edit_respect: 0.9
       clustering_coherence: 0.5
+      title_specificity: 0.3
