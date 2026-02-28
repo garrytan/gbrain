@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.10.11.0] - 2026-02-28
 
 ### Added
+- **Long Mode** for CLAUDE.md — autonomous agent mode activated by "GO LONG MODE" that relaxes approval gates (commit, push, branch creation, scope expansion) while preserving all safety rails (prod protection, test requirements, eval requirements)
+- Session-start mode check at top of CLAUDE.md — reads `.context/LONG_MODE` to resume autonomous mode across sessions
+- Decision log mechanism (`.context/long_mode_decisions.md`) for tracking autonomous decisions with full rationale
+- `LongModeSessionStorage` service — saves comprehensive session JSON locally to `~/.claude/long_mode_history/` and uploads to S3 under `long-mode-session-history/` prefix, mirroring `EvalResultStorage` patterns
+- Hard blocker rules with concrete heuristics (ambiguity test, $50 API cost threshold, 3-failure architecture check)
+- Scope expansion rules (auto-expand for dependencies, stop for >2x scope growth)
 - On-deck system for story clustering — stories with 1-2 posts are tracked as `on_deck` status, visible to admins but not users, and auto-promoted when new posts arrive
 - `on_deck` status to Story model with scopes (`on_deck`, `active`), state machine transitions, and admin badge
 - Promote action in admin stories controller — publishes on-deck stories and enqueues regeneration
