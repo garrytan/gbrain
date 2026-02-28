@@ -107,4 +107,5 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
+          PARALLEL_WORKERS: "4"
         run: bin/rails db:test:prepare db:migrate:queue test
