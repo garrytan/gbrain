@@ -116,10 +116,6 @@ class Admin::InboxResponsesController < Admin::BaseController
 
   private
 
-  def bust_nav_cache
-    Rails.cache.delete("admin/nav_counts")
-  end
-
   def set_response
     @response = UserEmail.responses.find(params[:id])
   end

@@ -5,6 +5,10 @@ class Admin::BaseController < ApplicationController
 
   private
 
+  def bust_nav_cache
+    Rails.cache.delete("admin/nav_counts")
+  end
+
   def set_nav_counts
     counts = Rails.cache.fetch("admin/nav_counts", expires_in: 5.minutes) do
       {

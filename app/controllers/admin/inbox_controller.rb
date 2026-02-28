@@ -128,10 +128,6 @@ class Admin::InboxController < Admin::BaseController
 
   private
 
-  def bust_nav_cache
-    Rails.cache.delete("admin/nav_counts")
-  end
-
   def filtered_conversation_ids(filter)
     statuses = latest_conversation_statuses
     case filter

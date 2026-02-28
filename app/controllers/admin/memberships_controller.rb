@@ -429,10 +429,6 @@ class Admin::MembershipsController < Admin::BaseController
 
   private
 
-  def bust_nav_cache
-    Rails.cache.delete("admin/nav_counts")
-  end
-
   # Derive a single display status for a membership, matching the client-side getDisplayStatus logic.
   #
   #   rejected  → 'rejected'
