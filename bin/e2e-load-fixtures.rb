@@ -22,14 +22,22 @@ fixtures_to_load = %w[
   feature_flags
   channels
   social_connections
+  digest_runs
+  user_replies
+  user_emails
 ]
 
 fixtures_to_load.select! { |f| File.exist?(fixture_path.join("#{f}.yml")) }
 
 # Truncate tables first to avoid stale data
 conn = ActiveRecord::Base.connection
+
+# Tables that accumulate data between E2E runs but don't have fixture files.
+# Without explicit truncation, stale rows from crashed/previous runs cause flaky tests.
+extra_tables_to_truncate = %w[comments admin_audit_events]
+
 conn.disable_referential_integrity do
-  fixtures_to_load.each do |table|
+  (fixtures_to_load + extra_tables_to_truncate).each do |table|
     conn.execute("TRUNCATE TABLE #{conn.quote_table_name(table)} CASCADE")
   end
 end
