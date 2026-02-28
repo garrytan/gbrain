@@ -20,7 +20,7 @@ class ApplicationController < ActionController::Base
 
   def build_signup_metadata(source:, extra: {})
     {
-      ip_address: request.remote_ip,
+      ip_address: real_client_ip,
       user_agent: request.user_agent,
       referrer: session[:external_referrer],
       signup_source: source,

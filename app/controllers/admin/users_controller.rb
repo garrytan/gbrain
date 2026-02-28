@@ -299,6 +299,12 @@ class Admin::UsersController < Admin::BaseController
       end
     end
 
+    # IP filter — find all users who registered or logged in from this IP
+    if params[:ip].present?
+      ip_match = User.where(registration_ip: params[:ip]).or(User.where(last_sign_in_ip: params[:ip]))
+      users = users.where(id: ip_match)
+    end
+
     users
   end
 
