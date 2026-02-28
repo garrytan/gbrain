@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.11.1] - 2026-02-28
+
+### Fixed
+- Google OAuth on login page no longer redirects to /apply — the TOS enforcement was blocking returning users who sign in via `/session/new` instead of `/apply`
+
 ## [1.10.11.0] - 2026-02-28
 
 ### Added

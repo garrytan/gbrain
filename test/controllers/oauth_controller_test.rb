@@ -25,7 +25,8 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
 
   # Sets OAuth state in session by hitting the google action.
   # Returns the state value that was stored, captured via authorize_url spy.
-  def set_oauth_state!
+  # Pass accept_tos: false to simulate login page flow (no TOS param).
+  def set_oauth_state!(accept_tos: true)
     captured_state = nil
 
     mock_auth_code = mock("auth_code")
@@ -39,7 +40,8 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
 
     OAuth2::Client.stubs(:new).returns(mock_client)
 
-    get oauth_google_path, params: { accept_tos: "1" }
+    params = accept_tos ? { accept_tos: "1" } : {}
+    get oauth_google_path, params: params
     assert_response :redirect
     assert captured_state.present?, "OAuth state should be generated"
     captured_state
@@ -74,10 +76,33 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Google OAuth callback (with valid state) ─────────────
 
-  test "google action rejects request without accept_tos param" do
-    get oauth_google_path
-    assert_redirected_to apply_path
-    assert_match "Terms of Service", flash[:alert]
+  test "google action initiates OAuth without accept_tos param" do
+    state = set_oauth_state!(accept_tos: false)
+    assert_equal 64, state.length, "Should still generate state and redirect to Google"
+  end
+
+  test "google callback for returning user via login page (no accept_tos) redirects to root" do
+    user = users(:regular_user)
+    user.create_membership!(status: "draft") unless user.membership
+
+    state = set_oauth_state!(accept_tos: false)
+    stub_google_oauth_for_callback(user_info: { "id" => "google_login", "email" => user.email_address, "name" => user.name })
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
+
+    assert_redirected_to root_url
+  end
+
+  test "google callback for new user without accept_tos does not stamp accepted_tos_at" do
+    state = set_oauth_state!(accept_tos: false)
+    stub_google_oauth_for_callback(user_info: { "id" => "google_no_tos", "email" => "notos@google.com", "name" => "No TOS User" })
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
+
+    user = User.find_by(email_address: "notos@google.com")
+    assert_not_nil user, "User should be created"
+    assert_nil user.accepted_tos_at, "accepted_tos_at should NOT be set without TOS acceptance"
+    assert_redirected_to membership_path
   end
 
   test "google callback redirects new user to membership path" do
