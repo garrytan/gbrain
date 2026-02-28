@@ -4,6 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+<<<<<<< HEAD
 ## [1.10.3.1] - 2026-02-27
 
 ### Changed
@@ -133,6 +134,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Chat rate limit bumped to 100/hr** — increased Captain chat rate limit from default to 100 requests per hour per user.
 - **Blocked user emails auto-skip to skipped stack** — inbound emails from blocked users now automatically get `inbox_status: "skipped"` instead of silently dropping, so admins can still see them in the skipped filter.
 - **Red BLOCKED badge in inbox context panel** — blocked users now show a prominent red "Blocked" chiclet next to their name in the inbox right-hand sidebar.
+- **Denormalized onboarding funnel snapshots** — Dashboard funnel no longer queries PostHog live (was timing out on 30-day range). New `funnel_snapshots` table stores daily visitor/signup/application counts, upserted hourly by `FunnelSnapshotJob`. Dashboard reads are now instant SUMs. Includes `funnel:backfill` rake task for populating historical data from PostHog + DB.
 
 ## [1.9.10.3] - 2026-02-26
 
