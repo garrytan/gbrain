@@ -391,6 +391,15 @@ Rails.application.routes.draw do
         post :retry_failed
         post :backfill_invitations
       end
+      resource :you_should_meet, controller: "events/you_should_meet", only: [:show] do
+        post :generate
+        get :generation_status
+        post :approve_email
+        post :send_email
+        post :approve_all
+        post :send_all
+        get "group/:id/print", action: :group_print, as: :group_print
+      end
     end
     resources :elections, only: [:index, :show, :create] do
       member do

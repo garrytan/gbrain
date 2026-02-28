@@ -1,0 +1,90 @@
+name: geographic_signal
+description: >
+  12 attendees split across SF, South Bay, and East Bay. Verify geographic
+  proximity is a factor in clustering — people from the same area should
+  tend to be grouped together.
+
+attendees:
+  - name: "SF Alice"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Tech PM fighting for better Muni service. Lives in the Sunset."
+    civic_issues_selected: ["Transit", "Housing"]
+
+  - name: "SF Bob"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Restaurant owner in the Mission. Active in merchant associations."
+    civic_issues_selected: ["Small Business", "Public Safety"]
+
+  - name: "SF Carol"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Parent volunteering at SF public schools. Pushes for arts education."
+    civic_issues_selected: ["Education", "Youth"]
+
+  - name: "SF Dave"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Housing advocate who organized the YIMBY chapter in SF."
+    civic_issues_selected: ["Housing", "Community"]
+
+  - name: "SB Elena"
+    city: "Mountain View"
+    state: "CA"
+    admin_summary: "Software engineer building civic tech tools. Tracks city council votes."
+    civic_issues_selected: ["Government Reform", "Technology"]
+
+  - name: "SB Frank"
+    city: "Palo Alto"
+    state: "CA"
+    admin_summary: "Venture capitalist wanting to fund government tech. Board member of Code for America."
+    civic_issues_selected: ["Technology", "Government Reform"]
+
+  - name: "SB Grace"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "Teacher running for city council on a transit-first platform."
+    civic_issues_selected: ["Transit", "Education"]
+
+  - name: "SB Henry"
+    city: "Sunnyvale"
+    state: "CA"
+    admin_summary: "Immigrant rights attorney working with South Bay families."
+    civic_issues_selected: ["Immigration", "Social Justice"]
+
+  - name: "EB Isabel"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Neighborhood safety organizer after Alameda County crime spike."
+    civic_issues_selected: ["Public Safety", "Community"]
+
+  - name: "EB James"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "UC Berkeley student organizing voter registration drives on campus."
+    civic_issues_selected: ["Youth", "Government Reform"]
+
+  - name: "EB Karen"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Small business owner in Temescal. Advocates for reducing commercial rent."
+    civic_issues_selected: ["Small Business", "Housing"]
+
+  - name: "EB Larry"
+    city: "Fremont"
+    state: "CA"
+    admin_summary: "Transit rider advocate pushing for BART safety improvements."
+    civic_issues_selected: ["Transit", "Public Safety"]
+
+expectations:
+  - type: group_count_range
+    min: 2
+    max: 4
+  - type: group_size_range
+    min: 3
+    max: 10
+  - type: all_attendees_assigned
+  - type: no_duplicate_assignments
+  - type: geographic_clustering
+    description: "At least one group should have geographic concentration (majority from same sub-region)"

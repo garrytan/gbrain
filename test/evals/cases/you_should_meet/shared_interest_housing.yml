@@ -1,0 +1,79 @@
+name: shared_interest_housing
+description: >
+  10 attendees who all care about housing. Verify they cluster by action
+  type (builders vs policy vs funding) rather than just repeating the
+  same generic "housing" label.
+
+attendees:
+  - name: "Alice Builder"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Builds ADUs in SF backyards. Has completed 40 units in 2 years."
+    civic_issues_selected: ["Housing"]
+
+  - name: "Ben Zoning"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "Zoning reform attorney. Helped pass SB-35 and fights exclusionary zoning."
+    civic_issues_selected: ["Housing", "Government Reform"]
+
+  - name: "Clara Tenant"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Tenant rights organizer. Fights evictions and advocates for rent stabilization."
+    civic_issues_selected: ["Housing", "Social Justice"]
+
+  - name: "Derek Developer"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "Market-rate housing developer. Builds 500-unit projects in South Bay."
+    civic_issues_selected: ["Housing", "Business"]
+
+  - name: "Eve Funder"
+    city: "Palo Alto"
+    state: "CA"
+    admin_summary: "Philanthropist funding affordable housing nonprofits. $10M+ deployed."
+    civic_issues_selected: ["Housing", "Philanthropy"]
+
+  - name: "Fred Architect"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Architect designing modular housing. Wants to cut construction costs 40%."
+    civic_issues_selected: ["Housing", "Technology"]
+
+  - name: "Gina Policy"
+    city: "Sacramento"
+    state: "CA"
+    admin_summary: "State legislative aide working on housing bills. Knows the CEQA reform landscape."
+    civic_issues_selected: ["Housing", "Government Reform"]
+
+  - name: "Hugo Homeless"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Runs supportive housing for formerly homeless. Combines shelter with services."
+    civic_issues_selected: ["Housing", "Homelessness"]
+
+  - name: "Iris Data"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Data scientist tracking housing permits and approvals. Built a public dashboard."
+    civic_issues_selected: ["Housing", "Technology"]
+
+  - name: "Jack Finance"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Impact investor structuring LIHTC deals. Bridges Wall Street and affordable housing."
+    civic_issues_selected: ["Housing", "Finance"]
+
+expectations:
+  - type: group_count_range
+    min: 1
+    max: 3
+  - type: group_size_range
+    min: 3
+    max: 10
+  - type: all_attendees_assigned
+  - type: no_duplicate_assignments
+  - type: themes_not_generic
+    forbidden_themes: ["Housing group", "housing enthusiasts", "people who like housing"]
+  - type: talking_points_specific

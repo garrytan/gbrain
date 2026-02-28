@@ -1,0 +1,7 @@
+housing_builders:
+  event: launch_party
+  name: "The Housing Builders"
+  connection_theme: "All passionate about housing policy and building more homes"
+  talking_points: ["What's the biggest obstacle to building housing in your neighborhood?", "How can we streamline permitting?"]
+  member_profiles: [{"user_id": 1, "name": "Admin User", "summary": "Civic leader focused on housing and transit."}]
+  position: 0

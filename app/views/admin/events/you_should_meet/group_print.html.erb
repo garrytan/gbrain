@@ -1,0 +1,118 @@
+<style>
+  @media print {
+    .no-print { display: none !important; }
+    body { background: white !important; }
+    .print-page { padding: 0 !important; max-width: 100% !important; }
+  }
+  .print-page {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 40px 20px;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    color: #2F2C27;
+  }
+  .print-header {
+    margin-bottom: 32px;
+    padding-bottom: 16px;
+    border-bottom: 2px solid #2F2C27;
+  }
+  .print-header h1 {
+    font-family: 'Fraunces', serif;
+    font-size: 28px;
+    font-weight: 500;
+    margin: 0 0 4px;
+  }
+  .print-header p {
+    font-size: 14px;
+    color: #64748b;
+    margin: 0;
+  }
+  .print-group-name {
+    font-family: 'Fraunces', serif;
+    font-size: 22px;
+    font-weight: 400;
+    margin: 0 0 8px;
+  }
+  .print-theme {
+    font-size: 15px;
+    color: #64748b;
+    margin: 0 0 24px;
+    line-height: 1.5;
+  }
+  .print-member {
+    padding: 16px 0;
+    border-bottom: 1px solid #E2DFDA;
+  }
+  .print-member:last-child {
+    border-bottom: none;
+  }
+  .print-member-name {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0 0 4px;
+  }
+  .print-member-summary {
+    font-size: 14px;
+    color: #4A4840;
+    line-height: 1.5;
+    margin: 0;
+  }
+  .print-talking-points {
+    margin-top: 24px;
+    padding: 20px;
+    background: #F5F3F0;
+    border-radius: 8px;
+  }
+  .print-talking-points h3 {
+    font-size: 13px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #64748b;
+    margin: 0 0 12px;
+  }
+  .print-talking-points p {
+    font-size: 14px;
+    line-height: 1.5;
+    margin: 0 0 6px;
+  }
+</style>
+
+<div class="print-page">
+  <div class="no-print" style="margin-bottom: 24px;">
+    <button onclick="window.print()" class="btn btn-primary">Print / Save as PDF</button>
+    <%= link_to "Back", admin_event_you_should_meet_path(@event), class: "btn btn-secondary", style: "margin-left: 8px;" %>
+  </div>
+
+  <div class="print-header">
+    <h1><%= @event.name %></h1>
+    <% if @event.event_date %>
+      <p><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+    <% end %>
+    <% if @event.location.present? %>
+      <p><%= @event.location %></p>
+    <% end %>
+  </div>
+
+  <h2 class="print-group-name"><%= @group.name %></h2>
+  <p class="print-theme"><%= @group.connection_theme %></p>
+
+  <% @group.member_profiles.each do |mp| %>
+    <div class="print-member">
+      <p class="print-member-name"><%= mp["name"] || mp[:name] %></p>
+      <% summary = mp["summary"] || mp[:summary] %>
+      <% if summary.present? %>
+        <p class="print-member-summary"><%= summary %></p>
+      <% end %>
+    </div>
+  <% end %>
+
+  <% if @group.talking_points.present? %>
+    <div class="print-talking-points">
+      <h3>Things to talk about</h3>
+      <% @group.talking_points.each do |point| %>
+        <p>&bull; <%= point %></p>
+      <% end %>
+    </div>
+  <% end %>
+</div>

@@ -4,6 +4,31 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.6.0] - 2026-02-27
+
+### Added
+- **Trigram typo tolerance for search** — enables `pg_trgm` extension with `word_similarity()` fallback on post titles. When keyword search returns fewer than 3 results, tries trigram matching to catch typos like "housin" → "housing". Falls back to semantic/RAG search if trigram also returns too few. GIN trigram index on `posts.title` for fast lookups.
+
+### Changed
+- **Search fallback chain expanded** — keyword → trigram → semantic (was keyword → semantic). Trigram layer skipped in typeahead mode where prefix matching already handles partial input.
+
+## [1.10.5.0] - 2026-02-27
+
+### Added
+- **"You Should Meet" feature for events** — two-phase LLM pipeline clusters confirmed attendees into introduction groups of 5-10 people based on shared civic interests, geographic proximity, and complementary expertise. Phase 1 clusters with compact profiles, Phase 2 generates warm intro summaries with full profiles. Parallel Phase 2 (5 concurrent threads) for 5x faster generation.
+- **Admin review UI** — `/admin/events/:id/you_should_meet` with group cards, member profiles, talking points, per-email approve/send controls, bulk approve/send all, and status polling during generation.
+- **Printable group views** — per-group print layout with `@media print` CSS for browser Print→Save as PDF handouts at the event.
+- **Event mailer** — `EventMailer#you_should_meet` sends warm intro emails with group members, summaries, and talking points. Inline-styled HTML + plain text versions.
+- **EmailSendable concern** — shared `mark_sending!`, `mark_sent!`, `mark_failed!` lifecycle for email models.
+- **UserProfileFormatter concern** — compact (~100 token) and full (~300 token) profile formatting for LLM prompts.
+- **YouShouldMeetGenerateJob** — background job with streaming LLM calls to avoid connection timeouts on large attendee lists.
+- **YouShouldMeetMailJob** — per-email send job with ResendRetryable support.
+- **Eval suite** — 3 YAML test cases (diverse Bay Area, shared interest housing, geographic signal) with clustering quality assertions.
+
+### Changed
+- **ResendRetryable genericized** — extracted `email_model_class` method (defaults to `UserEmail`) so `YouShouldMeetMailJob` can override to `EventMeetingEmail`.
+- **AnthropicAdapter timeout handling** — explicit timeout tiers: 600s default, 900s for large tool-use requests, 1200s for thinking-enabled requests.
+
 ## [1.10.4.0] - 2026-02-27
 
 ### Added

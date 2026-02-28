@@ -1,0 +1,56 @@
+<h1 style="font-size: 20px; font-weight: 600; margin-bottom: 24px;">People you should meet</h1>
+
+<p style="font-size: 15px; line-height: 1.6; margin-bottom: 16px;">
+  Hey <%= @first_name %> — <strong><%= @event.name %></strong> is coming up<% if @event.event_date %> on <%= @event.event_date.strftime("%A, %B %d") %><% end %>. We matched you with some people we think you'd enjoy meeting.
+</p>
+
+<div style="background-color: #F5F3F0; border-radius: 8px; padding: 20px; margin-bottom: 24px;">
+  <p style="font-size: 14px; font-weight: 600; color: #2F2C27; margin: 0 0 4px;">
+    <%= @group.name %>
+  </p>
+  <p style="font-size: 14px; color: #64748b; margin: 0;">
+    <%= @group.connection_theme %>
+  </p>
+</div>
+
+<% @other_members.each do |member| %>
+  <div style="padding: 12px 0; border-bottom: 1px solid #E2DFDA;">
+    <p style="font-size: 15px; font-weight: 600; color: #2F2C27; margin: 0 0 4px;">
+      <%= member["name"] || member[:name] %>
+    </p>
+    <% summary = member["summary"] || member[:summary] %>
+    <% if summary.present? %>
+      <p style="font-size: 14px; color: #4A4840; line-height: 1.5; margin: 0;">
+        <%= summary %>
+      </p>
+    <% end %>
+  </div>
+<% end %>
+
+<% if @talking_points.present? %>
+  <div style="margin-top: 24px; margin-bottom: 24px;">
+    <p style="font-size: 14px; font-weight: 600; color: #2F2C27; margin: 0 0 8px;">
+      Things to talk about:
+    </p>
+    <% @talking_points.each do |point| %>
+      <p style="font-size: 14px; color: #4A4840; line-height: 1.5; margin: 0 0 6px; padding-left: 12px;">
+        &bull; <%= point %>
+      </p>
+    <% end %>
+  </div>
+<% end %>
+
+<% if @event.location.present? || @event.event_date %>
+  <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #E2DFDA;">
+    <% if @event.event_date %>
+      <p style="font-size: 13px; color: #64748b; margin: 0 0 4px;">
+        <%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+      </p>
+    <% end %>
+    <% if @event.location.present? %>
+      <p style="font-size: 13px; color: #64748b; margin: 0;">
+        <%= @event.location %>
+      </p>
+    <% end %>
+  </div>
+<% end %>
