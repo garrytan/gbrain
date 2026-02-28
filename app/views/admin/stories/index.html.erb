@@ -33,12 +33,12 @@
 
   <%# Tab row %>
   <div class="flex gap-1 mb-4 border-b border-slate-200">
-    <% %w[published draft archived].each do |tab| %>
+    <% %w[published draft on_deck archived].each do |tab| %>
       <% count = @tab_counts[tab.to_sym] %>
       <% active = @tab == tab %>
       <%= link_to admin_stories_path(tab: tab),
         class: "px-3 py-2 text-sm font-medium border-b-2 -mb-px #{active ? 'border-rose-700 text-rose-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" do %>
-        <%= tab.capitalize %> <span class="text-xs">(<%= count %>)</span>
+        <%= tab.titleize %> <span class="text-xs">(<%= count %>)</span>
       <% end %>
     <% end %>
   </div>
@@ -88,6 +88,8 @@
                 <div class="flex gap-1">
                   <% if story.draft? %>
                     <%= button_to "Publish", publish_admin_story_path(story), method: :patch, class: "btn btn-xs btn-primary", data: { turbo_submits_with: "..." } %>
+                  <% elsif story.on_deck? %>
+                    <%= button_to "Promote", promote_admin_story_path(story), method: :patch, class: "btn btn-xs btn-primary", data: { turbo_submits_with: "...", turbo_confirm: "Promote to published? This will also regenerate the story." } %>
                   <% elsif story.published? %>
                     <%= button_to "Archive", archive_admin_story_path(story), method: :patch, class: "btn btn-xs btn-secondary", data: { turbo_submits_with: "..." } %>
                   <% elsif story.archived? %>

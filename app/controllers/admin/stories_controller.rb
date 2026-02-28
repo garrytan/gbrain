@@ -1,8 +1,8 @@
 class Admin::StoriesController < Admin::BaseController
-  after_action :bust_nav_cache, only: %i[publish archive unarchive]
+  after_action :bust_nav_cache, only: %i[publish archive unarchive promote]
   before_action :set_story, only: [
     :show, :edit, :update, :destroy,
-    :publish, :archive, :unarchive,
+    :publish, :archive, :unarchive, :promote,
     :pin, :unpin, :pinned_positions,
     :regenerate, :generation_status,
     :add_post, :remove_post,
@@ -14,6 +14,7 @@ class Admin::StoriesController < Admin::BaseController
     @tab = params[:tab] || "published"
     @stories = case @tab
     when "draft" then Story.draft
+    when "on_deck" then Story.on_deck
     when "archived" then Story.archived
     else Story.published
     end
@@ -23,6 +24,7 @@ class Admin::StoriesController < Admin::BaseController
     @tab_counts = {
       published: Story.published.count,
       draft: Story.draft.count,
+      on_deck: Story.on_deck.count,
       archived: Story.archived.count
     }
     @admin_edited_count = Story.active.where.not(admin_edited_at: nil).count
@@ -87,6 +89,12 @@ class Admin::StoriesController < Admin::BaseController
   def unarchive
     @story.unarchive!
     redirect_back fallback_location: admin_story_path(@story), notice: "Moved \"#{@story.title.truncate(30)}\" back to draft."
+  end
+
+  def promote
+    @story.publish!
+    StoryRegenerationJob.perform_later(@story.id)
+    redirect_back fallback_location: admin_story_path(@story), notice: "Promoted \"#{@story.title.truncate(30)}\" to published. Regeneration started."
   end
 
   # ─────────────────────────────────────────────────────────
@@ -175,7 +183,7 @@ class Admin::StoriesController < Admin::BaseController
     mark_admin_edited!
 
     notice = "Added \"#{post.title.truncate(30)}\" to story."
-    notice += " Warning: Story has fewer than 2 posts." if @story.post_count < 2
+    notice += " Warning: Story has fewer than 3 posts." if @story.post_count < 3
 
     respond_to do |format|
       format.html { redirect_to admin_story_path(@story), notice: notice }
@@ -189,7 +197,7 @@ class Admin::StoriesController < Admin::BaseController
     @story.update!(excluded_post_ids: (@story.excluded_post_ids || []) | [post.id])
 
     notice = "Removed \"#{post.title.truncate(30)}\" from story."
-    notice += " Warning: Story has fewer than 2 posts." if @story.post_count < 2
+    notice += " Warning: Story has fewer than 3 posts." if @story.post_count < 3
 
     respond_to do |format|
       format.html { redirect_to admin_story_path(@story), notice: notice }

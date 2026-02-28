@@ -314,6 +314,7 @@ Rails.application.routes.draw do
         patch :publish
         patch :archive
         patch :unarchive
+        patch :promote
         patch :pin
         patch :unpin
         get :pinned_positions
