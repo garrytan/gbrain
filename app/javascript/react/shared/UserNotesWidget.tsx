@@ -236,7 +236,15 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
                 className="w-10 text-[11px] text-center border border-gray-200 rounded px-1 py-0.5 focus:outline-none focus:border-gray-400 placeholder:text-gray-400"
                 disabled={submitting}
               />
-              <span className="text-[10px] text-gray-400 cursor-help" title="1 terrible · 2 bad · 3 ok · 4 good · 5 amazing">rating &#9432;</span>
+              <span className="relative text-[10px] text-gray-400 cursor-help group/tip">
+                rating &#9432;
+                <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 w-max max-w-[200px] rounded-lg bg-gray-700 text-white text-[10px] leading-snug px-2.5 py-1.5 shadow-lg opacity-0 translate-y-1 group-hover/tip:opacity-100 group-hover/tip:translate-y-0 transition-all duration-200 z-50">
+                  <span className="font-semibold">User Rating</span><br/>
+                  1 terrible · 2 bad · 3 ok<br/>
+                  4 good · 5 amazing
+                  <span className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-700" />
+                </span>
+              </span>
             </div>
             <button
               onClick={handleSubmit}
