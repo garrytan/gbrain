@@ -203,7 +203,24 @@ class StoryClusteringService
     merged_count = 0
     archived_ids = Set.new
 
-    stories.combination(2).each do |a, b|
+    # Build inverted index: post_id → stories containing that post
+    post_to_stories = Hash.new { |h, k| h[k] = [] }
+    stories.each do |story|
+      story.post_ids.each { |pid| post_to_stories[pid] << story }
+    end
+
+    # Collect candidate pairs (stories sharing at least one post)
+    # Only these pairs can possibly have >50% overlap — skip the rest
+    candidate_pairs = Set.new
+    post_to_stories.each_value do |group|
+      next if group.size < 2
+      group.combination(2).each do |a, b|
+        pair = a.id < b.id ? [a, b] : [b, a]
+        candidate_pairs << pair
+      end
+    end
+
+    candidate_pairs.each do |a, b|
       next if archived_ids.include?(a.id) || archived_ids.include?(b.id)
 
       a_ids = a.post_ids.to_set
