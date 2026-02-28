@@ -11,8 +11,7 @@ class Admin::BaseController < ApplicationController
         pending: Post.pending_review.count,
         generating_failed: Post.generating_or_failed.count,
         pending_memberships: Membership.applied.count,
-        needs_review_replies: UserReply.where(inbox_status: %w[needs_review approved])
-          .where.not(conversation_id: nil).distinct.count(:conversation_id),
+        needs_review_replies: Admin::InboxController.needs_review_count,
         draft_stories: Story.draft.count,
         scheduled_threads: XThread.scheduled.count,
         pending_comments: Comment.pending_approval.count
