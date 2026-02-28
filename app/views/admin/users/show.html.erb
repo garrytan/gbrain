@@ -55,6 +55,7 @@
   <% tabs = [
     { id: "overview", label: "Overview", active: current_tab == "overview" },
     { id: "activity", label: "Activity", active: current_tab == "activity", count: @user.article_views.engaged.count },
+    { id: "comments", label: "Comments", active: current_tab == "comments", count: @user_comments_count > 0 ? @user_comments_count : nil },
     { id: "emails", label: "Emails", active: current_tab == "emails", count: @unread_reply_count > 0 ? @unread_reply_count : nil },
     { id: "application", label: "Application", active: current_tab == "application", disabled: @membership.nil? },
     { id: "audit", label: "Audit Log", active: current_tab == "audit", count: @audit_events_on_user.size + @audit_events_by_user.size > 0 ? @audit_events_on_user.size + @audit_events_by_user.size : nil }
@@ -470,6 +471,20 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <%# ═══════════════ Comments Tab ═══════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'comments' %>">
+      <% if current_tab == "comments" %>
+        <%= render "admin/comments/comment_table", comments: @user_comments, show_user: false %>
+        <% if @pagy_comments && @pagy_comments.last > 1 %>
+          <%== @pagy_comments.series_nav %>
+        <% end %>
+      <% else %>
+        <div class="card p-8 text-center">
+          <p class="text-light">Select the Comments tab to view</p>
+        </div>
+      <% end %>
     </div>
 
     <%# ═══════════════ Activity Tab ═══════════════ %>

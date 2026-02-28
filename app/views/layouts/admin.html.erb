@@ -259,12 +259,12 @@
             # ═══ Nav group active-page detection ═══
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads])
-            community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports])
+            community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments])
             system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns audit_events])
           %>
           <nav class="mt-2 flex-1 overflow-y-auto">
             <%# ═══ ALWAYS VISIBLE — daily driver items ═══ %>
-            <%= link_to admin_root_path, class: "nav-item #{controller_name == 'dashboard' ? 'active' : ''}" do %>
+            <%= link_to admin_root_path, class: "nav-item #{controller_name == 'dashboard' && action_name == 'index' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
               </svg>

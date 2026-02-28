@@ -105,6 +105,12 @@ class Admin::UsersController < Admin::BaseController
     @user = User.find(params[:id])
     @recent_comments = @user.comments.includes(:post).order(created_at: :desc).limit(10)
 
+    # Comments tab (conditionally loaded)
+    if params[:tab] == "comments"
+      @pagy_comments, @user_comments = pagy(@user.comments.includes(:post).order(created_at: :desc), limit: 25)
+    end
+    @user_comments_count = @user.comments.count
+
     # Load chat conversations
     @conversations = @user.chat_conversations.includes(:chat_messages).order(updated_at: :desc)
     @total_messages = @user.chat_conversations.joins(:chat_messages).count
@@ -197,6 +203,7 @@ class Admin::UsersController < Admin::BaseController
     end
     redirect_to admin_user_path(@user, tab: "emails")
   end
+
 
   def summary
     @user = User.find(params[:id])

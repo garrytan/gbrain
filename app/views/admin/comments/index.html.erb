@@ -1,53 +1,18 @@
-<div class="admin-panel p-6">
-  <h1 class="text-xl font-semibold mb-4">Comments Pending Approval</h1>
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Comments</h1>
+    <div class="flex gap-1 flex-wrap">
+      <%= link_to "All", admin_comments_path, class: "btn #{params[:filter].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Shown", admin_comments_path(filter: "visible"), class: "btn #{params[:filter] == 'visible' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Approved (moderated)", admin_comments_path(filter: "moderated"), class: "btn #{params[:filter] == 'moderated' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Needs Approval", admin_comments_path(filter: "pending"), class: "btn #{params[:filter] == 'pending' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Hidden", admin_comments_path(filter: "hidden"), class: "btn #{params[:filter] == 'hidden' ? 'btn-tab-active' : 'btn-tab'}" %>
+    </div>
+  </div>
 
-  <% if @comments.any? %>
-    <div class="card">
-      <table>
-        <thead>
-          <tr>
-            <th>User</th>
-            <th>Comment</th>
-            <th>Post</th>
-            <th>Submitted</th>
-            <th style="text-align: right;">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @comments.each do |comment| %>
-            <tr id="<%= dom_id(comment) %>">
-              <td>
-                <div class="font-medium text-primary"><%= link_to comment.user.display_name, admin_user_path(comment.user), class: "link" %></div>
-                <div class="text-xs text-light"><%= comment.user.email_address %></div>
-              </td>
-              <td style="max-width: 400px;">
-                <p class="text-primary"><%= comment.body %></p>
-              </td>
-              <td>
-                <%= link_to comment.post.title, post_path(comment.post), class: "link", target: "_blank" %>
-              </td>
-              <td class="text-muted">
-                <%= time_ago_in_words(comment.created_at) %> ago
-              </td>
-              <td style="text-align: right;">
-                <div class="flex items-center justify-end gap-2">
-                  <%= button_to approve_admin_comment_path(comment), method: :patch, class: "btn btn-success", data: { turbo_submits_with: "Approving..." } do %>
-                    Approve
-                  <% end %>
-                  <%= button_to reject_admin_comment_path(comment), method: :patch, class: "btn btn-danger", data: { turbo_confirm: "Reject this comment?", turbo_submits_with: "Rejecting..." } do %>
-                    Reject
-                  <% end %>
-                </div>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-    <%== pagy_nav(@pagy) if @pagy.pages > 1 %>
-  <% else %>
-    <div class="text-muted text-center py-12">
-      <p>No comments awaiting approval.</p>
-    </div>
+  <%= render "comment_table", comments: @comments %>
+
+  <% if @pagy.last > 1 %>
+    <%== @pagy.series_nav %>
   <% end %>
 </div>

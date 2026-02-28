@@ -10,23 +10,65 @@ class Admin::CommentsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as @admin
   end
 
-  # ── Index (T13) ──
+  # ── Index ──
 
-  test "T13: index shows pending comments" do
+  test "index shows all comments by default" do
+    visible = @post.comments.create!(body: "Visible comment", user: @verified)
     @verified.update!(comments_require_approval: true)
     pending_comment = @post.comments.create!(body: "Pending comment", user: @verified)
+    hidden = @post.comments.create!(body: "Hidden comment", user: @verified)
+    hidden.hide!(by: @admin)
 
     get admin_comments_path
     assert_response :success
+    assert_includes response.body, "Visible comment"
     assert_includes response.body, "Pending comment"
+    assert_includes response.body, "Hidden comment"
   end
 
-  test "index does not show visible comments" do
-    @post.comments.create!(body: "Visible comment", user: @verified)
+  test "index filters by visible" do
+    visible = @post.comments.create!(body: "Visible comment", user: @verified)
+    @verified.update!(comments_require_approval: true)
+    @post.comments.create!(body: "Pending comment", user: @verified)
 
-    get admin_comments_path
+    get admin_comments_path(filter: "visible")
     assert_response :success
+    assert_includes response.body, "Visible comment"
+    assert_not_includes response.body, "Pending comment"
+  end
+
+  test "index filters by pending" do
+    @post.comments.create!(body: "Visible comment", user: @verified)
+    @verified.update!(comments_require_approval: true)
+    @post.comments.create!(body: "Pending comment", user: @verified)
+
+    get admin_comments_path(filter: "pending")
+    assert_response :success
+    assert_includes response.body, "Pending comment"
     assert_not_includes response.body, "Visible comment"
+  end
+
+  test "index filters by hidden" do
+    @post.comments.create!(body: "Visible comment", user: @verified)
+    hidden = @post.comments.create!(body: "Hidden comment", user: @verified)
+    hidden.hide!(by: @admin)
+
+    get admin_comments_path(filter: "hidden")
+    assert_response :success
+    assert_includes response.body, "Hidden comment"
+    assert_not_includes response.body, "Visible comment"
+  end
+
+  test "index filters by moderated users" do
+    @verified.update!(comments_require_approval: true)
+    moderated_comment = @post.comments.create!(body: "Moderated user comment", user: @verified)
+    moderated_comment.approve!(by: @admin)
+
+    @post.comments.create!(body: "Normal comment", user: @admin)
+
+    get admin_comments_path(filter: "moderated")
+    assert_response :success
+    assert_includes response.body, "Moderated user comment"
   end
 
   # ── Hide (T14) ──
@@ -68,14 +110,12 @@ class Admin::CommentsControllerTest < ActionDispatch::IntegrationTest
 
   # ── Approve (T16) ──
 
-  test "T16: approve sets pending to visible, fires ProcessCommentJob, logs audit" do
+  test "T16: approve sets pending to visible and logs audit event" do
     @verified.update!(comments_require_approval: true)
     comment = @post.comments.create!(body: "Pending", user: @verified)
 
     assert_difference "AdminAuditEvent.count", 1 do
-      assert_enqueued_with(job: ProcessCommentJob) do
-        patch approve_admin_comment_path(comment)
-      end
+      patch approve_admin_comment_path(comment)
     end
 
     comment.reload

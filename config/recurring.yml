@@ -39,6 +39,12 @@ production:
     queue: low
     schedule: at 3am every day
 
+  # Funnel snapshots - upsert today's visitor/signup/application counts
+  funnel_snapshot:
+    class: FunnelSnapshotJob
+    queue: low
+    schedule: every hour at minute 30
+
   # PostHog view counts - sync every 15 minutes
   posthog_view_sync:
     class: PosthogViewSyncJob

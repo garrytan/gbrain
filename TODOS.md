@@ -95,6 +95,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **DRY up eval YAML banned-opener patterns** — 17 files in `test/evals/cases/digest_email/` share identical AI-tell/self-correction exclusion patterns (~12 lines each). Extract to a shared `_shared_patterns.yml` that the eval runner merges into each case's `body_excludes`. Currently works fine with copy-paste; do this when the pattern list grows or new eval cases are added frequently. **Files:** `test/evals/digest_email_eval_runner.rb#load_all_cases`, `test/evals/cases/digest_email/*.yml`.
 
 ### Admin UI
+- [ ] **Funnel date-range picker** — Replace the fixed 24h/7d/30d/90d tabs with a calendar date-range selector (start date + end date). The `funnel_snapshots` table already stores daily rows, so the controller just needs `FunnelSnapshot.where(date: start..end)` instead of `totals_for(days)`. Enables arbitrary analysis windows and week-over-week comparison. **Files:** `app/controllers/admin/dashboard_controller.rb`, `app/views/admin/dashboard/index.html.erb`. **Depends on:** enough backfilled snapshot data to be useful.
 - [ ] **React DnD Kanban for story post management** — Kanban board with stories as columns, posts as cards. ~500 LOC React + ~50 LOC controller.
 - [ ] **DnD story ordering in admin** — Drag-and-drop reordering of stories in admin index.
 - [ ] **Story-level OG tags** — Custom Open Graph meta tags for `/stories/:id` pages.

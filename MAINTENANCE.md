@@ -287,6 +287,10 @@ bin/rails channels:backfill_users
 
 # Scrape avatars from social connections for users without avatars
 bin/rails avatars:scrape
+
+# Backfill funnel snapshots (visitors/signups/applications per day from PostHog + DB)
+bin/rails funnel:backfill           # last 90 days (default)
+bin/rails "funnel:backfill[180]"    # custom range
 ```
 
 ### Manual Digest Generation

@@ -10,25 +10,21 @@
 #
 class PosthogViewSyncService
   include VerboseLogging
-
-  API_BASE = "https://us.i.posthog.com".freeze
-  PROJECT_ID = "301850".freeze
+  include PosthogClient
 
   def initialize
-    @api_key = Rails.application.credentials.dig(:posthog, :api_key)
+    # posthog_api_key is lazy-loaded by PosthogClient
   end
 
   # Test PostHog API connectivity
   # Raises on failure, returns true on success
   def test_connection!
-    raise "PostHog API key not configured" unless @api_key.present?
+    raise "PostHog API key not configured" unless posthog_api_key.present?
 
     log "[PosthogViewSyncService].test_connection! - testing API connectivity"
 
     # Simple test: count recent pageviews via HogQL
-    response = make_request("/api/projects/#{PROJECT_ID}/query", {
-      query: { kind: "HogQLQuery", query: "SELECT count() FROM events WHERE event = '$pageview' AND timestamp >= now() - INTERVAL 1 DAY" }
-    })
+    response = posthog_query("SELECT count() FROM events WHERE event = '$pageview' AND timestamp >= now() - INTERVAL 1 DAY")
 
     if response[:results]
       count = response[:results]&.first&.first || 0
@@ -42,7 +38,7 @@ class PosthogViewSyncService
   # Sync view counts for all published posts
   # Returns hash with :success, :failed, :errors counts
   def sync_all
-    raise "PostHog API key not configured" unless @api_key.present?
+    raise "PostHog API key not configured" unless posthog_api_key.present?
 
     results = { success: 0, failed: 0, skipped: 0, errors: [] }
     log "[PosthogViewSyncService].sync_all - starting sync"
@@ -128,9 +124,7 @@ class PosthogViewSyncService
       ORDER BY views DESC
     SQL
 
-    response = make_request("/api/projects/#{PROJECT_ID}/query", {
-      query: { kind: "HogQLQuery", query: query }
-    })
+    response = posthog_query(query)
 
     # Parse response: extract slug from URL, aggregate counts per slug
     results = Hash.new(0)
@@ -170,9 +164,7 @@ class PosthogViewSyncService
       GROUP BY url
     SQL
 
-    response = make_request("/api/projects/#{PROJECT_ID}/query", {
-      query: { kind: "HogQLQuery", query: query }
-    })
+    response = posthog_query(query)
 
     results = {}
     if response[:results]
@@ -197,26 +189,6 @@ class PosthogViewSyncService
   rescue => e
     log "[PosthogViewSyncService].fetch_median_time_on_page_by_slug - ERROR: #{e.message}"
     {}
-  end
-
-  def make_request(endpoint, body)
-    uri = URI("#{API_BASE}#{endpoint}")
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = true
-    http.read_timeout = 30
-
-    request = Net::HTTP::Post.new(uri)
-    request["Authorization"] = "Bearer #{@api_key}"
-    request["Content-Type"] = "application/json"
-    request.body = body.to_json
-
-    response = http.request(request)
-
-    unless response.is_a?(Net::HTTPSuccess)
-      raise "PostHog API error: #{response.code} - #{response.body}"
-    end
-
-    JSON.parse(response.body, symbolize_names: true)
   end
 
   def log_summary(results)

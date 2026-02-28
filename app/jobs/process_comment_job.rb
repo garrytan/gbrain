@@ -8,20 +8,26 @@ class ProcessCommentJob < ApplicationJob
     post = comment.post
     commenter = comment.user
 
-    # Always notify admins
+    # 1. AI moderation scoring
+    moderation = CommentModerationService.new(comment).score
+    comment.update!(
+      moderation_score: moderation[:score],
+      moderation_reasoning: moderation[:reasoning]
+    )
+
+    # 2. Auto-hold: if score is dangerously low and comment was auto-approved
+    if moderation[:score] < Comment::AUTO_HOLD_THRESHOLD && comment.visible?
+      comment.update!(moderation_status: "pending_approval")
+      Rails.logger.info("[ProcessCommentJob] Auto-held comment ##{comment_id} (score: #{moderation[:score]})")
+    end
+
+    # 3. Always notify admins (email includes score + status)
     CommentMailer.admin_notification(comment).deliver_later
 
-    # Notify subscribers (excluding commenter, skipping bounced)
-    CommentSubscription
-      .for_post(post)
-      .excluding_user(commenter)
-      .includes(:user)
-      .find_each do |subscription|
-        next if EmailEvent.bounced?(subscription.user.email_address)
-        CommentMailer.subscriber_notification(comment, subscription.user).deliver_later
-      end
+    # 4. Notify subscribers only if comment is approved
+    Comment.notify_subscribers(comment)
 
-    # Extract memories from comment text
+    # 5. Extract memories from comment text (always)
     memories = MemoryExtractionService.extract(
       text: comment.body,
       context: "Comment on: #{post.title}",
@@ -38,7 +44,7 @@ class ProcessCommentJob < ApplicationJob
       )
     end
 
-    Rails.logger.info("[ProcessCommentJob] Processed comment ##{comment_id}: #{memories.size} memories extracted")
+    Rails.logger.info("[ProcessCommentJob] Processed comment ##{comment_id}: score=#{moderation[:score]}, status=#{comment.moderation_status}, #{memories.size} memories")
   rescue => e
     Rails.logger.error("[ProcessCommentJob] Failed for comment ##{comment_id}: #{e.class} - #{e.message}")
   end

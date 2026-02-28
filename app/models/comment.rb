@@ -1,29 +1,32 @@
+# Comment moderation states:
+#
+#                      User posts comment
+#                             |
+#                   user.comments_require_approval?
+#                      /                \
+#                    no                 yes
+#                    /                    \
+#              +----------+        +-----------------+
+#              | visible  |        | pending_approval|
+#              +----+-----+        +-------+---------+
+#                   |                /           \
+#              admin hides     approve!(by:)  reject!(by:)
+#                   |              /               \
+#              +----------+  +----------+    +----------+
+#              |  hidden  |  | visible  |    |  hidden  |
+#              +----+-----+  +----------+    +----------+
+#                   |
+#              unhide!(by:)
+#                   |
+#              +----------+
+#              | visible  |
+#              +----------+
+#
+# Auto-hold: ProcessCommentJob moves visible -> pending_approval if AI score < 20
+#
 class Comment < ApplicationRecord
-  # Moderation state machine:
-  #
-  #                      User posts comment
-  #                             │
-  #                   user.comments_require_approval?
-  #                      /                \
-  #                    no                 yes
-  #                    /                    \
-  #              ┌──────────┐        ┌─────────────────┐
-  #              │ visible  │        │ pending_approval │
-  #              └────┬─────┘        └───────┬─────────┘
-  #                   │                /           \
-  #              admin hides     approve!(by:)  reject!(by:)
-  #                   │              /               \
-  #              ┌──────────┐  ┌──────────┐    ┌──────────┐
-  #              │  hidden  │  │ visible  │    │  hidden  │
-  #              └────┬─────┘  └──────────┘    └──────────┘
-  #                   │
-  #              unhide!(by:)
-  #                   │
-  #              ┌──────────┐
-  #              │ visible  │
-  #              └──────────┘
-
   MODERATION_STATUSES = %w[visible hidden pending_approval].freeze
+  AUTO_HOLD_THRESHOLD = 20
 
   belongs_to :post
   belongs_to :user
@@ -40,11 +43,10 @@ class Comment < ApplicationRecord
   scope :visible, -> { where(moderation_status: "visible") }
   scope :pending_approval, -> { where(moderation_status: "pending_approval") }
   scope :hidden_by_admin, -> { where(moderation_status: "hidden") }
+  scope :from_moderated_users, -> {
+    joins(:user).where(users: { comments_require_approval: true }, moderation_status: "visible")
+  }
 
-  # Returns comments visible to a specific user:
-  # - Admins see everything
-  # - Logged-in users see visible comments + their own (any status)
-  # - Anonymous users see visible only
   scope :visible_to, ->(user) {
     if user&.admin?
       all
@@ -57,10 +59,8 @@ class Comment < ApplicationRecord
 
   before_validation :set_initial_moderation_status, on: :create
 
-  # Invalidate the parent post's show page cache when comments change
   after_commit :invalidate_post_show_cache, on: [:create, :update, :destroy]
 
-  # Notify admins + subscribers, extract memories (only for visible comments)
   after_create_commit :process_comment
 
   def visible?
@@ -91,6 +91,21 @@ class Comment < ApplicationRecord
     update!(moderation_status: "hidden", moderated_at: Time.current, moderated_by: by)
   end
 
+  # Extracted subscriber notification logic — called from ProcessCommentJob
+  # and Admin::CommentsController#approve (DRY)
+  def self.notify_subscribers(comment)
+    return unless comment.visible?
+
+    CommentSubscription
+      .for_post(comment.post)
+      .excluding_user(comment.user)
+      .includes(:user)
+      .find_each do |subscription|
+        next if EmailEvent.bounced?(subscription.user.email_address)
+        CommentMailer.subscriber_notification(comment, subscription.user).deliver_later
+      end
+  end
+
   private
 
   def set_initial_moderation_status
@@ -100,7 +115,7 @@ class Comment < ApplicationRecord
   end
 
   def process_comment
-    ProcessCommentJob.perform_later(id) if visible?
+    ProcessCommentJob.perform_later(id)
   end
 
   def invalidate_post_show_cache

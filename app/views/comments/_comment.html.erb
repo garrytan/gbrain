@@ -1,4 +1,4 @@
-<div id="<%= dom_id(comment) %>" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 <%= comment.parent_id.present? ? 'ml-8' : '' %>">
+<div id="<%= dom_id(comment) %>" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 <%= comment.parent_id.present? ? 'ml-8' : '' %><%= ' opacity-50' if current_user&.admin? && !comment.visible? %>">
   <div class="flex items-start justify-between mb-2">
     <div class="flex items-center flex-wrap gap-y-1">
       <%= render "shared/avatar", user: comment.user, size: 32 %>
@@ -17,6 +17,10 @@
 
       <%# Admin-only moderation badges %>
       <% if current_user&.admin? %>
+        <% if comment.moderation_score %>
+          <% score_color = comment.moderation_score >= 70 ? "#16a34a" : comment.moderation_score >= 40 ? "#ca8a04" : "#dc2626" %>
+          <span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded text-xs font-semibold" style="color: <%= score_color %>;" title="<%= comment.moderation_reasoning %>"><%= comment.moderation_score %>/100</span>
+        <% end %>
         <% if comment.hidden? %>
           <span class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-700">Hidden</span>
           <% if comment.moderated_by %>

@@ -1095,7 +1095,9 @@ CREATE TABLE public.comments (
     user_id bigint NOT NULL,
     moderation_status character varying DEFAULT 'visible'::character varying NOT NULL,
     moderated_at timestamp(6) without time zone,
-    moderated_by_id bigint
+    moderated_by_id bigint,
+    moderation_score integer,
+    moderation_reasoning text
 );
 
 
@@ -1893,6 +1895,40 @@ CREATE SEQUENCE public.follow_ups_id_seq
 --
 
 ALTER SEQUENCE public.follow_ups_id_seq OWNED BY public.follow_ups.id;
+
+
+--
+-- Name: funnel_snapshots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.funnel_snapshots (
+    id bigint NOT NULL,
+    date date NOT NULL,
+    visitors integer,
+    signups integer NOT NULL,
+    applications integer NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: funnel_snapshots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.funnel_snapshots_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: funnel_snapshots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.funnel_snapshots_id_seq OWNED BY public.funnel_snapshots.id;
 
 
 --
@@ -4037,6 +4073,13 @@ ALTER TABLE ONLY public.follow_ups ALTER COLUMN id SET DEFAULT nextval('public.f
 
 
 --
+-- Name: funnel_snapshots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.funnel_snapshots ALTER COLUMN id SET DEFAULT nextval('public.funnel_snapshots_id_seq'::regclass);
+
+
+--
 -- Name: highlight_sets id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4701,6 +4744,14 @@ ALTER TABLE ONLY public.figures
 
 ALTER TABLE ONLY public.follow_ups
     ADD CONSTRAINT follow_ups_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: funnel_snapshots funnel_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.funnel_snapshots
+    ADD CONSTRAINT funnel_snapshots_pkey PRIMARY KEY (id);
 
 
 --
@@ -6168,6 +6219,13 @@ CREATE INDEX index_follow_ups_on_user_id_and_status ON public.follow_ups USING b
 --
 
 CREATE INDEX index_follow_ups_on_user_reply_id ON public.follow_ups USING btree (user_reply_id);
+
+
+--
+-- Name: index_funnel_snapshots_on_date; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_funnel_snapshots_on_date ON public.funnel_snapshots USING btree (date);
 
 
 --
@@ -8636,6 +8694,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260228010931'),
 ('20260227152534'),
 ('20260227070359'),
 ('20260227061919'),
@@ -8643,6 +8702,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260227015710'),
 ('20260227015709'),
 ('20260227015045'),
+('20260227005013'),
 ('20260225051005'),
 ('20260224164650'),
 ('20260224082133'),

@@ -6,10 +6,13 @@ class CommentMailer < ApplicationMailer
     @commenter = comment.user
     @post = comment.post
     @post_url = post_url(@post)
+    @admin_comments_url = admin_comments_url(comment_id: comment.id)
+    @needs_approval = comment.pending_approval?
 
+    subject_prefix = @needs_approval ? "[NEEDS APPROVAL] " : ""
     mail(
       to: ADMIN_RECIPIENTS,
-      subject: "New comment on \"#{@post.title}\" by #{@commenter.display_name}"
+      subject: "#{subject_prefix}New comment on \"#{@post.title}\" by #{@commenter.display_name}"
     )
   end
 

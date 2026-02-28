@@ -168,7 +168,6 @@ Rails.application.routes.draw do
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
-    resources :chats, only: %i[index show]
     resources :comments, only: [:index] do
       member do
         patch :hide
@@ -177,6 +176,7 @@ Rails.application.routes.draw do
         patch :reject
       end
     end
+    resources :chats, only: %i[index show]
     resources :posts do
       member do
         patch :approve
