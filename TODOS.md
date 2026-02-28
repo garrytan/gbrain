@@ -9,9 +9,6 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [x] **Drag-to-reorder tweets** — DONE (v1.7.0.0): `@dnd-kit` + `MOVE_TWEET` reducer action + SortableTweetCard wrapper.
 - [x] **Real X.com avatar in tweet composer** — DONE (v1.7.0.0): Shows Garry's X profile image from SocialConnection, falls back to position number.
 
-### Email System
-- [ ] **Daily digests** — Move from weekly to daily email digests. DigestRun already has `frequency` column, currently only `%w[weekly]`. Need to add "daily", adjust content selection, ensure admin approval workflow is fast enough.
-
 ### Infrastructure
 - [x] **Tool failure resilience in ToolCallingLoop** — DONE: Added per-tool `rescue => e` in execute_tool_calls. On error, feeds error message back to LLM as `tool_result` with `is_error: true` so it can retry or pivot. Logs error in tool_call_log with error class. Emits `:tool_error` callback. All 4 consumers (ChatResponderService, ResponseGenerationService, XThreadDesignerService, ApplicantAffinityScorer) benefit automatically.
 

@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.6.0] - 2026-02-27
+
+### Added
+- **Trigram typo tolerance for search** — enables `pg_trgm` extension with `word_similarity()` fallback on post titles. When keyword search returns fewer than 3 results, tries trigram matching to catch typos like "housin" → "housing". Falls back to semantic/RAG search if trigram also returns too few. GIN trigram index on `posts.title` for fast lookups.
+
+### Changed
+- **Search fallback chain expanded** — keyword → trigram → semantic (was keyword → semantic). Trigram layer skipped in typeahead mode where prefix matching already handles partial input.
+
 ## [1.10.5.0] - 2026-02-27
 
 ### Added

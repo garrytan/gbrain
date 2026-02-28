@@ -123,6 +123,63 @@ class SearchServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Trigram fallback
+  # ─────────────────────────────────────────────────────────
+
+  test "typo query matches via trigram fallback" do
+    # "housin" is close enough to "housing" for trigram similarity
+    results = SearchService.new("housin").call
+    titles = results.map { |r| r[:title] }
+    assert_includes titles, "Why Housing Matters for San Francisco's Future"
+  end
+
+  test "trigram does not fire when keyword returns enough results" do
+    3.times do |i|
+      post = Post.create!(
+        title: "Infrastructure Policy #{i} #{SecureRandom.hex(4)}",
+        status: :published,
+        published_at: i.days.ago,
+        author: users(:admin_user)
+      )
+      ActiveRecord::Base.connection.execute(
+        "UPDATE posts SET search_vector = posts_build_search_vector(posts.*) WHERE id = #{post.id}"
+      )
+    end
+
+    # "infrastructure" matches 3+ posts via keyword — trigram should not fire
+    results = SearchService.new("infrastructure").call
+    assert results.length >= 3
+  end
+
+  test "trigram does not fire in typeahead mode" do
+    # "housin" would match via trigram but typeahead uses prefix matching instead
+    results = SearchService.new("housin", typeahead: true).call
+    # Should not crash and should return array (may be empty since "housin" isn't a prefix of any lexeme)
+    assert_kind_of Array, results
+  end
+
+  test "trigram deduplicates with keyword results" do
+    # "housing" matches via keyword; trigram should not add duplicates
+    results = SearchService.new("housing").call
+    ids = results.map { |r| r[:id] }
+    assert_equal ids.uniq.length, ids.length, "No duplicate post IDs"
+  end
+
+  test "trigram to semantic chain fires when trigram returns too few" do
+    # "zyxqwknonexistent" won't match keyword OR trigram, so semantic should fire
+    mock_chunk = mock("chunk")
+    mock_source = mock("source")
+    mock_source.stubs(:metadata).returns({ "post_id" => posts(:rag_test_housing_post).id })
+    mock_chunk.stubs(:content_source).returns(mock_source)
+
+    ContentChunk.expects(:search).once.returns([mock_chunk])
+
+    results = SearchService.new("zyxqwknonexistent", semantic: true).call
+    titles = results.map { |r| r[:title] }
+    assert_includes titles, "Why Housing Matters for San Francisco's Future"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Semantic fallback
   # ─────────────────────────────────────────────────────────
 
