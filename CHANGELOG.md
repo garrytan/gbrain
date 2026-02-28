@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.9.0] - 2026-02-28
+
+### Fixed
+- Stale sidebar counts after approve/reject/skip in MembershipReviewer and DigestReviewer — `refetchCounts()` now fires after every successful POST, fixing race condition where "Send All Queued" button stayed disabled after approving the last member
+- Flaky comment-moderation E2E test — scope pending comment locator to table, fix Reject→Hide button assertion, truncate comments table between runs
+- Brittle batch_regenerate_welcome tests now resilient to additional applied membership fixtures
+
+### Added
+- E2E Playwright tests for membership reviewer: approve via keyboard shortcut, Send All Queued button enabling, and send flow
+- E2E fixture infrastructure: applicant user, welcome email, expanded fixture loader with comment/audit table truncation
+
+### Changed
+- AddCommentModeration migration made idempotent with column/index/FK existence checks for prod DB restore compatibility
+
 ## [1.10.8.2] - 2026-02-28
 
 ### Changed
