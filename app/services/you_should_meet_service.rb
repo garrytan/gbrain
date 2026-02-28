@@ -69,13 +69,15 @@ class YouShouldMeetService
     profiles_text = attendees.map { |u| format_profile_compact(u) }.join("\n\n")
     prompt = build_clustering_prompt(profiles_text, attendees.size)
 
+    # Stream to keep connection alive for large prompts (252+ attendees)
     response = @llm.chat(
       messages: [{ role: :user, content: prompt }],
       system: clustering_system_prompt,
       tools: [CLUSTER_TOOL],
       tool_choice: { type: "tool", name: "cluster_attendees" },
-      max_tokens: 16384
-    )
+      max_tokens: 16384,
+      stream: true
+    ) { |_chunk| } # no-op block; streaming keeps connection alive
 
     tool_use = response[:tool_use]&.first
     return nil unless tool_use
@@ -83,41 +85,66 @@ class YouShouldMeetService
     input.is_a?(Hash) ? input["groups"] || input[:groups] : nil
   end
 
+  PHASE2_CONCURRENCY = 5
+
   def summarize_groups(groups_data, attendees)
     attendees_by_id = attendees.index_by(&:id)
+    results = Array.new(groups_data.size)
+    mutex = Mutex.new
 
-    groups_data.map do |gd|
-      user_ids = (gd["user_ids"] || gd[:user_ids] || []).map(&:to_i)
-      group_users = user_ids.filter_map { |id| attendees_by_id[id] }
-
-      if group_users.empty?
-        log "  Skipping group '#{gd["name"] || gd[:name]}' — no valid users"
-        next gd
+    groups_data.each_slice(PHASE2_CONCURRENCY).with_index do |batch, batch_idx|
+      threads = batch.each_with_index.map do |gd, i|
+        global_idx = batch_idx * PHASE2_CONCURRENCY + i
+        Thread.new do
+          result = summarize_single_group(gd, attendees_by_id)
+          mutex.synchronize { results[global_idx] = result }
+        end
       end
+      threads.each(&:join)
+      log "  Batch #{batch_idx + 1} complete (#{[((batch_idx + 1) * PHASE2_CONCURRENCY), groups_data.size].min}/#{groups_data.size} groups)"
+    end
 
-      profiles_text = group_users.map { |u| format_profile_full(u) }.join("\n\n")
-      summaries = generate_summaries(profiles_text, gd)
+    results
+  end
 
-      if summaries
-        gd.merge("member_profiles" => summaries)
-      else
-        # Fallback: name-only profiles when summary fails
-        log "  Summary failed for group '#{gd["name"] || gd[:name]}', using fallback profiles"
-        fallback = group_users.map { |u| { "user_id" => u.id, "name" => u.name, "summary" => "" } }
-        gd.merge("member_profiles" => fallback)
-      end
+  def summarize_single_group(gd, attendees_by_id)
+    group_name = gd["name"] || gd[:name]
+    user_ids = (gd["user_ids"] || gd[:user_ids] || []).map(&:to_i)
+    group_users = user_ids.filter_map { |id| attendees_by_id[id] }
+
+    if group_users.empty?
+      log "  Skipping group '#{group_name}' — no valid users"
+      return gd
+    end
+
+    profiles_text = group_users.map { |u| format_profile_full(u) }.join("\n\n")
+    # Each thread gets its own LLM client to avoid connection sharing
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    summaries = generate_summaries_with_llm(llm, profiles_text, gd)
+
+    if summaries
+      gd.merge("member_profiles" => summaries)
+    else
+      log "  Summary failed for group '#{group_name}', using fallback profiles"
+      fallback = group_users.map { |u| { "user_id" => u.id, "name" => u.name, "summary" => "" } }
+      gd.merge("member_profiles" => fallback)
     end
   end
 
   def generate_summaries(profiles_text, group_data)
+    generate_summaries_with_llm(@llm, profiles_text, group_data)
+  end
+
+  def generate_summaries_with_llm(llm, profiles_text, group_data)
     prompt = build_summary_prompt(profiles_text, group_data)
 
-    response = @llm.chat(
+    response = llm.chat(
       messages: [{ role: :user, content: prompt }],
       tools: [SUMMARY_TOOL],
       tool_choice: { type: "tool", name: "write_introductions" },
-      max_tokens: 4096
-    )
+      max_tokens: 4096,
+      stream: true
+    ) { |_chunk| }
 
     tool_use = response[:tool_use]&.first
     return nil unless tool_use
