@@ -742,6 +742,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       if (current.welcome_email && snapshotEditBody !== snapshotGeneratedBody) body.final_body = snapshotEditBody;
       if (current.welcome_email && snapshotEditSubject !== snapshotGeneratedSubject) body.final_subject = snapshotEditSubject;
       await apiFetch(url, csrfToken, { method: 'POST', body: JSON.stringify(body) });
+      refetchCounts();
     } catch {
       updateListItemStatus(id, 'generated');
       setDetail(prev => prev && prev.welcome_email
@@ -753,7 +754,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       setLoadingAction(null);
       actionInFlightRef.current = false;
     }
-  }, [current, loadingAction, reviewUrl, csrfToken, editSubject, editBody, findNextToReview]);
+  }, [current, loadingAction, reviewUrl, csrfToken, editSubject, editBody, findNextToReview, refetchCounts]);
 
   const handleApproveOnly = useCallback(async () => {
     if (!current || loadingAction) return;
@@ -765,12 +766,13 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/approve.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
     } catch {
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
     }
-  }, [current, loadingAction, reviewUrl, csrfToken]);
+  }, [current, loadingAction, reviewUrl, csrfToken, refetchCounts]);
 
   const handleReject = useCallback(async () => {
     if (!current || loadingAction) return;
@@ -783,12 +785,13 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/reject.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
     } catch {
       showToast('Error rejecting');
     } finally {
       setLoadingAction(null);
     }
-  }, [current, loadingAction, reviewUrl, csrfToken]);
+  }, [current, loadingAction, reviewUrl, csrfToken, refetchCounts]);
 
   const handleUnreject = useCallback(async () => {
     if (!current || loadingAction) return;
@@ -802,6 +805,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/unreject.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
     } catch {
       // Revert on failure
       updateListItemStatus(id, 'rejected');
@@ -810,7 +814,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     } finally {
       setLoadingAction(null);
     }
-  }, [current, loadingAction, reviewUrl, csrfToken]);
+  }, [current, loadingAction, reviewUrl, csrfToken, refetchCounts]);
 
   const handleSkip = useCallback(async () => {
     if (!current || !canSkip) return;
@@ -828,6 +832,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/skip.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
     } catch {
       // Revert on failure — if removed, refetch to restore
       if (activeFilter === 'to_review') {
@@ -838,7 +843,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       setDetail(prev => prev ? { ...prev, skipped_at: null } : prev);
       showToast('Error skipping');
     }
-  }, [current, canSkip, activeFilter, removeAndAdvance, findNextToReview, reviewUrl, csrfToken]);
+  }, [current, canSkip, activeFilter, removeAndAdvance, findNextToReview, reviewUrl, csrfToken, refetchCounts]);
 
   const handleUnskip = useCallback(async () => {
     if (!current || !canUnskip) return;
@@ -850,13 +855,14 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/unskip.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
     } catch {
       // Revert on failure
       updateListItemStatus(id, 'skipped');
       setDetail(prev => prev ? { ...prev, skipped_at: new Date().toISOString() } : prev);
       showToast('Error unskipping');
     }
-  }, [current, canUnskip, reviewUrl, csrfToken]);
+  }, [current, canUnskip, reviewUrl, csrfToken, refetchCounts]);
 
   const handleSkipOrUnskip = useCallback(() => {
     if (current?.skipped_at) handleUnskip();
