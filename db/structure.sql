@@ -1107,11 +1107,11 @@ CREATE TABLE public.comments (
     post_id bigint NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL,
-    moderation_status character varying DEFAULT 'visible'::character varying NOT NULL,
-    moderated_at timestamp(6) without time zone,
-    moderated_by_id bigint,
+    moderation_status character varying DEFAULT 'approved'::character varying NOT NULL,
     moderation_score integer,
-    moderation_reasoning text
+    moderation_reasoning text,
+    moderated_at timestamp(6) without time zone,
+    moderated_by_id bigint
 );
 
 
@@ -3581,6 +3581,7 @@ CREATE TABLE public.users (
     force_password_reset boolean DEFAULT false NOT NULL,
     comment_notifications boolean DEFAULT true NOT NULL,
     date_of_birth date,
+    require_comment_approval boolean DEFAULT false NOT NULL,
     comments_require_approval boolean DEFAULT false NOT NULL
 );
 
