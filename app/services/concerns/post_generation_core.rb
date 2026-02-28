@@ -193,22 +193,35 @@ module PostGenerationCore
       structured[:body] = strip_em_dashes(structured[:body])
     end
 
-    # PHASE 3: SOURCE AUDIT
+    # PHASE 3: FACT-CHECK (MEGA) or SOURCE AUDIT (quick/LFG)
     if structured[:body].present?
       begin
-        @post&.update_column(:generation_status, "phase_3_source_audit")
-        @processing_run&.start_phase_3!
-        existing_urls = extract_existing_urls(structured[:body], structured[:related_links])
-        audit_result = run_source_audit(structured[:body], existing_urls)
-        if audit_result&.dig(:audit, :claims_sourced).to_i > 0
-          structured[:body] = audit_result[:patched_body]
+        existing_urls = UrlExtractor.extract(structured[:body], structured[:related_links])
+
+        if @synthesis_context.present? && AppConstants.fact_check&.dig(:enabled)
+          # MEGA: full fact-check, store proposals for review (NOT auto-applied)
+          @post&.update_column(:generation_status, "phase_3_fact_check")
+          @processing_run&.start_phase_3!
+          fc_result = FactCheckService.new(
+            body: structured[:body], mode: :editor, existing_urls: existing_urls, post: @post
+          ).check
+          structured[:fact_check] = fc_result.merge("status" => "pending_review")
+          @processing_run&.complete_phase_3!
+        elsif AppConstants.source_audit&.dig(:enabled)
+          # Quick/LFG: existing source audit (auto-apply links)
+          @post&.update_column(:generation_status, "phase_3_source_audit")
+          @processing_run&.start_phase_3!
+          audit_result = run_source_audit(structured[:body], existing_urls)
+          if audit_result&.dig(:audit, :claims_sourced).to_i > 0
+            structured[:body] = audit_result[:patched_body]
+          end
+          structured[:source_audit] = audit_result&.dig(:audit) || {}
+          @processing_run&.complete_phase_3!
         end
-        structured[:source_audit] = audit_result&.dig(:audit) || {}
-        @processing_run&.complete_phase_3!
       rescue => e
-        log_info "[PostGenerationCore] Phase 3 source audit failed (non-fatal): #{e.class}: #{e.message}"
+        log_info "[PostGenerationCore] Phase 3 failed (non-fatal): #{e.class}: #{e.message}"
         Sentry.capture_exception(e) if defined?(Sentry)
-        structured[:source_audit] = { error: e.message }
+        structured[:source_audit] = { error: e.message } unless structured[:fact_check]
         @processing_run&.complete_phase_3!
       end
     end
@@ -855,22 +868,6 @@ module PostGenerationCore
   # Phase 3: Run source audit to find and patch unsourced claims
   def run_source_audit(body, existing_urls)
     SourceAuditService.new(body, existing_urls: existing_urls).audit
-  end
-
-  # Extract all URLs already present in the body and related_links
-  def extract_existing_urls(body, related_links)
-    urls = Set.new
-
-    # Extract markdown links from body: [text](url)
-    body.scan(/\[.*?\]\((https?:\/\/[^\)]+)\)/).each { |m| urls << m[0] }
-
-    # Extract from related_links array
-    Array(related_links).each do |link|
-      url = link.is_a?(Hash) ? (link[:url] || link["url"]) : link.to_s
-      urls << url if url.present?
-    end
-
-    urls.to_a
   end
 
   def attach_featured_image(post, media_id)

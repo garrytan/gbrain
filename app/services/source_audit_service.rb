@@ -57,8 +57,9 @@ class SourceAuditService
     log "[SourceAuditService].audit - #{patches.size} patches proposed"
 
     # Step 4: Apply patches safely
-    patched_body = apply_patches(@body, patches)
-    applied = patches.count { |p| p[:applied] }
+    patch_result = SafeTextPatcher.apply_patches(@body, patches)
+    patched_body = patch_result[:patched_body]
+    applied = patch_result[:applied_count]
     log "[SourceAuditService].audit - #{applied}/#{patches.size} patches applied"
 
     {
@@ -213,24 +214,6 @@ class SourceAuditService
   rescue => e
     log "[SourceAuditService].propose_patches - error: #{e.class}: #{e.message}"
     []
-  end
-
-  # Step 4: Apply patches safely (exact match, unique occurrence only)
-  def apply_patches(body, patches)
-    result = body.dup
-    patches.each do |patch|
-      original = patch[:original_text]
-      next if original.blank? || patch[:patched_text].blank?
-      next if original == patch[:patched_text]
-
-      # Only apply if the original text appears exactly once
-      occurrences = result.scan(original).size
-      if occurrences == 1
-        result = result.sub(original, patch[:patched_text])
-        patch[:applied] = true
-      end
-    end
-    result
   end
 
   def extraction_prompt
