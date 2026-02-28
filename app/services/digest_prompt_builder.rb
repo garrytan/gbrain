@@ -73,7 +73,8 @@ class DigestPromptBuilder
       digest_voice_section,
       accuracy_section,
       format_section,
-      special_instructions_section
+      special_instructions_section,
+      engagement_style_section
     ].compact.join("\n")
   end
 
@@ -421,6 +422,12 @@ class DigestPromptBuilder
   def special_instructions_section
     return nil unless @special_instructions.present?
     "\n## Special Instructions\n#{@special_instructions}"
+  end
+
+  # Engagement directive passed through from DigestContextBuilder as a string.
+  # Returns nil for neutral-tier users (no injection).
+  def engagement_style_section
+    @user_context[:engagement_directive]
   end
 
   def subscriber_pitch_section

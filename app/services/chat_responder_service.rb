@@ -1,5 +1,6 @@
 class ChatResponderService
   include ToolCallingLoop
+  include EngagementTierConcern
 
   TOOLS = [
     ChatTools::CandidateLookupTool,
@@ -145,6 +146,8 @@ class ChatResponderService
 
   def build_system_prompt
     prompt = load_system_prompt
+    directive = engagement_style_directive(@user)
+    prompt += "\n\n#{directive}" if directive
     # Admin gets full user context (superset of regular users, not stripped down)
     prompt += "\n\n## User Context\n"
     prompt += @context_builder.build_user_context

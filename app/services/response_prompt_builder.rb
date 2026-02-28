@@ -6,6 +6,7 @@
 # tool-calling loop finds articles via SearchKnowledgeTool.
 class ResponsePromptBuilder
   include GarryVoiceConcern
+  include EngagementTierConcern
   include Rails.application.routes.url_helpers
 
   def initialize(reply:, conversation_thread:, user:, screening:, articles: [], instructions: nil)
@@ -34,7 +35,8 @@ class ResponsePromptBuilder
       tool_instructions_section,
       rewrite_examples_section,
       voice_dna,
-      email_voice_section
+      email_voice_section,
+      engagement_style_directive(@user)
     ].compact.join("\n\n")
   end
 

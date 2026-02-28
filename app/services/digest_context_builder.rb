@@ -1,5 +1,6 @@
 class DigestContextBuilder
   include VerboseLogging
+  include EngagementTierConcern
 
   # Build user context and enrich post catalog for one user.
   # Returns { user_context:, posts: } or nil if user should be skipped.
@@ -35,6 +36,7 @@ class DigestContextBuilder
     return false if @user.email_address.blank?
     return false if @membership&.rejected?
     return false if EmailEvent.bounced?(@user.email_address)
+    return false if @user.engagement_tier == :negative
     true
   end
 
@@ -86,7 +88,10 @@ class DigestContextBuilder
       digest_count: sent_digest_count,
 
       # Post IDs already emailed to this user (for auditing dedup)
-      previously_sent_post_ids: previously_sent_post_ids.to_a
+      previously_sent_post_ids: previously_sent_post_ids.to_a,
+
+      # Engagement directive (string or nil) — passed through to DigestPromptBuilder
+      engagement_directive: engagement_style_directive(@user)
     }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
