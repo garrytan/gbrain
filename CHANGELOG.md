@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.10.1] - 2026-02-28
+
+### Removed
+- Hard delete action from digest admin — digests now use soft-delete (archive) only, with restore from the "Archived" filter
+
+### Fixed
+- Digest action column layout — archive icon and Review link now properly aligned inline
+
 ## [1.10.10.0] - 2026-02-28
 
 ### Added
