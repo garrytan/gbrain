@@ -1,0 +1,30 @@
+<div class="bg-earth-dark text-white px-3 py-1 flex items-center justify-between text-xs" data-testid="dev-toolbar">
+  <div class="flex items-center gap-3">
+    <span class="bg-green-600 text-white px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide">DEV</span>
+    <span class="text-water-light font-mono text-[11px]"><%= dev_git_branch %></span>
+    <span class="text-hills text-[11px]"><%= dev_workspace_name %></span>
+  </div>
+
+  <div class="flex items-center gap-1">
+    <% if authenticated? && current_user %>
+      <span class="text-water text-[11px] mr-1"><%= current_user.email_address %></span>
+    <% end %>
+
+    <%= button_to "Admin", dev_login_path(role: "admin"), method: :post,
+        class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.admin? ? 'bg-white text-earth-dark' : 'text-water-light hover:text-white hover:bg-hills/30'}",
+        data: { turbo_submits_with: "..." } %>
+
+    <%= button_to "Member", dev_login_path(role: "approved"), method: :post,
+        class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.member? && !current_user&.admin? ? 'bg-white text-earth-dark' : 'text-water-light hover:text-white hover:bg-hills/30'}",
+        data: { turbo_submits_with: "..." } %>
+
+    <%= button_to "Unapproved", dev_login_path(role: "unapproved"), method: :post,
+        class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.pending_review? ? 'bg-white text-earth-dark' : 'text-water-light hover:text-white hover:bg-hills/30'}",
+        data: { turbo_submits_with: "..." } %>
+
+    <%= button_to "Log out", dev_logout_path, method: :delete,
+        class: "px-2 py-0.5 rounded text-[11px] font-medium text-water-light hover:text-white hover:bg-hills/30 transition-colors #{!authenticated? ? 'opacity-40' : ''}",
+        disabled: !authenticated?,
+        data: { turbo_submits_with: "..." } %>
+  </div>
+</div>
