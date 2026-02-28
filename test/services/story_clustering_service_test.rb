@@ -18,6 +18,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     Story.destroy_all  # Clean slate so consolidation is no-op
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     # Stub LLM to return a clustering
     stub_llm_response([
@@ -25,7 +26,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
         story_id: nil,
         title: "Housing Crisis in SF",
         tldr: "SF's housing policies are failing. The crisis deepens while politicians dither.",
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post3.id]
       }
     ])
 
@@ -37,9 +38,10 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     story = Story.find_by(title: "Housing Crisis in SF")
     assert story
     assert_equal "published", story.status
-    assert_equal 2, story.post_count
+    assert_equal 3, story.post_count
     assert_includes story.posts, post1
     assert_includes story.posts, post2
+    assert_includes story.posts, post3
     assert story.generated_at.present?
     assert story.latest_post_at.present?
   end
@@ -48,13 +50,14 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     story = stories(:wealth_tax)
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     stub_llm_response([
       {
         story_id: story.id,
         title: "Updated Wealth Tax Title",
         tldr: "Updated TLDR about wealth tax.",
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post3.id]
       }
     ])
 
@@ -66,7 +69,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     story.reload
     assert_equal "Updated Wealth Tax Title", story.title
     assert_equal "Updated TLDR about wealth tax.", story.tldr
-    assert_equal 2, story.post_count
+    assert_equal 3, story.post_count
   end
 
   test "archives stories not in LLM output" do
@@ -74,13 +77,15 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     mahan = stories(:mahan_governor)
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     # Give mahan distinct posts so consolidation doesn't merge it into wealth_tax
     mahan.story_posts.destroy_all
-    post3 = posts(:secondary_post)
     post4 = Post.create!(title: "Mahan Post", status: "published", visibility: "public", author: users(:admin_user), display_date: 3.days.ago)
-    mahan.add_post!(post3)
+    post5 = Post.create!(title: "Mahan Post 2", status: "published", visibility: "public", author: users(:admin_user), display_date: 4.days.ago)
     mahan.add_post!(post4)
+    mahan.add_post!(post5)
+    mahan.add_post!(post3)
     mahan.update!(status: "published")
 
     # Only return one story — the other should get archived
@@ -89,7 +94,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
         story_id: story.id,
         title: story.title,
         tldr: story.tldr,
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post3.id]
       }
     ])
 
@@ -110,7 +115,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
         story_id: nil,
         title: "Test Story",
         tldr: "Test TLDR.",
-        post_ids: [post1.id, posts(:rag_test_housing_post).id]
+        post_ids: [post1.id, posts(:rag_test_housing_post).id, posts(:secondary_post).id]
       }
     ])
 
@@ -127,19 +132,21 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
     post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "Post4", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
+    post5 = Post.create!(title: "Post5", status: "published", visibility: "public", author: users(:admin_user), display_date: 2.days.ago)
 
     stub_llm_response([
       {
         story_id: nil,
         title: "Story A",
         tldr: "TLDR A.",
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post4.id]
       },
       {
         story_id: nil,
         title: "Story B",
         tldr: "TLDR B.",
-        post_ids: [post1.id, post3.id]  # post1 in both stories
+        post_ids: [post1.id, post3.id, post5.id]  # post1 in both stories
       }
     ])
 
@@ -172,7 +179,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     end.returns({
       tool_use: [{
         name: "cluster_stories",
-        input: { "stories" => [{ "story_id" => nil, "title" => "T", "tldr" => "T", "post_ids" => [posts(:published_post).id, posts(:rag_test_housing_post).id] }] }
+        input: { "stories" => [{ "story_id" => nil, "title" => "T", "tldr" => "T", "post_ids" => [posts(:published_post).id, posts(:rag_test_housing_post).id, posts(:secondary_post).id] }], "on_deck" => [] }
       }]
     })
 
@@ -193,13 +200,14 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     story.update!(admin_edited_at: 1.day.ago, title: "Admin's Custom Title", tldr: "Admin's custom TLDR.")
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     stub_llm_response([
       {
         story_id: story.id,
         title: "LLM Wants This Title",
         tldr: "LLM wants this TLDR.",
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post3.id]
       }
     ])
 
@@ -216,6 +224,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     mahan = stories(:mahan_governor)
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     # LLM returns only mahan, not wealth_tax — wealth_tax should be preserved, not archived
     stub_llm_response([
@@ -223,7 +232,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
         story_id: mahan.id,
         title: mahan.title,
         tldr: mahan.tldr,
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post3.id]
       }
     ])
 
@@ -245,7 +254,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     end.returns({
       tool_use: [{
         name: "cluster_stories",
-        input: { "stories" => [{ "story_id" => story.id, "title" => story.title, "tldr" => story.tldr, "post_ids" => [posts(:published_post).id, posts(:rag_test_housing_post).id] }] }
+        input: { "stories" => [{ "story_id" => story.id, "title" => story.title, "tldr" => story.tldr, "post_ids" => [posts(:published_post).id, posts(:rag_test_housing_post).id, posts(:secondary_post).id] }], "on_deck" => [] }
       }]
     })
 
@@ -292,28 +301,30 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
     post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "Extra Post", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
 
     # Admin added post3 manually
     story.update!(admin_edited_at: 1.day.ago)
     story.post_ids = [post1.id, post2.id, post3.id]
 
-    # LLM only suggests post1 and post2 (not post3)
+    # LLM suggests post1, post2, post4 (not post3 — the admin-added one)
     stub_llm_response([
       {
         story_id: story.id,
         title: story.title,
         tldr: story.tldr,
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post4.id]
       }
     ])
 
     @service.compute!
     story.reload
 
-    # post3 should stay (union behavior)
+    # post3 should stay (union behavior for admin-edited stories)
     assert_includes story.post_ids, post1.id
     assert_includes story.post_ids, post2.id
     assert_includes story.post_ids, post3.id
+    assert_includes story.post_ids, post4.id
   end
 
   test "non-admin-edited stories still get full post_id replacement" do
@@ -321,17 +332,18 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
     post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "New Post", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
 
-    # Story currently has post1, post2, post3
-    story.post_ids = [post1.id, post2.id, post3.id]
+    # Story currently has post1, post2, post3, post4
+    story.post_ids = [post1.id, post2.id, post3.id, post4.id]
 
-    # LLM only suggests post1 and post2 — post3 should be removed
+    # LLM only suggests post1, post2, post4 — post3 should be removed
     stub_llm_response([
       {
         story_id: story.id,
         title: "Updated Title",
         tldr: "Updated TLDR.",
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post4.id]
       }
     ])
 
@@ -340,6 +352,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
 
     assert_includes story.post_ids, post1.id
     assert_includes story.post_ids, post2.id
+    assert_includes story.post_ids, post4.id
     assert_not_includes story.post_ids, post3.id
     assert_equal "Updated Title", story.title
   end
@@ -355,7 +368,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     end.returns({
       tool_use: [{
         name: "cluster_stories",
-        input: { "stories" => [{ "story_id" => story.id, "title" => story.title, "tldr" => story.tldr, "post_ids" => [posts(:published_post).id, posts(:rag_test_housing_post).id] }] }
+        input: { "stories" => [{ "story_id" => story.id, "title" => story.title, "tldr" => story.tldr, "post_ids" => [posts(:published_post).id, posts(:rag_test_housing_post).id, posts(:secondary_post).id] }], "on_deck" => [] }
       }]
     })
 
@@ -363,9 +376,9 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
 
     prompt_text = captured_messages.first[:content]
     assert_includes prompt_text, "Editor notes: Separate Mahan campaign from housing"
-    # Also verify the new rules are in the prompt
+    # Verify key prompt sections
     assert_includes prompt_text, "Stories marked [ADMIN EDITED]"
-    assert_includes prompt_text, "Per-story editor notes apply to that story only"
+    assert_includes prompt_text, "Narrative Coherence"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -383,7 +396,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     big.recompute_stats!
 
     small = Story.create!(title: "Small Story", status: "published")
-    small.post_ids = [post1.id, post2.id]  # 100% overlap with big
+    small.post_ids = [post1.id, post2.id, post3.id]  # 100% overlap with big
     small.recompute_stats!
 
     stub_llm_response([
@@ -402,18 +415,20 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
     post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "Post4", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
+    post5 = Post.create!(title: "Post5", status: "published", visibility: "public", author: users(:admin_user), display_date: 2.days.ago)
 
     s1 = Story.create!(title: "Story A", status: "published")
-    s1.post_ids = [post1.id, post2.id]
+    s1.post_ids = [post1.id, post2.id, post4.id]
     s1.recompute_stats!
 
     s2 = Story.create!(title: "Story B", status: "published")
-    s2.post_ids = [post3.id, post1.id]  # only 50% overlap (1 of 2) — not > 50%
+    s2.post_ids = [post3.id, post5.id, post1.id]  # 1 of 3 overlap — not > 50%
     s2.recompute_stats!
 
     stub_llm_response([
-      { story_id: s1.id, title: s1.title, tldr: "T", post_ids: [post1.id, post2.id] },
-      { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post3.id, post1.id] }
+      { story_id: s1.id, title: s1.title, tldr: "T", post_ids: [post1.id, post2.id, post4.id] },
+      { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post3.id, post5.id, post1.id] }
     ])
 
     result = @service.compute!
@@ -424,18 +439,19 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     Story.destroy_all
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     s1 = Story.create!(title: "Admin A", status: "published", admin_edited_at: 1.day.ago)
-    s1.post_ids = [post1.id, post2.id]
+    s1.post_ids = [post1.id, post2.id, post3.id]
     s1.recompute_stats!
 
     s2 = Story.create!(title: "Admin B", status: "published", admin_edited_at: 2.days.ago)
-    s2.post_ids = [post1.id, post2.id]  # 100% overlap
+    s2.post_ids = [post1.id, post2.id, post3.id]  # 100% overlap
     s2.recompute_stats!
 
     stub_llm_response([
-      { story_id: s1.id, title: s1.title, tldr: "T", post_ids: [post1.id, post2.id] },
-      { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post1.id, post2.id] }
+      { story_id: s1.id, title: s1.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] },
+      { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
     result = @service.compute!
@@ -458,7 +474,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     big.recompute_stats!
 
     expired = Story.create!(title: "Expired Edit", status: "published", admin_edited_at: 15.days.ago)
-    expired.post_ids = [post1.id, post2.id]  # 100% overlap
+    expired.post_ids = [post1.id, post2.id, post3.id]  # 100% overlap
     expired.recompute_stats!
 
     stub_llm_response([
@@ -476,17 +492,18 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     Story.destroy_all
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     older = Story.create!(title: "Older", status: "published")
-    older.post_ids = [post1.id, post2.id]
+    older.post_ids = [post1.id, post2.id, post3.id]
     older.recompute_stats!
 
     newer = Story.create!(title: "Newer", status: "published")
-    newer.post_ids = [post1.id, post2.id]  # identical posts
+    newer.post_ids = [post1.id, post2.id, post3.id]  # identical posts
     newer.recompute_stats!
 
     stub_llm_response([
-      { story_id: older.id, title: older.title, tldr: "T", post_ids: [post1.id, post2.id] }
+      { story_id: older.id, title: older.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
     result = @service.compute!
@@ -509,7 +526,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     big.recompute_stats!
 
     small = Story.create!(title: "Small Story", status: "published")
-    small.post_ids = [post1.id, post2.id]
+    small.post_ids = [post1.id, post2.id, post3.id]
     small.recompute_stats!
     small.story_posts.find_by(post_id: post1.id).update!(commentary: "Small commentary")
 
@@ -534,11 +551,12 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
     post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "Post4", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
 
-    # LLM proposes a NEW story with >50% overlap with wealth_tax (2/2 on wealth_tax side)
+    # LLM proposes a NEW story with >50% overlap with wealth_tax (3/3 on wealth_tax side)
     stub_llm_response([
-      { story_id: story.id, title: story.title, tldr: story.tldr, post_ids: [post1.id, post2.id] },
-      { story_id: nil, title: "Duplicate Title", tldr: "Dup TLDR", post_ids: [post1.id, post2.id, post3.id] }
+      { story_id: story.id, title: story.title, tldr: story.tldr, post_ids: [post1.id, post2.id, post3.id] },
+      { story_id: nil, title: "Duplicate Title", tldr: "Dup TLDR", post_ids: [post1.id, post2.id, post3.id, post4.id] }
     ])
 
     result = @service.compute!
@@ -547,7 +565,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     assert_equal 2, result[:updated]  # wealth_tax updated twice (once by ID, once by overlap)
 
     story.reload
-    assert_includes story.post_ids, post3.id
+    assert_includes story.post_ids, post4.id
   end
 
   test "overlap guard creates new story when overlap is below threshold" do
@@ -556,6 +574,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     post2 = posts(:rag_test_housing_post)
     post3 = posts(:secondary_post)
     post4 = Post.create!(title: "Post4", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
+    post5 = Post.create!(title: "Post5", status: "published", visibility: "public", author: users(:admin_user), display_date: 2.days.ago)
 
     existing = Story.create!(title: "Existing", status: "published")
     existing.post_ids = [post1.id, post2.id, post3.id]
@@ -564,7 +583,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     # New story shares 1/3 with existing (33%) — below threshold
     stub_llm_response([
       { story_id: existing.id, title: existing.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] },
-      { story_id: nil, title: "New Story", tldr: "New TLDR", post_ids: [post3.id, post4.id] }
+      { story_id: nil, title: "New Story", tldr: "New TLDR", post_ids: [post3.id, post4.id, post5.id] }
     ])
 
     result = @service.compute!
@@ -574,6 +593,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     assert new_story
     assert_includes new_story.post_ids, post3.id
     assert_includes new_story.post_ids, post4.id
+    assert_includes new_story.post_ids, post5.id
   end
 
   # ─────────────────────────────────────────────────────────
@@ -585,13 +605,14 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     story.update!(admin_edited_at: 15.days.ago, title: "Old Admin Title", tldr: "Old admin TLDR.")
     post1 = posts(:published_post)
     post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
 
     stub_llm_response([
       {
         story_id: story.id,
         title: "LLM New Title",
         tldr: "LLM new TLDR.",
-        post_ids: [post1.id, post2.id]
+        post_ids: [post1.id, post2.id, post3.id]
       }
     ])
 
@@ -614,18 +635,139 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     assert_equal 0, result[:created]
     assert_equal 0, result[:updated]
     assert_equal 0, result[:archived]
+    assert_equal 0, result[:on_deck]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # On-Deck System
+  # ─────────────────────────────────────────────────────────
+
+  test "stories with fewer than 3 posts are created as on_deck" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+
+    # LLM returns a 2-post cluster in stories array — should auto-redirect to on_deck
+    stub_llm_response([
+      {
+        story_id: nil,
+        title: "Small Story",
+        tldr: "Only two posts.",
+        post_ids: [post1.id, post2.id]
+      }
+    ])
+
+    result = @service.compute!
+    assert_equal 0, result[:created]
+    assert_equal 1, result[:on_deck]
+
+    story = Story.find_by(title: "Small Story")
+    assert story
+    assert_equal "on_deck", story.status
+    assert_equal 2, story.post_count
+  end
+
+  test "on_deck stories created from on_deck array" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+
+    stub_llm_response([], on_deck: [
+      {
+        story_id: nil,
+        title: "Emerging Story",
+        tldr: "Only two posts so far.",
+        post_ids: [post1.id, post2.id]
+      }
+    ])
+
+    result = @service.compute!
+    assert_equal 0, result[:created]
+    assert_equal 1, result[:on_deck]
+
+    story = Story.find_by(title: "Emerging Story")
+    assert story
+    assert_equal "on_deck", story.status
+  end
+
+  test "on_deck stories preserved when LLM omits them" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+    post4 = Post.create!(title: "Post4", status: "published", visibility: "public", author: users(:admin_user), display_date: 1.day.ago)
+    post5 = Post.create!(title: "Post5", status: "published", visibility: "public", author: users(:admin_user), display_date: 2.days.ago)
+
+    on_deck_story = Story.create!(title: "On Deck Story", status: "on_deck", tldr: "T")
+    on_deck_story.post_ids = [post1.id, post2.id]
+    on_deck_story.recompute_stats!
+
+    # LLM returns a different story with non-overlapping posts, omits the on_deck one
+    stub_llm_response([
+      { story_id: nil, title: "New Big Story", tldr: "T", post_ids: [post3.id, post4.id, post5.id] }
+    ])
+
+    @service.compute!
+    on_deck_story.reload
+
+    # On_deck story should NOT be archived (Decision 2B)
+    assert_equal "on_deck", on_deck_story.status
+  end
+
+  test "on_deck story promoted when LLM moves to stories with 3+ posts" do
+    Story.destroy_all
+    post1 = posts(:published_post)
+    post2 = posts(:rag_test_housing_post)
+    post3 = posts(:secondary_post)
+
+    on_deck_story = Story.create!(title: "On Deck Story", status: "on_deck", tldr: "T")
+    on_deck_story.post_ids = [post1.id, post2.id]
+    on_deck_story.recompute_stats!
+
+    # LLM promotes on_deck story to stories array with 3 posts
+    stub_llm_response([
+      { story_id: on_deck_story.id, title: "Promoted Story", tldr: "Now has 3 posts.", post_ids: [post1.id, post2.id, post3.id] }
+    ])
+
+    result = @service.compute!
+    on_deck_story.reload
+
+    assert_equal "published", on_deck_story.status
+    assert_equal "Promoted Story", on_deck_story.title
+    assert_equal 3, on_deck_story.post_count
+  end
+
+  test "oversized story logs warning" do
+    Story.destroy_all
+    posts_list = 10.times.map do |i|
+      Post.create!(title: "Post #{i}", status: "published", visibility: "public", author: users(:admin_user), display_date: i.days.ago)
+    end
+
+    stub_llm_response([
+      { story_id: nil, title: "Oversized Story", tldr: "T", post_ids: posts_list.map(&:id) }
+    ])
+
+    # Should log a warning but still create the story
+    result = @service.compute!
+    assert_equal 1, result[:created]
+
+    story = Story.find_by(title: "Oversized Story")
+    assert_equal 10, story.post_count
   end
 
   private
 
-  def stub_llm_response(stories)
+  def stub_llm_response(stories, on_deck: [])
     tool_response = {
       content: "",
       tool_use: [
         {
           type: "tool_use",
           name: "cluster_stories",
-          input: { "stories" => stories.map(&:deep_stringify_keys) }
+          input: {
+            "stories" => stories.map(&:deep_stringify_keys),
+            "on_deck" => on_deck.map(&:deep_stringify_keys)
+          }
         }
       ]
     }

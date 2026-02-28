@@ -135,7 +135,21 @@ class StoryRegenerationService
 
       ## Your job
 
-      1. **Title**: A sharp, specific title — not a broad topic, a developing narrative thread. Think newspaper section headers: "Oakland's Budget Crisis Deepens" not "Oakland Budget".
+      1. **Title**: A sharp title that captures the DEVELOPING TREND across all posts — NOT the headline of any single article.
+
+         **The test:** Read your title, then read each article title in the story. If your title is essentially the same as one article's headline, you've failed. The story title should make the reader think "oh, there's a PATTERN here."
+
+         **BAD (article headline restated):**
+         - "BART's $1.2B Bond Measure Faces Voter Skepticism" (that's one article)
+         - "Matt Mahan Announces Governor Run" (that's one event)
+         - "BART's Fiscal Meltdown: Overtime Fraud, Fires, and Tax Ransom" (that's smashing article headlines together)
+
+         **GOOD (captures the developing trend):**
+         - "BART: Should We Fill It With More Money or Reform It First?"
+         - "Matt Mahan Is Building the Anti-Sacramento Campaign"
+         - "SF's Courts Keep Letting Killers Walk — And Nobody's Running Against the Judges"
+
+         The title should pose a tension, name a pattern, or frame a question that spans the full set of articles.
 
       2. **TLDR**: 1-2 sentences summarizing the narrative arc. Name specific harms, specific failures, specific people. No both-sides-ism.
 
