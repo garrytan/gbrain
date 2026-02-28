@@ -9,10 +9,22 @@
 #   + view_count_7d / 1000.0        ← popularity boost (subtle)
 #   + recency boost                 ← +2 for posts from last 7 days
 #
+# Trigram fallback (non-typeahead only):
+#   When tsvector returns < 3 results, tries pg_trgm similarity on title
+#   to catch typos (e.g. "houing" → "housing").
+#
 # Semantic fallback (semantic: true, non-typeahead only):
-#   When tsvector returns < 3 results, supplements with RAG vector search
-#   across blog_post ContentSources. Semantic results appear after keyword
-#   matches, deduplicated by post ID.
+#   When tsvector + trigram still < 3 results, supplements with RAG vector
+#   search across blog_post ContentSources.
+#
+# Fallback chain:
+#   keyword ──► results < 3? ──no──► return
+#                  │yes
+#                  ▼
+#              trigram ──► results < 3? ──no──► return
+#                              │yes
+#                              ▼
+#                         semantic (RAG)
 #
 class SearchService
   MAX_RESULTS = 20
@@ -32,8 +44,10 @@ class SearchService
     results = execute_search
     normalized = results.map { |row| normalize_result(row) }
 
-    # Semantic fallback: when keyword returns too few results,
-    # supplement with RAG vector search across blog posts
+    if !@typeahead && normalized.length < SEMANTIC_THRESHOLD
+      normalized = trigram_supplement(normalized)
+    end
+
     if @semantic && normalized.length < SEMANTIC_THRESHOLD
       normalized = semantic_supplement(normalized)
     end
@@ -80,6 +94,36 @@ class SearchService
     else
       "websearch_to_tsquery('english', #{quoted})"
     end
+  end
+
+  # Supplement keyword results with trigram similarity on title.
+  # Catches typos like "housin" → "housing" using pg_trgm's word_similarity.
+  # Uses word_similarity (not similarity) because it matches the query against
+  # the best substring of the title — essential when titles are long and the
+  # query is a single misspelled word.
+  def trigram_supplement(keyword_results)
+    existing_ids = Set.new(keyword_results.map { |r| r[:id] })
+    quoted = ActiveRecord::Base.connection.quote(@raw_query)
+
+    sql = <<~SQL
+      SELECT p.id, p.title, p.subtitle, ps.slug, p.display_date,
+             word_similarity(#{quoted}, p.title) AS relevance
+      FROM posts p
+      LEFT JOIN permaslugs ps ON ps.post_id = p.id AND ps."primary" = true
+      WHERE p.status = 'published'
+        AND #{quoted} <% p.title
+      ORDER BY relevance DESC
+      LIMIT #{@limit.to_i}
+    SQL
+
+    ActiveRecord::Base.connection.select_all(sql).to_a.each do |row|
+      next if existing_ids.include?(row["id"])
+      existing_ids << row["id"]
+      keyword_results << normalize_result(row)
+      break if keyword_results.length >= @limit
+    end
+
+    keyword_results
   end
 
   # Supplement keyword results with semantic (vector) search across blog posts.
