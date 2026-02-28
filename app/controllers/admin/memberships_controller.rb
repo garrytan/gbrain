@@ -1,4 +1,6 @@
 class Admin::MembershipsController < Admin::BaseController
+  after_action :bust_nav_cache, only: %i[approve reject unreject skip unskip]
+
   def index
     memberships = Membership.includes(user: :applicant_screening).order(created_at: :desc)
 

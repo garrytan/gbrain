@@ -1,4 +1,5 @@
 class Admin::StoriesController < Admin::BaseController
+  after_action :bust_nav_cache, only: %i[publish archive unarchive]
   before_action :set_story, only: [
     :show, :edit, :update, :destroy,
     :publish, :archive, :unarchive,

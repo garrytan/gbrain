@@ -458,7 +458,7 @@ function DraftHeaderFields({ fields, onChange }: {
 
 /** Split-pane editor (left) + preview (right) for the AI draft.
  *  On mobile: editor only, with a "Preview" button that opens a modal. */
-function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerate, textareaRef, isMobile, onOpenPreview }: {
+function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerate, textareaRef, isMobile, onOpenPreview, onRewrite, isRegenerating }: {
   draft: Message | null;
   editFields: EditFields;
   onFieldChange: (patch: Partial<EditFields>) => void;
@@ -467,7 +467,13 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   isMobile?: boolean;
   onOpenPreview?: () => void;
+  onRewrite?: (instructions: string) => void;
+  isRegenerating?: boolean;
 }) {
+  const [showRewriteInput, setShowRewriteInput] = useState(false);
+  const [rewriteInstructions, setRewriteInstructions] = useState('');
+  const rewriteRef = useRef<HTMLTextAreaElement>(null);
+
   const previewHtml = useMemo(() => {
     if (!editFields.body) return '';
     const raw = marked.parse(editFields.body, { async: false }) as string;
@@ -509,8 +515,62 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
         {/* Left: Markdown editor */}
         <div className={`flex-1 flex flex-col${!isMobile ? ' border-r border-gray-200' : ''}`}>
           {!isMobile && (
-            <div className="text-[10px] text-gray-400 px-2 py-1 bg-gray-50 border-b border-gray-100 shrink-0">
-              Editor
+            <div className="text-[10px] text-gray-400 px-2 py-1 bg-gray-50 border-b border-gray-100 shrink-0 flex items-center justify-between">
+              <span>Editor</span>
+              {onRewrite && (
+                <button
+                  onClick={() => {
+                    setShowRewriteInput(v => !v);
+                    if (!showRewriteInput) setTimeout(() => rewriteRef.current?.focus(), 0);
+                  }}
+                  disabled={isRegenerating}
+                  className="text-[10px] text-rose-700 hover:text-rose-800 font-medium cursor-pointer bg-transparent border-0 px-1"
+                >
+                  {showRewriteInput ? 'Cancel' : 'Rewrite Reply'}
+                </button>
+              )}
+            </div>
+          )}
+          {showRewriteInput && (
+            <div className="flex items-start gap-1.5 px-2 py-1.5 bg-amber-50 border-b border-amber-200 shrink-0">
+              <textarea
+                ref={rewriteRef}
+                value={rewriteInstructions}
+                onChange={e => {
+                  setRewriteInstructions(e.target.value);
+                  e.target.style.height = 'auto';
+                  e.target.style.height = Math.min(e.target.scrollHeight, 80) + 'px';
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && rewriteInstructions.trim() && onRewrite) {
+                    e.preventDefault();
+                    onRewrite(rewriteInstructions.trim());
+                    setRewriteInstructions('');
+                    setShowRewriteInput(false);
+                  }
+                }}
+                placeholder="e.g. Make it shorter, mention the housing bill..."
+                rows={1}
+                className="flex-1 text-[12px] p-1.5 border border-amber-300 rounded resize-none outline-none bg-white leading-[1.4]"
+                style={{ minHeight: '24px', maxHeight: '80px' }}
+              />
+              <button
+                onClick={() => {
+                  if (rewriteInstructions.trim() && onRewrite) {
+                    onRewrite(rewriteInstructions.trim());
+                    setRewriteInstructions('');
+                    setShowRewriteInput(false);
+                  }
+                }}
+                disabled={!rewriteInstructions.trim() || isRegenerating}
+                className="text-[11px] px-2 py-1 rounded border-0 text-white font-medium shrink-0"
+                style={{
+                  backgroundColor: rewriteInstructions.trim() && !isRegenerating ? '#b45309' : '#d1d5db',
+                  cursor: rewriteInstructions.trim() && !isRegenerating ? 'pointer' : 'default',
+                }}
+              >
+                {isRegenerating ? 'Rewriting...' : 'Rewrite'}
+              </button>
             </div>
           )}
           <textarea
@@ -694,6 +754,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       .catch(() => setDetail(null));
   }, [selectedId, detailUrl, csrfToken]);
 
+  // ─── Synchronous action guard (prevents race from React state batching) ──
+  const actionInFlightRef = useRef(false);
+
   // ─── Server-side counts ─────────────────────────────────────
   const approvedCount = counts.approved || 0;
   const pendingCount = counts.needs_review || 0;
@@ -821,7 +884,8 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   // ─── Actions ────────────────────────────────────────────────
 
   const handleApprove = useCallback(async () => {
-    if (!detail || loadingAction || !canApprove || !responseId) return;
+    if (!detail || actionInFlightRef.current || !canApprove || !responseId) return;
+    actionInFlightRef.current = true;
     const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
@@ -844,11 +908,13 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       showToast('Error approving');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [detail, loadingAction, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
+  }, [detail, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
 
   const handleSendSingle = useCallback(async () => {
-    if (!detail || loadingAction || !canSendSingle || !responseId) return;
+    if (!detail || actionInFlightRef.current || !canSendSingle || !responseId) return;
+    actionInFlightRef.current = true;
     const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
@@ -869,11 +935,13 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       showToast('Error sending');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [detail, loadingAction, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, updateCounts, debouncedRefresh]);
+  }, [detail, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, updateCounts, debouncedRefresh]);
 
   const handleSkip = useCallback(async () => {
-    if (!detail || loadingAction || !canSkip) return;
+    if (!detail || actionInFlightRef.current || !canSkip) return;
+    actionInFlightRef.current = true;
     const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
@@ -909,11 +977,13 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       showToast('Error skipping');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [detail, loadingAction, canSkip, activeFilter, removeItem, responseId, replyId, currentStatus, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
+  }, [detail, canSkip, activeFilter, removeItem, responseId, replyId, currentStatus, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
 
   const handleUnskip = useCallback(async () => {
-    if (!detail || loadingAction || !canUnskip) return;
+    if (!detail || actionInFlightRef.current || !canUnskip) return;
+    actionInFlightRef.current = true;
     const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
@@ -936,8 +1006,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       showToast('Error unskipping');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [detail, loadingAction, canUnskip, responseId, replyId, csrfToken, updateCounts, debouncedRefresh]);
+  }, [detail, canUnskip, responseId, replyId, csrfToken, updateCounts, debouncedRefresh]);
 
   const handleSkipOrUnskip = useCallback(() => {
     if (currentStatus === 'skipped') {
@@ -948,7 +1019,8 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   }, [currentStatus, handleSkip, handleUnskip]);
 
   const handleUnapprove = useCallback(async () => {
-    if (!detail || loadingAction || !canUnapprove || !responseId) return;
+    if (!detail || actionInFlightRef.current || !canUnapprove || !responseId) return;
+    actionInFlightRef.current = true;
     const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
@@ -965,8 +1037,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       showToast('Error unapproving');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [detail, loadingAction, canUnapprove, responseId, csrfToken, updateCounts, debouncedRefresh]);
+  }, [detail, canUnapprove, responseId, csrfToken, updateCounts, debouncedRefresh]);
 
   const handleApproveOrUnapprove = useCallback(() => {
     if (canUnapprove) {
@@ -976,12 +1049,17 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     }
   }, [canUnapprove, handleUnapprove, handleApprove]);
 
-  const handleRegenerate = useCallback(async () => {
-    if (!detail || loadingAction || !canRegen || !responseId) return;
+  const handleRegenerate = useCallback(async (instructions?: string) => {
+    if (!detail || actionInFlightRef.current || !canRegen || !responseId) return;
+    actionInFlightRef.current = true;
     setLoadingAction('regenerate');
 
     try {
-      await apiFetch(`/admin/inbox_responses/${responseId}/regenerate.json`, csrfToken, { method: 'POST' });
+      const body: Record<string, string> = {};
+      if (instructions) body.instructions = instructions;
+      await apiFetch(`/admin/inbox_responses/${responseId}/regenerate.json`, csrfToken, {
+        method: 'POST', body: JSON.stringify(body),
+      });
       // Optimistically update detail to show generating state
       setDetail(prev => {
         if (!prev || prev.conversation_id !== detail.conversation_id) return prev;
@@ -998,13 +1076,14 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       ));
       setEditFields(emptyEditFields);
       editMapRef.current.delete(detail.conversation_id);
-      showToast('Regenerating...');
+      showToast(instructions ? 'Rewriting...' : 'Regenerating...');
     } catch {
       showToast('Error regenerating');
     } finally {
       setLoadingAction(null);
+      actionInFlightRef.current = false;
     }
-  }, [detail, loadingAction, canRegen, responseId, csrfToken]);
+  }, [detail, canRegen, responseId, csrfToken]);
 
   const handleSendQueued = useCallback(async () => {
     const count = approvedCount;
@@ -1053,7 +1132,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   }, [failedCount, retryFailedUrl, csrfToken, refreshList]);
 
   const handleGenerate = useCallback(async () => {
-    if (!detail || loadingAction || !replyId) return;
+    if (!detail || actionInFlightRef.current || !replyId) return;
     // Don't generate if draft already exists (but allow follow-ups when sent)
     if (activeDraft && currentStatus !== 'sent') return;
 
@@ -1095,7 +1174,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (loadingAction) return;
+      if (actionInFlightRef.current) return;
 
       // In textarea: only handle Cmd+Enter and Escape
       const target = e.target as HTMLElement;
@@ -1140,7 +1219,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNext, navigatePrev, loadingAction, detail, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
+  }, [navigateNext, navigatePrev, detail, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
 
   // Must be before early returns to satisfy React hooks rules
   const handleSidebarSelect = useCallback((id: number) => {
@@ -1330,6 +1409,8 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
                           textareaRef={textareaRef}
                           isMobile={isMobile}
                           onOpenPreview={() => setPreviewOpen(true)}
+                          onRewrite={canRegen && responseId ? (instructions) => handleRegenerate(instructions) : undefined}
+                          isRegenerating={loadingAction === 'regenerate'}
                         />
                       </div>
                     ) : null}
@@ -1395,7 +1476,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
                 {/* [r] Regenerate */}
                 {canRegen && (
                   <button
-                    onClick={handleRegenerate}
+                    onClick={() => handleRegenerate()}
                     disabled={!!loadingAction}
                     className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
                     style={{ cursor: loadingAction ? 'default' : 'pointer' }}

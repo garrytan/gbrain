@@ -1,4 +1,6 @@
 class Admin::InboxController < Admin::BaseController
+  after_action :bust_nav_cache, only: %i[skip_reply unskip_reply send_queued retry_failed generate_response]
+
   def index
     @filter = params[:filter] || "needs_review"
 
@@ -243,8 +245,14 @@ class Admin::InboxController < Admin::BaseController
     end
   end
 
-  # Replicate frontend deriveStatus logic
+  # Replicate frontend deriveStatus logic (instance method delegates to class method)
   def derive_display_status(inbox_status, draft_status)
+    self.class.derive_display_status(inbox_status, draft_status)
+  end
+
+  # Pure function — no instance state. Class method so BaseController can reuse it
+  # for the nav badge count without instantiating an InboxController.
+  def self.derive_display_status(inbox_status, draft_status)
     case inbox_status
     when "skipped" then "skipped"
     when "approved" then "approved"
@@ -259,6 +267,28 @@ class Admin::InboxController < Admin::BaseController
       when nil then "pending"
       else "generated"
       end
+    end
+  end
+
+  # Count conversations needing review using derived display status.
+  # Called by BaseController for the nav badge (cached 5min).
+  def self.needs_review_count
+    latest_replies = UserReply.select(
+      "DISTINCT ON (conversation_id) conversation_id, inbox_status"
+    ).where.not(conversation_id: nil)
+     .order(Arel.sql("conversation_id, COALESCE(received_at, created_at) DESC"))
+
+    latest_drafts = UserEmail.select(
+      "DISTINCT ON (conversation_id) conversation_id, status"
+    ).where(email_type: "response")
+     .where.not(conversation_id: nil)
+     .order(Arel.sql("conversation_id, created_at DESC"))
+
+    draft_map = latest_drafts.index_by(&:conversation_id)
+
+    latest_replies.count do |r|
+      display = derive_display_status(r.inbox_status, draft_map[r.conversation_id]&.status)
+      %w[pending generating generated approved failed].include?(display)
     end
   end
 

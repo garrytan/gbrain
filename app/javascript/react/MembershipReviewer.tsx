@@ -1042,7 +1042,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     return <div className="p-6 text-gray-400 text-center">Loading applications...</div>;
   }
 
-  if (listItems.length === 0 && !loading) {
+  // Full-screen empty state only when "all" filter is truly empty (no applications at all).
+  // For other filters, fall through to normal layout so user can switch filters.
+  if (listItems.length === 0 && !loading && activeFilter === 'all') {
     return (
       <div className="flex flex-col h-full font-sans items-center justify-center">
         <div className="text-base text-gray-500 mb-2">No applications to review</div>
