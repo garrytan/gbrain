@@ -1,4 +1,4 @@
-<div class="max-w-lg mx-auto px-4 sm:px-6 py-8">
+<div class="max-w-lg mx-auto px-4 sm:px-6 py-8" data-controller="apply-form">
   <h2 class="font-display text-3xl text-earth-dark mb-2">Apply to Garry's List</h2>
   <p class="text-earth mb-6">
     Garry's List is a community of civic-minded Californians who believe in building a better Bay Area.
@@ -7,6 +7,7 @@
   <div class="mb-8">
     <%= render "shared/membership_benefits" %>
   </div>
+
 
   <% if @user.errors.any? %>
     <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm mb-6">
@@ -18,37 +19,23 @@
     </div>
   <% end %>
 
-  <%= form_with url: apply_path, method: :post, class: "space-y-5", data: { controller: "apply-form", action: "submit->apply-form#submit" } do |form| %>
-    <%= hidden_field_tag :action_group, params[:action_group] if params[:action_group].present? %>
-    <p data-apply-form-target="error" class="text-sm text-red-600 hidden mb-4"></p>
-    <div>
-      <label for="apply_name" class="block text-sm font-medium text-earth mb-1">Full name</label>
-      <input type="text" id="apply_name" name="name" required autofocus autocomplete="name"
-             value="<%= @user.name %>"
-             class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base"
-             placeholder="Jane Smith">
-    </div>
+  <div class="mb-6">
+    <label class="flex items-start gap-2 cursor-pointer">
+      <input type="checkbox" data-apply-form-target="tosCheckbox" data-action="change->apply-form#toggleTos" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+      <span class="text-sm text-earth">
+        I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
+      </span>
+    </label>
+  </div>
 
-    <div>
-      <label for="apply_email" class="block text-sm font-medium text-earth mb-1">Email</label>
-      <input type="email" id="apply_email" name="email_address" required autocomplete="email"
-             value="<%= @user.email_address %>"
-             class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base"
-             placeholder="you@example.com">
-    </div>
-
-    <div>
-      <label class="flex items-start gap-2 cursor-pointer">
-        <input type="checkbox" name="accept_tos" value="1" required class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
-        <span class="text-sm text-earth">
-          I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
-        </span>
-      </label>
-    </div>
-
-    <button type="submit" class="w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
-      Continue
-    </button>
+  <%= link_to oauth_google_path(accept_tos: "1"), data: { apply_form_target: "oauthLink" }, class: "w-full flex items-center justify-center gap-2 px-4 py-2.5 border border-fog-dark rounded-md bg-white text-sm font-medium text-earth hover:bg-fog/50 transition-colors opacity-50 pointer-events-none" do %>
+    <svg class="w-5 h-5" viewBox="0 0 24 24">
+      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+    </svg>
+    Continue with Google
   <% end %>
 
   <div class="relative my-6">
@@ -60,15 +47,37 @@
     </div>
   </div>
 
-  <%= link_to oauth_google_path, class: "w-full flex items-center justify-center gap-2 px-4 py-2.5 border border-fog-dark rounded-md bg-white text-sm font-medium text-earth hover:bg-fog/50 transition-colors" do %>
-    <svg class="w-5 h-5" viewBox="0 0 24 24">
-      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-    </svg>
-    Continue with Google
-  <% end %>
+  <button type="button" data-apply-form-target="emailButton" data-action="click->apply-form#showEmailForm" class="w-full px-4 py-2.5 border border-fog-dark rounded-md bg-white text-sm font-medium text-earth hover:bg-fog/50 transition-colors opacity-50 pointer-events-none">
+    Continue with email
+  </button>
+
+  <div data-apply-form-target="emailForm" class="hidden">
+    <%= form_with url: apply_path, method: :post, class: "space-y-5", data: { action: "submit->apply-form#submit" } do |form| %>
+      <input type="hidden" name="accept_tos" value="" data-apply-form-target="hiddenTos">
+      <%= hidden_field_tag :action_group, params[:action_group] if params[:action_group].present? %>
+      <p data-apply-form-target="error" class="text-sm text-red-600 hidden mb-4"></p>
+      <div>
+        <label for="apply_name" class="block text-sm font-medium text-earth mb-1">Full name</label>
+        <input type="text" id="apply_name" name="name" required autocomplete="name"
+               value="<%= @user.name %>"
+               class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base"
+               placeholder="Jane Smith"
+               data-apply-form-target="nameInput">
+      </div>
+
+      <div>
+        <label for="apply_email" class="block text-sm font-medium text-earth mb-1">Email</label>
+        <input type="email" id="apply_email" name="email_address" required autocomplete="email"
+               value="<%= @user.email_address %>"
+               class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base"
+               placeholder="you@example.com">
+      </div>
+
+      <button type="submit" data-apply-form-target="submitButton" class="w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
+        Continue
+      </button>
+    <% end %>
+  </div>
 
   <p class="mt-6 text-sm text-hills text-center">
     Already have an account? <%= link_to "Sign in", new_session_path, class: "text-bridge hover:text-bridge-dark font-medium" %>

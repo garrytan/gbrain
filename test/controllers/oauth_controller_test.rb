@@ -39,7 +39,7 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
 
     OAuth2::Client.stubs(:new).returns(mock_client)
 
-    get oauth_google_path
+    get oauth_google_path, params: { accept_tos: "1" }
     assert_response :redirect
     assert captured_state.present?, "OAuth state should be generated"
     captured_state
@@ -74,6 +74,12 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Google OAuth callback (with valid state) ─────────────
 
+  test "google action rejects request without accept_tos param" do
+    get oauth_google_path
+    assert_redirected_to apply_path
+    assert_match "Terms of Service", flash[:alert]
+  end
+
   test "google callback redirects new user to membership path" do
     state = set_oauth_state!
     stub_google_oauth_for_callback(user_info: { "id" => "google123", "email" => "newgoogle@example.com", "name" => "New Google User" })
@@ -95,6 +101,16 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
     get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
 
     assert_redirected_to root_url
+  end
+
+  test "google callback sets accepted_tos_at for new user" do
+    state = set_oauth_state!
+    stub_google_oauth_for_callback(user_info: { "id" => "google_tos", "email" => "tos@google.com", "name" => "TOS User" })
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
+
+    user = User.find_by(email_address: "tos@google.com")
+    assert_not_nil user.accepted_tos_at
   end
 
   test "google callback sets email_verified_at for new user" do

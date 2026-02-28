@@ -5,7 +5,64 @@ const MAX_CREATES_PER_DAY = 2
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
 
 export default class extends Controller {
-  static targets = ["error"]
+  static targets = ["error", "tosCheckbox", "oauthLink", "emailButton", "emailForm", "hiddenTos", "submitButton", "nameInput"]
+
+  connect() {
+    if (this.hasOauthLinkTarget) {
+      this.oauthHref = this.oauthLinkTarget.href
+      this.oauthLinkTarget.removeAttribute("href")
+    }
+  }
+
+  toggleTos() {
+    const checked = this.tosCheckboxTarget.checked
+
+    // Gate OAuth link
+    if (this.hasOauthLinkTarget) {
+      if (checked) {
+        this.oauthLinkTarget.href = this.oauthHref
+        this.oauthLinkTarget.classList.remove("opacity-50", "pointer-events-none")
+      } else {
+        this.oauthLinkTarget.removeAttribute("href")
+        this.oauthLinkTarget.classList.add("opacity-50", "pointer-events-none")
+      }
+    }
+
+    // Gate email button
+    if (this.hasEmailButtonTarget) {
+      if (checked) {
+        this.emailButtonTarget.classList.remove("opacity-50", "pointer-events-none")
+      } else {
+        this.emailButtonTarget.classList.add("opacity-50", "pointer-events-none")
+      }
+    }
+
+    // Gate submit button (when email form is already expanded)
+    if (this.hasSubmitButtonTarget) {
+      if (checked) {
+        this.submitButtonTarget.classList.remove("opacity-50", "pointer-events-none")
+      } else {
+        this.submitButtonTarget.classList.add("opacity-50", "pointer-events-none")
+      }
+    }
+
+    // Sync hidden TOS field
+    if (this.hasHiddenTosTarget) {
+      this.hiddenTosTarget.value = checked ? "1" : ""
+    }
+  }
+
+  showEmailForm() {
+    if (this.hasEmailButtonTarget) {
+      this.emailButtonTarget.classList.add("hidden")
+    }
+    if (this.hasEmailFormTarget) {
+      this.emailFormTarget.classList.remove("hidden")
+    }
+    if (this.hasNameInputTarget) {
+      this.nameInputTarget.focus()
+    }
+  }
 
   submit(event) {
     const recent = this.recentAccountCreates()
