@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.3.1] - 2026-02-27
+
+### Changed
+- **Story clustering O(n^2) fix** — `consolidate_duplicates!` now uses an inverted index (post_id → stories) to only compare story pairs that share at least one post, instead of comparing all pairs via `combination(2)`. Same behavior, dramatically fewer comparisons at scale.
+
 ## [1.10.3.0] - 2026-02-27
 
 ### Added
