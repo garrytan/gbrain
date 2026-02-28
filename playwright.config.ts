@@ -32,6 +32,7 @@ export default defineConfig({
     env: {
       RAILS_ENV: 'test',
       PORT: '3001',
+      DEV_TOOLBAR: '1',
     },
   },
 });

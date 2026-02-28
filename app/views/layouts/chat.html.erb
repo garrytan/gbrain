@@ -75,6 +75,7 @@
   </head>
 
   <body class="h-full flex flex-col">
+    <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <%= render "shared/navbar", compact: true %>
 
     <main class="flex-1 min-h-0 overflow-hidden">
