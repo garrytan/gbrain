@@ -1,0 +1,6 @@
+admin_user_ysm_email:
+  event: launch_party
+  event_meeting_group: housing_builders
+  user: admin_user
+  subject: "People you should meet at Launch Party"
+  status: draft

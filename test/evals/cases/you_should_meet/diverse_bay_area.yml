@@ -1,0 +1,108 @@
+name: diverse_bay_area
+description: >
+  15 attendees with varied issues and locations across the Bay Area.
+  Verify groups are coherent (not random), sized 5-10, and every attendee
+  appears in exactly one group.
+
+attendees:
+  - name: "Alice Chen"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Tech founder building affordable housing tools. Former urban planner."
+    civic_issues_selected: ["Housing", "Technology"]
+
+  - name: "Bob Martinez"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Education nonprofit director. Runs after-school STEM programs in the Mission."
+    civic_issues_selected: ["Education", "Youth"]
+
+  - name: "Carol Williams"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Criminal justice reform advocate. Works with formerly incarcerated youth."
+    civic_issues_selected: ["Public Safety", "Criminal Justice"]
+
+  - name: "David Kim"
+    city: "Palo Alto"
+    state: "CA"
+    admin_summary: "VC partner focused on climate tech. Wants to fund civic startups."
+    civic_issues_selected: ["Climate", "Technology"]
+
+  - name: "Elena Rodriguez"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "School board member fighting for bilingual education and parent involvement."
+    civic_issues_selected: ["Education", "Immigration"]
+
+  - name: "Frank Thompson"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "Housing policy researcher at UC Berkeley. Published on zoning reform."
+    civic_issues_selected: ["Housing", "Government Reform"]
+
+  - name: "Grace Liu"
+    city: "San Mateo"
+    state: "CA"
+    admin_summary: "Small business owner. Advocates for reducing permitting barriers for restaurants."
+    civic_issues_selected: ["Small Business", "Government Reform"]
+
+  - name: "Henry Patel"
+    city: "Mountain View"
+    state: "CA"
+    admin_summary: "Google engineer turned transit advocate. Pushes for better Caltrain connections."
+    civic_issues_selected: ["Transit", "Technology"]
+
+  - name: "Isabel Nakamura"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Public defender turned drug policy reformer. Works on fentanyl crisis response."
+    civic_issues_selected: ["Public Safety", "Drug Policy"]
+
+  - name: "James O'Brien"
+    city: "Fremont"
+    state: "CA"
+    admin_summary: "Union organizer for construction workers. Supports building trades and housing."
+    civic_issues_selected: ["Housing", "Labor"]
+
+  - name: "Karen Singh"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Immigrant entrepreneur from India. Runs tech mentorship for new Americans."
+    civic_issues_selected: ["Immigration", "Technology"]
+
+  - name: "Larry Nguyen"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Community organizer in Chinatown. Fights against anti-Asian hate and for elder care."
+    civic_issues_selected: ["Public Safety", "Community"]
+
+  - name: "Maria Santos"
+    city: "Redwood City"
+    state: "CA"
+    admin_summary: "Parent activist lobbying for school safety and mental health resources in schools."
+    civic_issues_selected: ["Education", "Mental Health"]
+
+  - name: "Nathan Wells"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Former city planner now consulting on CEQA reform. Wants to speed up approvals."
+    civic_issues_selected: ["Housing", "Government Reform"]
+
+  - name: "Olivia Park"
+    city: "Sunnyvale"
+    state: "CA"
+    admin_summary: "Climate scientist turned activist. Organizing youth climate strikes in South Bay."
+    civic_issues_selected: ["Climate", "Youth"]
+
+expectations:
+  - type: group_count_range
+    min: 2
+    max: 4
+  - type: group_size_range
+    min: 3
+    max: 10
+  - type: all_attendees_assigned
+  - type: no_duplicate_assignments
+  - type: group_names_descriptive
+  - type: talking_points_specific

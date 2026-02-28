@@ -254,6 +254,45 @@ class EventMailerTest < ActionMailer::TestCase
     assert_no_match %r{/rsvp/}, text_body
   end
 
+  # ─── You Should Meet ──────────────────────────────────
+
+  test "you_should_meet renders with correct recipients" do
+    ysm_email = event_meeting_emails(:admin_user_ysm_email)
+    email = EventMailer.you_should_meet(ysm_email)
+
+    assert_equal ["garry@garryslist.org"], email.from
+    assert_equal [ysm_email.user.email_address], email.to
+    assert_equal ysm_email.subject, email.subject
+  end
+
+  test "you_should_meet includes event name and group info" do
+    ysm_email = event_meeting_emails(:admin_user_ysm_email)
+    email = EventMailer.you_should_meet(ysm_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match ysm_email.event.name, html_body
+    assert_match ysm_email.event_meeting_group.name, html_body
+    assert_match "People you should meet", html_body
+  end
+
+  test "you_should_meet text part renders" do
+    ysm_email = event_meeting_emails(:admin_user_ysm_email)
+    email = EventMailer.you_should_meet(ysm_email)
+    text_body = email.text_part.body.to_s
+
+    assert_match ysm_email.event.name, text_body
+    assert_match ysm_email.event_meeting_group.name, text_body
+  end
+
+  test "you_should_meet uses first name fallback" do
+    ysm_email = event_meeting_emails(:admin_user_ysm_email)
+    ysm_email.user.update_column(:name, nil)
+    email = EventMailer.you_should_meet(ysm_email.reload)
+    html_body = email.html_part.body.to_s
+
+    assert_match "Hey there", html_body
+  end
+
   # ─── {{location}} in drip emails ───────────────────────
 
   test "location variable works in drip templates" do

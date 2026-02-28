@@ -94,8 +94,15 @@ class AnthropicAdapter
     Rails.logger.debug("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
 
     begin
-      # Extend SDK timeout for thinking-enabled requests (can take >10 minutes)
-      create_opts = params[:thinking].present? ? { request_options: { timeout: 1200 } } : {}
+      # Extend SDK timeout for long-running requests
+      timeout = if params[:thinking].present?
+        1200  # Thinking-enabled requests can take >10 minutes
+      elsif params[:tools].present? && params[:max_tokens].to_i > 8192
+        900   # Large tool-use requests (clustering, batch generation)
+      else
+        600   # Default
+      end
+      create_opts = { request_options: { timeout: timeout } }
       response = @client.messages.create(**params, **create_opts)
     rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError, Anthropic::Errors::APIConnectionError => e
       retries += 1
