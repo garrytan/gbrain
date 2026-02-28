@@ -4,20 +4,27 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.10.7.0] - 2026-02-27
+## [1.10.8.0] - 2026-02-28
 
 ### Added
-- **Fact-check observability** — full tool_log audit trail stored in every fact-check result. Logs service availability (Exa, Captain, Grok, X API), per-claim evidence blast results, LLM call timing/tokens, and post-judgment filter stats. Collapsible "Debug: Tool Log" section in review pane.
-- **Grok x_search in evidence blast** — attribution claims and x.com-linked claims now get Grok x_search evidence in the parallel blast. Non-fatal: skipped gracefully when API key missing or errors.
-- **Embedded tweet content fetch** — `{{tweet:URL}}` embeds in post body are batch-fetched via X API and injected as primary source evidence (score: 1.0). Extraction prompt includes tweet text so Opus recognizes them as sources.
-- **Post-judgment advisory filters** — suppress low-quality advisory items: (1) drop advisory items where claim already has a working link, (2) drop advisory items below confidence threshold (default 0.6).
-- **Confidence scoring** — every fact-check item includes a 0.0-1.0 confidence score from the judge. Displayed in review pane. Used for advisory filtering.
-- **Judge calibration rules** — embedded tweets are primary sources (→ verified), linked claims default to verified, widely-known facts → green, advisory bar is HIGH.
-- **`UrlExtractor::TWEET_EMBED_PATTERN`** — reusable regex constant for matching `{{tweet:URL}}` syntax.
-- **`tweet_sourced_claims` eval case** — new eval case testing that claims backed by embedded tweets are verified/green.
+- **FactCheckService** — 3-call Opus/Haiku pipeline that extracts claims, gathers parallel evidence (Exa, Captain, Grok x_search, LinkValidator), condenses via Haiku, and judges via Opus. Produces actionable (red), advisory (yellow), and verified (green) items with proposed text corrections.
+- **Parallel evidence blast** — concurrent futures with 15s wall timeout query Exa, Captain, Grok x_search, and LinkValidator per claim. Embedded tweet content fetched via X API and injected as primary source evidence (score: 1.0).
+- **Post-judgment advisory filters** — suppress low-quality advisory items: (1) drop advisory items where claim has a working link, (2) drop advisory items below confidence threshold (default 0.6).
+- **Confidence scoring** — every fact-check item includes a 0.0-1.0 confidence score. Judge calibration: embedded tweets = primary source, linked claims = verified, widely-known facts = green.
+- **tool_log audit trail** — every fact-check run stores service availability, LLM call timing/tokens, per-claim evidence results, and filter stats. Collapsible debug section in review pane.
+- **SafeTextPatcher** — applies proposed text corrections to post body with exact-match + fuzzy fallback.
+- **UrlExtractor** — extracts URLs from markdown/HTML with `TWEET_EMBED_PATTERN` for `{{tweet:URL}}` syntax.
+- **LinkValidatorService** — HEAD-checks URLs for broken links with concurrent validation.
+- **FactCheckJob** — background job integrated into post generation pipeline.
+- **Fact-check admin UI** — review page at `/admin/posts/:id/fact_check` with severity-coded items, accept/dismiss controls, and Stimulus controller. AdminBar integration with generate/status polling.
+- **AnalyzeArticleTool and FactCheckTool** — chat tools for on-demand article analysis and fact-checking.
+- **Sub-version tracking** — `post_versions.sub_version` and `posts.fact_check_reviewed_at` for versioning fact-check iterations.
+- **Fact-check eval suite** — 10 YAML test cases with LLM judge, covering precision, recall, false positives, broken links, tweet-sourced claims, and critic mode.
 
 ### Changed
-- **VerboseLogging always on** — `FactCheckService` now sets `self.verbose_logging = true` for production visibility.
+- **VerboseLogging always on** — `FactCheckService` sets `self.verbose_logging = true` for production visibility.
+- **PostGenerationCore** — triggers fact-check job after post generation completes.
+- **SourceAuditService** — updated to work alongside fact-check pipeline.
 
 ## [1.10.6.2] - 2026-02-27
 
