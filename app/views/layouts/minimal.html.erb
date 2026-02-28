@@ -22,6 +22,7 @@
   </head>
 
   <body class="bg-white min-h-screen flex flex-col">
+    <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <main class="flex-grow flex items-center justify-center">
       <%= yield %>
     </main>

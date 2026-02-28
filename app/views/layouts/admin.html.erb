@@ -201,6 +201,7 @@
   </head>
 
   <body class="min-h-screen <%= 'admin-fullscreen' if content_for?(:fullscreen) %>" style="background: var(--fog);" data-controller="sidebar">
+    <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <% if content_for?(:fullscreen) %>
       <%# ═══ Fullscreen mode: slim top bar, no sidebar ═══ %>
       <div class="admin-fullscreen-bar">

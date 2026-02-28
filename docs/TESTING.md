@@ -280,3 +280,4 @@ bin/e2e --ui                               # Playwright visual debugger
 - **Test-only endpoint:** `GET /test/magic_link_token?email=...` returns a token for magic link auth (guarded by `Rails.env.test?`)
 - **Config:** `playwright.config.ts` — webServer on :3001, chromium only, workers: 1, CI-aware retries
 - **Auth helper:** `test/e2e/helpers/auth.ts` provides `signIn()` and `signInAsAdmin()` for tests that need pre-authenticated sessions
+- **Dev toolbar:** `DEV_TOOLBAR=1` in `playwright.config.ts` enables the dev toolbar and its quick-login routes in test env. This does NOT affect `bin/test-lane` runs. The toolbar provides one-click login as admin/member/unapproved user without passwords.

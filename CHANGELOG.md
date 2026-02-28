@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.10.0] - 2026-02-28
+
+### Added
+- Dev toolbar for development mode — always-visible bar at top of every page showing git branch, workspace name, and one-click login buttons (Admin, Member, Unapproved, Log out)
+- Quick-login controller (`Dev::SessionsController`) with auto-creation of unapproved user if none exists in dev DB
+- `DEV_TOOLBAR` env var to enable toolbar in test env for E2E testing
+- E2E Playwright tests for dev toolbar: login as each user type, logout, and user switching
+- Applicant user fixture for E2E tests
+
+### Changed
+- Updated docs/TESTING.md with DEV_TOOLBAR documentation
+
 ## [1.10.9.0] - 2026-02-28
 
 ### Fixed

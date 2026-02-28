@@ -1,0 +1,88 @@
+import { test, expect } from '@playwright/test';
+
+// Fixture data — must match test/fixtures/*.yml
+const ADMIN_EMAIL = 'garry@garryslist.org';
+const MEMBER_EMAIL = 'verified@example.com';
+
+test.describe('Dev toolbar', () => {
+  test('toolbar is visible with DEV badge', async ({ page }) => {
+    await page.goto('/');
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    await expect(toolbar).toBeVisible();
+    await expect(toolbar).toContainText('DEV');
+  });
+
+  test('quick login as admin and see Admin nav link', async ({ page }) => {
+    await page.goto('/');
+
+    // Click the Admin button in the dev toolbar
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    await toolbar.getByRole('button', { name: 'Admin' }).click();
+
+    // Should reload and now show admin link in navbar
+    await page.waitForURL('/');
+    await expect(page.locator('nav').getByRole('link', { name: 'Admin' })).toBeVisible({ timeout: 5000 });
+    // Toolbar should show the admin email
+    await expect(toolbar).toContainText(ADMIN_EMAIL);
+  });
+
+  test('quick login as approved member', async ({ page }) => {
+    await page.goto('/');
+
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    await toolbar.getByRole('button', { name: 'Member' }).click();
+
+    await page.waitForURL('/');
+    // Should show member email in toolbar
+    await expect(toolbar).toContainText(MEMBER_EMAIL);
+    // Should see Account link (logged-in state) in navbar
+    await expect(page.locator('nav').getByRole('link', { name: /Verified|Account/ })).toBeVisible({ timeout: 5000 });
+  });
+
+  test('quick login as unapproved user', async ({ page }) => {
+    await page.goto('/');
+
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    await toolbar.getByRole('button', { name: 'Unapproved' }).click();
+
+    await page.waitForURL('/');
+    // Should show applicant user email in toolbar
+    await expect(toolbar).toContainText('applicant@example.com');
+  });
+
+  test('logout clears session', async ({ page }) => {
+    await page.goto('/');
+
+    // First login as admin
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    await toolbar.getByRole('button', { name: 'Admin' }).click();
+    await page.waitForURL('/');
+    await expect(toolbar).toContainText(ADMIN_EMAIL);
+
+    // Now logout
+    await toolbar.getByRole('button', { name: 'Log out' }).click();
+    await page.waitForURL('/');
+
+    // Admin email should be gone from toolbar
+    await expect(toolbar).not.toContainText(ADMIN_EMAIL);
+    // Admin nav link should be gone
+    await expect(page.locator('nav').getByRole('link', { name: 'Admin' })).not.toBeVisible();
+  });
+
+  test('switch between user types without manual login', async ({ page }) => {
+    await page.goto('/');
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+
+    // Login as admin
+    await toolbar.getByRole('button', { name: 'Admin' }).click();
+    await page.waitForURL('/');
+    await expect(toolbar).toContainText(ADMIN_EMAIL);
+
+    // Switch to member (no logout needed)
+    await toolbar.getByRole('button', { name: 'Member' }).click();
+    await page.waitForURL('/');
+    await expect(toolbar).toContainText(MEMBER_EMAIL);
+    // Admin link should be gone
+    await expect(page.locator('nav').getByRole('link', { name: 'Admin' })).not.toBeVisible();
+  });
+});
