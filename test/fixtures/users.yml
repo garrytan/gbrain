@@ -45,6 +45,13 @@ passwordless_user:
   name: Passwordless User
   admin: false
 
+applicant_user:
+  email_address: applicant@example.com
+  password_digest: <%= password_digest %>
+  name: Applicant User
+  admin: false
+  accepted_tos_at: <%= Time.current %>
+
 blocked_user:
   email_address: blocked@example.com
   password_digest: <%= password_digest %>

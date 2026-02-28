@@ -749,6 +749,7 @@ function DigestReviewer({
       if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
       if (editBody !== detail.generated_body) body.final_body = editBody;
       await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
+      refetchCounts();
     } catch {
       // Rollback on failure
       updateEmailStatus(approveId, detail.status);
@@ -757,7 +758,7 @@ function DigestReviewer({
       setLoadingAction(null);
       actionInFlightRef.current = false;
     }
-  }, [selectedId, detail, isActionable, currentStatus, editSubject, editBody, csrfToken, emailsUrl]);
+  }, [selectedId, detail, isActionable, currentStatus, editSubject, editBody, csrfToken, emailsUrl, refetchCounts]);
 
   const handleSkip = useCallback(async () => {
     if (!selectedId || actionInFlightRef.current || !isActionable) return;
@@ -788,6 +789,7 @@ function DigestReviewer({
       const action = isUnskip ? 'unskip' : 'skip';
       const emailUrl = emailsUrl.replace('.json', `/${skipId}/${action}.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
+      refetchCounts();
     } catch {
       // Rollback on failure
       if (!isUnskip && digestFilter === 'to_review') {
@@ -800,7 +802,7 @@ function DigestReviewer({
       setLoadingAction(null);
       actionInFlightRef.current = false;
     }
-  }, [selectedId, isActionable, currentStatus, digestFilter, removeItem, emails, csrfToken, emailsUrl]);
+  }, [selectedId, isActionable, currentStatus, digestFilter, removeItem, emails, csrfToken, emailsUrl, refetchCounts]);
 
   const handleSendSingle = async () => {
     if (!selectedId || !detail || actionInFlightRef.current || !isActionable || currentStatus !== 'generated') return;

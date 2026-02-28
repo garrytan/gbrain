@@ -29,6 +29,19 @@ admin_user_membership:
   activated_at: <%= 60.days.ago.to_fs(:db) %>
   activation_source: admin
 
+applicant_user_membership:
+  user: applicant_user
+  status: applied
+  location: "San Francisco, CA"
+  civic_issues: "Housing, Public Safety"
+  civic_engagement: "Voted in local elections"
+  why_join: "I want to be part of a community that cares about making the Bay Area better."
+  grew_up: "I grew up in the Sunset district of San Francisco watching the city change around me over the past twenty years and learned the deep importance of community engagement early on in life."
+  civic_anger_story: "When my local supervisor killed a one hundred unit housing project on Geary Boulevard because just five homeowners complained about parking, I knew I had to get involved in local politics."
+  most_broken: "The permitting process in San Francisco takes three to five years to approve even a simple housing project. We need to streamline approvals and reduce the power of discretionary review."
+  influential_leader: "Scott Wiener showed me that you can be a progressive Democrat and still fight vigorously for housing. His SB-35 legislation was a masterclass in pragmatic policy."
+  applied_at: <%= 2.days.ago.to_fs(:db) %>
+
 garry_tan_membership:
   user: garry_tan
   status: active

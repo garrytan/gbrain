@@ -119,9 +119,11 @@ test.describe.serial('Comment approval flow', () => {
     await signInAsAdmin(page);
     await page.goto('/admin/comments');
 
-    await expect(page.locator(`text=${PENDING_BODY}`)).toBeVisible({ timeout: 5000 });
+    // Scope to the comments table to avoid matching sidebar "Recent Comments" widget
+    const table = page.getByRole('table');
+    await expect(table.getByText(PENDING_BODY)).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: 'Approve' }).first()).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Reject' }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Hide' }).first()).toBeVisible();
   });
 
   test('admin sees Pending Approval badge on post page', async ({ page }) => {
