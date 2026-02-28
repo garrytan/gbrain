@@ -1,11 +1,50 @@
 class Admin::CommentsController < Admin::BaseController
-  include ActionView::RecordIdentifier  # For dom_id helper
+  include ActionView::RecordIdentifier
 
-  before_action :set_comment, only: [:hide, :unhide, :approve, :reject]
+  before_action :set_comment, only: %i[approve hide unhide reject]
 
   def index
-    comments = Comment.pending_approval.includes(:user, :post).order(created_at: :asc)
-    @pagy, @comments = pagy(comments, limit: 20)
+    comments = Comment.includes(:user, :post, :moderated_by).order(created_at: :desc)
+
+    case params[:filter]
+    when "visible"
+      comments = comments.visible
+    when "moderated"
+      comments = comments.from_moderated_users
+    when "pending"
+      comments = comments.pending_approval
+    when "hidden"
+      comments = comments.hidden_by_admin
+    end
+
+    @pagy, @comments = pagy(comments, limit: 25)
+  end
+
+  def approve
+    @comment.approve!(by: current_user)
+    AdminAuditEvent.log!(action: "approve_comment", target: @comment.user, metadata: {
+      comment_id: @comment.id, post_id: @comment.post_id
+    })
+    Comment.notify_subscribers(@comment)
+
+    respond_to do |format|
+      format.turbo_stream {
+        render turbo_stream: turbo_stream.replace(dom_id(@comment), partial: "comments/comment", locals: { comment: @comment, post: @comment.post })
+      }
+      format.html { redirect_back fallback_location: admin_comments_path(filter: "pending"), notice: "Comment approved." }
+    end
+  end
+
+  def reject
+    @comment.reject!(by: current_user)
+    AdminAuditEvent.log!(action: "reject_comment", target: @comment.user, metadata: {
+      comment_id: @comment.id, post_id: @comment.post_id, body_preview: @comment.body.truncate(100)
+    })
+
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.remove(dom_id(@comment)) }
+      format.html { redirect_back fallback_location: admin_comments_path, notice: "Comment rejected." }
+    end
   end
 
   def hide
@@ -18,7 +57,7 @@ class Admin::CommentsController < Admin::BaseController
       format.turbo_stream {
         render turbo_stream: turbo_stream.replace(dom_id(@comment), partial: "comments/comment", locals: { comment: @comment, post: @comment.post })
       }
-      format.html { redirect_back fallback_location: post_path(@comment.post), notice: "Comment hidden." }
+      format.html { redirect_back fallback_location: admin_comments_path, notice: "Comment hidden." }
     end
   end
 
@@ -32,34 +71,7 @@ class Admin::CommentsController < Admin::BaseController
       format.turbo_stream {
         render turbo_stream: turbo_stream.replace(dom_id(@comment), partial: "comments/comment", locals: { comment: @comment, post: @comment.post })
       }
-      format.html { redirect_back fallback_location: post_path(@comment.post), notice: "Comment visible again." }
-    end
-  end
-
-  def approve
-    @comment.approve!(by: current_user)
-    AdminAuditEvent.log!(action: "approve_comment", target: @comment.user, metadata: {
-      comment_id: @comment.id, post_id: @comment.post_id
-    })
-    ProcessCommentJob.perform_later(@comment.id)
-
-    respond_to do |format|
-      format.turbo_stream {
-        render turbo_stream: turbo_stream.replace(dom_id(@comment), partial: "comments/comment", locals: { comment: @comment, post: @comment.post })
-      }
-      format.html { redirect_back fallback_location: admin_comments_path, notice: "Comment approved." }
-    end
-  end
-
-  def reject
-    @comment.reject!(by: current_user)
-    AdminAuditEvent.log!(action: "reject_comment", target: @comment.user, metadata: {
-      comment_id: @comment.id, post_id: @comment.post_id, body_preview: @comment.body.truncate(100)
-    })
-
-    respond_to do |format|
-      format.turbo_stream { render turbo_stream: turbo_stream.remove(dom_id(@comment)) }
-      format.html { redirect_back fallback_location: admin_comments_path, notice: "Comment rejected." }
+      format.html { redirect_back fallback_location: admin_comments_path, notice: "Comment visible again." }
     end
   end
 

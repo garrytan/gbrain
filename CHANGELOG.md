@@ -4,7 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-<<<<<<< HEAD
+## [1.10.4.0] - 2026-02-27
+
+### Added
+- **AI comment moderation scoring** — every new comment is scored 0-100 by Claude Haiku for spam, harassment, off-topic, and low-quality signals. Score and reasoning saved to comment record, displayed to admins in comments index, post show, and admin emails.
+- **Auto-hold for dangerous comments** — comments scoring below 20 are automatically moved from visible to pending_approval, preventing low-quality content from appearing before admin review.
+- **Admin comments index with filters** — full `/admin/comments` page with filter tabs (All, Shown, Approved from moderated users, Needs Approval, Hidden). Responsive table with score display, status badges, and inline approve/hide actions.
+- **Shared comment table partial** — `_comment_table.html.erb` used by both admin comments index and admin user show Comments tab (DRY).
+- **Moderation-aware admin emails** — comment admin notification emails now include moderation score (color-coded), reasoning, status badge, and NEEDS APPROVAL banner for pending comments.
+- **Admin user show Comments tab** — full paginated comments history for any user in admin, using shared comment table partial.
+- **Known bad commenter flag in events** — users with `comments_require_approval` show a warning icon in event attendee lists (desktop table + mobile cards).
+- **Comment moderation eval suite** — 5-case eval testing AI scoring accuracy across spam, harassment, constructive, political disagreement, and low-effort comments.
+
+### Changed
+- **ProcessCommentJob enhanced** — now runs AI moderation scoring, auto-hold logic, and conditional subscriber notifications (only for visible comments). Admin email always sent.
+- **Comment subscriber notifications extracted** — `Comment.notify_subscribers` class method replaces inline logic, reused from both ProcessCommentJob and admin approve action.
+
 ## [1.10.3.1] - 2026-02-27
 
 ### Changed

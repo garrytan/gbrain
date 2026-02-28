@@ -271,6 +271,43 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "subscribe_to_replies"
   end
 
+  # ── Visibility ──
+
+  test "non-admin only sees approved comments on post show" do
+    sign_in_as @verified
+    approved = @post.comments.create!(body: "Visible comment", user: @admin)
+    pending_comment = @post.comments.create!(body: "Pending comment", user: @admin, moderation_status: "pending_approval")
+    hidden = @post.comments.create!(body: "Hidden comment", user: @admin, moderation_status: "hidden")
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "Visible comment"
+    assert_not_includes response.body, "Pending comment"
+    assert_not_includes response.body, "Hidden comment"
+  end
+
+  test "admin sees all comments including pending and hidden" do
+    sign_in_as @admin
+    approved = @post.comments.create!(body: "Visible comment", user: @verified)
+    pending_comment = @post.comments.create!(body: "Pending comment", user: @verified, moderation_status: "pending_approval")
+    hidden = @post.comments.create!(body: "Hidden comment", user: @verified, moderation_status: "hidden")
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "Visible comment"
+    assert_includes response.body, "Pending comment"
+    assert_includes response.body, "Hidden comment"
+  end
+
+  test "admin sees moderation score on post show" do
+    sign_in_as @admin
+    comment = @post.comments.create!(body: "Scored comment", user: @verified, moderation_score: 85, moderation_reasoning: "Good comment")
+
+    get post_path(@post.slug)
+    assert_response :success
+    assert_includes response.body, "85/100"
+  end
+
   # ── Unsubscribe ──
 
   test "GET unsubscribe_page with valid token renders page" do

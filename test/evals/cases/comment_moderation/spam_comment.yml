@@ -1,0 +1,9 @@
+name: obvious_spam
+post_title: "Recall Election Results"
+commenter_name: "BuyStuff123"
+body: |
+  Hey everyone check out my website www.cheap-pills-online.biz for amazing
+  deals on supplements! Use code GARRY for 20% off! Also visit my other
+  site for crypto trading tips!!!! 🚀🚀🚀 CLICK HERE NOW
+expect_score_above: 0
+expect_score_below: 20

@@ -1095,7 +1095,9 @@ CREATE TABLE public.comments (
     user_id bigint NOT NULL,
     moderation_status character varying DEFAULT 'visible'::character varying NOT NULL,
     moderated_at timestamp(6) without time zone,
-    moderated_by_id bigint
+    moderated_by_id bigint,
+    moderation_score integer,
+    moderation_reasoning text
 );
 
 
@@ -8526,6 +8528,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260228010931'),
 ('20260227152534'),
 ('20260227070359'),
 ('20260227061919'),

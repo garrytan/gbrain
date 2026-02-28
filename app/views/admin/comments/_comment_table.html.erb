@@ -1,0 +1,128 @@
+<%# Shared comment table partial — used by admin comments index and admin user show %>
+<%# Local variables: comments (collection), show_user (boolean, default true) %>
+<% show_user = local_assigns.fetch(:show_user, true) %>
+
+<% if comments.empty? %>
+  <div class="card p-8 text-center">
+    <p class="text-light">No comments found</p>
+  </div>
+<% else %>
+  <%# Desktop Table %>
+  <div class="hidden md:block card">
+    <table>
+      <thead>
+        <tr>
+          <th>Comment</th>
+          <% if show_user %><th>User</th><% end %>
+          <th>Post</th>
+          <th>Mod Score</th>
+          <th>Status</th>
+          <th>Date</th>
+          <th style="text-align: right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% comments.each do |comment| %>
+          <tr id="comment_row_<%= comment.id %>">
+            <td style="max-width: 350px;">
+              <div class="text-sm" style="white-space: pre-wrap; word-break: break-word;"><%= comment.body %></div>
+            </td>
+            <% if show_user %>
+              <td>
+                <div class="font-medium text-primary"><%= link_to comment.user.display_name, admin_user_path(comment.user), class: "link" %></div>
+                <div class="text-xs text-muted"><%= comment.user.email_address %></div>
+                <% if comment.user.comments_require_approval %>
+                  <span title="Requires comment moderation" class="text-xs" style="color: #ca8a04;">&#9888; Moderated</span>
+                <% end %>
+              </td>
+            <% end %>
+            <td>
+              <% if comment.post %>
+                <%= link_to comment.post.title, post_path(comment.post), class: "link text-sm" %>
+              <% end %>
+            </td>
+            <td>
+              <% if comment.moderation_score %>
+                <% score_color = comment.moderation_score >= 70 ? "#16a34a" : comment.moderation_score >= 40 ? "#ca8a04" : "#dc2626" %>
+                <span style="color: <%= score_color %>; font-weight: 600;"><%= comment.moderation_score %>/100</span>
+                <% if comment.moderation_reasoning.present? %>
+                  <div class="text-xs text-muted" style="max-width: 200px;"><%= comment.moderation_reasoning.truncate(100) %></div>
+                <% end %>
+              <% else %>
+                <span class="text-muted">&mdash;</span>
+              <% end %>
+            </td>
+            <td>
+              <% if comment.pending_approval? %>
+                <span style="background: #FEF3C7; color: #92400E; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">Pending</span>
+              <% elsif comment.hidden? %>
+                <span style="background: #FFEBEE; color: #C62828; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">Hidden</span>
+              <% else %>
+                <span style="background: #E8F5E9; color: #2E7D32; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">Visible</span>
+              <% end %>
+            </td>
+            <td class="text-muted text-sm"><%= comment.created_at.strftime("%d %b %Y") %></td>
+            <td style="text-align: right;">
+              <div class="flex items-center justify-end gap-2">
+                <% if comment.pending_approval? %>
+                  <%= button_to "Approve", approve_admin_comment_path(comment), method: :patch, class: "btn btn-success", style: "font-size: 11px; padding: 3px 8px;", data: { turbo_submits_with: "Approving..." } %>
+                <% end %>
+                <% unless comment.hidden? %>
+                  <%= button_to "Hide", hide_admin_comment_path(comment), method: :patch, class: "btn btn-danger", style: "font-size: 11px; padding: 3px 8px;", data: { turbo_submits_with: "Hiding...", turbo_confirm: "Hide this comment?" } %>
+                <% end %>
+              </div>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+
+  <%# Mobile Cards %>
+  <div class="md:hidden card">
+    <% comments.each do |comment| %>
+      <div id="comment_row_<%= comment.id %>" style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex-1 min-w-0">
+            <% if show_user %>
+              <div class="flex items-center gap-2">
+                <%= link_to comment.user.display_name, admin_user_path(comment.user), class: "link font-medium text-sm" %>
+                <% if comment.user.comments_require_approval %>
+                  <span title="Requires comment moderation" style="color: #ca8a04;">&#9888;</span>
+                <% end %>
+              </div>
+            <% end %>
+            <div class="text-sm mt-1" style="word-break: break-word;"><%= comment.body.truncate(200) %></div>
+            <% if comment.post %>
+              <div class="text-xs text-muted mt-1">on <%= link_to comment.post.title, post_path(comment.post), class: "link" %></div>
+            <% end %>
+          </div>
+          <div class="flex flex-col items-end gap-1 flex-shrink-0">
+            <% if comment.pending_approval? %>
+              <span style="background: #FEF3C7; color: #92400E; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600;">Pending</span>
+            <% elsif comment.hidden? %>
+              <span style="background: #FFEBEE; color: #C62828; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600;">Hidden</span>
+            <% else %>
+              <span style="background: #E8F5E9; color: #2E7D32; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600;">Approved</span>
+            <% end %>
+            <% if comment.moderation_score %>
+              <% score_color = comment.moderation_score >= 70 ? "#16a34a" : comment.moderation_score >= 40 ? "#ca8a04" : "#dc2626" %>
+              <span style="color: <%= score_color %>; font-weight: 600; font-size: 11px;"><%= comment.moderation_score %>/100</span>
+            <% end %>
+          </div>
+        </div>
+        <div class="flex items-center justify-between mt-2">
+          <span class="text-xs text-muted"><%= comment.created_at.strftime("%d %b %Y") %></span>
+          <div class="flex gap-1">
+            <% if comment.pending_approval? %>
+              <%= button_to "Approve", approve_admin_comment_path(comment), method: :patch, class: "btn btn-success", style: "font-size: 10px; padding: 2px 6px;", data: { turbo_submits_with: "..." } %>
+            <% end %>
+            <% unless comment.hidden? %>
+              <%= button_to "Hide", hide_admin_comment_path(comment), method: :patch, class: "btn btn-danger", style: "font-size: 10px; padding: 2px 6px;", data: { turbo_submits_with: "...", turbo_confirm: "Hide this comment?" } %>
+            <% end %>
+          </div>
+        </div>
+      </div>
+    <% end %>
+  </div>
+<% end %>

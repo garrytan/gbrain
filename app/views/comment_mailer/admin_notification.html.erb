@@ -1,13 +1,45 @@
+<% if @needs_approval %>
+  <div style="background-color: #FEF3C7; border: 1px solid #F59E0B; border-radius: 8px; padding: 12px 16px; margin-bottom: 24px;">
+    <p style="margin: 0; color: #92400E; font-weight: 600; font-size: 14px;">⚠️ NEEDS APPROVAL — this user requires comment moderation</p>
+  </div>
+<% end %>
+
 <h2 style="margin: 0 0 24px; font-size: 20px; font-weight: 600; color: #2F2C27;">New Comment</h2>
 
 <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
   <tr>
-    <td style="padding: 6px 0; color: #7A7570; width: 80px;">Post</td>
+    <td style="padding: 6px 0; color: #7A7570; width: 100px;">Post</td>
     <td style="padding: 6px 0; color: #2F2C27; font-weight: 500;"><a href="<%= @post_url %>" style="color: #B04A32;"><%= @post.title %></a></td>
   </tr>
   <tr>
     <td style="padding: 6px 0; color: #7A7570;">By</td>
     <td style="padding: 6px 0; color: #2F2C27;"><%= @commenter.display_name %> (<%= @commenter.email_address %>)</td>
+  </tr>
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570;">Mod Score</td>
+    <td style="padding: 6px 0;">
+      <% if @comment.moderation_score %>
+        <% score_color = @comment.moderation_score >= 70 ? "#16a34a" : @comment.moderation_score >= 40 ? "#ca8a04" : "#dc2626" %>
+        <span style="color: <%= score_color %>; font-weight: 600;"><%= @comment.moderation_score %>/100</span>
+        <% if @comment.moderation_reasoning.present? %>
+          <span style="color: #7A7570; font-size: 13px;"> — <%= @comment.moderation_reasoning %></span>
+        <% end %>
+      <% else %>
+        <span style="color: #7A7570;">N/A</span>
+      <% end %>
+    </td>
+  </tr>
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570;">Status</td>
+    <td style="padding: 6px 0;">
+      <% if @comment.pending_approval? %>
+        <span style="background: #FEF3C7; color: #92400E; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">Pending</span>
+      <% elsif @comment.hidden? %>
+        <span style="background: #FFEBEE; color: #C62828; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">Hidden</span>
+      <% else %>
+        <span style="background: #E8F5E9; color: #2E7D32; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">Visible</span>
+      <% end %>
+    </td>
   </tr>
 </table>
 
@@ -16,5 +48,5 @@
 </div>
 
 <div style="text-align: center; margin-top: 32px;">
-  <a href="<%= @post_url %>#comments" style="display: inline-block; background-color: #B04A32; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 15px;">View Comment</a>
+  <a href="<%= @admin_comments_url %>" style="display: inline-block; background-color: #B04A32; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 15px;">View in Admin</a>
 </div>

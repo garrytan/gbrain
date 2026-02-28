@@ -12,6 +12,9 @@ class ProcessCommentJobTest < ActiveJob::TestCase
     MemoryExtractionService.stubs(:extract).returns([
       { "content" => "Supports housing policy reform", "category" => "issue", "confidence" => 75 }
     ])
+
+    # Stub moderation service with a safe score by default
+    CommentModerationService.any_instance.stubs(:score).returns({ score: 80, reasoning: "Constructive comment" })
   end
 
   # ─────────────────────────────────────────────────────────
@@ -25,16 +28,87 @@ class ProcessCommentJobTest < ActiveJob::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Subscriber notifications
+  # Moderation scoring
   # ─────────────────────────────────────────────────────────
 
-  test "sends subscriber notification excluding commenter" do
+  test "saves moderation score and reasoning to comment" do
+    CommentModerationService.any_instance.stubs(:score).returns({ score: 85, reasoning: "Good comment" })
+
+    ProcessCommentJob.perform_now(@comment.id)
+    @comment.reload
+
+    assert_equal 85, @comment.moderation_score
+    assert_equal "Good comment", @comment.moderation_reasoning
+  end
+
+  test "auto-holds approved comment when score is below threshold" do
+    CommentModerationService.any_instance.stubs(:score).returns({ score: 15, reasoning: "Appears to be spam" })
+
+    assert @comment.visible?, "Comment should start approved"
+    ProcessCommentJob.perform_now(@comment.id)
+    @comment.reload
+
+    assert @comment.pending_approval?, "Comment should be auto-held to pending"
+    assert_equal 15, @comment.moderation_score
+  end
+
+  test "does not auto-hold when score is exactly at threshold (20)" do
+    CommentModerationService.any_instance.stubs(:score).returns({ score: 20, reasoning: "Borderline" })
+
+    ProcessCommentJob.perform_now(@comment.id)
+    @comment.reload
+
+    assert @comment.visible?, "Comment at threshold should stay approved"
+  end
+
+  test "does not auto-hold when score is 19 and comment is already pending" do
+    @commenter.update!(comments_require_approval: true)
+    pending_comment = Comment.create!(body: "Pending comment", user: @commenter, post: @post)
+    assert pending_comment.pending_approval?, "Should start pending for flagged user"
+
+    CommentModerationService.any_instance.stubs(:score).returns({ score: 19, reasoning: "Low quality" })
+
+    ProcessCommentJob.perform_now(pending_comment.id)
+    pending_comment.reload
+
+    assert pending_comment.pending_approval?, "Should remain pending"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Subscriber notifications (conditional on approval)
+  # ─────────────────────────────────────────────────────────
+
+  test "sends subscriber notification for approved comment" do
     subscriber = @admin
     CommentSubscription.create!(user: subscriber, post: @post)
-    # Commenter also subscribed — should NOT get notified
     CommentSubscription.create!(user: @commenter, post: @post)
 
     assert_enqueued_emails 2 do # 1 admin + 1 subscriber
+      ProcessCommentJob.perform_now(@comment.id)
+    end
+  end
+
+  test "does not send subscriber notification for pending comment" do
+    @commenter.update!(comments_require_approval: true)
+    pending_comment = Comment.create!(body: "Pending", user: @commenter, post: @post)
+
+    subscriber = @admin
+    CommentSubscription.create!(user: subscriber, post: @post)
+
+    # Only admin notification should be sent (no subscriber notification)
+    assert_enqueued_emails 1 do
+      ProcessCommentJob.perform_now(pending_comment.id)
+    end
+  end
+
+  test "does not send subscriber notification when auto-held" do
+    subscriber = @admin
+    CommentSubscription.create!(user: subscriber, post: @post)
+
+    CommentModerationService.any_instance.stubs(:score).returns({ score: 5, reasoning: "Spam" })
+
+    # Comment starts approved but gets auto-held — only admin email
+    assert_enqueued_emails 1 do
       ProcessCommentJob.perform_now(@comment.id)
     end
   end

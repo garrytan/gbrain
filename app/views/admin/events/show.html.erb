@@ -199,6 +199,9 @@
             <tr>
               <td>
                 <%= link_to member.name || member.email_address, admin_user_path(member), class: "link" %>
+                <% if member.comments_require_approval %>
+                  <span title="Beware: Known bad commenter" style="cursor: help;">&#9888;&#65039;</span>
+                <% end %>
               </td>
               <td class="text-muted"><%= member.email_address %></td>
               <td>
@@ -277,7 +280,12 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex-1 min-w-0">
               <%= link_to admin_user_path(member), class: "link", style: "text-decoration: none;" do %>
-                <div class="font-medium text-primary"><%= member.name || member.email_address %></div>
+                <div class="font-medium text-primary">
+                  <%= member.name || member.email_address %>
+                  <% if member.comments_require_approval %>
+                    <span title="Beware: Known bad commenter" style="cursor: help;">&#9888;&#65039;</span>
+                  <% end %>
+                </div>
               <% end %>
               <div class="text-xs text-muted truncate"><%= member.email_address %></div>
             </div>
