@@ -1077,12 +1077,13 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       generated_at: Time.current
     )
 
-    assert_enqueued_jobs 1, only: WelcomeEmailGenerationJob do
+    applied_count = Membership.where(status: "applied").count
+    assert_enqueued_jobs applied_count, only: WelcomeEmailGenerationJob do
       post batch_regenerate_welcome_admin_memberships_path, as: :json
     end
 
     data = JSON.parse(response.body)
-    assert_equal 1, data["queued"]
+    assert_equal applied_count, data["queued"]
 
     # Old email destroyed, new placeholder created
     assert_equal 1, @user.welcome_emails.count
@@ -1120,7 +1121,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       post batch_regenerate_welcome_admin_memberships_path, as: :json
     end
 
-    job = enqueued_jobs.last
+    job = enqueued_jobs.find { |j| j[:args]&.first == @user.id }
     assert_equal "- Old body\n+ Edited body", job[:args].last["corrections"]
   end
 
