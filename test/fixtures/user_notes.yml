@@ -11,3 +11,20 @@ garry_note_on_regular:
   body: "Met at the SF town hall event. Very engaged."
   created_at: <%= 1.day.ago.to_fs(:db) %>
   updated_at: <%= 1.day.ago.to_fs(:db) %>
+
+# Rated notes for engagement tier testing
+garry_rates_blocked_low:
+  user: blocked_user
+  author: garry_tan
+  body: "Leaves inflammatory comments."
+  rating: 1
+  created_at: <%= 1.day.ago.to_fs(:db) %>
+  updated_at: <%= 1.day.ago.to_fs(:db) %>
+
+admin_rates_verified_high:
+  user: verified_user
+  author: admin_user
+  body: "Pillar of the community. Always helpful."
+  rating: 5
+  created_at: <%= 1.day.ago.to_fs(:db) %>
+  updated_at: <%= 1.day.ago.to_fs(:db) %>
