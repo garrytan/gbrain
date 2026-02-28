@@ -199,7 +199,8 @@ CREATE TABLE public.posts (
     median_time_on_page double precision,
     search_vector tsvector,
     publish_at timestamp(6) without time zone,
-    synthesis_context jsonb
+    synthesis_context jsonb,
+    fact_check_reviewed_at timestamp(6) without time zone
 );
 
 
@@ -1778,7 +1779,8 @@ CREATE TABLE public.events (
     confirmation_subject character varying,
     confirmation_body text,
     you_should_meet_generated_at timestamp(6) without time zone,
-    you_should_meet_status character varying DEFAULT 'idle'::character varying
+    you_should_meet_status character varying DEFAULT 'idle'::character varying,
+    you_should_meet_progress character varying
 );
 
 
@@ -2616,7 +2618,8 @@ CREATE TABLE public.post_versions (
     snapshot_trigger character varying NOT NULL,
     generated_at timestamp(6) without time zone,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    sub_version integer DEFAULT 0 NOT NULL
 );
 
 
@@ -6671,10 +6674,10 @@ CREATE INDEX index_post_versions_on_post_id_and_snapshot_trigger ON public.post_
 
 
 --
--- Name: index_post_versions_on_post_id_and_version_number; Type: INDEX; Schema: public; Owner: -
+-- Name: index_post_versions_on_post_version_sub; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_post_versions_on_post_id_and_version_number ON public.post_versions USING btree (post_id, version_number);
+CREATE UNIQUE INDEX index_post_versions_on_post_version_sub ON public.post_versions USING btree (post_id, version_number, sub_version);
 
 
 --
@@ -8716,9 +8719,11 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260228061001'),
 ('20260228060639'),
 ('20260228010931'),
 ('20260227152534'),
+('20260227151846'),
 ('20260227070359'),
 ('20260227061919'),
 ('20260227052940'),

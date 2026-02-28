@@ -53,6 +53,10 @@
 | `XThreadPromptBuilder` | Packages Post data + voice rules for thread designer LLM |
 | `GrokSearchService` | Grok API x_search for real-time X search (capped 10/generation) |
 | `WebSearchService` | Exa API web search for post research and chat |
+| `FactCheckService` | Opus-powered fact-check pipeline: extract claims → parallel evidence blast → Haiku condense → Opus judge |
+| `SafeTextPatcher` | Exact-match safe text patching with unique-occurrence guard |
+| `UrlExtractor` | Extracts URLs from markdown body + related_links |
+| `LinkValidatorService` | Parallel HTTP HEAD link reachability checks |
 
 ## Chat Tools
 
@@ -60,6 +64,8 @@
 - `UpdateUserProfileTool` - Updates core political profile (positions, politicians)
 - `SearchKnowledgeTool` - RAG search for tweets, articles, policy content
 - `WebSearchTool` - Public web search via Exa API (rate limited per user)
+- `FactCheckTool` - Admin-only: fact-check article by URL via FactCheckService (:editor mode)
+- `AnalyzeArticleTool` - All users: analyze/critique article by URL via FactCheckService (:critic mode)
 
 ## Auth
 

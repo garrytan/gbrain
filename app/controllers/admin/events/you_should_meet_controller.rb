@@ -16,7 +16,8 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
   def generation_status
     render json: {
       status: @event.you_should_meet_status,
-      group_count: @event.event_meeting_groups.count
+      group_count: @event.event_meeting_groups.count,
+      message: @event.you_should_meet_progress
     }
   end
 

@@ -503,8 +503,10 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText('No applications to review')).toBeInTheDocument();
-      expect(screen.getByText('All caught up!')).toBeInTheDocument();
+      // With filter tabs visible, user can switch to Skipped/All even when to_review is empty
+      expect(screen.getByText('To Review')).toBeInTheDocument();
+      expect(screen.getByText('Skipped')).toBeInTheDocument();
+      expect(screen.getByText('Select an applicant to review')).toBeInTheDocument();
     });
   });
 

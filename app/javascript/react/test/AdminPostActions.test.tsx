@@ -244,4 +244,59 @@ describe('AdminPostActions', () => {
       });
     });
   });
+
+  describe('Fact check approve warning', () => {
+    it('approve with pending fact-check shows confirm dialog', async () => {
+      const draftPost = {
+        ...mockPost,
+        status: 'draft' as const,
+        fact_check_summary: {
+          status: 'pending_review' as const,
+          actionable: 2,
+          advisory: 1,
+          red: 1,
+          yellow: 2,
+        },
+      };
+
+      vi.mocked(confirm).mockReturnValueOnce(false);
+
+      await renderTable([draftPost], 'pending');
+
+      const approveButtons = await screen.findAllByText('Approve');
+      fireEvent.click(approveButtons[0]);
+
+      expect(confirm).toHaveBeenCalledWith(
+        expect.stringContaining('3 unreviewed fact-check issue(s)')
+      );
+      // Should NOT have called fetch since confirm returned false
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('approve without fact-check data proceeds directly', async () => {
+      const draftPost = {
+        ...mockPost,
+        status: 'draft' as const,
+      };
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...draftPost, status: 'published' } }),
+      } as Response);
+
+      await renderTable([draftPost], 'pending');
+
+      const approveButtons = await screen.findAllByText('Approve');
+      fireEvent.click(approveButtons[0]);
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/approve'),
+          expect.any(Object)
+        );
+      });
+      // confirm should NOT have been called
+      expect(confirm).not.toHaveBeenCalled();
+    });
+  });
 });

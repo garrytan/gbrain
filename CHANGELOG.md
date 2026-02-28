@@ -4,6 +4,50 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.8.2] - 2026-02-28
+
+### Changed
+- Filter out already-read posts from digest emails — previously only marked as "already seen" for LLM guidance, now hard-filtered at enrichment level so users never receive links to posts they've already read on the site
+- Add plan mode guidance to CLAUDE.md — plan mode allows prod DB investigation, only restricts code changes
+
+## [1.10.8.1] - 2026-02-28
+
+### Fixed
+- Style markdown tables in post `.prose` content — adds padding, header borders, row separators, and hover highlights so tables are readable
+
+## [1.10.8.0] - 2026-02-28
+
+### Added
+- **FactCheckService** — 3-call Opus/Haiku pipeline that extracts claims, gathers parallel evidence (Exa, Captain, Grok x_search, LinkValidator), condenses via Haiku, and judges via Opus. Produces actionable (red), advisory (yellow), and verified (green) items with proposed text corrections.
+- **Parallel evidence blast** — concurrent futures with 15s wall timeout query Exa, Captain, Grok x_search, and LinkValidator per claim. Embedded tweet content fetched via X API and injected as primary source evidence (score: 1.0).
+- **Post-judgment advisory filters** — suppress low-quality advisory items: (1) drop advisory items where claim has a working link, (2) drop advisory items below confidence threshold (default 0.6).
+- **Confidence scoring** — every fact-check item includes a 0.0-1.0 confidence score. Judge calibration: embedded tweets = primary source, linked claims = verified, widely-known facts = green.
+- **tool_log audit trail** — every fact-check run stores service availability, LLM call timing/tokens, per-claim evidence results, and filter stats. Collapsible debug section in review pane.
+- **SafeTextPatcher** — applies proposed text corrections to post body with exact-match + fuzzy fallback.
+- **UrlExtractor** — extracts URLs from markdown/HTML with `TWEET_EMBED_PATTERN` for `{{tweet:URL}}` syntax.
+- **LinkValidatorService** — HEAD-checks URLs for broken links with concurrent validation.
+- **FactCheckJob** — background job integrated into post generation pipeline.
+- **Fact-check admin UI** — review page at `/admin/posts/:id/fact_check` with severity-coded items, accept/dismiss controls, and Stimulus controller. AdminBar integration with generate/status polling.
+- **AnalyzeArticleTool and FactCheckTool** — chat tools for on-demand article analysis and fact-checking.
+- **Sub-version tracking** — `post_versions.sub_version` and `posts.fact_check_reviewed_at` for versioning fact-check iterations.
+- **Fact-check eval suite** — 10 YAML test cases with LLM judge, covering precision, recall, false positives, broken links, tweet-sourced claims, and critic mode.
+
+### Changed
+- **VerboseLogging always on** — `FactCheckService` sets `self.verbose_logging = true` for production visibility.
+- **PostGenerationCore** — triggers fact-check job after post generation completes.
+- **SourceAuditService** — updated to work alongside fact-check pipeline.
+
+## [1.10.6.2] - 2026-02-27
+
+### Added
+- **Inbox "Rewrite Reply" button** — expandable textarea in the draft editor label bar lets admins provide specific instructions (e.g. "make it shorter, mention the housing bill") that flow through the generation pipeline as `## Admin Rewrite Instructions` in the prompt.
+
+### Fixed
+- **Inbox badge count mismatch** — nav badge was using raw `inbox_status` query while the list used `derive_display_status` combining reply + draft status. Badge now uses the same derived logic.
+- **Membership review empty state** — when the to-review filter was empty (e.g. all skipped), the full-screen "All caught up!" hid the filter tabs. Now shows the sidebar so admins can switch to Skipped/Sent/All tabs.
+- **Rapid-tap race condition** — fast 'a' keypresses could double-approve or desync the sidebar because `loadingAction` state was batched by React. Added synchronous `actionInFlightRef` guard to InboxQueue and DigestReviewer (MembershipReviewer already had it).
+- **Stale nav badge cache** — sidebar badge counts (5-min cache) weren't busted after status changes in posts, stories, X threads, or comments. Added `after_action :bust_nav_cache` to all admin controllers that change counted statuses.
+
 ## [1.10.6.1] - 2026-02-27
 
 ### Changed
@@ -164,6 +208,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **4 banned phrases leaking in production** — added "glad you're here", "welcome aboard", "let me catch you up", "thanks for signing up" to GarryVoiceConcern ban list.
 - **Eval runner auto-checks banned phrases** — single source of truth via GarryVoiceConcern::BANNED_PHRASES, removing duplicated body_excludes from 20 YAML files.
+
+## [1.10.6.0] - 2026-02-27
+
+### Added
+- **Fact-check pipeline** — Opus-powered 3-call pipeline: extract claims → parallel evidence blast (Exa + Captain + Grok + link validation) → Haiku condense → Opus judge. Produces proposals for human review, NOT auto-edits. Runs automatically on MEGA-tier generations.
+- **Fact-check review pane** — Admin review UI at `/admin/posts/:id/fact_check` with actionable items (accept/ignore), advisory items, and verified claims. Accept/ignore decisions, beforeunload warning for unsaved changes, and optimistic locking on save.
+- **"Generate Factcheck" button** — AdminBar button to manually trigger fact-check on any quality tier. Shows spinner during async job, then "Apply Factcheck (N)" with issue count when complete.
+- **Approve-with-pending-factcheck warning** — `window.confirm` modal when approving a post that has unreviewed fact-check issues, in both AdminBar and AdminPostActions.
+- **PostVersion sub-versions** — `v2.1` sub-versioning for fact-check corrections. `snapshot_fact_check!` creates a sub-version preserving pre-correction state.
+- **FactCheckJob** — Async job for manual fact-check trigger, follows PostRegenerationJob pattern (ProcessingRunnable, timeout, re-raise).
+- **SafeTextPatcher concern** — Extracted from SourceAuditService: exact-match safe patching with unique-occurrence guard, returns `{ patched_body:, applied_count:, skipped_count: }`.
+- **UrlExtractor utility** — Extracted URL extraction from PostGenerationCore into standalone `UrlExtractor.extract(body, related_links)`.
+- **LinkValidatorService** — Parallel HTTP HEAD checks with configurable timeout and circuit breaker.
+- **FactCheckTool chat tool** — Admin-only: fact-check any article by URL via FactCheckService in `:editor` mode.
+- **AnalyzeArticleTool chat tool** — All users: analyze/critique any article by URL via FactCheckService in `:critic` mode with optional focus parameter.
+- **Fact-check version UI** — Post versions index shows `display_version` (v2.1), amber badge for fact_check trigger, and "Pre-fact-check snapshot" annotation.
+- **Fact-check eval suite** — 9-case eval with LLM judge scoring claim_coverage, severity_accuracy, correction_quality, and actionability.
+
+### Changed
+- **Phase 3 pipeline gate** — MEGA-tier: full fact-check (stores proposals). Quick/LFG: existing source audit (auto-apply links, unchanged).
+- **Post model** — Added `fact_check_pending?`, `fact_check_reviewed?`, `fact_check_issue_count`, `fact_check_data?` helpers.
+- **Post JSON serializers** — Added lightweight `fact_check_summary` to both `post_json` and `post_json_full` (status, actionable/advisory/red/yellow counts).
 
 ## [1.9.11.0] - 2026-02-26
 

@@ -19,7 +19,10 @@ class ChatResponderService
     ChatTools::SaveMemoryTool,
     ChatTools::RecallMemoriesTool,
     ChatTools::OrganizationRecommendationsTool,
-    ChatTools::GetProfileContextTool
+    ChatTools::GetProfileContextTool,
+    # Fact-check tools (FactCheckTool gates admin in call(); AnalyzeArticleTool is all users)
+    (ChatTools::FactCheckTool if AppConstants.fact_check&.dig(:enabled)),
+    (ChatTools::AnalyzeArticleTool if AppConstants.fact_check&.dig(:enabled)),
   ].compact.freeze
 
   MAX_TOOL_ITERATIONS = 5

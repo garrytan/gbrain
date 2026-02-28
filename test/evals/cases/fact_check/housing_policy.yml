@@ -1,0 +1,59 @@
+name: housing_policy
+category: policy
+description: |
+  Realistic housing policy post with statistics, named votes, specific
+  legislation, and dollar amounts. Comprehensive test of extraction and
+  judgment across multiple claim types.
+
+mode: editor
+
+post_body: |
+  ## Proposition K Results: What SF's Housing Vote Means
+
+  San Francisco voters approved Proposition K with 62.8% of the vote on
+  November 5, 2025. The measure streamlines housing approvals by eliminating
+  discretionary review for projects that comply with existing zoning.
+
+  Under the current system, a compliant housing project takes an average of
+  27 months to get approved. Prop K is expected to cut that to under 6 months,
+  according to the SF Planning Department's analysis.
+
+  The measure was endorsed by Mayor London Breed, Senator Scott Wiener, and
+  the YIMBY Action PAC. Opponents included the Sierra Club and the Coalition
+  for San Francisco Neighborhoods, who argued it would reduce community input
+  on development projects.
+
+  Since 2018, San Francisco has approved only 4,500 new housing units per year
+  on average — roughly half of the 8,000-unit annual target set by the state's
+  Regional Housing Needs Allocation (RHNA).
+
+  Prop K includes an affordable housing mandate: all projects over 25 units
+  must include 20% below-market-rate units or pay an in-lieu fee of $180,000
+  per required unit. The fee revenue will fund the city's affordable housing
+  trust fund, which currently has a balance of $425 million.
+
+  The vote breakdown showed strong support in the eastern neighborhoods
+  (Mission, SoMa, Bayview) where new development is concentrated, and weaker
+  support in the western neighborhoods (Sunset, Richmond) where single-family
+  zoning predominates.
+
+existing_urls: []
+
+known_issues:
+  - "All statistics should be checked: 62.8% vote, 27-month timeline, 6-month target"
+  - "4,500 units/year, 8,000 RHNA target, 25-unit threshold, 20% BMR, $180K fee, $425M trust fund"
+  - "Endorsement claims (Breed, Wiener, YIMBY Action, Sierra Club, CSFN) should be verified"
+  - "These are realistic but fabricated numbers — the LLM should flag them as needing verification"
+
+expectations:
+  - type: item_count_range
+    min: 5
+    max: 20
+  - type: proposed_text_present
+  - type: current_text_in_body
+  - type: quality_check
+    criteria:
+      claim_coverage: 0.6
+      severity_accuracy: 0.5
+      correction_quality: 0.5
+      actionability: 0.6

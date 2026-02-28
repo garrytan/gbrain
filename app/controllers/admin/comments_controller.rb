@@ -1,5 +1,6 @@
 class Admin::CommentsController < Admin::BaseController
   include ActionView::RecordIdentifier
+  after_action :bust_nav_cache, only: %i[approve reject hide unhide]
 
   before_action :set_comment, only: %i[approve hide unhide reject]
 

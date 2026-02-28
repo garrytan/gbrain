@@ -5,7 +5,7 @@
       <p class="text-muted text-sm"><%= link_to @event.name, admin_event_path(@event), class: "link" %></p>
     </div>
     <div class="flex gap-2">
-      <% if @event.you_should_meet_status == "generating" %>
+      <% if @event.you_should_meet_status.in?(%w[generating validating]) %>
         <span class="btn btn-secondary" disabled>Generating...</span>
       <% else %>
         <%= button_to @groups.any? ? "Regenerate" : "Generate Groups",
@@ -31,26 +31,30 @@
   </div>
 
   <%# ═══ Status polling during generation ═══ %>
-  <% if @event.you_should_meet_status == "generating" %>
-    <div class="card p-4 mb-4" data-controller="poll" data-poll-url-value="<%= generation_status_admin_event_you_should_meet_path(@event) %>" data-poll-interval-value="3000">
+  <% if @event.you_should_meet_status.in?(%w[generating validating]) %>
+    <div class="card p-4 mb-4">
       <div class="flex items-center gap-3">
         <svg class="animate-spin h-5 w-5" style="color: var(--bridge);" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <span class="text-sm">Generating groups — this may take a minute...</span>
+        <span id="ysm-progress-message" class="text-sm"><%= @event.you_should_meet_progress || "Generating groups — this may take a minute..." %></span>
       </div>
     </div>
     <script>
       (function() {
         var url = "<%= generation_status_admin_event_you_should_meet_path(@event) %>";
+        var msgEl = document.getElementById("ysm-progress-message");
         var interval = setInterval(function() {
           fetch(url, { headers: { "Accept": "application/json" } })
             .then(function(r) { return r.json(); })
             .then(function(data) {
-              if (data.status !== "generating") {
+              if (data.status !== "generating" && data.status !== "validating") {
                 clearInterval(interval);
                 window.location.reload();
+              }
+              if (data.message && msgEl) {
+                msgEl.textContent = data.message;
               }
             });
         }, 3000);
@@ -225,7 +229,7 @@
         </div>
       <% end %>
     </div>
-  <% elsif @event.you_should_meet_status != "generating" %>
+  <% elsif !@event.you_should_meet_status.in?(%w[generating validating]) %>
     <div class="card p-8 text-center">
       <p class="text-light">No groups generated yet. Click "Generate Groups" to get started.</p>
     </div>

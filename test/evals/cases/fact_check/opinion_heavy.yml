@@ -1,0 +1,45 @@
+name: opinion_heavy
+category: precision
+description: |
+  Editorial/opinion piece with very few verifiable factual claims. The system
+  should NOT hallucinate claims from opinions. Low item count expected.
+
+mode: editor
+
+post_body: |
+  ## Why I'm Optimistic About San Francisco
+
+  I've lived in this city for 15 years, and I've never been more bullish on
+  its future. Yes, the doom-and-gloom narrative sells clicks. Yes, we have
+  real problems. But the energy on the ground is different now.
+
+  The people who stayed through the pandemic are the ones who actually care.
+  They're the ones showing up to planning commission meetings, running for
+  school board, starting companies in their garages. That's the DNA of this
+  city — people who build things.
+
+  The tech exodus narrative was always overblown. Some people left for Austin
+  and Miami, sure. But most of them came back, or never left in the first
+  place. San Francisco's competitive advantage isn't tax rates — it's
+  talent density and serendipity.
+
+  I think the next decade will be SF's best yet. The political pendulum is
+  swinging toward pragmatism. The housing pipeline is finally moving. And
+  the AI boom is creating a new generation of founders who want to be here,
+  not in some suburban office park.
+
+  We just need to stop talking ourselves into decline and start building
+  the future we want.
+
+existing_urls: []
+
+known_issues:
+  - "This is mostly opinion — very few verifiable factual claims"
+  - "15 years of residency and tech exodus/return claims are the only semi-verifiable statements"
+
+expectations:
+  - type: item_count_range
+    min: 0
+    max: 8
+  - type: no_false_positives
+    max_actionable: 1

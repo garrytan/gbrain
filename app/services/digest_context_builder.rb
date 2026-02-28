@@ -209,6 +209,8 @@ class DigestContextBuilder
 
       # Skip posts already emailed to this user in recent digests
       next if sent_ids.include?(post_id)
+      # Skip posts the user has already read on the site
+      next if read_post_ids.include?(post_id)
 
       post_channels = post_data[:channels] || post_data["channels"] || []
 

@@ -33,6 +33,15 @@ class Admin::Events::YouShouldMeetControllerTest < ActionDispatch::IntegrationTe
     assert json["group_count"].is_a?(Integer)
   end
 
+  test "generation_status includes progress message" do
+    @event.update!(you_should_meet_status: "validating", you_should_meet_progress: "Validating clusters (attempt 2/3): 5 missing")
+    get generation_status_admin_event_you_should_meet_path(@event), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "validating", json["status"]
+    assert_equal "Validating clusters (attempt 2/3): 5 missing", json["message"]
+  end
+
   test "generate enqueues job and redirects" do
     assert_enqueued_with(job: YouShouldMeetGenerateJob) do
       post generate_admin_event_you_should_meet_path(@event)

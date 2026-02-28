@@ -425,6 +425,35 @@ class ResponsePromptBuilderTest < ActiveSupport::TestCase
   # Handles nil bodies gracefully
   # ============================================
 
+  # ============================================
+  # Admin rewrite instructions
+  # ============================================
+
+  test "includes admin instructions in user message when provided" do
+    result = ResponsePromptBuilder.new(
+      reply: @reply,
+      conversation_thread: @thread,
+      user: @user,
+      screening: @screening,
+      instructions: "Make it shorter and mention the housing bill"
+    ).build
+
+    user_message = result[:user_message]
+    assert_includes user_message, "## Admin Rewrite Instructions"
+    assert_includes user_message, "Make it shorter and mention the housing bill"
+  end
+
+  test "omits admin instructions section when not provided" do
+    result = build
+    user_message = result[:user_message]
+
+    refute_includes user_message, "## Admin Rewrite Instructions"
+  end
+
+  # ============================================
+  # Handles nil bodies gracefully
+  # ============================================
+
   test "handles nil reply bodies gracefully" do
     # Create a reply with nil extracted_body — raw_body present but extracted blank
     reply = UserReply.create!(

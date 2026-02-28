@@ -79,7 +79,7 @@ class ResponseGenerationService
     @screening = @user&.applicant_screening
   end
 
-  def generate!
+  def generate!(instructions: nil)
     original_email = @reply.user_email
     thread = if original_email
       original_email.conversation_thread
@@ -95,7 +95,8 @@ class ResponseGenerationService
       reply: @reply,
       conversation_thread: thread,
       user: @user,
-      screening: @screening
+      screening: @screening,
+      instructions: instructions
     ).build
 
     messages = [{ role: "user", content: prompt[:user_message] }]

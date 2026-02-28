@@ -1,4 +1,5 @@
 class Admin::XThreadsController < Admin::BaseController
+  after_action :bust_nav_cache, only: %i[schedule unschedule post_now reset_to_draft]
   before_action :set_x_thread, only: [
     :show, :update, :destroy,
     :regenerate, :edit_tweet, :generation_status,

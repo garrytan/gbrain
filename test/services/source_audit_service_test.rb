@@ -116,9 +116,9 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
       { original_text: "voted 8-3", patched_text: "[voted 8-3](https://sfchron.com/vote)", applied: false }
     ]
 
-    result = SourceAuditService.new(body).send(:apply_patches, body, patches)
+    result = SafeTextPatcher.apply_patches(body, patches)
 
-    assert_includes result, "[voted 8-3](https://sfchron.com/vote)"
+    assert_includes result[:patched_body], "[voted 8-3](https://sfchron.com/vote)"
     assert patches.first[:applied]
   end
 
@@ -128,10 +128,10 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
       { original_text: "8-3", patched_text: "[8-3](https://example.com)", applied: false }
     ]
 
-    result = SourceAuditService.new(body).send(:apply_patches, body, patches)
+    result = SafeTextPatcher.apply_patches(body, patches)
 
     # Should not patch (ambiguous)
-    refute_includes result, "[8-3]"
+    refute_includes result[:patched_body], "[8-3]"
     refute patches.first[:applied]
   end
 

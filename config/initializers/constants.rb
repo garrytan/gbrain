@@ -105,6 +105,16 @@ module AppConstants
     CONFIG[:web_search]
   end
 
+  # Source audit (Phase 3)
+  def self.source_audit
+    CONFIG[:source_audit]
+  end
+
+  # Fact-check (Phase 3 MEGA / manual trigger)
+  def self.fact_check
+    CONFIG[:fact_check]
+  end
+
   # LLM channel config
   def self.channels
     CONFIG[:channels] || {}

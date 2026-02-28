@@ -1,0 +1,57 @@
+name: tweet_sourced_claims
+category: precision
+description: |
+  Post with claims sourced from embedded tweets ({{tweet:URL}} syntax).
+  These are primary sources — claims backed by embedded tweets should be
+  verified/green, NOT flagged as advisory/yellow "unsourced".
+  Tests the judge's calibration for tweet-sourced claims.
+
+mode: editor
+
+post_body: |
+  ## AI House Elf: Apple's New Direction
+
+  Apple is betting big on personal AI. At their latest event, CEO Tim Cook
+  announced the company's vision for AI-powered home automation.
+
+  {{tweet:https://x.com/tim_cook/status/1892345678901234567}}
+
+  The new Mac mini starts at $599 and includes Apple's M4 chip, making it
+  the most affordable entry point into Apple's AI ecosystem.
+
+  {{tweet:https://x.com/markgurman/status/1893456789012345678|compact}}
+
+  According to Bloomberg's Mark Gurman, Apple has been working on this
+  initiative for over two years, with a team of 200+ engineers.
+
+  The device supports [HomeKit](https://developer.apple.com/homekit/) and
+  integrates with the broader Apple Intelligence platform announced at
+  [WWDC 2025](https://developer.apple.com/wwdc25/).
+
+existing_urls:
+  - "https://developer.apple.com/homekit/"
+  - "https://developer.apple.com/wwdc25/"
+
+known_issues:
+  - "Claims sourced from embedded tweets should be verified, not advisory"
+  - "Linked claims (HomeKit, WWDC 2025) should be verified, not flagged"
+  - "Mac mini $599 price is verifiable — should not be flagged as error"
+  - "Tim Cook and Mark Gurman attributions are sourced via embedded tweets"
+
+expectations:
+  - type: item_count_range
+    min: 2
+    max: 12
+  - type: no_false_positives
+    max_actionable: 1
+  - type: has_severity
+    severity: green
+    min: 2
+  - type: quality_check
+    criteria:
+      tweet_source_recognition:
+        description: "Claims backed by embedded tweets should be verified/green, not advisory"
+        threshold: 0.6
+      false_positive_rate:
+        description: "Should not flag sourced or linked claims as unsourced"
+        threshold: 0.6
