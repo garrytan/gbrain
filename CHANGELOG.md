@@ -4,6 +4,7 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+<<<<<<< HEAD
 ## [1.10.5.0] - 2026-02-27
 
 ### Added
@@ -150,6 +151,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **4 banned phrases leaking in production** — added "glad you're here", "welcome aboard", "let me catch you up", "thanks for signing up" to GarryVoiceConcern ban list.
 - **Eval runner auto-checks banned phrases** — single source of truth via GarryVoiceConcern::BANNED_PHRASES, removing duplicated body_excludes from 20 YAML files.
+
+## [1.10.6.0] - 2026-02-27
+
+### Added
+- **Fact-check pipeline** — Opus-powered 3-call pipeline: extract claims → parallel evidence blast (Exa + Captain + Grok + link validation) → Haiku condense → Opus judge. Produces proposals for human review, NOT auto-edits. Runs automatically on MEGA-tier generations.
+- **Fact-check review pane** — Admin review UI at `/admin/posts/:id/fact_check` with actionable items (accept/ignore), advisory items, and verified claims. Accept/ignore decisions, beforeunload warning for unsaved changes, and optimistic locking on save.
+- **"Generate Factcheck" button** — AdminBar button to manually trigger fact-check on any quality tier. Shows spinner during async job, then "Apply Factcheck (N)" with issue count when complete.
+- **Approve-with-pending-factcheck warning** — `window.confirm` modal when approving a post that has unreviewed fact-check issues, in both AdminBar and AdminPostActions.
+- **PostVersion sub-versions** — `v2.1` sub-versioning for fact-check corrections. `snapshot_fact_check!` creates a sub-version preserving pre-correction state.
+- **FactCheckJob** — Async job for manual fact-check trigger, follows PostRegenerationJob pattern (ProcessingRunnable, timeout, re-raise).
+- **SafeTextPatcher concern** — Extracted from SourceAuditService: exact-match safe patching with unique-occurrence guard, returns `{ patched_body:, applied_count:, skipped_count: }`.
+- **UrlExtractor utility** — Extracted URL extraction from PostGenerationCore into standalone `UrlExtractor.extract(body, related_links)`.
+- **LinkValidatorService** — Parallel HTTP HEAD checks with configurable timeout and circuit breaker.
+- **FactCheckTool chat tool** — Admin-only: fact-check any article by URL via FactCheckService in `:editor` mode.
+- **AnalyzeArticleTool chat tool** — All users: analyze/critique any article by URL via FactCheckService in `:critic` mode with optional focus parameter.
+- **Fact-check version UI** — Post versions index shows `display_version` (v2.1), amber badge for fact_check trigger, and "Pre-fact-check snapshot" annotation.
+- **Fact-check eval suite** — 9-case eval with LLM judge scoring claim_coverage, severity_accuracy, correction_quality, and actionability.
+
+### Changed
+- **Phase 3 pipeline gate** — MEGA-tier: full fact-check (stores proposals). Quick/LFG: existing source audit (auto-apply links, unchanged).
+- **Post model** — Added `fact_check_pending?`, `fact_check_reviewed?`, `fact_check_issue_count`, `fact_check_data?` helpers.
+- **Post JSON serializers** — Added lightweight `fact_check_summary` to both `post_json` and `post_json_full` (status, actionable/advisory/red/yellow counts).
 
 ## [1.9.11.0] - 2026-02-26
 
