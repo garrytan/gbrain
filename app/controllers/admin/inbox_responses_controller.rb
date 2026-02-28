@@ -1,5 +1,6 @@
 class Admin::InboxResponsesController < Admin::BaseController
   before_action :set_response
+  after_action :bust_nav_cache, only: %i[approve skip unskip unapprove regenerate send_single]
 
   def show
     can_send = current_user.email_address.ends_with?("@garryslist.org")
@@ -107,8 +108,9 @@ class Admin::InboxResponsesController < Admin::BaseController
     return render_immutable_guard! if @response.status.in?(%w[sending sent])
 
     reply = @response.in_response_to_reply
+    instructions = params[:instructions].presence
     @response.destroy!
-    GenerateResponseJob.perform_later(reply.id)
+    GenerateResponseJob.perform_later(reply.id, instructions: instructions)
     render json: { status: "regenerating" }
   end
 

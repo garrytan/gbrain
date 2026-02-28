@@ -18,6 +18,20 @@ CREATE SCHEMA pgbouncer;
 
 
 --
+-- Name: pg_trgm; Type: EXTENSION; Schema: -; Owner: -
+--
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+
+
+--
+-- Name: EXTENSION pg_trgm; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON EXTENSION pg_trgm IS 'text similarity measurement and index searching based on trigrams';
+
+
+--
 -- Name: postgis; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -6742,6 +6756,13 @@ CREATE INDEX index_posts_on_status_and_published_at ON public.posts USING btree 
 
 
 --
+-- Name: index_posts_on_title_trigram; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_title_trigram ON public.posts USING gin (title public.gin_trgm_ops);
+
+
+--
 -- Name: index_posts_on_view_count; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8696,6 +8717,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260228060639'),
 ('20260228010931'),
 ('20260227152534'),
 ('20260227151846'),

@@ -19,6 +19,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **VerboseLogging always on** — `FactCheckService` now sets `self.verbose_logging = true` for production visibility.
 
+## [1.10.6.2] - 2026-02-27
+
+### Added
+- **Inbox "Rewrite Reply" button** — expandable textarea in the draft editor label bar lets admins provide specific instructions (e.g. "make it shorter, mention the housing bill") that flow through the generation pipeline as `## Admin Rewrite Instructions` in the prompt.
+
+### Fixed
+- **Inbox badge count mismatch** — nav badge was using raw `inbox_status` query while the list used `derive_display_status` combining reply + draft status. Badge now uses the same derived logic.
+- **Membership review empty state** — when the to-review filter was empty (e.g. all skipped), the full-screen "All caught up!" hid the filter tabs. Now shows the sidebar so admins can switch to Skipped/Sent/All tabs.
+- **Rapid-tap race condition** — fast 'a' keypresses could double-approve or desync the sidebar because `loadingAction` state was batched by React. Added synchronous `actionInFlightRef` guard to InboxQueue and DigestReviewer (MembershipReviewer already had it).
+- **Stale nav badge cache** — sidebar badge counts (5-min cache) weren't busted after status changes in posts, stories, X threads, or comments. Added `after_action :bust_nav_cache` to all admin controllers that change counted statuses.
+
+## [1.10.6.1] - 2026-02-27
+
+### Changed
+- **Increase default parallel test workers from 8 to 16** — matches available CPU cores, cuts local test suite from 4:12 to 1:37
+- **CI uses 16-core GitHub Actions runner** — `ubuntu-latest-16-cores` with 16 parallel workers for faster CI
+
+## [1.10.6.0] - 2026-02-27
+
+### Added
+- **Trigram typo tolerance for search** — enables `pg_trgm` extension with `word_similarity()` fallback on post titles. When keyword search returns fewer than 3 results, tries trigram matching to catch typos like "housin" → "housing". Falls back to semantic/RAG search if trigram also returns too few. GIN trigram index on `posts.title` for fast lookups.
+
+### Changed
+- **Search fallback chain expanded** — keyword → trigram → semantic (was keyword → semantic). Trigram layer skipped in typeahead mode where prefix matching already handles partial input.
+
 ## [1.10.5.0] - 2026-02-27
 
 ### Added

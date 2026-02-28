@@ -8,12 +8,13 @@ class ResponsePromptBuilder
   include GarryVoiceConcern
   include Rails.application.routes.url_helpers
 
-  def initialize(reply:, conversation_thread:, user:, screening:, articles: [])
+  def initialize(reply:, conversation_thread:, user:, screening:, articles: [], instructions: nil)
     @reply = reply
     @conversation_thread = conversation_thread
     @user = user
     @screening = screening
     @articles = articles
+    @instructions = instructions
   end
 
   def build
@@ -200,6 +201,12 @@ class ResponsePromptBuilder
       @articles.each do |post|
         parts << "- #{post.title}: https://garryslist.org/posts/#{post.respond_to?(:primary_slug) ? post.primary_slug : post.id}"
       end
+    end
+
+    if @instructions.present?
+      parts << "\n## Admin Rewrite Instructions"
+      parts << "The admin wants you to rewrite the reply with these specific instructions. Follow them closely:"
+      parts << @instructions
     end
 
     parts.join("\n")

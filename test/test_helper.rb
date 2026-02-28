@@ -12,7 +12,7 @@ module ActiveSupport
   class TestCase
     # Run tests in parallel with specified workers
     # threshold: 50 avoids parallel DB setup deadlocks for small test runs
-    parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 50)
+    parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 16).to_i, threshold: 50)
 
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
     fixtures :all
