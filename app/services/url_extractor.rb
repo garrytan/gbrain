@@ -9,6 +9,10 @@
 #   UrlExtractor.extract(body, related_links) # => ["https://...", ...]
 #
 class UrlExtractor
+  # Matches {{tweet:URL}} and {{tweet:URL|compact}} embeds in post bodies.
+  # Captures: [0] = full URL, [1] = tweet ID
+  TWEET_EMBED_PATTERN = /\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/(\d+))[^}]*\}\}/
+
   def self.extract(body, related_links = nil)
     urls = Set.new
 

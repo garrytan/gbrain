@@ -48,6 +48,9 @@
               <span class="inline-block px-2 py-0.5 text-xs font-semibold rounded <%= item["severity"] == "red" ? "bg-red-200 text-red-800" : "bg-amber-200 text-amber-800" %>">
                 <%= item["severity"]&.upcase %> · <%= item["category"]&.humanize %>
               </span>
+              <% if item["confidence"].present? && item["confidence"].to_f > 0 %>
+                <span class="text-xs text-water ml-2">conf: <%= (item["confidence"].to_f * 100).round %>%</span>
+              <% end %>
             </div>
             <div class="flex gap-2 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
               <button type="button"
@@ -96,6 +99,9 @@
           <span class="inline-block px-2 py-0.5 text-xs font-semibold rounded bg-amber-200 text-amber-800 mb-2">
             <%= item["category"]&.humanize %>
           </span>
+          <% if item["confidence"].present? && item["confidence"].to_f > 0 %>
+            <span class="text-xs text-water ml-2">conf: <%= (item["confidence"].to_f * 100).round %>%</span>
+          <% end %>
           <p class="text-sm"><%= item["commentary"] %></p>
           <% if item["context_sentence"].present? %>
             <p class="text-xs text-water mt-1 italic">"<%= item["context_sentence"] %>"</p>
@@ -137,5 +143,15 @@
         <span class="text-sm text-water ml-3" data-fact-check-target="status"></span>
       </div>
     <% end %>
+  <% end %>
+
+  <%# Debug: tool_log shows full audit trail of service calls, LLM usage, and evidence blast %>
+  <% if @fact_check["tool_log"].present? %>
+    <details class="mt-6 mb-6 text-xs">
+      <summary class="text-sm font-semibold tracking-widest uppercase text-earth-dark opacity-60 cursor-pointer">
+        Debug: Tool Log
+      </summary>
+      <pre class="mt-2 p-3 bg-gray-50 rounded overflow-auto max-h-96"><%= JSON.pretty_generate(@fact_check["tool_log"]) %></pre>
+    </details>
   <% end %>
 </div>

@@ -76,4 +76,33 @@ class UrlExtractorTest < ActiveSupport::TestCase
 
     assert_equal 0, urls.size
   end
+
+  # ─────────────────────────────────────────────────────────
+  # TWEET_EMBED_PATTERN
+  # ─────────────────────────────────────────────────────────
+
+  test "TWEET_EMBED_PATTERN matches x.com embed" do
+    text = "{{tweet:https://x.com/user/status/123456}}"
+    matches = text.scan(UrlExtractor::TWEET_EMBED_PATTERN)
+
+    assert_equal 1, matches.size
+    assert_equal "https://x.com/user/status/123456", matches[0][0]
+    assert_equal "123456", matches[0][1]
+  end
+
+  test "TWEET_EMBED_PATTERN matches twitter.com embed with compact flag" do
+    text = "{{tweet:https://twitter.com/sfmayor/status/789012|compact}}"
+    matches = text.scan(UrlExtractor::TWEET_EMBED_PATTERN)
+
+    assert_equal 1, matches.size
+    assert_equal "https://twitter.com/sfmayor/status/789012", matches[0][0]
+    assert_equal "789012", matches[0][1]
+  end
+
+  test "TWEET_EMBED_PATTERN does not match bare URLs" do
+    text = "https://x.com/user/status/123456"
+    matches = text.scan(UrlExtractor::TWEET_EMBED_PATTERN)
+
+    assert_equal 0, matches.size
+  end
 end

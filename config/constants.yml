@@ -258,6 +258,7 @@ default: &default
     blast_timeout: 15
     min_body_words: 100
     min_relevance_score: 0.3
+    min_advisory_confidence: 0.6
     chat_rate_limit_per_hour: 5
     blocked_domains:
       - medium.com
