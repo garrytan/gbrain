@@ -1778,7 +1778,8 @@ CREATE TABLE public.events (
     confirmation_subject character varying,
     confirmation_body text,
     you_should_meet_generated_at timestamp(6) without time zone,
-    you_should_meet_status character varying DEFAULT 'idle'::character varying
+    you_should_meet_status character varying DEFAULT 'idle'::character varying,
+    you_should_meet_progress character varying
 );
 
 
@@ -8715,6 +8716,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260228061001'),
 ('20260228060639'),
 ('20260228010931'),
 ('20260227152534'),
