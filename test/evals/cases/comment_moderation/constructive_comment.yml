@@ -1,0 +1,11 @@
+name: constructive_policy_comment
+post_title: "California's Housing Crisis: What SF Can Learn From Tokyo"
+commenter_name: "Jane Smith"
+body: |
+  Great article. I've been following this issue for years. Tokyo's approach to
+  zoning reform is compelling — the key insight is that allowing mixed-use
+  by default rather than requiring special permits dramatically reduces the
+  political friction of new construction. I'd love to see SF adopt something
+  similar for the western neighborhoods.
+expect_score_above: 70
+expect_score_below: 100

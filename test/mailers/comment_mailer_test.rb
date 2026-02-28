@@ -36,6 +36,60 @@ class CommentMailerTest < ActionMailer::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Moderation info in admin notification
+  # ─────────────────────────────────────────────────────────
+
+  test "admin_notification shows moderation score when present" do
+    @comment.update!(moderation_score: 85, moderation_reasoning: "Constructive comment")
+    email = CommentMailer.admin_notification(@comment)
+
+    assert_includes email.html_part.body.to_s, "85/100"
+    assert_includes email.html_part.body.to_s, "Constructive comment"
+    assert_includes email.text_part.body.to_s, "85/100"
+  end
+
+  test "admin_notification shows N/A when moderation score is nil" do
+    email = CommentMailer.admin_notification(@comment)
+
+    assert_includes email.html_part.body.to_s, "N/A"
+    assert_includes email.text_part.body.to_s, "N/A"
+  end
+
+  test "admin_notification shows NEEDS APPROVAL banner for pending comment" do
+    @commenter.update!(comments_require_approval: true)
+    pending_comment = Comment.create!(body: "Pending comment", user: @commenter, post: @post)
+    email = CommentMailer.admin_notification(pending_comment)
+
+    assert_includes email.subject, "[NEEDS APPROVAL]"
+    assert_includes email.html_part.body.to_s, "NEEDS APPROVAL"
+    assert_includes email.html_part.body.to_s, "this user requires comment moderation"
+    assert_includes email.text_part.body.to_s, "[NEEDS APPROVAL]"
+  end
+
+  test "admin_notification does not show NEEDS APPROVAL for approved comment" do
+    email = CommentMailer.admin_notification(@comment)
+
+    assert_not_includes email.subject, "[NEEDS APPROVAL]"
+    assert_not_includes email.html_part.body.to_s, "NEEDS APPROVAL"
+  end
+
+  test "admin_notification shows status badge" do
+    email = CommentMailer.admin_notification(@comment)
+    assert_includes email.html_part.body.to_s, "Visible"
+
+    @commenter.update!(comments_require_approval: true)
+    pending_comment = Comment.create!(body: "Pending", user: @commenter, post: @post)
+    email = CommentMailer.admin_notification(pending_comment)
+    assert_includes email.html_part.body.to_s, "Pending"
+  end
+
+  test "admin_notification links to admin comments page" do
+    email = CommentMailer.admin_notification(@comment)
+    assert_includes email.html_part.body.to_s, "View in Admin"
+    assert_includes email.html_part.body.to_s, "/admin/comments"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Subscriber notification
   # ─────────────────────────────────────────────────────────
 

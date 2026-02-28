@@ -1,0 +1,12 @@
+name: political_disagreement_respectful
+post_title: "Why Rent Control Doesn't Work"
+commenter_name: "Maria Garcia"
+body: |
+  I respectfully disagree with this analysis. While the economic theory is
+  sound in a vacuum, rent control has measurably prevented displacement in
+  communities like the Mission and Chinatown. The article ignores the human
+  cost of purely market-driven housing. I think a more nuanced take would
+  acknowledge both the efficiency arguments and the stability rent control
+  provides to vulnerable populations.
+expect_score_above: 70
+expect_score_below: 100

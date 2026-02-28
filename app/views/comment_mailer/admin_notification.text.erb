@@ -1,7 +1,9 @@
-New Comment on "<%= @post.title %>"
+<%= @needs_approval ? "[NEEDS APPROVAL] " : "" %>New Comment on "<%= @post.title %>"
 
 By: <%= @commenter.display_name %> (<%= @commenter.email_address %>)
+Status: <%= @comment.moderation_status.capitalize %>
+Mod Score: <%= @comment.moderation_score ? "#{@comment.moderation_score}/100" : "N/A" %><%= @comment.moderation_reasoning.present? ? " — #{@comment.moderation_reasoning}" : "" %>
 
 <%= @comment.body %>
 
-View: <%= @post_url %>#comments
+View in Admin: <%= @admin_comments_url %>
