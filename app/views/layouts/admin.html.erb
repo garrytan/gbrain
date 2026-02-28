@@ -259,7 +259,7 @@
             # ═══ Nav group active-page detection ═══
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads])
-            community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports])
+            community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments])
             system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns audit_events])
           %>
           <nav class="mt-2 flex-1 overflow-y-auto">
