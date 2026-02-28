@@ -231,6 +231,8 @@ class FactCheckEvalRunner
       evaluate_proposed_text_present(result)
     when "current_text_in_body"
       evaluate_current_text_in_body(result)
+    when "has_confidence"
+      evaluate_has_confidence(result)
     when "quality_check"
       evaluate_quality_check(expectation, result)
     else
@@ -324,6 +326,19 @@ class FactCheckEvalRunner
     if not_found.any?
       details = not_found.map { |i| "#{i['id']}: \"#{i['current_text'].truncate(60)}\"" }.join("; ")
       { type: :current_text_in_body, error: "current_text not found as exact substring in post body: #{details}" }
+    end
+  end
+
+  # All items should have a confidence field with a value > 0.0
+  def evaluate_has_confidence(result)
+    items = result["items"] || []
+    return nil if items.empty?
+
+    missing = items.select { |i| i["confidence"].nil? || i["confidence"].to_f == 0.0 }
+
+    if missing.any?
+      ids = missing.map { |i| i["id"] }.join(", ")
+      { type: :has_confidence, error: "Items missing confidence scores: #{ids}" }
     end
   end
 

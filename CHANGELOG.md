@@ -4,7 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-<<<<<<< HEAD
+## [1.10.7.0] - 2026-02-27
+
+### Added
+- **Fact-check observability** — full tool_log audit trail stored in every fact-check result. Logs service availability (Exa, Captain, Grok, X API), per-claim evidence blast results, LLM call timing/tokens, and post-judgment filter stats. Collapsible "Debug: Tool Log" section in review pane.
+- **Grok x_search in evidence blast** — attribution claims and x.com-linked claims now get Grok x_search evidence in the parallel blast. Non-fatal: skipped gracefully when API key missing or errors.
+- **Embedded tweet content fetch** — `{{tweet:URL}}` embeds in post body are batch-fetched via X API and injected as primary source evidence (score: 1.0). Extraction prompt includes tweet text so Opus recognizes them as sources.
+- **Post-judgment advisory filters** — suppress low-quality advisory items: (1) drop advisory items where claim already has a working link, (2) drop advisory items below confidence threshold (default 0.6).
+- **Confidence scoring** — every fact-check item includes a 0.0-1.0 confidence score from the judge. Displayed in review pane. Used for advisory filtering.
+- **Judge calibration rules** — embedded tweets are primary sources (→ verified), linked claims default to verified, widely-known facts → green, advisory bar is HIGH.
+- **`UrlExtractor::TWEET_EMBED_PATTERN`** — reusable regex constant for matching `{{tweet:URL}}` syntax.
+- **`tweet_sourced_claims` eval case** — new eval case testing that claims backed by embedded tweets are verified/green.
+
+### Changed
+- **VerboseLogging always on** — `FactCheckService` now sets `self.verbose_logging = true` for production visibility.
+
 ## [1.10.5.0] - 2026-02-27
 
 ### Added
