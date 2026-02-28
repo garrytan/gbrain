@@ -7,7 +7,8 @@ class Admin::UserNotesController < Admin::BaseController
   end
 
   def create
-    note = @user.user_notes.build(body: params[:body], author: current_user)
+    rating = params[:rating].present? ? params[:rating].to_i : nil
+    note = @user.user_notes.build(body: params[:body], rating: rating, author: current_user)
 
     if note.save
       render json: serialize(note), status: :created
@@ -37,6 +38,7 @@ class Admin::UserNotesController < Admin::BaseController
     {
       id: note.id,
       body: note.body,
+      rating: note.rating,
       author_name: note.author&.display_name || "Deleted user",
       author_id: note.author_id,
       created_at: note.created_at.iso8601,

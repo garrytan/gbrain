@@ -19,7 +19,7 @@ class Admin::UserNotesControllerTest < ActionDispatch::IntegrationTest
     notes = JSON.parse(response.body)
     assert_kind_of Array, notes
     assert_equal 2, notes.size
-    assert_equal %w[id body author_name author_id created_at can_delete].sort, notes.first.keys.sort
+    assert_equal %w[id body rating author_name author_id created_at can_delete].sort, notes.first.keys.sort
   end
 
   test "index returns notes newest first" do
@@ -42,7 +42,7 @@ class Admin::UserNotesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "index returns empty array for user with no notes" do
-    user_without_notes = users(:verified_user)
+    user_without_notes = users(:passwordless_user)
     get admin_user_user_notes_path(user_without_notes, format: :json)
     assert_response :success
 
@@ -73,6 +73,32 @@ class Admin::UserNotesControllerTest < ActionDispatch::IntegrationTest
     created_note = UserNote.last
     assert_equal @admin.id, created_note.author_id
     assert_equal @target_user.id, created_note.user_id
+  end
+
+  test "create with valid rating saves the rating" do
+    post admin_user_user_notes_path(@target_user, format: :json), params: { body: "Rated note", rating: 4 }
+
+    assert_response :created
+    note = JSON.parse(response.body)
+    assert_equal 4, note["rating"]
+    assert_equal 4, UserNote.last.rating
+  end
+
+  test "create without rating saves nil rating" do
+    post admin_user_user_notes_path(@target_user, format: :json), params: { body: "Unrated note" }
+
+    assert_response :created
+    note = JSON.parse(response.body)
+    assert_nil note["rating"]
+    assert_nil UserNote.last.rating
+  end
+
+  test "create with invalid rating returns 422" do
+    assert_no_difference("UserNote.count") do
+      post admin_user_user_notes_path(@target_user, format: :json), params: { body: "Bad rating", rating: 7 }
+    end
+
+    assert_response :unprocessable_entity
   end
 
   test "create with blank body returns 422" do

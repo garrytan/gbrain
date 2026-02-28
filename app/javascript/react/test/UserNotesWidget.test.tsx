@@ -15,6 +15,7 @@ const mockNotes = [
   {
     id: 1,
     body: 'Strong applicant, followed up on housing advocacy work.',
+    rating: null,
     author_name: 'Admin User',
     author_id: 10,
     created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
@@ -23,6 +24,7 @@ const mockNotes = [
   {
     id: 2,
     body: 'Met at the SF town hall event. Very engaged.',
+    rating: 5,
     author_name: 'Garry Tan',
     author_id: 20,
     created_at: new Date(Date.now() - 86400000).toISOString(),
@@ -39,6 +41,7 @@ function mockFetchSuccess(notes = mockNotes) {
         json: () => Promise.resolve({
           id: 99,
           body: parsed.body,
+          rating: parsed.rating ?? null,
           author_name: 'You',
           author_id: 10,
           created_at: new Date().toISOString(),
@@ -276,14 +279,83 @@ describe('UserNotesWidget', () => {
     vi.unstubAllGlobals();
   });
 
+  // ─── Rating input ─────────────────────────────────
+
+  it('renders rating input in compose area', async () => {
+    render(<UserNotesWidget {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Admin User')).toBeInTheDocument();
+    });
+
+    expect(screen.getByPlaceholderText('1-5')).toBeInTheDocument();
+    expect(screen.getByText('rating')).toBeInTheDocument();
+  });
+
+  it('shows rating badge on notes that have a rating', async () => {
+    render(<UserNotesWidget {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Garry Tan')).toBeInTheDocument();
+    });
+
+    // Note 2 has rating: 5, displayed as ★5
+    expect(screen.getByText(/★5/)).toBeInTheDocument();
+  });
+
+  it('submits rating along with note body', async () => {
+    render(<UserNotesWidget {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Admin User')).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText('Add a note...');
+    const ratingInput = screen.getByPlaceholderText('1-5');
+    fireEvent.change(textarea, { target: { value: 'Rated note' } });
+    fireEvent.change(ratingInput, { target: { value: '3' } });
+    fireEvent.click(screen.getByText('Add note'));
+
+    await waitFor(() => {
+      const postCalls = apiFetchMock.mock.calls.filter(
+        (c: any[]) => c[2]?.method === 'POST'
+      );
+      expect(postCalls.length).toBe(1);
+      const body = JSON.parse(postCalls[0][2].body);
+      expect(body.rating).toBe(3);
+      expect(body.body).toBe('Rated note');
+    });
+  });
+
+  it('submits without rating when rating input is empty', async () => {
+    render(<UserNotesWidget {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Admin User')).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText('Add a note...');
+    fireEvent.change(textarea, { target: { value: 'No rating' } });
+    fireEvent.click(screen.getByText('Add note'));
+
+    await waitFor(() => {
+      const postCalls = apiFetchMock.mock.calls.filter(
+        (c: any[]) => c[2]?.method === 'POST'
+      );
+      expect(postCalls.length).toBe(1);
+      const body = JSON.parse(postCalls[0][2].body);
+      expect(body.rating).toBeUndefined();
+    });
+  });
+
   // ─── userId change → refetch ───────────────────────
 
   it('refetches notes when userId changes', async () => {
     const user42Notes = [
-      { id: 1, body: 'Note for user 42', author_name: 'Admin', author_id: 10, created_at: new Date().toISOString(), can_delete: true },
+      { id: 1, body: 'Note for user 42', rating: null, author_name: 'Admin', author_id: 10, created_at: new Date().toISOString(), can_delete: true },
     ];
     const user99Notes = [
-      { id: 2, body: 'Note for user 99', author_name: 'Admin', author_id: 10, created_at: new Date().toISOString(), can_delete: true },
+      { id: 2, body: 'Note for user 99', rating: null, author_name: 'Admin', author_id: 10, created_at: new Date().toISOString(), can_delete: true },
     ];
 
     apiFetchMock.mockImplementation((url: string) => {

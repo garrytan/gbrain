@@ -4,6 +4,7 @@ import { apiFetch, timeAgo } from './helpers';
 interface UserNote {
   id: number;
   body: string;
+  rating: number | null;
   author_name: string;
   author_id: number;
   created_at: string;
@@ -22,6 +23,7 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
   const [status, setStatus] = useState<Status>('idle');
   const [errorMsg, setErrorMsg] = useState('');
   const [body, setBody] = useState('');
+  const [ratingInput, setRatingInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -53,9 +55,20 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
     return () => { cancelled = true; };
   }, [userId, csrfToken]);
 
+  const parseRating = (val: string): number | null => {
+    if (!val.trim()) return null;
+    const n = parseInt(val, 10);
+    if (isNaN(n) || n < 1 || n > 5) return null;
+    return n;
+  };
+
   const handleSubmit = async () => {
     const trimmed = body.trim();
     if (!trimmed || submitting) return;
+
+    // Parse rating — ignore invalid input silently
+    const rating = parseRating(ratingInput);
+    if (ratingInput.trim() && rating === null) return; // invalid non-empty rating
 
     setSubmitting(true);
 
@@ -63,6 +76,7 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
     const tempNote: UserNote = {
       id: -Date.now(),
       body: trimmed,
+      rating,
       author_name: 'You',
       author_id: -1,
       created_at: new Date().toISOString(),
@@ -70,11 +84,14 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
     };
     setNotes(prev => [tempNote, ...prev]);
     setBody('');
+    setRatingInput('');
 
     try {
+      const payload: Record<string, unknown> = { body: trimmed };
+      if (rating !== null) payload.rating = rating;
       const res = await apiFetch(`/admin/users/${userId}/user_notes.json`, csrfToken, {
         method: 'POST',
-        body: JSON.stringify({ body: trimmed }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error('Failed to save note');
       const saved: UserNote = await res.json();
@@ -164,6 +181,13 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
               <div className="flex items-baseline gap-1 leading-none">
                 <span className="text-[11px] font-medium text-gray-600">{note.author_name}</span>
                 <span className="text-[10px] text-gray-400">{timeAgo(note.created_at)}</span>
+                {note.rating != null && (
+                  <span className="text-[10px] font-semibold" style={{
+                    color: note.rating <= 2 ? '#dc2626' : note.rating >= 4 ? '#059669' : '#6b7280',
+                  }}>
+                    {'\u2605'}{note.rating}
+                  </span>
+                )}
                 {note.can_delete && (
                   <button
                     onClick={() => handleDelete(note.id)}
@@ -201,7 +225,19 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
             style={{ lineHeight: '1.4' }}
             disabled={submitting}
           />
-          <div className="flex justify-end mt-1">
+          <div className="flex items-center justify-between mt-1">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={ratingInput}
+                onChange={e => setRatingInput(e.target.value)}
+                placeholder="1-5"
+                className="w-10 text-[11px] text-center border border-gray-200 rounded px-1 py-0.5 focus:outline-none focus:border-gray-400 placeholder:text-gray-400"
+                disabled={submitting}
+              />
+              <span className="text-[10px] text-gray-400">rating</span>
+            </div>
             <button
               onClick={handleSubmit}
               disabled={!body.trim() || submitting}
