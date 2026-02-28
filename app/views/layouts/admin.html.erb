@@ -21,6 +21,7 @@
     <%= javascript_include_tag "Highlighter", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/Highlighter.js")) %>
     <%= javascript_include_tag "HighlighterModal", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/HighlighterModal.js")) %>
     <%= javascript_include_tag "XThreadDesigner", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/XThreadDesigner.js")) %>
+    <%= javascript_include_tag "UserMap", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/UserMap.js")) %>
 
     <style>
       /* ═══ Design Tokens ═══ */
@@ -261,7 +262,7 @@
             # ═══ Nav group active-page detection ═══
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads])
-            community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments])
+            community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments user_map])
             system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns audit_events])
           %>
           <nav class="mt-2 flex-1 overflow-y-auto">
@@ -428,6 +429,12 @@
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
                   </svg>
                   Users
+                <% end %>
+                <%= link_to admin_user_map_path, class: "nav-item #{controller_name == 'user_map' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+                  </svg>
+                  User Map
                 <% end %>
                 <%= link_to admin_chats_path, class: "nav-item #{controller_name == 'chats' ? 'active' : ''}" do %>
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
