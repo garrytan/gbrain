@@ -136,6 +136,7 @@ Quick ref: `bin/setup-workspace`, `CONFIRM_RESTORE=1 bin/rails "db:backup:restor
 
 ### Planning
 - At END of plan, ask "Is this over-engineered?" - give chance to simplify
+- **Plan mode = investigation mode** - Plan mode only prevents writing code to the workspace. Prod DB queries (read-only via tunnel), browser checks, and deep exploration are all fair game — do the investigation IN plan mode, then use the plan file to capture findings and any code changes needed.
 
 ### UX Preferences
 - **Stay in context** - After actions (delete, approve, reject), redirect back to where user was. Use `redirect_back fallback_location:` or pass page/context params.

@@ -129,8 +129,7 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert ctx[:recent_replies].any? { |r| r[:body] == "Thanks for the update!" }
   end
 
-  test "enriches posts with user reading data" do
-    # Create an article view for post ID 1
+  test "filters out posts the user has already read" do
     post = posts(:published_post)
     @user.article_views.create!(
       post: post,
@@ -139,18 +138,15 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     )
 
     catalog = [
-      { id: post.id, title: "Test", channels: ["Housing & YIMBY"] },
-      { id: 999, title: "Other", channels: ["Public Safety & Policing"] }
+      { id: post.id, title: "Read Post", channels: ["Housing & YIMBY"] },
+      { id: 999, title: "Unread Post", channels: ["Public Safety & Policing"] }
     ]
 
     result = DigestContextBuilder.build(@user, catalog)
-    posts = result[:posts]
+    post_ids = result[:posts].map { |p| p[:id] }
 
-    read_post = posts.find { |p| p[:id] == post.id }
-    unread_post = posts.find { |p| p[:id] == 999 }
-
-    assert_equal true, read_post[:user_has_read]
-    assert_equal false, unread_post[:user_has_read]
+    refute_includes post_ids, post.id, "Already-read post should be filtered out"
+    assert_includes post_ids, 999, "Unread post should remain"
   end
 
   test "enriches posts with channel match data" do

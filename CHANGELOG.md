@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.8.2] - 2026-02-28
+
+### Changed
+- Filter out already-read posts from digest emails — previously only marked as "already seen" for LLM guidance, now hard-filtered at enrichment level so users never receive links to posts they've already read on the site
+- Add plan mode guidance to CLAUDE.md — plan mode allows prod DB investigation, only restricts code changes
+
 ## [1.10.8.1] - 2026-02-28
 
 ### Fixed
