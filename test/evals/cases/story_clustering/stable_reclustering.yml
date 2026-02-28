@@ -14,6 +14,11 @@ posts:
     channels: ["Housing"]
     date: "2026-02-12"
 
+  - title: "Prop 33 Backers and Opponents Flood Airwaves With Competing Ads"
+    tldr: "Both sides of the Prop 33 rent control battle have spent a combined $45M on advertising, making it the most expensive ballot measure fight in California this cycle."
+    channels: ["Housing"]
+    date: "2026-02-08"
+
   - title: "Governor Newsom Vetoes Bill Requiring Police Body Camera Footage Release"
     tldr: "Governor Newsom vetoed AB 1234, which would have required police departments to release body camera footage within 48 hours of use-of-force incidents."
     channels: ["Public Safety"]
@@ -23,6 +28,11 @@ posts:
     tldr: "OPD has lost 40 officers since August through resignations and retirements, dropping to 680 officers for a city that needs 1,100 according to its own staffing study."
     channels: ["Public Safety"]
     date: "2026-02-10"
+
+  - title: "California Police Unions Push Back Against Use-of-Force Reforms"
+    tldr: "The California Police Officers Association is lobbying to block three pending bills that would limit qualified immunity, mandate de-escalation training, and restrict no-knock warrants."
+    channels: ["Public Safety"]
+    date: "2026-02-06"
 
 expectations:
   - type: min_stories

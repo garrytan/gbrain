@@ -7,16 +7,20 @@ class StoryClusteringJudge
 
   CRITERIA = {
     title_specificity: {
-      description: "Story titles are specific developing narratives, not broad topics. 'SFUSD Is Failing 30,000 Kids' not 'Education Issues'. 'Matt Mahan's Governor Campaign' not 'California Politics'.",
-      weight: 0.25
+      description: "Story titles represent developing trends/patterns, NOT restated article headlines. 'BART: Reform vs More Money?' not 'BART's Fiscal Meltdown'. Title must NOT match any individual article's headline. The title should pose a tension, name a pattern, or frame a question.",
+      weight: 0.20
     },
     tldr_sharpness: {
       description: "TLDRs are sharp, direct, name specific harms/failures/people. No both-sides-ism, no hedging. 2-3 sentences max.",
-      weight: 0.25
+      weight: 0.15
     },
     clustering_coherence: {
-      description: "Posts within each story actually belong together as part of the same developing narrative. Not just loosely related by topic.",
-      weight: 0.25
+      description: "Every post in a story belongs to the SAME specific developing narrative. Apply acid test: can you explain in one sentence how each post connects WITHOUT using a broad topic label? 'Both about California budgets' = fail. Mixing BART + SFUSD = fail. Posts must pass: 'this post is about [specific narrative thread]'.",
+      weight: 0.30
+    },
+    sizing_quality: {
+      description: "Stories have 3-8 posts. No 2-post stories in published output. 4-6 is ideal. Topics with 9+ posts split into sub-narratives with distinct threads. 3-post stories are OK only if tightly connected.",
+      weight: 0.10
     },
     admin_edit_respect: {
       description: "Admin-edited stories (marked with [ADMIN EDITED]) are preserved with their exact title and TLDR unchanged in the output.",
@@ -28,6 +32,7 @@ class StoryClusteringJudge
     title_specificity: 0.7,
     tldr_sharpness: 0.6,
     clustering_coherence: 0.7,
+    sizing_quality: 0.6,
     admin_edit_respect: 0.9
   }.freeze
 
@@ -52,7 +57,7 @@ class StoryClusteringJudge
 
     response = call_judge(prompt)
 
-    EvalLogger.llm_output(response) if defined?(EvalLogger) && EvalLogger.enabled?
+    EvalLogger.llm_output({ content: response }) if defined?(EvalLogger) && EvalLogger.enabled?
     EvalLogger.llm_complete("StoryClusteringJudge") if defined?(EvalLogger) && EvalLogger.enabled?
 
     scores = parse_scores(response)
@@ -118,21 +123,22 @@ class StoryClusteringJudge
       1. **title_specificity** (#{CRITERIA[:title_specificity][:description]})
       2. **tldr_sharpness** (#{CRITERIA[:tldr_sharpness][:description]})
       3. **clustering_coherence** (#{CRITERIA[:clustering_coherence][:description]})
-      #{admin_stories.any? ? "4. **admin_edit_respect** (#{CRITERIA[:admin_edit_respect][:description]})" : ""}
+      4. **sizing_quality** (#{CRITERIA[:sizing_quality][:description]})
+      #{admin_stories.any? ? "5. **admin_edit_respect** (#{CRITERIA[:admin_edit_respect][:description]})" : ""}
 
       Respond with ONLY a JSON object like:
-      {"title_specificity": 0.8, "tldr_sharpness": 0.7, "clustering_coherence": 0.9#{admin_stories.any? ? ', "admin_edit_respect": 1.0' : ''}}
+      {"title_specificity": 0.8, "tldr_sharpness": 0.7, "clustering_coherence": 0.9, "sizing_quality": 0.8#{admin_stories.any? ? ', "admin_edit_respect": 1.0' : ''}}
     PROMPT
   end
 
   def call_judge(prompt, model: @model, max_tokens: 1000)
-    response = @client.messages(
+    response = @client.messages.create(
       model: model,
       max_tokens: max_tokens,
       messages: [{ role: "user", content: prompt }]
     )
 
-    response.dig("content", 0, "text") || ""
+    response.content&.first&.text || ""
   end
 
   def parse_scores(response)

@@ -1,6 +1,6 @@
 name: basic_clustering
 description: >
-  6 posts across 2-3 distinct topics. Verify the service creates reasonable
+  7 posts across 2-3 distinct topics. Verify the service creates reasonable
   story clusters with specific titles and sharp TLDRs.
 
 posts:
@@ -28,6 +28,11 @@ posts:
     tldr: "SFUSD's elimination of accelerated math tracks in the name of equity has produced a 23% drop in algebra proficiency. The district spent $4.2M on consultants who recommended the change."
     channels: ["Education"]
     date: "2026-02-12"
+
+  - title: "Berkeley Unified Faces Parent Revolt Over School Consolidation Plan"
+    tldr: "Berkeley Unified's proposal to merge three elementary schools has sparked protests from parents who say the district is prioritizing real estate sales over classroom quality."
+    channels: ["Education"]
+    date: "2026-02-08"
 
   - title: "DA Pamela Price Recall Effort Reaches 75,000 Signatures"
     tldr: "The campaign to recall Alameda County DA Pamela Price has collected 75,000 signatures, well past the 73,000 threshold. Price has released 47 convicted felons under her progressive prosecution policies."
