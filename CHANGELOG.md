@@ -14,6 +14,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Hard blocker rules with concrete heuristics (ambiguity test, $50 API cost threshold, 3-failure architecture check)
 - Scope expansion rules (auto-expand for dependencies, stop for >2x scope growth)
 
+## [1.10.10.1] - 2026-02-28
+
+### Removed
+- Hard delete action from digest admin — digests now use soft-delete (archive) only, with restore from the "Archived" filter
+
+### Fixed
+- Digest action column layout — archive icon and Review link now properly aligned inline
+
 ## [1.10.10.0] - 2026-02-28
 
 ### Added
