@@ -29,6 +29,13 @@ interface Post {
   generation_tier?: Tier | null;
   versions_url?: string;
   source_audit?: { claims_found: number; claims_sourced: number; claims_unverifiable: number; warnings_count: number; error?: string; skipped?: string } | null;
+  fact_check_summary?: {
+    status: 'pending_review' | 'reviewed' | null;
+    actionable: number;
+    advisory: number;
+    red: number;
+    yellow: number;
+  } | null;
 }
 
 interface ActionButtonProps {
@@ -164,6 +171,19 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const handleApprove = useCallback(() => {
+    const fc = currentPost.fact_check_summary;
+    if (fc && fc.status === 'pending_review') {
+      const total = (fc.actionable || 0) + (fc.advisory || 0);
+      const red = fc.red || 0;
+      const yellow = fc.yellow || 0;
+      const detail = red > 0 ? ` (${red} red, ${yellow} yellow)` : yellow > 0 ? ` (${yellow} yellow)` : '';
+      const msg = `This post has ${total} unreviewed fact-check issue(s)${detail}.\n\nApprove anyway?`;
+      if (!window.confirm(msg)) return;
+    }
+    performAction('approve');
+  }, [currentPost]);
 
   const performAction = useCallback(async (action: string, method: string = 'PATCH') => {
     setLoading(action);
@@ -352,7 +372,7 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           {currentPost.status === 'draft' && (
             <>
               <ActionButton
-                onClick={() => performAction('approve')}
+                onClick={handleApprove}
                 loading={loading === 'approve'}
                 loadingText="Approving..."
                 className={btnSuccess}

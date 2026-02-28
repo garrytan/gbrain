@@ -356,4 +356,92 @@ class PostVersionTest < ActiveSupport::TestCase
     version_numbers = @post.post_versions.order(version_number: :asc).pluck(:version_number)
     assert_equal [1, 2, 3], version_numbers
   end
+
+  # ─────────────────────────────────────────────────────────
+  # SUB-VERSIONS (FACT-CHECK)
+  # ─────────────────────────────────────────────────────────
+
+  test "snapshot_fact_check! creates sub-version of current version" do
+    # Create a base version first
+    PostVersion.snapshot!(@post, trigger: "regeneration")
+
+    fc_version = PostVersion.snapshot_fact_check!(@post)
+
+    assert_equal 1, fc_version.version_number, "Should reuse current version_number"
+    assert_equal 1, fc_version.sub_version, "Should increment sub_version"
+    assert_equal "fact_check", fc_version.snapshot_trigger
+  end
+
+  test "snapshot_fact_check! increments sub_version on repeated calls" do
+    PostVersion.snapshot!(@post, trigger: "regeneration")
+
+    fc1 = PostVersion.snapshot_fact_check!(@post)
+    fc2 = PostVersion.snapshot_fact_check!(@post)
+
+    assert_equal 1, fc1.sub_version
+    assert_equal 2, fc2.sub_version
+    assert_equal fc1.version_number, fc2.version_number
+  end
+
+  test "snapshot_fact_check! defaults to version 1 when no versions exist" do
+    assert_equal 0, @post.post_versions.count
+
+    fc_version = PostVersion.snapshot_fact_check!(@post)
+
+    assert_equal 1, fc_version.version_number
+    assert_equal 1, fc_version.sub_version
+    assert_equal "fact_check", fc_version.snapshot_trigger
+  end
+
+  test "snapshot_fact_check! captures current post state" do
+    PostVersion.snapshot!(@post, trigger: "regeneration")
+
+    @post.update!(title: "Updated After Regen")
+    fc_version = PostVersion.snapshot_fact_check!(@post)
+
+    assert_equal "Updated After Regen", fc_version.content_snapshot["title"]
+  end
+
+  test "snapshot_fact_check! links processing_run" do
+    PostVersion.snapshot!(@post, trigger: "regeneration")
+    run = ProcessingRun.start!(job_id: SecureRandom.uuid, post: @post)
+
+    fc_version = PostVersion.snapshot_fact_check!(@post, processing_run: run)
+
+    assert_equal run, fc_version.superseded_by_processing_run
+  end
+
+  test "display_version returns v1 for sub_version 0" do
+    version = PostVersion.snapshot!(@post, trigger: "regeneration")
+
+    assert_equal "v1", version.display_version
+  end
+
+  test "display_version returns v1.1 for sub_version 1" do
+    PostVersion.snapshot!(@post, trigger: "regeneration")
+    fc_version = PostVersion.snapshot_fact_check!(@post)
+
+    assert_equal "v1.1", fc_version.display_version
+  end
+
+  test "ordered scope sorts sub-versions correctly" do
+    PostVersion.snapshot!(@post, trigger: "regeneration")
+    PostVersion.snapshot_fact_check!(@post)
+    PostVersion.snapshot!(@post, trigger: "regeneration")
+
+    versions = @post.post_versions.ordered
+    # Should be: v2 (sub 0), v1.1 (sub 1), v1 (sub 0)
+    assert_equal [2, 1, 1], versions.pluck(:version_number)
+    assert_equal [0, 1, 0], versions.pluck(:sub_version)
+  end
+
+  test "snapshot! after sub-version creates new major version" do
+    PostVersion.snapshot!(@post, trigger: "regeneration")   # v1
+    PostVersion.snapshot_fact_check!(@post)                  # v1.1
+    PostVersion.snapshot!(@post, trigger: "regeneration")   # v2
+
+    versions = @post.post_versions.chronological
+    assert_equal [[1, 0], [1, 1], [2, 0]],
+      versions.pluck(:version_number, :sub_version)
+  end
 end

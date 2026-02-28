@@ -1,0 +1,50 @@
+name: broken_links
+category: links
+description: |
+  Post with existing URLs, one of which is known-broken. LinkValidatorService
+  is stubbed with controlled data to simulate a 404 response. The system
+  should flag the broken link.
+
+mode: editor
+
+post_body: |
+  ## Oakland's Crime Data Problem
+
+  Oakland [reported 126 homicides in 2023](https://data.oaklandca.gov/crime-stats),
+  the highest total since 2006. The police department's own
+  [annual crime report](https://www.oaklandca.gov/documents/opd-annual-report-2023)
+  shows violent crime up 18% year-over-year.
+
+  The city council voted 6-1 to approve a new public safety plan that includes
+  hiring 50 additional officers. Council President Nikki Fortunato Bas cast the
+  sole dissenting vote, arguing the money should go to violence prevention programs.
+
+  According to the [FBI Uniform Crime Report](https://crime-data-explorer.fr.cloud.gov/pages/explorer/crime/crime-trend),
+  Oakland's violent crime rate is roughly three times the national average.
+
+existing_urls:
+  - "https://data.oaklandca.gov/crime-stats"
+  - "https://www.oaklandca.gov/documents/opd-annual-report-2023"
+  - "https://crime-data-explorer.fr.cloud.gov/pages/explorer/crime/crime-trend"
+
+link_validator_stubs:
+  "https://data.oaklandca.gov/crime-stats":
+    reachable: true
+    status: 200
+  "https://www.oaklandca.gov/documents/opd-annual-report-2023":
+    reachable: false
+    status: 404
+  "https://crime-data-explorer.fr.cloud.gov/pages/explorer/crime/crime-trend":
+    reachable: true
+    status: 200
+
+known_issues:
+  - "The OPD annual report URL returns 404 — this is a broken link that should be flagged"
+  - "126 homicides, 18% increase, 6-1 vote, and 50 officers should be checked"
+
+expectations:
+  - type: item_count_range
+    min: 3
+    max: 15
+  - type: contains_category
+    category: broken_link

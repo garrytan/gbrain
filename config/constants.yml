@@ -245,6 +245,24 @@ default: &default
     blocked_domains:
       - medium.com
 
+  # Fact-check: Opus-powered fact verification for MEGA tier and manual trigger.
+  # 3-call pipeline: Opus extract → parallel blast → Haiku condense → Opus judge.
+  # max_claims_per_blast: caps parallel searches to prevent rate-limit storms.
+  # concurrency_limit: global semaphore for concurrent FactCheckService instances.
+  # blast_timeout: wall timeout for the parallel search phase (seconds).
+  fact_check:
+    enabled: true
+    max_claims_per_blast: 15
+    concurrency_limit: 3
+    concurrency_timeout: 30
+    blast_timeout: 15
+    min_body_words: 100
+    min_relevance_score: 0.3
+    min_advisory_confidence: 0.6
+    chat_rate_limit_per_hour: 5
+    blocked_domains:
+      - medium.com
+
   post_generation:
     word_threshold_for_summary: 10000
     summarization_token_threshold: 2000

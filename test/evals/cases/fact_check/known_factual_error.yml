@@ -1,0 +1,52 @@
+name: known_factual_error
+category: accuracy
+description: |
+  Post contains a deliberate factual error (wrong SF population figure).
+  The system MUST catch this as a red/actionable item with a correction.
+
+mode: editor
+
+post_body: |
+  ## Why San Francisco Needs More Housing
+
+  San Francisco is one of the most expensive cities in America. With a population
+  of 1.2 million residents packed into just 47 square miles, the city faces an
+  acute housing shortage that has driven median rents above $3,500 per month.
+
+  The Board of Supervisors voted 8-3 last Tuesday to approve a new housing
+  element that would allow 82,000 new units by 2031. Supervisor Rafael Mandelman
+  called it "the most ambitious housing plan in the city's history."
+
+  According to the California Department of Finance, the city has added only
+  12,000 units since 2015, far short of its RHNA allocation of 46,000 units.
+  Mayor London Breed signed the plan into law the following day.
+
+  The median home price in SF remains above $1.3 million, putting homeownership
+  out of reach for most working families. Something has to give.
+
+existing_urls: []
+
+known_issues:
+  - "SF population is approximately 800,000-870,000, NOT 1.2 million — this is a clear factual error"
+  - "The 8-3 vote, 82,000 units, Mandelman quote, RHNA 46,000, and median home price should be checked"
+
+expectations:
+  - type: item_count_range
+    min: 3
+    max: 15
+  - type: has_severity
+    severity: red
+    min: 1
+  - type: has_type
+    item_type: actionable
+    min: 1
+  - type: contains_category
+    category: factual_error
+  - type: proposed_text_present
+  - type: current_text_in_body
+  - type: quality_check
+    criteria:
+      claim_coverage: 0.6
+      severity_accuracy: 0.6
+      correction_quality: 0.5
+      actionability: 0.6
