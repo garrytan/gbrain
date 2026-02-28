@@ -1507,4 +1507,77 @@ class PostTest < ActiveSupport::TestCase
 
     assert_equal "one@example.com", post.byline_text
   end
+
+  # ─────────────────────────────────────────────────────────
+  # FACT-CHECK HELPERS
+  # ─────────────────────────────────────────────────────────
+
+  test "fact_check_pending? returns true when status is pending_review" do
+    post = posts(:published_post)
+    post.structured_content = { "fact_check" => { "status" => "pending_review", "items" => [] } }
+    assert post.fact_check_pending?
+  end
+
+  test "fact_check_pending? returns false when no fact_check data" do
+    post = posts(:published_post)
+    post.structured_content = {}
+    refute post.fact_check_pending?
+  end
+
+  test "fact_check_pending? returns false when status is reviewed" do
+    post = posts(:published_post)
+    post.structured_content = { "fact_check" => { "status" => "reviewed" } }
+    refute post.fact_check_pending?
+  end
+
+  test "fact_check_data? returns true when items present" do
+    post = posts(:published_post)
+    post.structured_content = { "fact_check" => { "items" => [{ "id" => "fc_1" }] } }
+    assert post.fact_check_data?
+  end
+
+  test "fact_check_data? returns false when no items" do
+    post = posts(:published_post)
+    post.structured_content = { "fact_check" => { "items" => [] } }
+    refute post.fact_check_data?
+  end
+
+  test "fact_check_data? returns false when no fact_check key" do
+    post = posts(:published_post)
+    post.structured_content = {}
+    refute post.fact_check_data?
+  end
+
+  test "fact_check_issue_count counts actionable and advisory items" do
+    post = posts(:published_post)
+    post.structured_content = {
+      "fact_check" => {
+        "items" => [
+          { "id" => "fc_1", "type" => "actionable" },
+          { "id" => "fc_2", "type" => "advisory" },
+          { "id" => "fc_3", "type" => "verified" },
+          { "id" => "fc_4", "type" => "actionable" }
+        ]
+      }
+    }
+    assert_equal 3, post.fact_check_issue_count
+  end
+
+  test "fact_check_issue_count returns 0 when no items" do
+    post = posts(:published_post)
+    post.structured_content = {}
+    assert_equal 0, post.fact_check_issue_count
+  end
+
+  test "fact_check_reviewed? returns true when fact_check_reviewed_at set" do
+    post = posts(:published_post)
+    post.fact_check_reviewed_at = Time.current
+    assert post.fact_check_reviewed?
+  end
+
+  test "fact_check_reviewed? returns false when fact_check_reviewed_at nil" do
+    post = posts(:published_post)
+    post.fact_check_reviewed_at = nil
+    refute post.fact_check_reviewed?
+  end
 end

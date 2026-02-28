@@ -16,6 +16,18 @@
 #        │
 #        └── No version on first gen (placeholder "Draft: ..." not worth snapshotting)
 #
+#   Sub-versions (fact-check corrections):
+#
+#        PostVersion 2          fact-check     PostVersion 2.1
+#        v2, sub_version: 0  ──────────────▶   v2, sub_version: 1
+#        trigger: regeneration                  trigger: fact_check
+#        (full snapshot)                        (snapshot before corrections applied)
+#
+#   Sub-version rules:
+#     - snapshot_fact_check! reuses current version_number, increments sub_version
+#     - snapshot!/record_manual_edit! always create new version_number with sub_version: 0
+#     - display_version: "v2" (sub_version 0) or "v2.1" (sub_version > 0)
+#
 #   Manual versions accumulate edits:
 #     - content_snapshot always holds the LATEST manually-edited state
 #     - edit_log appends { at:, by_user_id:, changed_fields: [] } per save
@@ -37,20 +49,29 @@ class PostVersion < ApplicationRecord
     generation_status user_prompt
   ].freeze
 
-  SNAPSHOT_TRIGGERS = %w[regeneration reingest restore manual].freeze
+  SNAPSHOT_TRIGGERS = %w[regeneration reingest restore manual fact_check].freeze
 
-  validates :version_number, presence: true, uniqueness: { scope: :post_id }
+  validates :version_number, presence: true, uniqueness: { scope: [:post_id, :sub_version] }
   validates :snapshot_trigger, inclusion: { in: SNAPSHOT_TRIGGERS }
   validates :content_snapshot, presence: true
 
-  scope :ordered, -> { order(version_number: :desc) }
-  scope :chronological, -> { order(version_number: :asc) }
+  scope :ordered, -> { order(version_number: :desc, sub_version: :desc) }
+  scope :chronological, -> { order(version_number: :asc, sub_version: :asc) }
   scope :select_for_list, -> {
     select(
-      :id, :post_id, :version_number, :snapshot_trigger, :edit_log,
+      :id, :post_id, :version_number, :sub_version, :snapshot_trigger, :edit_log,
       :generated_at, :created_at, :updated_at, :superseded_by_processing_run_id
     ).select("content_snapshot->>'title' AS snapshot_title")
   }
+
+  # Display label: "v2" for sub_version 0, "v2.1" for sub_version > 0.
+  def display_version
+    if sub_version > 0
+      "v#{version_number}.#{sub_version}"
+    else
+      "v#{version_number}"
+    end
+  end
 
   # ─────────────────────────────────────────────────────────────
   # SNAPSHOT CREATION
@@ -103,6 +124,26 @@ class PostVersion < ApplicationRecord
           generated_at: post.generated_at
         )
       end
+    end
+  end
+
+  # Snapshot before fact-check corrections are applied.
+  # Reuses the current version_number (creating a sub-version like v2.1).
+  # If no versions exist yet, defaults to version_number 1.
+  def self.snapshot_fact_check!(post, processing_run: nil)
+    post.with_lock do
+      current_version = where(post: post).maximum(:version_number) || 1
+      next_sub = (where(post: post, version_number: current_version).maximum(:sub_version) || 0) + 1
+
+      create!(
+        post: post,
+        version_number: current_version,
+        sub_version: next_sub,
+        content_snapshot: build_snapshot(post),
+        snapshot_trigger: "fact_check",
+        superseded_by_processing_run: processing_run,
+        generated_at: post.generated_at
+      )
     end
   end
 

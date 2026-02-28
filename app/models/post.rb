@@ -89,7 +89,7 @@ class Post < ApplicationRecord
 
   VISIBILITIES = %w[public].freeze
   STATUSES = %w[draft published archived rejected hidden].freeze
-  GENERATION_STATUSES = %w[manual generating reingesting comparing_versions step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit generated edited failed].freeze
+  GENERATION_STATUSES = %w[manual generating reingesting comparing_versions step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit phase_3_fact_check fact_checking generated edited failed].freeze
 
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
@@ -108,7 +108,7 @@ class Post < ApplicationRecord
   scope :public_posts, -> { where(visibility: "public") }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
   scope :generating_or_failed, -> {
-    where(generation_status: %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit failed])
+    where(generation_status: %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit phase_3_fact_check fact_checking failed])
   }
   scope :newest_first, -> { order(Arel.sql("COALESCE(posts.display_date, posts.created_at) DESC")) }
   scope :ready_to_publish, -> { drafts.where("publish_at IS NOT NULL AND publish_at <= ?", Time.current) }
@@ -285,10 +285,30 @@ class Post < ApplicationRecord
   end
 
   # Check if post is currently being processed (any processing state)
-  PROCESSING_STATUSES = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write].freeze
+  PROCESSING_STATUSES = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_fact_check fact_checking].freeze
 
   def generation_processing?
     PROCESSING_STATUSES.include?(generation_status)
+  end
+
+  # Fact-check helpers
+  def fact_check_pending?
+    structured_content&.dig("fact_check", "status") == "pending_review"
+  end
+
+  def fact_check_reviewed?
+    fact_check_reviewed_at.present?
+  end
+
+  def fact_check_data?
+    structured_content&.dig("fact_check", "items").present?
+  end
+
+  # Count of actionable + advisory items (for "Apply Factcheck (N)" button)
+  def fact_check_issue_count
+    items = structured_content&.dig("fact_check", "items")
+    return 0 unless items
+    items.count { |item| item["type"].in?(%w[actionable advisory]) }
   end
 
   # Structured content accessors
