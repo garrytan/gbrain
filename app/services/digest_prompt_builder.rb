@@ -68,13 +68,13 @@ class DigestPromptBuilder
   def build_system_prompt
     [
       identity_section,
+      engagement_style_section,
       structure_section,
       example_emails_section,
       digest_voice_section,
       accuracy_section,
       format_section,
-      special_instructions_section,
-      engagement_style_section
+      special_instructions_section
     ].compact.join("\n")
   end
 

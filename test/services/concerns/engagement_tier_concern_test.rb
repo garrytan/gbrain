@@ -32,8 +32,9 @@ class EngagementTierConcernTest < ActiveSupport::TestCase
     assert_not_nil directive
     assert_includes directive, "## Engagement Style"
     assert_includes directive, "valued community member"
-    assert_includes directive, "warm, thoughtful"
-    assert_includes directive, "follow-up questions"
+    assert_includes directive, "warmer, more personal tone"
+    assert_includes directive, "follow-up question"
+    assert_includes directive, "depth over brevity"
     # Must never mention admin notes/ratings
     refute_includes directive, "admin"
     refute_includes directive, "rating"

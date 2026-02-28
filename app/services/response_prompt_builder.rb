@@ -31,12 +31,12 @@ class ResponsePromptBuilder
   def build_system_prompt
     [
       identity_section,
+      engagement_style_directive(@user),
       guidelines_section,
       tool_instructions_section,
       rewrite_examples_section,
       voice_dna,
-      email_voice_section,
-      engagement_style_directive(@user)
+      email_voice_section
     ].compact.join("\n\n")
   end
 

@@ -9,7 +9,7 @@
 #   engagement_style_directive(user)
 #        │
 #        ├─ :negative → terse, professional, no proactive engagement
-#        ├─ :positive → warm, thoughtful, go the extra mile
+#        ├─ :positive → warm, personal, depth over brevity
 #        └─ :neutral  → nil (default behavior, no injection)
 #
 module EngagementTierConcern
@@ -25,7 +25,12 @@ module EngagementTierConcern
     when :positive
       <<~DIRECTIVE.strip
         ## Engagement Style
-        This is a valued community member. Be warm, thoughtful, and go the extra mile. Share relevant resources proactively. Ask genuine follow-up questions. Show that you care about their specific situation and interests.
+        This is a valued community member. Go the extra mile for them:
+        - Reference specific details from their profile, essays, or past conversations to show you remember them
+        - ALWAYS include a genuine follow-up question that connects to their specific situation or interests
+        - Use a warmer, more personal tone — you know this person and care about what they're working on
+        - Share additional context or connections proactively when you see an opportunity
+        - Take slightly more space if needed to be genuinely helpful — depth over brevity for this person
       DIRECTIVE
     end
   end
