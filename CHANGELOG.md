@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.7.0] - 2026-02-27
+
+### Added
+- **Inbox "Rewrite Reply" button** — expandable textarea in the draft editor label bar lets admins provide specific instructions (e.g. "make it shorter, mention the housing bill") that flow through the generation pipeline as `## Admin Rewrite Instructions` in the prompt.
+
+### Fixed
+- **Inbox badge count mismatch** — nav badge was using raw `inbox_status` query while the list used `derive_display_status` combining reply + draft status. Badge now uses the same derived logic.
+- **Membership review empty state** — when the to-review filter was empty (e.g. all skipped), the full-screen "All caught up!" hid the filter tabs. Now shows the sidebar so admins can switch to Skipped/Sent/All tabs.
+- **Rapid-tap race condition** — fast 'a' keypresses could double-approve or desync the sidebar because `loadingAction` state was batched by React. Added synchronous `actionInFlightRef` guard to InboxQueue and DigestReviewer (MembershipReviewer already had it).
+- **Stale nav badge cache** — sidebar badge counts (5-min cache) weren't busted after status changes in posts, stories, X threads, or comments. Added `after_action :bust_nav_cache` to all admin controllers that change counted statuses.
+
 ## [1.10.6.1] - 2026-02-27
 
 ### Changed
