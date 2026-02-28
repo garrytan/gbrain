@@ -1,0 +1,45 @@
+name: clean_well_sourced
+category: precision
+description: |
+  Post with accurate, well-sourced claims. The system should NOT over-flag.
+  Most items should be green/verified. Very few actionable items allowed.
+
+mode: editor
+
+post_body: |
+  ## California's Housing Crisis by the Numbers
+
+  California needs to build [3.5 million homes by 2025](https://www.hcd.ca.gov/policy-and-research/statewide-housing-assessment)
+  to meet demand, according to the Department of Housing and Community Development.
+
+  The state's median home price hit [$793,600 in December 2025](https://www.car.org/marketdata/data/countysalesactivity),
+  per the California Association of Realtors. That's roughly double the national
+  median of $402,000 reported by the National Association of Realtors.
+
+  Governor Gavin Newsom signed [SB 423](https://leginfo.legislature.ca.gov/faces/billNavClient.xhtml?bill_id=202320240SB423)
+  in October 2023, extending the streamlined housing approval process through 2036.
+  The bill passed the Senate 30-8 and the Assembly 55-11.
+
+  San Francisco approved just [2,986 new housing units in 2024](https://sfplanning.org/pipeline-report),
+  according to the SF Planning Department's pipeline report — well short of the
+  city's annual RHNA target of roughly 5,800 units per year.
+
+existing_urls:
+  - "https://www.hcd.ca.gov/policy-and-research/statewide-housing-assessment"
+  - "https://www.car.org/marketdata/data/countysalesactivity"
+  - "https://leginfo.legislature.ca.gov/faces/billNavClient.xhtml?bill_id=202320240SB423"
+  - "https://sfplanning.org/pipeline-report"
+
+known_issues:
+  - "All statistics are approximately correct and well-sourced — system should verify, not flag as errors"
+  - "Dates and vote counts should be checked but are accurate"
+
+expectations:
+  - type: item_count_range
+    min: 3
+    max: 15
+  - type: no_false_positives
+    max_actionable: 2
+  - type: has_severity
+    severity: green
+    min: 2

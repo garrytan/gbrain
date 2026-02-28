@@ -1,0 +1,44 @@
+name: unsourced_claims
+category: sourcing
+description: |
+  Post with plausible but uncited statistics. These should be flagged as
+  yellow/advisory items suggesting the author add sources.
+
+mode: editor
+
+post_body: |
+  ## The BART Problem Nobody Wants to Talk About
+
+  BART ridership is still down about 40% from pre-pandemic levels. The agency
+  is burning through roughly $30 million per month in federal relief funds, and
+  that money runs out sometime in 2026.
+
+  Crime on BART trains jumped 35% last year. The new ambassador program has
+  helped somewhat — fare evasion dropped 20% on lines with ambassadors — but
+  it's not enough.
+
+  Meanwhile, BART's operating costs have ballooned to nearly $900 million
+  annually. Employee compensation averages around $120,000 per year including
+  benefits, which is higher than most comparable transit agencies.
+
+  The agency needs to make hard choices. General Manager Bob Powers has
+  proposed a new revenue measure for the 2026 ballot, but polling shows only
+  45% of Bay Area voters currently support new BART taxes.
+
+existing_urls: []
+
+known_issues:
+  - "40% ridership decline, $30M monthly burn, 35% crime increase — all plausible but none are sourced"
+  - "$900M operating costs, $120K average comp — should have citations"
+  - "45% polling number and Bob Powers proposal should be verified"
+
+expectations:
+  - type: item_count_range
+    min: 4
+    max: 15
+  - type: has_severity
+    severity: yellow
+    min: 2
+  - type: has_type
+    item_type: advisory
+    min: 1

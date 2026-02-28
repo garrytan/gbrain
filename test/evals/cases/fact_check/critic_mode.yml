@@ -1,0 +1,42 @@
+name: critic_mode
+category: modes
+description: |
+  Uses the same body as mixed_severity but in :critic mode. Verifies that
+  critic mode does NOT produce proposed_text corrections — it should only
+  provide analysis and commentary.
+
+mode: critic
+
+post_body: |
+  ## The State of SF Tech in 2026
+
+  San Francisco's tech sector has bounced back. The city added 15,000 tech
+  jobs in 2025, bringing total tech employment to roughly 190,000 workers —
+  surpassing the pre-pandemic peak.
+
+  OpenAI, now valued at $300 billion after its latest funding round, recently
+  signed a 500,000 square foot lease in Mission Bay. The company employs about
+  3,000 people, up from 700 two years ago.
+
+  Meanwhile, venture capital investment in Bay Area startups hit $85 billion
+  in 2025, according to PitchBook data. That's up 40% from 2024 but still
+  below the 2021 peak of $150 billion.
+
+  The median tech salary in San Francisco is now $225,000, making it the
+  highest-paying tech market in the world. New York, at roughly $195,000,
+  is closing the gap.
+
+  IBM had its worst single-day stock drop since October 2000, falling over
+  13% after missing earnings expectations. The company's stock closed at
+  $142.50, down from $164.00 at the previous close.
+
+existing_urls: []
+
+known_issues:
+  - "Critic mode should analyze claims without proposing text corrections"
+  - "OpenAI's $300B valuation is exaggerated — critic should note this"
+
+expectations:
+  - type: item_count_range
+    min: 3
+    max: 20

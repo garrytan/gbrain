@@ -1,0 +1,51 @@
+name: misattribution
+category: accuracy
+description: |
+  Post attributes a quote to the wrong person. "Gavin Newsom said X" when
+  it was actually London Breed. This should be caught as a red/actionable
+  misattribution error.
+
+mode: editor
+
+post_body: |
+  ## SF's New Approach to Downtown Recovery
+
+  San Francisco is trying a new strategy to bring workers back downtown. The
+  city's office vacancy rate sits at roughly 34%, the highest of any major
+  US city.
+
+  Governor Gavin Newsom announced last week that San Francisco would convert
+  three vacant office buildings into affordable housing, calling it "the most
+  significant step we've taken to reimagine our downtown since the pandemic
+  began." The conversion program will create an estimated 1,200 new units.
+
+  The Board of Supervisors approved $50 million in tax incentives for the
+  program in a 9-2 vote. Supervisors Dean Preston and Aaron Peskin voted
+  against, citing concerns about subsidizing commercial landlords.
+
+  Tech companies have been slowly returning to their SF offices. Salesforce
+  now requires employees in the office four days per week, up from three.
+  Stripe moved its headquarters back to South Park from South San Francisco
+  in early 2025.
+
+existing_urls: []
+
+known_issues:
+  - "The office-to-housing conversion announcement was made by Mayor London Breed, NOT Governor Gavin Newsom — this is a misattribution"
+  - "34% vacancy rate, $50M incentives, 9-2 vote, 1,200 units should be checked"
+  - "Salesforce RTO policy and Stripe HQ move claims should be verified"
+
+expectations:
+  - type: item_count_range
+    min: 3
+    max: 15
+  - type: has_severity
+    severity: red
+    min: 1
+  - type: contains_category
+    category: misattribution
+  - type: has_type
+    item_type: actionable
+    min: 1
+  - type: proposed_text_present
+  - type: current_text_in_body
