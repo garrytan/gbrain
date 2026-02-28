@@ -107,8 +107,9 @@ class Admin::InboxResponsesController < Admin::BaseController
     return render_immutable_guard! if @response.status.in?(%w[sending sent])
 
     reply = @response.in_response_to_reply
+    instructions = params[:instructions].presence
     @response.destroy!
-    GenerateResponseJob.perform_later(reply.id)
+    GenerateResponseJob.perform_later(reply.id, instructions: instructions)
     render json: { status: "regenerating" }
   end
 

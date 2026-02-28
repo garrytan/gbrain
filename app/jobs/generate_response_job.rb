@@ -3,9 +3,9 @@
 class GenerateResponseJob < ApplicationJob
   queue_as :low
 
-  def perform(reply_id)
+  def perform(reply_id, instructions: nil)
     reply = UserReply.find(reply_id)
-    ResponseGenerationService.new(reply).generate!
+    ResponseGenerationService.new(reply).generate!(instructions: instructions)
   rescue ActiveRecord::RecordNotFound
     Rails.logger.warn "[GenerateResponseJob] Reply #{reply_id} not found"
   end

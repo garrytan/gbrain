@@ -197,7 +197,7 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
   # ─── regenerate ──────────────────────────────────────────────────
 
   test "regenerate destroys response and queues GenerateResponseJob" do
-    GenerateResponseJob.expects(:perform_later).with(@reply.id).once
+    GenerateResponseJob.expects(:perform_later).with(@reply.id, instructions: nil).once
 
     post regenerate_admin_inbox_response_path(@inbox_response), as: :json
     assert_response :success
@@ -205,6 +205,14 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     data = JSON.parse(response.body)
     assert_equal "regenerating", data["status"]
     assert_not UserEmail.exists?(@inbox_response.id)
+  end
+
+  test "regenerate passes instructions to GenerateResponseJob" do
+    GenerateResponseJob.expects(:perform_later).with(@reply.id, instructions: "Make it shorter").once
+
+    post regenerate_admin_inbox_response_path(@inbox_response),
+      params: { instructions: "Make it shorter" }, as: :json
+    assert_response :success
   end
 
   # ─── approve with recipient fields ─────────────────────────────
