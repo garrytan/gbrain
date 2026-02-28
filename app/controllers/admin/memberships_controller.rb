@@ -1,4 +1,6 @@
 class Admin::MembershipsController < Admin::BaseController
+  after_action :bust_nav_cache, only: %i[approve reject unreject skip unskip]
+
   def index
     memberships = Membership.includes(user: :applicant_screening).order(created_at: :desc)
 
@@ -426,6 +428,10 @@ class Admin::MembershipsController < Admin::BaseController
   end
 
   private
+
+  def bust_nav_cache
+    Rails.cache.delete("admin/nav_counts")
+  end
 
   # Derive a single display status for a membership, matching the client-side getDisplayStatus logic.
   #

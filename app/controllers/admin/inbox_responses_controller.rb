@@ -1,5 +1,6 @@
 class Admin::InboxResponsesController < Admin::BaseController
   before_action :set_response
+  after_action :bust_nav_cache, only: %i[approve skip unskip unapprove regenerate send_single]
 
   def show
     can_send = current_user.email_address.ends_with?("@garryslist.org")
@@ -114,6 +115,10 @@ class Admin::InboxResponsesController < Admin::BaseController
   end
 
   private
+
+  def bust_nav_cache
+    Rails.cache.delete("admin/nav_counts")
+  end
 
   def set_response
     @response = UserEmail.responses.find(params[:id])

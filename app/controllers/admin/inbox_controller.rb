@@ -1,4 +1,6 @@
 class Admin::InboxController < Admin::BaseController
+  after_action :bust_nav_cache, only: %i[skip_reply unskip_reply send_queued retry_failed generate_response]
+
   def index
     @filter = params[:filter] || "needs_review"
 
@@ -125,6 +127,10 @@ class Admin::InboxController < Admin::BaseController
   end
 
   private
+
+  def bust_nav_cache
+    Rails.cache.delete("admin/nav_counts")
+  end
 
   def filtered_conversation_ids(filter)
     statuses = latest_conversation_statuses
