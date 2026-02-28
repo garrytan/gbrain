@@ -551,6 +551,11 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           setStepInfo(data.step);
         }
 
+        // Merge fact_check_summary if present (arrives during/after generation)
+        if (data.fact_check_summary !== undefined) {
+          setPost(prev => ({ ...prev, fact_check_summary: data.fact_check_summary }));
+        }
+
         // Timer reset: when async_job_started_at changes (Part A → Part B transition)
         if (data.async_job_started_at) {
           const serverStartMs = Date.parse(data.async_job_started_at);
@@ -1103,12 +1108,23 @@ Make the tone more measured`}
                     if (fc.status === 'pending_review') {
                       const count = (fc.actionable || 0) + (fc.advisory || 0);
                       return (
-                        <a
-                          href={`/admin/posts/${post.id}/fact_check`}
-                          className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors text-sm"
-                        >
-                          Apply Factcheck ({count})
-                        </a>
+                        <>
+                          <a
+                            href={`/admin/posts/${post.id}/fact_check`}
+                            className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors text-sm"
+                          >
+                            Apply Factcheck ({count})
+                          </a>
+                          <ActionButton
+                            onClick={handleGenerateFactCheck}
+                            loading={loading === 'fact_check'}
+                            loadingText="Starting..."
+                            className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
+                            disabled={isGenerating}
+                          >
+                            Regenerate
+                          </ActionButton>
+                        </>
                       );
                     }
                     if (fc.status === 'reviewed') {
@@ -1117,14 +1133,15 @@ Make the tone more measured`}
                           <span className="inline-flex items-center gap-1 px-4 py-2 text-sm font-medium bg-green-600/30 rounded opacity-80 cursor-default">
                             Factcheck Applied
                           </span>
-                          <button
-                            type="button"
+                          <ActionButton
                             onClick={handleGenerateFactCheck}
-                            className="text-xs text-blue-300 hover:text-blue-200 hover:underline"
+                            loading={loading === 'fact_check'}
+                            loadingText="Starting..."
+                            className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
                             disabled={isGenerating}
                           >
-                            Re-run
-                          </button>
+                            Regenerate
+                          </ActionButton>
                         </>
                       );
                     }

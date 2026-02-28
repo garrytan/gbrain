@@ -445,7 +445,8 @@ class Admin::PostsController < Admin::BaseController
         work_items_success: processing_run.work_items_success,
         work_items_failed: processing_run.work_items_failed,
         current_step_detail: processing_run.current_step_detail
-      } : nil
+      } : nil,
+      fact_check_summary: fact_check_summary(@post)
     }
   end
 

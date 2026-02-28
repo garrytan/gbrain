@@ -1471,6 +1471,8 @@ describe('AdminBar', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Apply Factcheck (5)')).toBeInTheDocument();
+        // Regenerate appears for both main regen and fact-check regen
+        expect(screen.getAllByText('Regenerate').length).toBeGreaterThanOrEqual(2);
       });
     });
 
@@ -1492,7 +1494,7 @@ describe('AdminBar', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Factcheck Applied')).toBeInTheDocument();
-        expect(screen.getByText('Re-run')).toBeInTheDocument();
+        expect(screen.getAllByText('Regenerate').length).toBeGreaterThanOrEqual(2);
       });
     });
 
