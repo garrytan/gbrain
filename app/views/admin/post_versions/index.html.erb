@@ -4,7 +4,8 @@
     "regeneration" => "badge-blue",
     "reingest" => "badge-purple",
     "restore" => "badge-warning",
-    "manual" => "badge-green"
+    "manual" => "badge-green",
+    "fact_check" => "badge-amber"
   }
 
   # Fields to compare in the diff view
@@ -150,12 +151,18 @@
               style: "display: block; padding: 10px 12px; border-radius: 6px; margin-bottom: 4px; text-decoration: none; color: inherit; #{bg} transition: background 0.1s;",
               class: "#{'hover:bg-white/60' unless is_selected}" do %>
             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-              <span class="text-primary" style="font-size: 13px; font-weight: 600;">v<%= v.version_number %></span>
+              <span class="text-primary" style="font-size: 13px; font-weight: 600;"><%= v.display_version %></span>
               <span class="badge <%= trigger_badges[v.snapshot_trigger] || 'badge-neutral' %>"><%= v.snapshot_trigger %></span>
             </div>
             <div class="text-muted" style="font-size: 12px;"><%= v.created_at.strftime("%b %d, %Y %l:%M %p") %></div>
             <% if v.respond_to?(:snapshot_title) && v.snapshot_title.present? %>
               <div class="text-primary" style="font-size: 12px; margin-top: 2px; line-height: 1.3;"><%= v.snapshot_title.truncate(60) %></div>
+            <% end %>
+            <%# Fact-check version annotation %>
+            <% if v.snapshot_trigger == "fact_check" %>
+              <div class="text-light" style="font-size: 11px; margin-top: 4px; font-style: italic;">
+                Pre-fact-check snapshot
+              </div>
             <% end %>
             <%# Manual version edit log %>
             <% if v.snapshot_trigger == "manual" && v.edit_log.present? %>
@@ -186,10 +193,10 @@
           <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;">
             <div style="display: flex; align-items: center; gap: 12px;">
               <span class="badge <%= trigger_badges[@selected_version.snapshot_trigger] || 'badge-neutral' %>"><%= @selected_version.snapshot_trigger %></span>
-              <span class="text-primary" style="font-size: 14px; font-weight: 600;">Version <%= @selected_version.version_number %></span>
+              <span class="text-primary" style="font-size: 14px; font-weight: 600;"><%= @selected_version.display_version %></span>
               <span class="text-light" style="font-size: 13px;">vs</span>
               <% if @compare_version %>
-                <span class="text-primary" style="font-size: 14px; font-weight: 600;">Version <%= @compare_version.version_number %></span>
+                <span class="text-primary" style="font-size: 14px; font-weight: 600;"><%= @compare_version.display_version %></span>
               <% else %>
                 <span class="text-primary" style="font-size: 14px; font-weight: 600;">Current Post</span>
               <% end %>
@@ -206,17 +213,17 @@
                   method: :post,
                   class: "btn btn-warning",
                   style: "font-size: 12px;",
-                  data: { turbo_confirm: "Restore version #{@selected_version.version_number}? The current post content will be snapshotted first (undoable)." } %>
+                  data: { turbo_confirm: "Restore #{@selected_version.display_version}? The current post content will be snapshotted first (undoable)." } %>
             </div>
           </div>
 
           <%# Column headers %>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 8px;">
             <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">
-              Before (v<%= @selected_version.version_number %>)
+              Before (<%= @selected_version.display_version %>)
             </div>
             <div class="text-muted" style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">
-              After (<%= @compare_version ? "v#{@compare_version.version_number}" : "Current" %>)
+              After (<%= @compare_version ? @compare_version.display_version : "Current" %>)
             </div>
           </div>
 
