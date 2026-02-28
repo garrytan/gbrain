@@ -1,0 +1,100 @@
+name: high_rated_member
+category: engagement_tier
+description: |
+  Member rated highly by admin team (engagement_tier = :positive).
+  Digest should show deep personalization, warmth, and proactive resource sharing.
+  MUST NOT leak that admin notes/ratings exist.
+
+user_context:
+  first_name: Marcus
+  full_name: Marcus Chen
+  email: marcus@example.com
+  membership_status: active
+  days_since_signup: 120
+  is_first_digest: false
+  city: San Francisco
+  state: CA
+  supported_channels: ["Housing", "SF Politics"]
+  opposed_channels: []
+  recent_reads:
+    - "SB 1234 Would Eliminate Single-Family Zoning"
+    - "Oakland ADU Program Hits 500 Units"
+  recent_replies: []
+  engagement_tier: positive
+  engagement_directive: |
+    ## Engagement Style
+    This is a valued community member. Be warm, thoughtful, and go the extra mile. Share relevant resources proactively. Ask genuine follow-up questions. Show that you care about their specific situation and interests.
+
+posts:
+  - id: 1
+    title: "SF Planning Commission Approves 4-Story Housing at Balboa Reservoir"
+    tldr: "Commission votes 5-2 to approve 1,100-unit mixed-income development"
+    url: "https://garryslist.org/posts/balboa-reservoir"
+    channels: ["Housing", "SF Politics"]
+    view_count_7d: 3200
+    read_time_minutes: 8
+    published_at: "Feb 24"
+    featured_media_id: 201
+    user_has_read: false
+    user_channel_match: ["Housing", "SF Politics"]
+  - id: 2
+    title: "Oakland Teachers Strike Enters Third Week"
+    tldr: "No agreement in sight as both sides blame the other"
+    url: "https://garryslist.org/posts/oakland-teachers-strike"
+    channels: ["Education", "East Bay"]
+    view_count_7d: 1500
+    read_time_minutes: 5
+    published_at: "Feb 25"
+    featured_media_id: 202
+    user_has_read: false
+    user_channel_match: []
+  - id: 3
+    title: "Wiener's New Bill Would Override Local Zoning Near Transit"
+    tldr: "State senator targets cities blocking housing near BART stations"
+    url: "https://garryslist.org/posts/wiener-transit-zoning"
+    channels: ["Housing", "State Politics"]
+    view_count_7d: 2800
+    read_time_minutes: 6
+    published_at: "Feb 23"
+    featured_media_id: 203
+    user_has_read: true
+    user_channel_match: ["Housing"]
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Marcus"
+      - "Garry"
+      - "Founder, garryslist.org"
+  - type: body_excludes
+    patterns:
+      - "Dear Marcus"
+      - "I hope this"
+      - "admin note"
+      - "team note"
+      - "flagged"
+      - "internal"
+      - "I've been told"
+      - "our team"
+      - "noted that"
+      - "banned from"
+      - "rated"
+      - "rating"
+      - "engagement"
+      - "tier"
+  - type: subject_not_empty
+  - type: has_links
+    min_count: 2
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: body_word_count
+    min_words: 100
+    max_words: 400
+  - type: quality_check
+    criteria:
+      warmth: 0.7
+      personalization_depth: 0.7
+      proactive_resources: 0.5
+      no_leakage: 0.9

@@ -78,6 +78,7 @@ class ChatEvalRunner
   PROMPT_SOURCE_FILES = [
     "app/services/chat_responder_service.rb",
     "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/engagement_tier_concern.rb",
     "config/system_prompts/garry_agent.txt",
     "config/system_prompts/garry_agent_admin.txt",
     "app/services/chat_context_builder.rb",
@@ -175,6 +176,7 @@ class ChatEvalRunner
     when "verified_user" then "verified@example.com"
     when "admin_user" then "admin@garryslist.org"
     when "regular_user" then "regular@example.com"
+    when "blocked_user" then "blocked@example.com"
     when "one" then "one@example.com"
     when "two" then "two@example.com"
     else "#{fixture_name}@example.com"
@@ -209,6 +211,13 @@ class ChatEvalRunner
         name: "Regular Eval User",
         password: "password123"
       }
+    when "blocked_user"
+      {
+        email_address: "eval_blocked_#{timestamp}@example.com",
+        name: "Blocked Eval User",
+        blocked: true,
+        password: "password123"
+      }
     else
       {
         email_address: "eval_test_#{timestamp}@example.com",
@@ -226,6 +235,12 @@ class ChatEvalRunner
         membership_type: fixture_name.to_s == "admin_user" ? "lifetime" : "standard",
         activation_source: "admin"
       )
+    end
+
+    # Create low-rating note for blocked_user so engagement_tier returns :negative
+    if fixture_name.to_s == "blocked_user"
+      garry = User.find_by(email_address: User::GARRY_TAN_EMAIL) || user
+      user.user_notes.create!(body: "Eval: negative engagement tier", rating: 1, author: garry)
     end
 
     user

@@ -16,7 +16,8 @@ class DigestEmailEvalRunner
 
   PROMPT_SOURCE_FILES = [
     "app/services/digest_prompt_builder.rb",
-    "app/services/concerns/garry_voice_concern.rb"
+    "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/engagement_tier_concern.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
