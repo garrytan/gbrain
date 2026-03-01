@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.13.0] - 2026-02-28
+
+### Added
+- **Admin engagement ratings** — Admin team can rate members 1-5 on notes. Ratings influence AI tone across all surfaces (chat, response emails, digest emails) without ever revealing to members that ratings exist. Low-rated members get brief professional responses and skip digests; high-rated members get warm, proactive treatment. Garry's ratings weighted 3x.
+- `EngagementTierConcern` — injects behavioral directives into system prompts for ChatResponderService, ResponsePromptBuilder, and DigestPromptBuilder
+- Admin rating chiclet (star badge) in admin views: memberships index, inbox, user emails, context panel sidebars
+- CSS hover tooltip on rating input replacing native browser title attribute
+- 4 engagement tier eval cases testing tone modulation and leakage prevention across response email, digest email, and chat surfaces
+
+### Changed
+- Positive engagement directive strengthened with specific bullet-pointed instructions (reference profile details, always ask follow-up questions, depth over brevity) and moved to position 2 in system prompts (after identity, before structure rules) so it takes effect before the LLM absorbs formatting constraints
+- Team Notes widget moved above Memories in admin user show sidebar
+
 ## [1.10.12.0] - 2026-02-28
 
 ### Added
@@ -38,11 +51,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `sizing_quality` eval criterion for story clustering judge (weight 0.10) — scores whether stories hit the 3-8 post sweet spot
 - `title_quality` eval criterion for story regeneration judge (weight 0.10) — penalizes titles that restate individual article headlines
 - `narrative_thread` field in clustering tool output for auditability
-- **Admin engagement ratings** — Admin team can rate members 1-5 on notes. Ratings influence AI tone across all surfaces (chat, response emails, digest emails) without ever revealing to members that ratings exist. Low-rated members get brief professional responses and skip digests; high-rated members get warm, proactive treatment. Garry's ratings weighted 3x.
-- **Engagement tier concern** — `EngagementTierConcern` injects behavioral directives into system prompts for ChatResponderService, ResponsePromptBuilder, and DigestPromptBuilder.
-- **Admin rating chiclet** — Star-rated badge displayed next to affinity scores in admin views (memberships index, inbox, user emails, context panel sidebars).
-- **Engagement tier eval cases** — 4 new eval cases testing tone modulation and leakage prevention across response email, digest email, and chat surfaces.
-
 ### Changed
 - Story clustering prompt rewritten with narrative coherence "acid test", min-3 post requirement, max-8 cap, post overlap limits, trend-based title rules, and on-deck instructions
 - Story regeneration prompt updated with trend-based title rules — titles must capture developing patterns, not restate article headlines
