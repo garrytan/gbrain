@@ -13,7 +13,7 @@ class Admin::UserMapControllerTest < ActionDispatch::IntegrationTest
     assert_select "[data-react-component='UserMap']"
   end
 
-  test "data returns user locations by default" do
+  test "data returns member locations by default" do
     get data_admin_user_map_path, as: :json
     assert_response :success
 
@@ -42,6 +42,19 @@ class Admin::UserMapControllerTest < ActionDispatch::IntegrationTest
     assert_not json["breakdown"].key?("by_state")
   end
 
+  test "data includes user with lat/lng in points" do
+    user = users(:verified_user)
+    user.update_columns(latitude: 37.7749, longitude: -122.4194)
+
+    get data_admin_user_map_path, as: :json
+    json = JSON.parse(response.body)
+
+    assert json["points"].any? { |p| p["lat"].round(4) == 37.7749 && p["lng"].round(4) == -122.4194 },
+           "Expected verified_user's location in points"
+    assert json["breakdown"]["by_city"]["San Francisco"].present?,
+           "Expected San Francisco in city breakdown"
+  end
+
   test "summary renders turbo frame with LLM summary" do
     # Need at least one user with lat/lng for summary to call LLM
     users(:verified_user).update_columns(latitude: 37.7749, longitude: -122.4194)
@@ -61,30 +74,38 @@ class Admin::UserMapControllerTest < ActionDispatch::IntegrationTest
     # Should not crash — renders empty summary
   end
 
-  test "summary returns empty when no users have location" do
-    # No users with lat/lng — should skip LLM and render empty
+  test "summary returns empty when no users have location and no login events" do
+    # No users with lat/lng and no login events — should skip LLM and render empty
     LlmClient.any_instance.expects(:chat).never
 
     get summary_admin_user_map_path
     assert_response :success
   end
 
+  test "summary includes login location data" do
+    user = users(:verified_user)
+    LoginEvent.create!(user: user, latitude: 37.77, longitude: -122.41, city: "San Francisco", country: "US")
+    LlmClient.any_instance.stubs(:chat).returns({ content: "Summary with login data." })
+
+    get summary_admin_user_map_path
+    assert_response :success
+    assert_match "Summary with login data.", response.body
+  end
+
+  test "summary works with only login events and no user coords" do
+    user = users(:verified_user)
+    # No user-level lat/lng, but LoginEvent exists
+    LoginEvent.create!(user: user, latitude: 37.77, longitude: -122.41, city: "Oakland", country: "US")
+    LlmClient.any_instance.stubs(:chat).returns({ content: "Login-only summary." })
+
+    get summary_admin_user_map_path
+    assert_response :success
+    assert_match "Login-only summary.", response.body
+  end
+
   test "non-admin cannot access user map" do
     sign_in_as(users(:regular_user))
     get admin_user_map_path
     assert_redirected_to root_path
-  end
-
-  test "data includes user with lat/lng in points" do
-    user = users(:verified_user)
-    user.update_columns(latitude: 37.7749, longitude: -122.4194)
-
-    get data_admin_user_map_path, as: :json
-    json = JSON.parse(response.body)
-
-    assert json["points"].any? { |p| p["lat"].round(4) == 37.7749 && p["lng"].round(4) == -122.4194 },
-           "Expected verified_user's location in points"
-    assert json["breakdown"]["by_city"]["San Francisco"].present?,
-           "Expected San Francisco in city breakdown"
   end
 end

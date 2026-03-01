@@ -15,7 +15,7 @@ class Admin::UserMapsController < Admin::BaseController
         total: LoginEvent.count,
         with_location: events.count
       }
-    else # "users"
+    else # "users" — self-reported address coordinates
       users = User.not_blocked.where.not(latitude: nil)
       points = users.pluck(:latitude, :longitude)
         .map { |lat, lng| { lat: lat.to_f, lng: lng.to_f } }
@@ -58,7 +58,8 @@ class Admin::UserMapsController < Admin::BaseController
 
   def build_summary_context
     users = User.not_blocked.where.not(latitude: nil)
-    return nil if users.count == 0
+    login_events = LoginEvent.joins(:user).merge(User.not_blocked).where.not(latitude: nil)
+    return nil if users.count == 0 && !login_events.exists?
 
     parts = []
     parts << "Total non-blocked users: #{User.not_blocked.count}"
@@ -81,6 +82,16 @@ class Admin::UserMapsController < Admin::BaseController
     if sf_users.any?
       by_district = sf_users.group(:supervisor_district).order(count_all: :desc).count
       parts << "SF Supervisor Districts: #{by_district.map { |d, n| "D#{d} (#{n})" }.join(', ')}"
+    end
+
+    # Login-based location coverage (GeoIP — covers members without geocoded addresses)
+    if login_events.exists?
+      parts << ""
+      parts << "Login location data (#{login_events.select(:user_id).distinct.count} unique members):"
+      login_cities = login_events.where.not(city: nil).group(:city).order(count_all: :desc).limit(10).count
+      parts << "Top login cities: #{login_cities.map { |c, n| "#{c} (#{n})" }.join(', ')}" if login_cities.any?
+      login_countries = login_events.where.not(country: nil).group(:country).order(count_all: :desc).limit(5).count
+      parts << "Login countries: #{login_countries.map { |c, n| "#{c} (#{n})" }.join(', ')}" if login_countries.any?
     end
 
     parts.join("\n")

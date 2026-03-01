@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.2.0] - 2026-03-01
+
+### Changed
+- **User map "Members" label** — renamed toggle from "User Locations" to "Members" for clarity
+- **User map summary** — hybrid context now includes LoginEvent city/country data alongside address-based civic data (county, state, SF districts), improving coverage for members without geocoded addresses
+
 ## [1.11.1.0] - 2026-03-01
 
 ### Added

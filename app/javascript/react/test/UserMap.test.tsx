@@ -47,7 +47,7 @@ describe('UserMap', () => {
   it('renders mode toggle radio buttons', async () => {
     render(<UserMap dataUrl="/admin/user_map/data" googleMapsApiKey="test-key" />);
 
-    expect(screen.getByLabelText('User Locations')).toBeInTheDocument();
+    expect(screen.getByLabelText('Members')).toBeInTheDocument();
     expect(screen.getByLabelText('Login Locations')).toBeInTheDocument();
   });
 

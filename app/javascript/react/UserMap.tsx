@@ -151,7 +151,7 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
               checked={mode === 'users'}
               onChange={() => setMode('users')}
             />
-            User Locations
+            Members
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13, cursor: 'pointer' }}>
             <input
