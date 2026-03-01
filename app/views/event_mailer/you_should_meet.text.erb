@@ -8,7 +8,8 @@ Hey <%= @first_name %> — <%= @event.name %> is coming up<% if @event.event_dat
 
 <% @other_members.each do |member| %>
 <%= member["name"] || member[:name] %>
-<% summary = member["summary"] || member[:summary] %><% if summary.present? %><%= summary %><% end %>
+<% tagline = member["tagline"] || member[:tagline] %><% if tagline.present? %><%= tagline %>
+<% end %><% summary = member["summary"] || member[:summary] %><% if summary.present? %><%= summary %><% end %>
 
 <% end %>
 <% if @talking_points.present? %>

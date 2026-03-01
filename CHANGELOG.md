@@ -40,8 +40,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Admin User Map page (`/admin/user_map`) with Google Maps + deck.gl heatmap visualization of user sign-in locations
 - IP address and geo-location display on admin user show page
 - 19 Playwright E2E authorization security tests covering non-admin access, blocked users, and unauthenticated redirects
+- **YSM braglines** — Phase 2 now generates a 100-char complimentary "bragline" per person alongside the warm intro summary. Braglines appear in admin group detail, print view, and email templates.
+- **Admin group detail page** — click any group card to see full member profiles with bragline, summary, admin user links, talking points, and move buttons. Route: `/admin/events/:id/you_should_meet/group/:id`.
+- **YsmPrompts concern** — extracted shared prompt builders (clustering + summary) into `app/services/concerns/ysm_prompts.rb`, used by both `YouShouldMeetService` and eval runner.
+- **Phase 2 eval support** — eval runner now tests summary generation (taglines, conciseness, warm tone) via `test_summaries: true` in YAML cases. New `warm_tone_summaries.yml` case with forbidden-phrase checks.
+- **Move Member dialog** — admin can move members between groups from group detail page with LLM-suggested destination groups.
+- **Per-group talking points regeneration** — regenerate talking points for individual groups with member coverage awareness.
+
+### Changed
+- **Bragline prompt refinement** — summary prompt rewritten to generate genuinely complimentary one-liners ("what would you brag about them?") instead of quirky taglines. Group-context-aware: focuses on what makes each person valuable to THIS group specifically.
+- **Softer YSM tone** — rewritten summary prompt leads with "why they're great to talk to" instead of grievances. Forbidden combative phrases caught by eval.
+- **Compact group cards on index** — groups display as cards with connection theme and member name chips with tagline tooltips. Full details moved to group detail page.
+- **Shorter YSM summaries** — prompt targets ~30 words max per person, front-loading personality and passions.
+- **Editorial group show page** — redesigned group detail page with Fraunces display font, staggered fade-in animations, bridge-red accents, and 720px editorial layout.
 
 ### Fixed
+- Safe regeneration preserves existing groups until Phase 1 clustering succeeds — old groups no longer destroyed prematurely.
 - Comment moderation E2E test using unscoped locator that matched sidebar widget
 
 ## [1.10.11.1] - 2026-02-28

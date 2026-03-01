@@ -100,6 +100,10 @@
   <% @group.member_profiles.each do |mp| %>
     <div class="print-member">
       <p class="print-member-name"><%= mp["name"] || mp[:name] %></p>
+      <% tagline = mp["tagline"] || mp[:tagline] %>
+      <% if tagline.present? %>
+        <p style="font-size: 13px; color: #7A7570; margin: 0 0 4px; font-style: italic;"><%= tagline %></p>
+      <% end %>
       <% summary = mp["summary"] || mp[:summary] %>
       <% if summary.present? %>
         <p class="print-member-summary"><%= summary %></p>

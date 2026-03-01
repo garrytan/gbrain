@@ -403,6 +403,14 @@ Rails.application.routes.draw do
         post :send_email
         post :approve_all
         post :send_all
+        post :retry_failed
+        post :suggest_move
+        post :move_member
+        post :regenerate_talking_points
+        get :emails
+        get :emails_list
+        get :email_detail
+        get "group/:id", action: :group_show, as: :group_show
         get "group/:id/print", action: :group_print, as: :group_print
       end
     end

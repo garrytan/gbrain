@@ -1,16 +1,15 @@
 # frozen_string_literal: true
 
-# Runs a single YouShouldMeet clustering eval case.
+# Runs a single YouShouldMeet eval case.
 #
-# Creates ephemeral users and an event, runs Phase 1 clustering,
-# then evaluates the grouping against expectations from the YAML case.
-#
-# Phase 2 (summaries) is NOT tested here — that's a separate quality concern.
-# This eval focuses on: are the right people grouped together?
+# Phase 1: Clustering — are the right people grouped together?
+# Phase 2: Summaries — are taglines and intros warm, concise, and well-toned?
+#          (only when test case sets test_summaries: true)
 class YouShouldMeetEvalRunner
   include UserProfileFormatter
+  include YsmPrompts
 
-  EvalResult = Struct.new(:name, :description, :passed, :failures, :groups, :duration, keyword_init: true)
+  EvalResult = Struct.new(:name, :description, :passed, :failures, :groups, :member_profiles, :duration, keyword_init: true)
 
   def self.load_all_cases(cases_path)
     Dir.glob("#{cases_path}/**/*.yml").sort.map do |path|
@@ -38,13 +37,13 @@ class YouShouldMeetEvalRunner
       lines.join("\n")
     end.join("\n\n")
 
-    # Call Phase 1 clustering
-    target_groups = (attendees.size / 7.0).ceil
-    prompt = build_clustering_prompt(profiles_text, attendees.size, target_groups)
+    # ── Phase 1: Clustering ──
+    group_size = @test_case["group_size"] || 8
+    prompt = build_clustering_prompt(profiles_text, attendees.size, group_size: group_size)
 
     response = @llm.chat(
       messages: [{ role: :user, content: prompt }],
-      system: clustering_system_prompt,
+      system: clustering_system_prompt(group_size: group_size),
       tools: [YouShouldMeetService::CLUSTER_TOOL],
       tool_choice: { type: "tool", name: "cluster_attendees" },
       max_tokens: 16384
@@ -58,6 +57,7 @@ class YouShouldMeetEvalRunner
         passed: false,
         failures: [{ type: :no_tool_use, error: "LLM returned no tool_use" }],
         groups: nil,
+        member_profiles: nil,
         duration: (Time.current - start).round(2)
       )
     end
@@ -72,6 +72,7 @@ class YouShouldMeetEvalRunner
         passed: false,
         failures: [{ type: :no_groups, error: "Tool use returned no groups" }],
         groups: nil,
+        member_profiles: nil,
         duration: (Time.current - start).round(2)
       )
     end
@@ -84,7 +85,93 @@ class YouShouldMeetEvalRunner
       end
     end
 
-    # Evaluate expectations
+    # ── Phase 2: Summaries (optional) ──
+    member_profiles = nil
+    if @test_case["test_summaries"]
+      member_profiles = run_phase2(groups.first, attendees, failures)
+    end
+
+    # ── Evaluate expectations ──
+    evaluate_expectations(failures, groups, member_profiles, attendees)
+
+    EvalResult.new(
+      name: @test_case["name"],
+      description: @test_case["description"],
+      passed: failures.empty?,
+      failures: failures,
+      groups: groups,
+      member_profiles: member_profiles,
+      duration: (Time.current - start).round(2)
+    )
+  end
+
+  private
+
+  def run_phase2(group, attendees, failures)
+    return nil unless group
+
+    # Build full profiles for the first group's members
+    user_ids = (group["user_ids"] || []).map(&:to_i)
+    group_attendees = user_ids.filter_map { |id| attendees[id - 1] }
+
+    if group_attendees.empty?
+      failures << { type: :phase2_error, error: "No valid attendees in first group for Phase 2" }
+      return nil
+    end
+
+    # Build full profiles from YAML (mirrors format_profile_full but from YAML data)
+    profiles_text = group_attendees.each_with_index.map do |a, _i|
+      original_idx = attendees.index(a)
+      lines = []
+      lines << "#{a['name']} (ID:#{original_idx + 1})"
+      lines << "  Location: #{[a['city'], a['state']].compact.join(', ')}"
+      lines << "  Summary: #{a['admin_summary']}" if a["admin_summary"].present?
+      lines << "  Issues: #{a['civic_issues_selected'].join(', ')}" if a["civic_issues_selected"].present?
+      lines.join("\n")
+    end.join("\n\n")
+
+    group_data = {
+      "name" => group["name"],
+      "connection_theme" => group["connection_theme"]
+    }
+
+    prompt = build_summary_prompt(profiles_text, group_data)
+
+    response = @llm.chat(
+      messages: [{ role: :user, content: prompt }],
+      tools: [YouShouldMeetService::SUMMARY_TOOL],
+      tool_choice: { type: "tool", name: "write_introductions" },
+      max_tokens: 4096
+    )
+
+    tool_use = response[:tool_use]&.first
+    unless tool_use
+      failures << { type: :phase2_error, error: "Phase 2 LLM returned no tool_use" }
+      return nil
+    end
+
+    input = tool_use[:input]
+    profiles = input.is_a?(Hash) ? input["member_profiles"] || input[:member_profiles] : nil
+
+    unless profiles
+      failures << { type: :phase2_error, error: "Phase 2 tool use returned no member_profiles" }
+      return nil
+    end
+
+    # Log summaries
+    if ENV["EVAL_VERBOSE"] == "1"
+      puts "  Phase 2 summaries for '#{group['name']}':"
+      profiles.each do |mp|
+        puts "    #{mp['name']}:"
+        puts "      Tagline: #{mp['tagline']}"
+        puts "      Summary: #{mp['summary']}"
+      end
+    end
+
+    profiles
+  end
+
+  def evaluate_expectations(failures, groups, member_profiles, attendees)
     (@test_case["expectations"] || []).each do |exp|
       case exp["type"]
       when "group_count_range"
@@ -148,8 +235,6 @@ class YouShouldMeetEvalRunner
         end
 
       when "geographic_clustering"
-        # Check if at least one group has majority from same sub-region
-        # Sub-regions: SF, South Bay (PA/MV/SJ/SV), East Bay (Oak/Berk/Fre)
         sf_cities = %w[san\ francisco]
         sb_cities = %w[palo\ alto mountain\ view san\ jose sunnyvale]
         eb_cities = %w[oakland berkeley fremont]
@@ -168,47 +253,54 @@ class YouShouldMeetEvalRunner
         unless has_geo_group
           failures << { type: :geographic_clustering, error: "No group has geographic concentration (majority from same sub-region)" }
         end
+
+      # ── Phase 2 expectations ──
+
+      when "taglines_present"
+        next unless member_profiles
+        member_profiles.each do |mp|
+          tagline = mp["tagline"] || mp[:tagline]
+          if tagline.blank?
+            failures << { type: :taglines_present, error: "#{mp['name'] || mp[:name]} has no tagline" }
+          end
+        end
+
+      when "taglines_max_length"
+        next unless member_profiles
+        max_len = exp["max"] || 100
+        member_profiles.each do |mp|
+          tagline = mp["tagline"] || mp[:tagline]
+          if tagline.present? && tagline.length > max_len
+            failures << { type: :taglines_max_length, error: "#{mp['name'] || mp[:name]} tagline is #{tagline.length} chars (max #{max_len}): \"#{tagline}\"" }
+          end
+        end
+
+      when "summaries_concise"
+        next unless member_profiles
+        max_words = exp["max_words"] || 50
+        member_profiles.each do |mp|
+          summary = mp["summary"] || mp[:summary]
+          word_count = summary.to_s.split.size
+          if word_count > max_words
+            failures << { type: :summaries_concise, error: "#{mp['name'] || mp[:name]} summary is #{word_count} words (max #{max_words}): \"#{summary}\"" }
+          end
+        end
+
+      when "tone_welcoming"
+        next unless member_profiles
+        forbidden = exp["forbidden_phrases"] || []
+        member_profiles.each do |mp|
+          name = mp["name"] || mp[:name]
+          summary = (mp["summary"] || mp[:summary]).to_s.downcase
+          tagline = (mp["tagline"] || mp[:tagline]).to_s.downcase
+          text = "#{tagline} #{summary}"
+          forbidden.each do |phrase|
+            if text.include?(phrase.downcase)
+              failures << { type: :tone_welcoming, error: "#{name} contains forbidden phrase '#{phrase}'" }
+            end
+          end
+        end
       end
     end
-
-    EvalResult.new(
-      name: @test_case["name"],
-      description: @test_case["description"],
-      passed: failures.empty?,
-      failures: failures,
-      groups: groups,
-      duration: (Time.current - start).round(2)
-    )
-  end
-
-  private
-
-  def clustering_system_prompt
-    <<~SYSTEM
-      You are an expert event organizer who creates introduction groups for civic engagement events.
-      Your goal is to cluster attendees into groups of 5-10 people who would have the most interesting
-      conversations together. Prioritize:
-      1. Shared action verbs — people who want to DO similar things (build, reform, organize, fund)
-      2. Complementary expertise — mix practitioners with advocates, funders with builders
-      3. Geographic proximity — people in the same city/area when possible
-      4. Specific shared interests — not generic "civic engagement" but specific issues they care about
-    SYSTEM
-  end
-
-  def build_clustering_prompt(profiles_text, attendee_count, target_groups)
-    <<~PROMPT
-      Here are #{attendee_count} confirmed attendees for an upcoming event. Cluster them into approximately
-      #{target_groups} groups of 5-10 people each. Every attendee must appear in exactly one group.
-
-      For each group, provide:
-      - A short, specific name (not generic like "Group 1" — something like "The Housing Builders" or "East Bay Education Reformers")
-      - A connection_theme explaining WHY these people should meet (be specific about what they share)
-      - 3-5 talking_points that are specific and provocative conversation starters (reference actual shared interests)
-      - The user_ids of members in this group
-
-      ATTENDEE PROFILES:
-
-      #{profiles_text}
-    PROMPT
   end
 end

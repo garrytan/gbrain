@@ -1,7 +1,7 @@
 class EventMeetingEmail < ApplicationRecord
   include EmailSendable
 
-  STATUSES = %w[draft approved sending sent failed].freeze
+  STATUSES = %w[draft approved sending sent failed skipped bounced].freeze
 
   belongs_to :event
   belongs_to :event_meeting_group

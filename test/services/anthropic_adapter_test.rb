@@ -345,6 +345,137 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # request_timeout
+  # ─────────────────────────────────────────────────────────
+
+  test "request_timeout returns 1200 for thinking-enabled requests" do
+    adapter = AnthropicAdapter.new
+    params = { thinking: { type: "adaptive" }, max_tokens: 16_000 }
+    assert_equal 1200, adapter.send(:request_timeout, params)
+  end
+
+  test "request_timeout returns 900 for large tool-use requests" do
+    adapter = AnthropicAdapter.new
+    params = { tools: [{ name: "t" }], max_tokens: 16_000 }
+    assert_equal 900, adapter.send(:request_timeout, params)
+  end
+
+  test "request_timeout returns 600 for default requests" do
+    adapter = AnthropicAdapter.new
+    assert_equal 600, adapter.send(:request_timeout, { max_tokens: 4096 })
+    assert_equal 600, adapter.send(:request_timeout, { tools: [{ name: "t" }], max_tokens: 4096 })
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # stream_response timeout + retry
+  # ─────────────────────────────────────────────────────────
+
+  test "stream_response passes request_options with timeout to SDK" do
+    adapter = AnthropicAdapter.new
+    captured_opts = nil
+
+    mock_stream = []
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:stream) do |**kwargs|
+      captured_opts = kwargs[:request_options]
+      mock_stream
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+
+    adapter.send(:stream_response, { max_tokens: 4096, messages: [] }) { |_| }
+
+    assert_equal({ timeout: 600 }, captured_opts)
+  end
+
+  test "stream_response retries on transient errors up to STREAM_MAX_RETRIES" do
+    adapter = AnthropicAdapter.new
+    call_count = 0
+
+    mock_stream_success = [].tap do |s|
+      # empty stream — no events, which is fine for this test
+    end
+
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:stream) do |**_kwargs|
+      call_count += 1
+      if call_count <= 1
+        raise Anthropic::Errors::RateLimitError.for(url: nil, status: 429, headers: {}, body: nil, request: nil, response: nil)
+      end
+      mock_stream_success
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+    adapter.define_singleton_method(:sleep) { |_| nil }
+
+    result = adapter.send(:stream_response, { max_tokens: 4096, messages: [] }) { |_| }
+
+    assert_equal 2, call_count, "Should retry once then succeed"
+    assert_equal "", result[:content]
+  end
+
+  test "stream_response raises after STREAM_MAX_RETRIES exhausted" do
+    adapter = AnthropicAdapter.new
+    call_count = 0
+
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:stream) do |**_kwargs|
+      call_count += 1
+      raise Anthropic::Errors::APITimeoutError.new(url: nil, status: nil, body: nil, request: nil)
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+    adapter.define_singleton_method(:sleep) { |_| nil }
+
+    assert_raises(Anthropic::Errors::APITimeoutError) do
+      adapter.send(:stream_response, { max_tokens: 4096, messages: [] }) { |_| }
+    end
+
+    assert_equal AnthropicAdapter::STREAM_MAX_RETRIES + 1, call_count
+  end
+
+  test "stream_response resets state on retry" do
+    adapter = AnthropicAdapter.new
+    text_chunks = []
+
+    call_count = 0
+    text_event = stub(type: :text, text: "hello")
+    stop_event = stub(type: :message_stop, message: stub(stop_reason: "end_turn", usage: stub(input_tokens: 10, output_tokens: 5)))
+
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:stream) do |**_kwargs|
+      call_count += 1
+      if call_count == 1
+        # Yield partial text then raise
+        Enumerator.new do |y|
+          y << text_event
+          raise Anthropic::Errors::APIConnectionError.new(url: nil, status: nil, body: nil, request: nil)
+        end
+      else
+        [text_event, stop_event]
+      end
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+    adapter.define_singleton_method(:sleep) { |_| nil }
+
+    result = adapter.send(:stream_response, { max_tokens: 4096, messages: [] }) { |ev|
+      text_chunks << ev[:content] if ev[:type] == :text
+    }
+
+    # State was reset — content should only have text from the successful attempt
+    assert_equal "hello", result[:content], "State should reset on retry (no doubled 'hellohello')"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Extended Thinking
   # ─────────────────────────────────────────────────────────
 

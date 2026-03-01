@@ -15,9 +15,15 @@
 
 <% @other_members.each do |member| %>
   <div style="padding: 12px 0; border-bottom: 1px solid #E2DFDA;">
-    <p style="font-size: 15px; font-weight: 600; color: #2F2C27; margin: 0 0 4px;">
+    <p style="font-size: 15px; font-weight: 600; color: #2F2C27; margin: 0 0 2px;">
       <%= member["name"] || member[:name] %>
     </p>
+    <% tagline = member["tagline"] || member[:tagline] %>
+    <% if tagline.present? %>
+      <p style="font-size: 13px; color: #7A7570; margin: 0 0 4px; font-style: italic;">
+        <%= tagline %>
+      </p>
+    <% end %>
     <% summary = member["summary"] || member[:summary] %>
     <% if summary.present? %>
       <p style="font-size: 14px; color: #4A4840; line-height: 1.5; margin: 0;">

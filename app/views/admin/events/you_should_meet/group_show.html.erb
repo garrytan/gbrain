@@ -1,0 +1,265 @@
+<style>
+  .ysm-group-hero {
+    padding: 32px 0 28px;
+    border-bottom: 2px solid var(--earth-dark, #2F2C27);
+    margin-bottom: 8px;
+  }
+  .ysm-group-hero h1 {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 32px;
+    font-weight: 400;
+    color: var(--earth-dark, #2F2C27);
+    margin: 0;
+    letter-spacing: -0.01em;
+    line-height: 1.15;
+  }
+  .ysm-group-theme {
+    font-size: 15px;
+    color: var(--hills, #7A7570);
+    margin-top: 8px;
+    line-height: 1.6;
+    max-width: 600px;
+  }
+  .ysm-group-theme em {
+    color: var(--earth, #4A4840);
+  }
+
+  /* ── Member list ── */
+  .ysm-member {
+    padding: 28px 0;
+    border-bottom: 1px solid var(--fog, #E2DFDA);
+    opacity: 0;
+    transform: translateY(8px);
+    animation: ysm-member-in 0.35s ease-out forwards;
+  }
+  .ysm-member:last-child { border-bottom: none; }
+  @keyframes ysm-member-in {
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .ysm-member-name {
+    font-family: 'Fraunces', Georgia, serif;
+    font-size: 18px;
+    font-weight: 400;
+    color: var(--earth-dark, #2F2C27);
+    margin: 0;
+    line-height: 1.3;
+  }
+  .ysm-member-name a {
+    color: inherit;
+    text-decoration: none;
+    border-bottom: 1px solid transparent;
+    transition: border-color 0.15s;
+  }
+  .ysm-member-name a:hover {
+    border-bottom-color: var(--bridge, #B04A32);
+    color: var(--bridge, #B04A32);
+  }
+
+  .ysm-member-tagline {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--bridge, #B04A32);
+    margin-top: 3px;
+    letter-spacing: 0.01em;
+  }
+
+  .ysm-member-summary {
+    font-size: 14px;
+    color: var(--earth, #4A4840);
+    margin-top: 8px;
+    line-height: 1.65;
+    max-width: 560px;
+  }
+
+  /* ── Talking points ── */
+  .ysm-talking-points {
+    margin-top: 32px;
+    padding-top: 28px;
+    border-top: 2px solid var(--earth-dark, #2F2C27);
+  }
+  .ysm-talking-points-label {
+    font-family: 'Source Sans 3', sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--hills, #7A7570);
+    margin: 0 0 14px;
+  }
+  .ysm-talking-point {
+    font-size: 14px;
+    color: var(--earth, #4A4840);
+    line-height: 1.6;
+    margin: 0 0 8px;
+    padding-left: 16px;
+    position: relative;
+  }
+  .ysm-talking-point::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 9px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--bridge, #B04A32);
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-4 md:p-6"
+     data-controller="member-move"
+     data-member-move-suggest-url-value="<%= suggest_move_admin_event_you_should_meet_path(@event) %>"
+     data-member-move-move-url-value="<%= move_member_admin_event_you_should_meet_path(@event) %>"
+     style="max-width: 720px;">
+
+  <%# ═══ Back link ═══ %>
+  <p style="margin: 0 0 20px;">
+    <%= link_to admin_event_you_should_meet_path(@event),
+      style: "font-size: 12px; color: var(--hills, #7A7570); text-decoration: none; letter-spacing: 0.02em; text-transform: uppercase; font-weight: 600;",
+      onmouseover: "this.style.color='var(--bridge, #B04A32)'",
+      onmouseout: "this.style.color='var(--hills, #7A7570)'" do %>
+      &larr; All Groups
+    <% end %>
+  </p>
+
+  <%# ═══ Hero ═══ %>
+  <div class="ysm-group-hero">
+    <div class="flex items-start justify-between gap-4">
+      <div style="flex: 1;">
+        <h1><%= @group.name %></h1>
+        <p class="ysm-group-theme">
+          <em>You'll click with this group if...</em>
+          <%= @group.connection_theme.sub(/\A[A-Z]/) { |m| m.downcase }.sub(/\.\z/, '') %>.
+        </p>
+      </div>
+      <div class="flex gap-2 flex-shrink-0" style="padding-top: 4px;">
+        <span class="badge badge-neutral"><%= @group.member_profiles.size %> members</span>
+        <%= link_to "Print",
+          group_print_admin_event_you_should_meet_path(@event, id: @group.id),
+          class: "btn btn-secondary",
+          style: "font-size: 11px; padding: 2px 8px;",
+          target: "_blank" %>
+      </div>
+    </div>
+  </div>
+
+  <%# ═══ Members ═══ %>
+  <% @group.member_profiles.each_with_index do |mp, idx| %>
+    <% user_id = (mp["user_id"] || mp[:user_id]).to_i %>
+    <% name = mp["name"] || mp[:name] %>
+    <% tagline = mp["tagline"] || mp[:tagline] %>
+    <% summary = mp["summary"] || mp[:summary] %>
+    <% user = @users_by_id[user_id] %>
+
+    <div class="ysm-member" style="animation-delay: <%= idx * 60 %>ms;">
+      <div class="flex items-start justify-between gap-4">
+        <div style="flex: 1;">
+          <p class="ysm-member-name">
+            <% if user %>
+              <%= link_to name, admin_user_path(user) %>
+            <% else %>
+              <%= name %>
+            <% end %>
+          </p>
+          <% if tagline.present? %>
+            <p class="ysm-member-tagline"><%= tagline %></p>
+          <% end %>
+          <% if summary.present? %>
+            <p class="ysm-member-summary"><%= summary %></p>
+          <% end %>
+        </div>
+        <% if @groups.size > 1 %>
+          <button type="button" class="btn btn-secondary" style="font-size: 11px; padding: 2px 8px; flex-shrink: 0; margin-top: 2px;"
+            data-action="click->member-move#open"
+            data-member-move-user-id-param="<%= user_id %>"
+            data-member-move-source-group-id-param="<%= @group.id %>"
+            data-member-move-member-name-param="<%= name %>"
+            data-member-move-source-group-name-param="<%= @group.name %>">
+            Move
+          </button>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# ═══ Talking Points ═══ %>
+  <% if @group.talking_points.present? %>
+    <div class="ysm-talking-points">
+      <div class="flex items-center justify-between" style="margin-bottom: 14px;">
+        <p class="ysm-talking-points-label">Talking Points</p>
+        <% if @group.member_profiles.size > 1 %>
+          <%= button_to "Refresh",
+            regenerate_talking_points_admin_event_you_should_meet_path(@event, group_id: @group.id),
+            method: :post,
+            class: "btn btn-secondary",
+            style: "font-size: 11px; padding: 2px 8px;",
+            data: { disable_with: "Refreshing..." } %>
+        <% end %>
+      </div>
+      <% @group.talking_points.each do |point| %>
+        <p class="ysm-talking-point"><%= point %></p>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# ═══ Move Member Dialog ═══ %>
+  <dialog data-member-move-target="dialog"
+    style="border: none; border-radius: 8px; padding: 0; max-width: 480px; width: 90vw; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; max-height: 85vh; overflow-y: auto;">
+    <style>
+      dialog[data-member-move-target="dialog"]::backdrop { background: rgba(0,0,0,0.5); }
+    </style>
+
+    <div style="padding: 20px; position: relative;">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px;">
+        <div>
+          <div style="font-size: 14px; font-weight: 600; color: var(--earth, #3C3836);">
+            Move <span data-member-move-target="moveName"></span>
+          </div>
+          <div style="font-size: 12px; color: var(--hills, #7A7570); margin-top: 2px;">
+            Currently in: <span data-member-move-target="currentGroup"></span>
+          </div>
+        </div>
+        <button type="button" data-action="click->member-move#close"
+          style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
+          onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+      </div>
+
+      <p style="font-size: 12px; color: var(--hills, #7A7570); margin-bottom: 12px;">AI-suggested groups (click to move):</p>
+
+      <div data-member-move-target="spinner" style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px;">
+        <svg class="animate-spin h-4 w-4" style="color: var(--bridge);" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        <span style="font-size: 13px; color: var(--hills, #7A7570);">Finding best matches...</span>
+      </div>
+
+      <div data-member-move-target="errorMsg" style="display: none; font-size: 12px; color: var(--bridge, #B04A32); margin-bottom: 12px;"></div>
+      <div data-member-move-target="suggestionsContainer" style="display: none; margin-bottom: 16px;"></div>
+
+      <div style="border-top: 1px solid var(--fog, #E2DFDA); padding-top: 16px;">
+        <div style="text-align: center; font-size: 12px; color: var(--hills, #7A7570); margin-bottom: 12px;">&mdash; or &mdash;</div>
+
+        <label style="font-size: 12px; font-weight: 600; color: var(--earth-mid, #4A4840); margin-bottom: 4px; display: block;">Move to a specific group:</label>
+        <select data-member-move-target="manualSelect"
+          data-action="change->member-move#onManualSelect"
+          style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; color: var(--earth-dark, #2F2C27); margin-bottom: 12px; box-sizing: border-box;">
+          <option value="">Select a group...</option>
+          <% @groups.each do |g| %>
+            <option value="<%= g.id %>"><%= g.name %> (<%= g.member_profiles.size %> members)</option>
+          <% end %>
+        </select>
+
+        <div style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" data-action="click->member-move#close">Cancel</button>
+          <button type="button" class="btn btn-primary" disabled
+            data-member-move-target="moveBtn"
+            data-action="click->member-move#manualMove">
+            Move
+          </button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+</div>

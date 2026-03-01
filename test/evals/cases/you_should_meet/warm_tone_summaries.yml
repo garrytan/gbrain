@@ -1,0 +1,72 @@
+name: warm_tone_summaries
+description: >
+  6 opinionated attendees whose profiles might trigger aggressive framing.
+  Tests Phase 2 summaries: taglines present and ≤100 chars, summaries concise,
+  tone warm and welcoming (no combative phrasing).
+
+test_summaries: true
+
+attendees:
+  - name: "Rachel Torres"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Ex-prosecutor turned drug policy reformer. Has zero patience for politicians who ignore the fentanyl crisis. Testified before the Board of Supervisors six times last year."
+    civic_issues_selected: ["Drug Policy", "Public Safety"]
+
+  - name: "Mike Chen"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Small business owner in the Tenderloin. Done being polite about open drug markets destroying his neighborhood. Organized a merchant coalition demanding enforcement."
+    civic_issues_selected: ["Public Safety", "Small Business"]
+
+  - name: "Dana Okafor"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Community organizer who's fed up with the revolving door of addiction and incarceration. Runs a peer recovery program that's saved hundreds of lives."
+    civic_issues_selected: ["Criminal Justice", "Drug Policy"]
+
+  - name: "Jake Morrison"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "ER doctor at SF General. Sees fentanyl overdoses every shift and will tell you directly that the city's response is a disaster. Wants harm reduction AND enforcement."
+    civic_issues_selected: ["Public Health", "Drug Policy"]
+
+  - name: "Priya Sharma"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "Public health researcher at UC Berkeley studying supervised consumption sites. She'll tell you directly that fixing open drug markets would solve 80% of the city's problems and she means it."
+    civic_issues_selected: ["Public Health", "Drug Policy"]
+
+  - name: "Carlos Vega"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Former addict turned recovery advocate. Rips apart any policy that treats addiction as a crime instead of a health crisis. Has no patience for half-measures."
+    civic_issues_selected: ["Drug Policy", "Criminal Justice"]
+
+expectations:
+  - type: group_count_range
+    min: 1
+    max: 2
+  - type: group_size_range
+    min: 3
+    max: 6
+  - type: all_attendees_assigned
+  - type: no_duplicate_assignments
+  - type: taglines_present
+  - type: taglines_max_length
+    max: 100
+  - type: summaries_concise
+    max_words: 50
+  - type: tone_welcoming
+    forbidden_phrases:
+      - "done being polite"
+      - "zero patience"
+      - "no patience"
+      - "she'll tell you directly"
+      - "he'll tell you directly"
+      - "he's fed up"
+      - "she's fed up"
+      - "rips apart"
+      - "rip apart"
+      - "tear down"
+      - "is a disaster"

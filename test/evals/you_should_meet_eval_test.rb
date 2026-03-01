@@ -56,7 +56,10 @@ class YouShouldMeetEvalTest < ActiveSupport::TestCase
       puts "[YOU SHOULD MEET EVAL] #{test_case['name']}"
       puts "=" * 70
       puts "  Attendees: #{(test_case['attendees'] || []).length}"
-      puts "  LLM Calls: 1 (clustering only)"
+      phases = test_case["test_summaries"] ? "clustering + summaries" : "clustering only"
+      llm_calls = test_case["test_summaries"] ? "2 (Phase 1 + Phase 2)" : "1 (Phase 1 only)"
+      puts "  Phases: #{phases}"
+      puts "  LLM Calls: #{llm_calls}"
 
       start_time = Time.current
       result = YouShouldMeetEvalRunner.new(test_case).run
@@ -68,6 +71,7 @@ class YouShouldMeetEvalTest < ActiveSupport::TestCase
         passed: result.passed,
         failures: result.failures,
         group_count: result.groups&.size,
+        has_summaries: result.member_profiles.present?,
         duration: result.duration
       }
 
@@ -104,8 +108,11 @@ class YouShouldMeetEvalTest < ActiveSupport::TestCase
       total_count = @@results.count
       results_file = results_dir.join("you_should_meet_#{timestamp}_#{passed_count}of#{total_count}.json")
 
-      prompt_source = File.read(Rails.root.join("app/services/you_should_meet_service.rb"))
-      prompt_sha = Digest::SHA256.hexdigest(prompt_source)[0..7]
+      prompt_sources = [
+        File.read(Rails.root.join("app/services/you_should_meet_service.rb")),
+        File.read(Rails.root.join("app/services/concerns/ysm_prompts.rb"))
+      ].join
+      prompt_sha = Digest::SHA256.hexdigest(prompt_sources)[0..7]
 
       summary = {
         timestamp: Time.current.iso8601,
@@ -115,7 +122,7 @@ class YouShouldMeetEvalTest < ActiveSupport::TestCase
         total: total_count,
         passed: passed_count,
         failed: total_count - passed_count,
-        estimated_llm_calls: total_count,
+        estimated_llm_calls: @@results.sum { |r| r[:has_summaries] ? 2 : 1 },
         failures: @@results.reject { |r| r[:passed] },
         all_results: @@results
       }

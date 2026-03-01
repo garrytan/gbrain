@@ -4,6 +4,7 @@ class AnthropicAdapter
   MODEL_HAIKU = "claude-haiku-4-5-20251001"
   MAX_TOKENS = 4096
   MAX_RETRIES = 3
+  STREAM_MAX_RETRIES = 2  # Lower cap for streaming — retrying a 10+ min request is expensive
   BASE_RETRY_DELAY = 5  # seconds
 
   attr_reader :model
@@ -94,15 +95,7 @@ class AnthropicAdapter
     Rails.logger.debug("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
 
     begin
-      # Extend SDK timeout for long-running requests
-      timeout = if params[:thinking].present?
-        1200  # Thinking-enabled requests can take >10 minutes
-      elsif params[:tools].present? && params[:max_tokens].to_i > 8192
-        900   # Large tool-use requests (clustering, batch generation)
-      else
-        600   # Default
-      end
-      create_opts = { request_options: { timeout: timeout } }
+      create_opts = { request_options: { timeout: request_timeout(params) } }
       response = @client.messages.create(**params, **create_opts)
     rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError, Anthropic::Errors::APIConnectionError => e
       retries += 1
@@ -147,73 +140,97 @@ class AnthropicAdapter
   end
 
   def stream_response(params, &block)
-    full_content = ""
-    tool_uses = []
-    thinking_blocks = []
-    current_tool_input = ""
-    current_tool_id = nil
-    current_tool_name = nil
-    current_thinking_text = ""
-    current_thinking_signature = nil
-    in_thinking_block = false
-    metadata = { model: @model }
+    retries = 0
+    timeout = request_timeout(params)
     start_time = Time.current
 
-    stream = @client.messages.stream(**params)
-    stream.each do |event|
-      case event.type
-      when :thinking
-        current_thinking_text += event.thinking
-        block.call({ type: :thinking, content: event.thinking })
-      when :signature
-        current_thinking_signature = event.signature
-      when :text
-        full_content += event.text
-        block.call({ type: :text, content: event.text })
-      when :input_json
-        current_tool_input += event.partial_json.to_s
-        block.call({ type: :tool_input, content: event.partial_json })
-      when :content_block_start
-        if event.content_block.type == :tool_use
-          current_tool_id = event.content_block.id
-          current_tool_name = event.content_block.name
-          current_tool_input = ""
-          block.call({ type: :tool_start, name: event.content_block.name })
-        elsif event.content_block.type == :thinking
-          in_thinking_block = true
-          current_thinking_text = ""
-          current_thinking_signature = nil
-          block.call({ type: :thinking_start })
-        end
-      when :content_block_stop
-        if current_tool_id.present?
-          parsed_input = current_tool_input.present? ? JSON.parse(current_tool_input) : {}
-          tool_uses << {
-            id: current_tool_id,
-            name: current_tool_name,
-            input: parsed_input
-          }
-          current_tool_id = nil
-          current_tool_name = nil
-          current_tool_input = ""
-        elsif in_thinking_block
-          # Finalize thinking block with signature for preservation
-          if current_thinking_text.present?
-            thinking_blocks << {
-              type: "thinking",
-              thinking: current_thinking_text,
-              signature: current_thinking_signature
-            }
+    begin
+      # Reset all state on each attempt (clean slate after transient failure)
+      full_content = ""
+      tool_uses = []
+      thinking_blocks = []
+      current_tool_input = ""
+      current_tool_id = nil
+      current_tool_name = nil
+      current_thinking_text = ""
+      current_thinking_signature = nil
+      in_thinking_block = false
+      metadata = { model: @model }
+
+      stream = @client.messages.stream(**params, request_options: { timeout: timeout })
+      stream.each do |event|
+        case event.type
+        when :thinking
+          current_thinking_text += event.thinking
+          block.call({ type: :thinking, content: event.thinking })
+        when :signature
+          current_thinking_signature = event.signature
+        when :text
+          full_content += event.text
+          block.call({ type: :text, content: event.text })
+        when :input_json
+          current_tool_input += event.partial_json.to_s
+          block.call({ type: :tool_input, content: event.partial_json })
+        when :content_block_start
+          if event.content_block.type == :tool_use
+            current_tool_id = event.content_block.id
+            current_tool_name = event.content_block.name
+            current_tool_input = ""
+            block.call({ type: :tool_start, name: event.content_block.name })
+          elsif event.content_block.type == :thinking
+            in_thinking_block = true
+            current_thinking_text = ""
+            current_thinking_signature = nil
+            block.call({ type: :thinking_start })
           end
-          in_thinking_block = false
-          block.call({ type: :thinking_end })
+        when :content_block_stop
+          if current_tool_id.present?
+            parsed_input = current_tool_input.present? ? JSON.parse(current_tool_input) : {}
+            tool_uses << {
+              id: current_tool_id,
+              name: current_tool_name,
+              input: parsed_input
+            }
+            current_tool_id = nil
+            current_tool_name = nil
+            current_tool_input = ""
+          elsif in_thinking_block
+            # Finalize thinking block with signature for preservation
+            if current_thinking_text.present?
+              thinking_blocks << {
+                type: "thinking",
+                thinking: current_thinking_text,
+                signature: current_thinking_signature
+              }
+            end
+            in_thinking_block = false
+            block.call({ type: :thinking_end })
+          end
+        when :message_stop
+          metadata[:stop_reason] = event.message.stop_reason
+          metadata[:input_tokens] = event.message.usage&.input_tokens
+          metadata[:output_tokens] = event.message.usage&.output_tokens
+          metadata[:latency_ms] = ((Time.current - start_time) * 1000).round
         end
-      when :message_stop
-        metadata[:stop_reason] = event.message.stop_reason
-        metadata[:input_tokens] = event.message.usage&.input_tokens
-        metadata[:output_tokens] = event.message.usage&.output_tokens
-        metadata[:latency_ms] = ((Time.current - start_time) * 1000).round
       end
+    rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError,
+           Anthropic::Errors::APIConnectionError, Anthropic::Errors::APITimeoutError => e
+      retries += 1
+      if retries <= STREAM_MAX_RETRIES
+        delay = BASE_RETRY_DELAY * (2 ** (retries - 1))
+        delay = [delay, 60].min
+        Rails.logger.warn("AnthropicAdapter stream #{e.class.name.demodulize} - retry #{retries}/#{STREAM_MAX_RETRIES} in #{delay}s")
+        sleep(delay)
+        retry
+      else
+        Rails.logger.error("AnthropicAdapter stream #{e.class.name.demodulize} after #{STREAM_MAX_RETRIES} retries: #{e.message}")
+        Sentry.capture_exception(e)
+        raise
+      end
+    rescue Anthropic::Errors::APIError => e
+      Rails.logger.error("AnthropicAdapter stream API error: #{e.class} - #{e.message}")
+      Sentry.capture_exception(e)
+      raise
     end
 
     {
@@ -222,6 +239,16 @@ class AnthropicAdapter
       thinking_blocks: thinking_blocks,
       metadata: metadata
     }
+  end
+
+  def request_timeout(params)
+    if params[:thinking].present?
+      1200
+    elsif params[:tools].present? && params[:max_tokens].to_i > 8192
+      900
+    else
+      600
+    end
   end
 
   def extract_thinking_blocks(response)

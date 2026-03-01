@@ -1,4 +1,8 @@
-<div class="admin-panel min-h-screen p-4 md:p-6">
+<div class="admin-panel min-h-screen p-4 md:p-6"
+     data-controller="member-move ysm-generate"
+     data-member-move-suggest-url-value="<%= suggest_move_admin_event_you_should_meet_path(@event) %>"
+     data-member-move-move-url-value="<%= move_member_admin_event_you_should_meet_path(@event) %>"
+     data-ysm-generate-generate-url-value="<%= generate_admin_event_you_should_meet_path(@event) %>">
   <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
     <div>
       <h1 class="text-xl font-semibold">You Should Meet</h1>
@@ -8,11 +12,9 @@
       <% if @event.you_should_meet_status.in?(%w[generating validating]) %>
         <span class="btn btn-secondary" disabled>Generating...</span>
       <% else %>
-        <%= button_to @groups.any? ? "Regenerate" : "Generate Groups",
-          generate_admin_event_you_should_meet_path(@event),
-          method: :post,
-          class: "btn btn-primary",
-          data: @groups.any? ? { turbo_confirm: "This will delete existing groups and regenerate. Continue?" } : {} %>
+        <button type="button" class="btn btn-primary" data-action="click->ysm-generate#open">
+          <%= @groups.any? ? "Regenerate" : "Generate Groups" %>
+        </button>
       <% end %>
       <% if @email_counts[:draft] > 0 %>
         <%= button_to "Approve All",
@@ -93,47 +95,49 @@
       </div>
     </div>
 
-    <%# ═══ Group Cards ═══ %>
+    <%# ═══ Group Cards (compact, click through to detail) ═══ %>
     <% @groups.each do |group| %>
       <div class="card mb-4">
-        <div class="p-4" style="border-bottom: 1px solid var(--fog, #E2DFDA);">
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <h3 class="font-semibold text-primary"><%= group.name %></h3>
-              <p class="text-sm text-muted mt-1"><%= group.connection_theme %></p>
+        <div class="p-4">
+          <div class="flex items-start justify-between gap-3" style="margin-bottom: 10px;">
+            <div style="flex: 1;">
+              <h3 class="font-semibold" style="margin: 0;">
+                <%= link_to group.name,
+                  group_show_admin_event_you_should_meet_path(@event, id: group.id),
+                  style: "color: var(--earth-dark); text-decoration: none;",
+                  onmouseover: "this.style.color='var(--bridge)'",
+                  onmouseout: "this.style.color='var(--earth-dark)'" %>
+              </h3>
+              <p class="text-sm" style="color: var(--hills); margin-top: 4px; line-height: 1.5;">
+                <span style="font-style: italic;">You'll click with this group if...</span>
+                <%= group.connection_theme.sub(/\A[A-Z]/) { |m| m.downcase }.sub(/\.\z/, '') %>.
+              </p>
             </div>
-            <div class="flex gap-2 flex-shrink-0">
+            <div class="flex gap-2 flex-shrink-0 items-center">
               <span class="badge badge-neutral"><%= group.member_profiles.size %> members</span>
               <%= link_to "Print",
                 group_print_admin_event_you_should_meet_path(@event, id: group.id),
-                class: "btn btn-secondary btn-sm",
+                class: "btn btn-secondary",
+                style: "font-size: 11px; padding: 2px 8px;",
                 target: "_blank" %>
             </div>
           </div>
-        </div>
 
-        <%# Members %>
-        <div class="p-4">
-          <% group.member_profiles.each do |mp| %>
-            <div style="padding: 8px 0;<%= mp != group.member_profiles.last ? ' border-bottom: 1px solid var(--fog, #E2DFDA);' : '' %>">
-              <div class="font-medium text-sm"><%= mp["name"] || mp[:name] %></div>
-              <% summary = mp["summary"] || mp[:summary] %>
-              <% if summary.present? %>
-                <div class="text-sm text-muted mt-1"><%= summary %></div>
+          <%# Member chips %>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <% group.member_profiles.each do |mp| %>
+              <% name = mp["name"] || mp[:name] %>
+              <% tagline = mp["tagline"] || mp[:tagline] %>
+              <%= link_to group_show_admin_event_you_should_meet_path(@event, id: group.id),
+                style: "display: inline-flex; align-items: center; padding: 4px 10px; background: white; border: 1px solid var(--fog-dark); border-radius: 16px; font-size: 12px; font-weight: 500; color: var(--earth); text-decoration: none; transition: all 0.15s;",
+                title: tagline.present? ? tagline : name,
+                onmouseover: "this.style.borderColor='var(--bridge)'; this.style.color='var(--bridge)'",
+                onmouseout: "this.style.borderColor='var(--fog-dark)'; this.style.color='var(--earth)'" do %>
+                <%= name %>
               <% end %>
-            </div>
-          <% end %>
-        </div>
-
-        <%# Talking Points %>
-        <% if group.talking_points.present? %>
-          <div class="p-4" style="border-top: 1px solid var(--fog, #E2DFDA); background: var(--fog-light, #F5F3F0);">
-            <p class="text-xs font-semibold text-muted mb-2">TALKING POINTS</p>
-            <% group.talking_points.each do |point| %>
-              <p class="text-sm text-primary" style="margin-bottom: 4px;">&bull; <%= point %></p>
             <% end %>
           </div>
-        <% end %>
+        </div>
       </div>
     <% end %>
 
@@ -234,4 +238,118 @@
       <p class="text-light">No groups generated yet. Click "Generate Groups" to get started.</p>
     </div>
   <% end %>
+
+  <%# ═══ Move Member Dialog ═══ %>
+  <dialog data-member-move-target="dialog"
+    style="border: none; border-radius: 8px; padding: 0; max-width: 480px; width: 90vw; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; max-height: 85vh; overflow-y: auto;">
+    <style>
+      dialog[data-member-move-target="dialog"]::backdrop { background: rgba(0,0,0,0.5); }
+    </style>
+
+    <div style="padding: 20px; position: relative;">
+      <%# Header %>
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px;">
+        <div>
+          <div style="font-size: 14px; font-weight: 600; color: var(--earth, #3C3836);">
+            Move <span data-member-move-target="moveName"></span>
+          </div>
+          <div style="font-size: 12px; color: var(--hills, #7A7570); margin-top: 2px;">
+            Currently in: <span data-member-move-target="currentGroup"></span>
+          </div>
+        </div>
+        <button type="button" data-action="click->member-move#close"
+          style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
+          onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+      </div>
+
+      <%# LLM Suggestions Section %>
+      <p style="font-size: 12px; color: var(--hills, #7A7570); margin-bottom: 12px;">AI-suggested groups (click to move):</p>
+
+      <%# Spinner (shown while Haiku loads) %>
+      <div data-member-move-target="spinner" style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px;">
+        <svg class="animate-spin h-4 w-4" style="color: var(--bridge);" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        <span style="font-size: 13px; color: var(--hills, #7A7570);">Finding best matches...</span>
+      </div>
+
+      <%# Error message %>
+      <div data-member-move-target="errorMsg" style="display: none; font-size: 12px; color: var(--bridge, #B04A32); margin-bottom: 12px;"></div>
+
+      <%# Suggestion cards (populated by JS) %>
+      <div data-member-move-target="suggestionsContainer" style="display: none; margin-bottom: 16px;"></div>
+
+      <%# Manual section (always visible) %>
+      <div style="border-top: 1px solid var(--fog, #E2DFDA); padding-top: 16px;">
+        <div style="text-align: center; font-size: 12px; color: var(--hills, #7A7570); margin-bottom: 12px;">&mdash; or &mdash;</div>
+
+        <label style="font-size: 12px; font-weight: 600; color: var(--earth-mid, #4A4840); margin-bottom: 4px; display: block;">Move to a specific group:</label>
+        <select data-member-move-target="manualSelect"
+          data-action="change->member-move#onManualSelect"
+          style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; color: var(--earth-dark, #2F2C27); margin-bottom: 12px; box-sizing: border-box;">
+          <option value="">Select a group...</option>
+          <% @groups.each do |g| %>
+            <option value="<%= g.id %>"><%= g.name %> (<%= g.member_profiles.size %> members)</option>
+          <% end %>
+        </select>
+
+        <div style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" data-action="click->member-move#close">Cancel</button>
+          <button type="button" class="btn btn-primary" disabled
+            data-member-move-target="moveBtn"
+            data-action="click->member-move#manualMove">
+            Move
+          </button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <%# ═══ Generate Dialog ═══ %>
+  <dialog data-ysm-generate-target="dialog"
+    style="border: none; border-radius: 8px; padding: 0; max-width: 480px; width: 90vw; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0;">
+    <style>
+      dialog[data-ysm-generate-target="dialog"]::backdrop { background: rgba(0,0,0,0.5); }
+    </style>
+
+    <div style="padding: 20px;">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px;">
+        <div style="font-size: 14px; font-weight: 600; color: var(--earth, #3C3836);">
+          <%= @groups.any? ? "Regenerate Groups" : "Generate Groups" %>
+        </div>
+        <button type="button" data-action="click->ysm-generate#close"
+          style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
+          onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+      </div>
+
+      <% if @groups.any? %>
+        <div style="background: #FEF3C7; padding: 8px 12px; border-radius: 4px; font-size: 12px; color: #92400E; margin-bottom: 16px;">
+          This will delete existing groups and regenerate.
+        </div>
+      <% end %>
+
+      <label style="font-size: 12px; font-weight: 600; color: var(--earth-mid, #4A4840); display: block; margin-bottom: 4px;">
+        Target group size
+      </label>
+      <input type="number" min="3" max="20" value="<%= @event.ysm_group_size || 8 %>"
+        data-ysm-generate-target="groupSizeInput"
+        style="width: 80px; padding: 6px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; margin-bottom: 16px;" />
+
+      <label style="font-size: 12px; font-weight: 600; color: var(--earth-mid, #4A4840); display: block; margin-bottom: 4px;">
+        Custom instructions <span style="font-weight: 400; color: var(--hills, #7A7570);">(optional)</span>
+      </label>
+      <textarea data-ysm-generate-target="customInstructionsInput"
+        rows="3"
+        placeholder="e.g., Separate the two co-founders of Acme Corp into different groups..."
+        style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; resize: vertical; box-sizing: border-box; margin-bottom: 16px;"><%= @event.ysm_custom_instructions %></textarea>
+
+      <div style="display: flex; gap: 8px; justify-content: flex-end;">
+        <button type="button" class="btn btn-secondary" data-action="click->ysm-generate#close">Cancel</button>
+        <button type="button" class="btn btn-primary" data-action="click->ysm-generate#submit">
+          <%= @groups.any? ? "Regenerate" : "Generate" %>
+        </button>
+      </div>
+    </div>
+  </dialog>
 </div>

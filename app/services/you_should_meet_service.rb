@@ -7,20 +7,31 @@
 #   │ Phase 1: CLUSTER (one LLM call)          │
 #   │  Compact profiles (~100 tokens/person)   │
 #   │  → group assignments + themes + topics   │
+#   │  Target: ~N groups of @group_size each   │
+#   └──────────────┬───────────────────────────┘
+#                  │
+#   ┌──────────────▼───────────────────────────┐
+#   │ VALIDATE + REPAIR (up to 3 attempts)     │
+#   │  Check: missing, dupes, hallucinated,    │
+#   │         undersized, oversized            │
+#   │  Fix: LLM repair → programmatic fallback │
 #   └──────────────┬───────────────────────────┘
 #                  │
 #   ┌──────────────▼───────────────────────────┐
 #   │ Phase 2: SUMMARIZE (per-group LLM calls) │
 #   │  Full profiles for each group's members  │
-#   │  → warm intro summaries                  │
+#   │  → warm intro summaries + braglines      │
 #   └──────────────────────────────────────────┘
 #
 class YouShouldMeetService
   include VerboseLogging
   include UserProfileFormatter
+  include YsmPrompts
 
   def initialize(event:, verbose: false)
     @event = event
+    @group_size = event.ysm_group_size || 8
+    @custom_instructions = event.ysm_custom_instructions.presence
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
     self.verbose_logging = verbose
   end
@@ -28,14 +39,12 @@ class YouShouldMeetService
   MAX_CLUSTERING_ATTEMPTS = 3
 
   def generate!
+    log "YouShouldMeetService starting for event=#{@event.id} (#{@event.name})"
     attendees = load_attendees
     log "Loaded #{attendees.size} confirmed attendees"
     return if attendees.empty?
 
-    # Clean slate
-    @event.event_meeting_groups.destroy_all
-
-    # Phase 1: Cluster with compact profiles
+    # Phase 1: Cluster with compact profiles (old groups preserved if this fails)
     log "Phase 1: Clustering #{attendees.size} attendees..."
     update_progress("Clustering #{attendees.size} attendees...")
     groups_data = cluster_attendees(attendees)
@@ -48,6 +57,9 @@ class YouShouldMeetService
     # Validation + repair loop
     attendee_ids = Set.new(attendees.map(&:id))
     groups_data = validate_and_repair(groups_data, attendees, attendee_ids)
+
+    # Phase 1 succeeded — safe to destroy old groups
+    @event.event_meeting_groups.destroy_all
 
     # Phase 2: Summarize per group with full profiles
     @event.update!(you_should_meet_status: "generating")
@@ -77,12 +89,13 @@ class YouShouldMeetService
 
   def cluster_attendees(attendees)
     profiles_text = attendees.map { |u| format_profile_compact(u) }.join("\n\n")
-    prompt = build_clustering_prompt(profiles_text, attendees.size)
+    prompt = build_clustering_prompt(profiles_text, attendees.size, group_size: @group_size, custom_instructions: @custom_instructions)
+    log "Phase 1 prompt: #{prompt.length} chars (~#{(prompt.length / 4.0).ceil} tokens)"
 
     # Stream to keep connection alive for large prompts (252+ attendees)
     response = @llm.chat(
       messages: [{ role: :user, content: prompt }],
-      system: clustering_system_prompt,
+      system: clustering_system_prompt(group_size: @group_size),
       tools: [CLUSTER_TOOL],
       tool_choice: { type: "tool", name: "cluster_attendees" },
       max_tokens: 16384,
@@ -103,6 +116,7 @@ class YouShouldMeetService
     mutex = Mutex.new
 
     groups_data.each_slice(PHASE2_CONCURRENCY).with_index do |batch, batch_idx|
+      batch_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       threads = batch.each_with_index.map do |gd, i|
         global_idx = batch_idx * PHASE2_CONCURRENCY + i
         Thread.new do
@@ -111,7 +125,8 @@ class YouShouldMeetService
         end
       end
       threads.each(&:join)
-      log "  Batch #{batch_idx + 1} complete (#{[((batch_idx + 1) * PHASE2_CONCURRENCY), groups_data.size].min}/#{groups_data.size} groups)"
+      batch_elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - batch_start).round(1)
+      log "  Batch #{batch_idx + 1} complete in #{batch_elapsed}s (#{[((batch_idx + 1) * PHASE2_CONCURRENCY), groups_data.size].min}/#{groups_data.size} groups)"
     end
 
     results
@@ -176,7 +191,7 @@ class YouShouldMeetService
 
       member_profiles = gd["member_profiles"] || gd[:member_profiles] || []
       member_profiles.each do |mp|
-        user_id = (mp["user_id"] || mp[:user_id]).to_i
+        user_id = mp_user_id(mp)
         next unless attendee_ids.include?(user_id)
 
         @event.event_meeting_emails.create!(
@@ -190,6 +205,10 @@ class YouShouldMeetService
   end
 
   # ── Validation + repair ──
+
+  def mp_user_id(mp)
+    (mp["user_id"] || mp[:user_id]).to_i
+  end
 
   def update_progress(message)
     @event.update_column(:you_should_meet_progress, message)
@@ -256,15 +275,17 @@ class YouShouldMeetService
     hallucinated = assigned_set - attendee_ids
     errors[:hallucinated] = hallucinated.to_a if hallucinated.any?
 
-    # Size violations
+    # Size violations (dynamic bounds relative to @group_size)
+    min_size = [@group_size - 2, 2].max
+    max_size = @group_size + 4
     undersized = []
     oversized = []
     groups_data.each_with_index do |gd, i|
       user_ids = (gd["user_ids"] || gd[:user_ids] || []).map(&:to_i)
       valid_ids = user_ids.select { |id| attendee_ids.include?(id) }
       name = gd["name"] || gd[:name] || "Group #{i + 1}"
-      undersized << { name: name, size: valid_ids.size } if valid_ids.size < 3
-      oversized << { name: name, size: valid_ids.size } if valid_ids.size > 12
+      undersized << { name: name, size: valid_ids.size } if valid_ids.size < min_size
+      oversized << { name: name, size: valid_ids.size } if valid_ids.size > max_size
     end
     errors[:undersized] = undersized if undersized.any?
     errors[:oversized] = oversized if oversized.any?
@@ -277,7 +298,7 @@ class YouShouldMeetService
 
     response = @llm.chat(
       messages: [{ role: :user, content: prompt }],
-      system: clustering_system_prompt,
+      system: clustering_system_prompt(group_size: @group_size),
       tools: [CLUSTER_TOOL],
       tool_choice: { type: "tool", name: "cluster_attendees" },
       max_tokens: 16384,
@@ -307,7 +328,7 @@ class YouShouldMeetService
       - Fix ONLY the errors listed above
       - Keep good groupings intact — don't reshuffle everyone
       - Every attendee must appear in exactly one group
-      - Groups should have 5-10 members each
+      - Groups should have about #{@group_size} members each
       - Do not invent user IDs — only use IDs from the attendee list below
 
       ATTENDEE PROFILES:
@@ -374,59 +395,8 @@ class YouShouldMeetService
     parts.join(", ")
   end
 
-  # ── Prompt builders ──
-
-  def clustering_system_prompt
-    <<~SYSTEM
-      You are an expert event organizer who creates introduction groups for civic engagement events.
-      Your goal is to cluster attendees into groups of 5-10 people who would have the most interesting
-      conversations together. Prioritize:
-      1. Shared action verbs — people who want to DO similar things (build, reform, organize, fund)
-      2. Complementary expertise — mix practitioners with advocates, funders with builders
-      3. Geographic proximity — people in the same city/area when possible
-      4. Specific shared interests — not generic "civic engagement" but specific issues they care about
-    SYSTEM
-  end
-
-  def build_clustering_prompt(profiles_text, attendee_count)
-    target_groups = (attendee_count / 7.0).ceil
-    <<~PROMPT
-      Here are #{attendee_count} confirmed attendees for an upcoming event. Cluster them into approximately
-      #{target_groups} groups of 5-10 people each. Every attendee must appear in exactly one group.
-
-      For each group, provide:
-      - A short, specific name (not generic like "Group 1" — something like "The Housing Builders" or "East Bay Education Reformers")
-      - A connection_theme explaining WHY these people should meet (be specific about what they share)
-      - 3-5 talking_points that are specific and provocative conversation starters (reference actual shared interests)
-      - The user_ids of members in this group
-
-      ATTENDEE PROFILES:
-
-      #{profiles_text}
-    PROMPT
-  end
-
-  def build_summary_prompt(profiles_text, group_data)
-    group_name = group_data["name"] || group_data[:name]
-    connection_theme = group_data["connection_theme"] || group_data[:connection_theme]
-    <<~PROMPT
-      You are writing warm introductions for members of the group "#{group_name}".
-      Connection theme: #{connection_theme}
-
-      For each person, write a 2-3 sentence warm introduction that:
-      - Highlights what makes them interesting and relevant to THIS group
-      - Mentions specific things they care about or have done
-      - Makes other group members want to talk to them
-
-      Write in a warm, direct tone — like a friend introducing people at a party.
-
-      MEMBER PROFILES:
-
-      #{profiles_text}
-    PROMPT
-  end
-
   # ── Tool schemas ──
+  # Prompt builders live in YsmPrompts concern (shared with eval runner)
 
   CLUSTER_TOOL = {
     name: "cluster_attendees",
@@ -462,7 +432,7 @@ class YouShouldMeetService
 
   SUMMARY_TOOL = {
     name: "write_introductions",
-    description: "Write warm introduction summaries for group members",
+    description: "Write taglines and warm introduction summaries for group members",
     input_schema: {
       type: "object",
       properties: {
@@ -473,9 +443,10 @@ class YouShouldMeetService
             properties: {
               user_id: { type: "integer" },
               name: { type: "string" },
-              summary: { type: "string", description: "2-3 sentence warm introduction" }
+              tagline: { type: "string", description: "Complimentary one-liner, max 100 chars — what you'd brag about this person to the group" },
+              summary: { type: "string", description: "1-2 sentence warm introduction (~30 words)" }
             },
-            required: %w[user_id name summary]
+            required: %w[user_id name tagline summary]
           }
         }
       },
