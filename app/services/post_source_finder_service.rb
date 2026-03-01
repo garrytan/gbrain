@@ -2,6 +2,14 @@
 # then clusters results via Haiku LLM into scored story pitches.
 # Returns ephemeral data (no DB persistence) for display in the admin UI.
 #
+# Two modes:
+#   1. Instance mode (post-aware): PostSourceFinderService.new(post).search!(query:)
+#      Uses post context (title, body, channels, existing URLs) in clustering prompt.
+#
+#   2. Standalone mode (no post): PostSourceFinderService.search_and_cluster(query:)
+#      Clusters sources for a topic query without post context.
+#      Used by ArticleIdeaEnrichmentJob to pre-compute sources before a post exists.
+#
 # Data flow:
 #   PostSourceSearchJob → [this service]
 #     → ExaService.search(query from admin textarea, all content types, no date limit)
@@ -18,6 +26,18 @@ class PostSourceFinderService
   include ClusterBriefingTool
 
   MIN_ARTICLES_FOR_CLUSTERING = 3
+
+  # Standalone search + cluster without post context.
+  # Used by ArticleIdeaEnrichmentJob to pre-compute sources for article ideas.
+  # Returns { clusters: Array<Hash>, query: String, article_count: Integer }
+  def self.search_and_cluster(query:, verbose: false)
+    service = allocate
+    service.instance_variable_set(:@exa, ExaService.new(verbose: verbose))
+    service.instance_variable_set(:@llm, LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)))
+    service.instance_variable_set(:@verbose, verbose)
+    service.verbose_logging = verbose
+    service.send(:standalone_search!, query: query)
+  end
 
   def initialize(post, verbose: false)
     @post = post
@@ -193,6 +213,84 @@ class PostSourceFinderService
     return "" if text.blank?
     text = text.gsub(/\{\{(?:tweet|card):[^}]*\}\}/, "").strip
     text.truncate(2000)
+  end
+
+  # Standalone search (no post context). Reuses fetch + cluster pipeline
+  # but with a simplified prompt that doesn't reference a post.
+  def standalone_search!(query:)
+    log "[PostSourceFinderService].standalone_search! - query=#{query.truncate(80)}"
+
+    articles = @exa.search(
+      query: query,
+      num_results: 10,
+      contents: { summary: { query: query } }
+    )
+
+    log "[PostSourceFinderService].standalone_search! - Exa returned #{articles.length} articles"
+
+    if CaptainService.available?
+      begin
+        captain = CaptainService.search_all(query, limit_per_dataset: 3)
+        captain[:results].each do |r|
+          articles << { title: r[:title], url: r[:url], published_date: r[:date],
+                        summary: r[:snippet], author: nil, image: nil }
+        end
+        log "[PostSourceFinderService].standalone_search! - Captain added #{captain[:results].length} articles"
+      rescue CaptainService::Error => e
+        log "[PostSourceFinderService].standalone_search! - Captain supplement failed: #{e.message}"
+      end
+    end
+
+    if articles.length < MIN_ARTICLES_FOR_CLUSTERING
+      log "[PostSourceFinderService].standalone_search! - too few articles (#{articles.length} < #{MIN_ARTICLES_FOR_CLUSTERING})"
+      return { clusters: [], query: query, article_count: articles.length }
+    end
+
+    prompt = build_standalone_prompt(query, articles)
+    clusters_data = call_clustering_llm(prompt: prompt, max_tokens: 4096)
+
+    clusters = clusters_data ? normalize_clusters(clusters_data, articles) : []
+
+    { clusters: clusters, query: query, article_count: articles.length }
+  end
+
+  def build_standalone_prompt(query, articles)
+    <<~PROMPT
+      You are an editorial intelligence analyst for Garry's List, a civic
+      engagement platform. A member has submitted an article idea. Your job
+      is to find and cluster relevant sources that could support writing
+      an article on this topic.
+
+      ## Article Idea
+
+      #{query}
+
+      ## Candidate Sources
+
+      #{format_articles(articles)}
+
+      ## Instructions
+
+      Cluster these candidate sources into story angles relevant to the
+      article idea above. Focus on sources that provide:
+      - Evidence, data points, or statistics
+      - Expert analysis or official statements
+      - Historical context or precedent
+      - Contrasting perspectives or counterarguments
+      - Recent developments or breaking news
+
+      For each cluster:
+      1. Score worthiness 0-100 based on relevance and value for writing this article
+      2. Write "why_interesting" — 1-2 sentences explaining what this adds
+      3. Write "editorial_brief" — how to use these sources when writing the article
+      4. Extract evidence_preview with key quotes for quick scanning
+      5. Include article_ids for articles in this cluster
+
+      Score ruthlessly — only truly valuable sources deserve 80+.
+      A score below 40 means "not worth using" and will be auto-dismissed.
+
+      Use the produce_briefing tool to return your clusters.
+    PROMPT
   end
 
   # Format Exa result hashes for the LLM prompt.

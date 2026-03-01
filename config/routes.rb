@@ -83,6 +83,9 @@ Rails.application.routes.draw do
   get "feed", to: "pages#feed", as: :feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
 
+  # Article ideas (member submission)
+  resources :article_ideas, only: [:new, :create, :show]
+
   # Membership
   resource :membership, only: %i[show create update], controller: "memberships" do
     post :checkout, on: :member
@@ -467,11 +470,15 @@ Rails.application.routes.draw do
       collection do
         get :rewrites
         get :conversation
+        get :article_idea_detail
         post :send_queued
         post :retry_failed
         post :skip_reply
         post :unskip_reply
         post :generate_response
+        post :skip_article_idea
+        post :unskip_article_idea
+        post :generate_from_idea
       end
     end
     resources :inbox_responses, only: [:show, :update] do

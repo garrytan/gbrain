@@ -13,6 +13,8 @@ import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import DeliveryTimeline from './shared/DeliveryTimeline';
 import type { DeliveryEvent } from './shared/DeliveryTimeline';
+import { scoreBadgeColor } from './shared/SourceClusters';
+import type { SearchResult } from './shared/SourceClusters';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -86,7 +88,8 @@ interface Conversation {
 }
 
 interface ListItemData {
-  id: number;
+  id: number | string;
+  type?: 'conversation' | 'article_idea';
   label: string;
   sub_label: string;
   status: string;
@@ -98,8 +101,44 @@ interface InboxQueueProps {
   detailUrl: string;
   sendQueuedUrl: string;
   retryFailedUrl: string;
+  articleIdeaDetailUrl: string;
+  skipArticleIdeaUrl: string;
+  unskipArticleIdeaUrl: string;
+  generateFromIdeaUrl: string;
   csrfToken: string;
   filter?: string;
+}
+
+// ─── Article Idea Types ──────────────────────────────────────────
+
+interface ArticleIdeaUser {
+  id: number;
+  name: string;
+  email: string;
+  affinity_score: number | null;
+  admin_summary: string | null;
+  membership_status: string | null;
+  social_connections: SocialConnection[];
+  memories: Memory[];
+  location?: string | null;
+  applied_at?: string | null;
+  approved_at?: string | null;
+  lifetime?: boolean;
+  recommendation?: string | null;
+  affinity_reasoning?: string | null;
+  flags?: ScreeningFlag[] | null;
+  essays?: Record<string, string | null> | null;
+}
+
+interface ArticleIdeaDetail {
+  id: number;
+  body: string;
+  status: string;
+  created_at: string;
+  user: ArticleIdeaUser;
+  enrichment_data: SearchResult | null;
+  post_id: number | null;
+  post_title: string | null;
 }
 
 interface EditFields {
@@ -644,17 +683,18 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
 //
 // Keys: j/k nav · a approve/unapprove · x skip · r regen · ⌘⏎ approve
 
-function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
+function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articleIdeaDetailUrl, skipArticleIdeaUrl, unskipArticleIdeaUrl, generateFromIdeaUrl, csrfToken, filter: initialFilter }: InboxQueueProps) {
   // ─── List + detail state ────────────────────────────────────
   const [listItems, setListItems] = useState<ListItemData[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [detail, setDetail] = useState<Conversation | null>(null);
+  const [ideaDetail, setIdeaDetail] = useState<ArticleIdeaDetail | null>(null);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editFields, setEditFields] = useState<EditFields>(emptyEditFields);
@@ -664,7 +704,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const { toast: actionToast, showToast } = useToast();
-  const editMapRef = useRef<Map<number, EditFields>>(new Map());
+  const editMapRef = useRef<Map<number | string, EditFields>>(new Map());
   const handleFieldChange = useCallback((patch: Partial<EditFields>) => {
     setEditFields(prev => {
       const next = { ...prev, ...patch };
@@ -675,6 +715,11 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const { splitPct, onMouseDown: onSplitterMouseDown } = useDraftSplitter(splitContainerRef);
+
+  // ─── Article idea state ────────────────────────────────────
+  const [selectedTier, setSelectedTier] = useState<'quick' | 'lfg'>('lfg');
+  const isIdeaSelected = typeof selectedId === 'string' && selectedId.startsWith('idea_');
+  const selectedIdeaNumericId = isIdeaSelected ? parseInt((selectedId as string).replace('idea_', ''), 10) : null;
 
   // Mobile layout state
   const isMobile = useIsMobile();
@@ -742,17 +787,30 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       });
   }, [activeFilter, debouncedSearch, page, refreshKey]);
 
-  // ─── Fetch detail ───────────────────────────────────────────
+  // ─── Fetch detail (conversations vs article ideas) ──────────
   useEffect(() => {
-    if (selectedId === null) { setDetail(null); return; }
-    const url = `${detailUrl}${detailUrl.includes('?') ? '&' : '?'}id=${selectedId}`;
-    apiFetch(url, csrfToken)
-      .then(r => r.json())
-      .then((conv: Conversation) => {
-        setDetail({ ...conv, status: conv.status || deriveStatus(conv) });
-      })
-      .catch(() => setDetail(null));
-  }, [selectedId, detailUrl, csrfToken]);
+    if (selectedId === null) { setDetail(null); setIdeaDetail(null); return; }
+
+    if (isIdeaSelected && selectedIdeaNumericId) {
+      // Article idea detail
+      setDetail(null);
+      const url = `${articleIdeaDetailUrl}${articleIdeaDetailUrl.includes('?') ? '&' : '?'}id=${selectedIdeaNumericId}`;
+      apiFetch(url, csrfToken)
+        .then(r => r.json())
+        .then((idea: ArticleIdeaDetail) => setIdeaDetail(idea))
+        .catch(() => setIdeaDetail(null));
+    } else {
+      // Conversation detail
+      setIdeaDetail(null);
+      const url = `${detailUrl}${detailUrl.includes('?') ? '&' : '?'}id=${selectedId}`;
+      apiFetch(url, csrfToken)
+        .then(r => r.json())
+        .then((conv: Conversation) => {
+          setDetail({ ...conv, status: conv.status || deriveStatus(conv) });
+        })
+        .catch(() => setDetail(null));
+    }
+  }, [selectedId, detailUrl, articleIdeaDetailUrl, csrfToken]);
 
   // ─── Synchronous action guard (prevents race from React state batching) ──
   const actionInFlightRef = useRef(false);
@@ -1152,6 +1210,125 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     }
   }, [detail, loadingAction, replyId, activeDraft, currentStatus, csrfToken, updateConvStatus]);
 
+  // ─── Article Idea Actions ──────────────────────────────────
+
+  const handleIdeaSkip = useCallback(async () => {
+    if (!ideaDetail || actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    const ideaId = selectedId;
+    const prevStatus = ideaDetail.status;
+
+    if (activeFilter === 'needs_review') {
+      removeItem(ideaId!, setListItems);
+    } else {
+      setListItems(prev => prev.map(i => i.id === ideaId ? { ...i, status: 'skipped' } : i));
+      setIdeaDetail(prev => prev ? { ...prev, status: 'skipped' } : prev);
+    }
+    showToast('Idea skipped');
+    debouncedRefresh();
+
+    setLoadingAction('skip');
+    try {
+      await apiFetch(skipArticleIdeaUrl, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ id: ideaDetail.id }),
+      });
+    } catch {
+      if (activeFilter === 'needs_review') {
+        setRefreshKey(k => k + 1);
+      } else {
+        setListItems(prev => prev.map(i => i.id === ideaId ? { ...i, status: prevStatus } : i));
+        setIdeaDetail(prev => prev ? { ...prev, status: prevStatus } : prev);
+      }
+      showToast('Error skipping idea');
+    } finally {
+      setLoadingAction(null);
+      actionInFlightRef.current = false;
+    }
+  }, [ideaDetail, selectedId, activeFilter, removeItem, skipArticleIdeaUrl, csrfToken, debouncedRefresh]);
+
+  const handleIdeaUnskip = useCallback(async () => {
+    if (!ideaDetail || actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+
+    setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'enriched' } : i));
+    setIdeaDetail(prev => prev ? { ...prev, status: 'enriched' } : prev);
+    showToast('Idea unskipped');
+    debouncedRefresh();
+
+    setLoadingAction('skip');
+    try {
+      await apiFetch(unskipArticleIdeaUrl, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ id: ideaDetail.id }),
+      });
+    } catch {
+      setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'skipped' } : i));
+      setIdeaDetail(prev => prev ? { ...prev, status: 'skipped' } : prev);
+      showToast('Error unskipping idea');
+    } finally {
+      setLoadingAction(null);
+      actionInFlightRef.current = false;
+    }
+  }, [ideaDetail, selectedId, unskipArticleIdeaUrl, csrfToken, debouncedRefresh]);
+
+  const handleIdeaSkipOrUnskip = useCallback(() => {
+    if (ideaDetail?.status === 'skipped') {
+      handleIdeaUnskip();
+    } else {
+      handleIdeaSkip();
+    }
+  }, [ideaDetail?.status, handleIdeaSkip, handleIdeaUnskip]);
+
+  const handleGenerateFromIdea = useCallback(async () => {
+    if (!ideaDetail || actionInFlightRef.current) return;
+    // Guard against double-generate
+    if (ideaDetail.status === 'generating' || ideaDetail.status === 'generated') return;
+
+    actionInFlightRef.current = true;
+    setLoadingAction('generateIdea');
+    setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'generating' } : i));
+    setIdeaDetail(prev => prev ? { ...prev, status: 'generating' } : prev);
+    showToast(`Generating post (${selectedTier})...`);
+
+    try {
+      await apiFetch(generateFromIdeaUrl, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ id: ideaDetail.id, tier: selectedTier }),
+      });
+    } catch {
+      setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'enriched' } : i));
+      setIdeaDetail(prev => prev ? { ...prev, status: 'enriched' } : prev);
+      showToast('Error generating post');
+    } finally {
+      setLoadingAction(null);
+      actionInFlightRef.current = false;
+    }
+  }, [ideaDetail, selectedId, selectedTier, generateFromIdeaUrl, csrfToken]);
+
+  // ─── Poll for article idea status transitions (enriching → enriched, generating → generated) ─
+  const ideaNeedsPoll = ideaDetail && (ideaDetail.status === 'enriching' || ideaDetail.status === 'generating');
+  useEffect(() => {
+    if (!ideaNeedsPoll || !selectedIdeaNumericId) return;
+    const interval = setInterval(() => {
+      const url = `${articleIdeaDetailUrl}${articleIdeaDetailUrl.includes('?') ? '&' : '?'}id=${selectedIdeaNumericId}`;
+      apiFetch(url, csrfToken)
+        .then(r => r.json())
+        .then((idea: ArticleIdeaDetail) => {
+          if (idea.status !== ideaDetail?.status) {
+            setIdeaDetail(idea);
+            setListItems(prev => prev.map(i =>
+              i.id === selectedId ? { ...i, status: idea.status } : i
+            ));
+            if (idea.status === 'generated') {
+              debouncedRefresh();
+            }
+          }
+        });
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [ideaNeedsPoll, selectedIdeaNumericId, articleIdeaDetailUrl, csrfToken, ideaDetail?.status, selectedId, debouncedRefresh]);
+
   // Auto-save edits to server (debounced 1500ms)
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -1199,30 +1376,46 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
           break;
         case 'a':
           e.preventDefault();
-          handleApproveOrUnapprove();
+          if (!isIdeaSelected) handleApproveOrUnapprove();
           break;
         case 'x':
           e.preventDefault();
-          handleSkipOrUnskip();
+          if (isIdeaSelected) {
+            handleIdeaSkipOrUnskip();
+          } else {
+            handleSkipOrUnskip();
+          }
+          break;
+        case 'g':
+          e.preventDefault();
+          if (isIdeaSelected) handleGenerateFromIdea();
           break;
         case 'r':
           e.preventDefault();
-          if (currentStatus === 'sent') {
-            handleGenerate();
-          } else if (activeDraft) {
-            handleRegenerate();
-          } else {
-            handleGenerate();
+          if (!isIdeaSelected) {
+            if (currentStatus === 'sent') {
+              handleGenerate();
+            } else if (activeDraft) {
+              handleRegenerate();
+            } else {
+              handleGenerate();
+            }
           }
+          break;
+        case '1':
+          if (isIdeaSelected) { e.preventDefault(); setSelectedTier('quick'); }
+          break;
+        case '2':
+          if (isIdeaSelected) { e.preventDefault(); setSelectedTier('lfg'); }
           break;
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNext, navigatePrev, detail, activeDraft, currentStatus, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate]);
+  }, [navigateNext, navigatePrev, detail, activeDraft, currentStatus, isIdeaSelected, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate, handleIdeaSkipOrUnskip, handleGenerateFromIdea]);
 
   // Must be before early returns to satisfy React hooks rules
-  const handleSidebarSelect = useCallback((id: number) => {
+  const handleSidebarSelect = useCallback((id: number | string) => {
     setSelectedId(id);
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
@@ -1272,7 +1465,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
         <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
       </div>
       <ItemList
-        items={listItems.map(i => ({ id: i.id, label: i.label, subLabel: i.sub_label, status: i.status }))}
+        items={listItems.map(i => ({ id: i.id, type: i.type, label: i.label, subLabel: i.sub_label, status: i.status }))}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
         emptyMessage="Inbox zero!"
@@ -1281,25 +1474,27 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
     </div>
   );
 
-  const contextContent = detail ? (
+  // User context panel — works for both conversations and article ideas
+  const contextUser = detail?.user || ideaDetail?.user || null;
+  const contextContent = contextUser ? (
     <UserContextPanel
-      name={detail.user.name}
-      email={detail.user.email}
-      userId={detail.user.id}
-      affinityScore={detail.user.affinity_score}
-      adminSummary={detail.user.admin_summary}
-      membershipStatus={detail.user.membership_status}
-      blocked={detail.user.blocked}
-      location={detail.user.location}
-      appliedAt={detail.user.applied_at}
-      approvedAt={detail.user.approved_at}
-      lifetime={detail.user.lifetime}
-      recommendation={detail.user.recommendation}
-      affinityReasoning={detail.user.affinity_reasoning}
-      flags={detail.user.flags}
-      essays={detail.user.essays}
-      socialConnections={detail.user.social_connections}
-      memories={detail.user.memories}
+      name={contextUser.name}
+      email={contextUser.email}
+      userId={contextUser.id}
+      affinityScore={contextUser.affinity_score}
+      adminSummary={contextUser.admin_summary}
+      membershipStatus={contextUser.membership_status}
+      blocked={(detail?.user as any)?.blocked}
+      location={contextUser.location}
+      appliedAt={contextUser.applied_at}
+      approvedAt={contextUser.approved_at}
+      lifetime={contextUser.lifetime}
+      recommendation={contextUser.recommendation}
+      affinityReasoning={contextUser.affinity_reasoning}
+      flags={contextUser.flags}
+      essays={contextUser.essays}
+      socialConnections={contextUser.social_connections}
+      memories={contextUser.memories}
       csrfToken={csrfToken}
     />
   ) : (
@@ -1315,7 +1510,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       {/* Mobile header bar */}
       {isMobile && (
         <MobileHeaderBar
-          title={detail ? conversationSender(detail) : 'Inbox'}
+          title={ideaDetail ? ideaDetail.user.name : detail ? conversationSender(detail) : 'Inbox'}
           onOpenSidebar={() => setSidebarOpen(true)}
           onOpenInfo={() => setInfoOpen(true)}
         />
@@ -1329,9 +1524,251 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
           </div>
         )}
 
-        {/* Center: Thread + editor/preview + action bar */}
+        {/* Center: Thread + editor/preview + action bar (conversations) OR Article Idea View */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-          {detail ? (
+          {isIdeaSelected && ideaDetail ? (
+            <>
+              {/* Top bar with counters */}
+              <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
+                <div className={`${isMobile ? 'text-[11px]' : 'text-[13px]'} text-gray-500`}>
+                  {approvedCount} queued | {skippedCount} skipped | {pendingCount} to review
+                </div>
+              </div>
+
+              {/* Article Idea View — branches on status */}
+              {ideaDetail.status === 'generating' ? (
+                /* ─── Generating State ─── */
+                <div className="flex-1 flex flex-col overflow-hidden">
+                  <div className="px-5 py-3 border-b border-gray-200">
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <span className="text-[11px] font-bold tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 uppercase">Article Idea</span>
+                      <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700">Generating post...</span>
+                    </div>
+                    <div className="text-sm text-gray-700">
+                      Submitted by <strong className="font-semibold text-gray-900">{ideaDetail.user.name}</strong>
+                      <span className="mx-1.5 text-gray-400">&middot;</span>
+                      <span className="text-xs text-gray-400">{formatDate(ideaDetail.created_at)}</span>
+                    </div>
+                  </div>
+                  <div className="px-5 py-2.5 bg-[#fafafa] border-b border-gray-200">
+                    <div className="text-[13px] text-gray-500 leading-relaxed" style={{ maxHeight: '40px', overflow: 'hidden' }}>
+                      {ideaDetail.body.slice(0, 200)}...
+                    </div>
+                  </div>
+                  <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
+                    <span className="inline-flex px-2.5 py-1 text-[11px] font-bold rounded-full bg-purple-600 text-white mb-4 tracking-wide uppercase">
+                      {selectedTier} Mode
+                    </span>
+                    <div className="w-8 h-8 border-[3px] border-gray-200 border-t-purple-600 rounded-full animate-spin mb-4" />
+                    <div className="text-base font-semibold text-gray-800 mb-1.5">Generating article</div>
+                    <div className="text-[13px] text-gray-500">This may take a few minutes</div>
+                  </div>
+                </div>
+              ) : ideaDetail.status === 'generated' && ideaDetail.post_id ? (
+                /* ─── Generated State ─── */
+                <div className="flex-1 flex flex-col overflow-hidden">
+                  <div className="px-5 py-3 border-b border-gray-200">
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <span className="text-[11px] font-bold tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 uppercase">Article Idea</span>
+                      <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">Post generated</span>
+                    </div>
+                    <div className="text-sm text-gray-700">
+                      Submitted by <strong className="font-semibold text-gray-900">{ideaDetail.user.name}</strong>
+                      <span className="mx-1.5 text-gray-400">&middot;</span>
+                      <span className="text-xs text-gray-400">{formatDate(ideaDetail.created_at)}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5 px-5 py-3 bg-emerald-50 border-b border-emerald-200">
+                    <div className="w-6 h-6 bg-emerald-600 rounded-full flex items-center justify-center text-white text-sm shrink-0">&#10003;</div>
+                    <div className="text-sm text-emerald-800 font-medium">
+                      Post created and sent to{' '}
+                      <a href={`/admin/posts/${ideaDetail.post_id}/edit`} className="text-blue-600 font-semibold no-underline hover:underline">
+                        Pending Review &rarr;
+                      </a>
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-5">
+                    {ideaDetail.post_title && (
+                      <div className="text-lg font-semibold text-gray-900 mb-3">{ideaDetail.post_title}</div>
+                    )}
+                    <div className="text-sm text-gray-600 leading-relaxed whitespace-pre-wrap">{ideaDetail.body}</div>
+                  </div>
+                </div>
+              ) : (
+                /* ─── Enriched / Enriching / Default State ─── */
+                <div className="flex-1 flex flex-col overflow-hidden">
+                  <div className="px-5 py-3 border-b border-gray-200">
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <span className="text-[11px] font-bold tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 uppercase">Article Idea</span>
+                      {ideaDetail.status === 'enriching' ? (
+                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 flex items-center gap-1.5">
+                          <span className="inline-block w-3 h-3 border-2 border-amber-300 border-t-amber-700 rounded-full animate-spin" />
+                          Finding sources...
+                        </span>
+                      ) : ideaDetail.enrichment_data?.clusters ? (
+                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                          {ideaDetail.enrichment_data.clusters.length} source cluster{ideaDetail.enrichment_data.clusters.length !== 1 ? 's' : ''} found
+                        </span>
+                      ) : ideaDetail.status === 'failed' ? (
+                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-red-100 text-red-700">Enrichment failed</span>
+                      ) : null}
+                    </div>
+                    <div className="text-sm text-gray-700">
+                      Submitted by <strong className="font-semibold text-gray-900">{ideaDetail.user.name}</strong>
+                      <span className="mx-1.5 text-gray-400">&middot;</span>
+                      <span className="text-xs text-gray-400">{formatDate(ideaDetail.created_at)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto">
+                    <div className="px-5 py-4">
+                      <div className="text-[15px] leading-relaxed text-gray-800 whitespace-pre-wrap">{ideaDetail.body}</div>
+                    </div>
+
+                    {/* Source clusters */}
+                    {ideaDetail.enrichment_data?.clusters && ideaDetail.enrichment_data.clusters.length > 0 && (
+                      <div className="px-5 pb-5">
+                        <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2.5 flex items-center gap-2">
+                          Pre-computed Sources
+                          <span className="font-normal text-gray-400 normal-case tracking-normal">
+                            {ideaDetail.enrichment_data.clusters.length} cluster{ideaDetail.enrichment_data.clusters.length !== 1 ? 's' : ''} from {ideaDetail.enrichment_data.article_count} articles
+                          </span>
+                        </div>
+                        {ideaDetail.enrichment_data.clusters.map((cluster, i) => (
+                          <div key={i} className="p-3 bg-[#f8f7f6] border border-[#e5e3df] rounded-md mb-2">
+                            <div className="flex items-start justify-between gap-2 mb-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className={`shrink-0 px-1.5 py-0.5 text-[11px] font-bold rounded text-white ${scoreBadgeColor(cluster.worthiness_score)}`}>
+                                  {cluster.worthiness_score}
+                                </span>
+                                <span className="text-[13px] font-semibold text-gray-800">{cluster.headline}</span>
+                              </div>
+                            </div>
+                            {cluster.why_interesting && (
+                              <p className="text-xs text-gray-500 mb-2 leading-relaxed">{cluster.why_interesting}</p>
+                            )}
+                            <div className="space-y-1">
+                              {cluster.evidence_preview.map((ev, j) => (
+                                <div key={j} className="flex items-center gap-2 text-xs">
+                                  <a href={ev.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline truncate">
+                                    {ev.title || ev.url}
+                                  </a>
+                                  <span className="shrink-0 text-gray-400 text-[11px]">
+                                    {(() => { try { return new URL(ev.url).hostname.replace(/^www\./, ''); } catch { return ''; } })()}
+                                  </span>
+                                  {ev.date && <span className="shrink-0 text-gray-300 text-[11px]">{ev.date}</span>}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Enriching spinner */}
+                    {ideaDetail.status === 'enriching' && (
+                      <div className="flex items-center justify-center py-8">
+                        <div className="w-6 h-6 border-2 border-gray-200 border-t-amber-600 rounded-full animate-spin mr-3" />
+                        <span className="text-sm text-gray-500">Finding relevant sources...</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Tier selector + generate controls — only show when enriched/pending/failed */}
+                  {['enriched', 'pending', 'failed'].includes(ideaDetail.status) && (
+                    <div className="px-5 py-3 border-t border-gray-200 bg-[#fafafa] shrink-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-gray-500 mr-1">Tier:</span>
+                        <button
+                          onClick={() => setSelectedTier('quick')}
+                          className={`px-3 py-1 text-xs font-semibold rounded-full border-[1.5px] transition-colors ${
+                            selectedTier === 'quick'
+                              ? 'bg-sky-600 border-sky-600 text-white'
+                              : 'border-gray-300 bg-white text-gray-500 cursor-pointer hover:border-gray-400'
+                          }`}
+                        >
+                          Quick
+                        </button>
+                        <button
+                          onClick={() => setSelectedTier('lfg')}
+                          className={`px-3 py-1 text-xs font-semibold rounded-full border-[1.5px] transition-colors ${
+                            selectedTier === 'lfg'
+                              ? 'bg-purple-600 border-purple-600 text-white'
+                              : 'border-gray-300 bg-white text-gray-500 cursor-pointer hover:border-gray-400'
+                          }`}
+                        >
+                          LFG
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Article Idea Action Bar */}
+              {(() => {
+                const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
+                const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
+                const ideaStatus = ideaDetail.status;
+                const canIdeaSkip = !['generating', 'generated', 'skipped'].includes(ideaStatus);
+                const canIdeaUnskip = ideaStatus === 'skipped';
+                const canIdeaGenerate = ['enriched', 'pending', 'failed'].includes(ideaStatus);
+
+                return (
+                  <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
+                    {/* [x] Skip / Unskip */}
+                    <button
+                      onClick={handleIdeaSkipOrUnskip}
+                      disabled={(!canIdeaSkip && !canIdeaUnskip) || !!loadingAction}
+                      className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
+                      style={{
+                        cursor: (!canIdeaSkip && !canIdeaUnskip) || loadingAction ? 'default' : 'pointer',
+                        opacity: (!canIdeaSkip && !canIdeaUnskip) ? 0.4 : 1,
+                      }}
+                    >
+                      {loadingAction === 'skip'
+                        ? (ideaStatus === 'skipped' ? 'Unskipping...' : 'Skipping...')
+                        : ideaStatus === 'skipped'
+                          ? `${isMobile ? '' : '[x] '}Unskip`
+                          : `${isMobile ? '' : '[x] '}Skip`}
+                    </button>
+
+                    {/* [g] Generate Post */}
+                    {ideaStatus === 'generating' ? (
+                      <button
+                        disabled
+                        className={`${btnPad} ${btnText} rounded border-0 font-medium text-white bg-purple-600`}
+                        style={{ opacity: 0.7, cursor: 'default' }}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="inline-block w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                          Generating...
+                        </span>
+                      </button>
+                    ) : ideaStatus === 'generated' ? (
+                      <a
+                        href={ideaDetail.post_id ? `/admin/posts/${ideaDetail.post_id}/edit` : '#'}
+                        className={`${btnPad} ${btnText} rounded border-0 font-medium text-white bg-blue-600 no-underline inline-flex items-center cursor-pointer hover:bg-blue-700`}
+                      >
+                        View in Pending &rarr;
+                      </a>
+                    ) : (
+                      <button
+                        onClick={handleGenerateFromIdea}
+                        disabled={!canIdeaGenerate || !!loadingAction}
+                        className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
+                          canIdeaGenerate ? 'bg-emerald-600 cursor-pointer hover:bg-emerald-700' : 'bg-gray-300 cursor-default'
+                        }`}
+                        style={{ opacity: loadingAction === 'generateIdea' ? 0.6 : 1 }}
+                      >
+                        {loadingAction === 'generateIdea' ? 'Starting...' : `${isMobile ? '' : '[g] '}Generate Post`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+            </>
+          ) : detail ? (
             <>
               {/* Top bar with counters + Send All Queued */}
               <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
@@ -1547,7 +1984,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, csrfTo
       {/* Status bar — desktop only */}
       {!isMobile && (
         <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-          {`j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
+          {isIdeaSelected
+            ? `j/k nav \u00B7 x ${ideaDetail?.status === 'skipped' ? 'unskip' : 'skip'} \u00B7 g generate post \u00B7 1/2 tier select`
+            : `j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
         </div>
       )}
 
@@ -1588,6 +2027,10 @@ function mountInboxQueue(el: Element) {
     detailUrl: htmlEl.dataset.detailUrl || '',
     sendQueuedUrl: htmlEl.dataset.sendQueuedUrl || '',
     retryFailedUrl: htmlEl.dataset.retryFailedUrl || '',
+    articleIdeaDetailUrl: htmlEl.dataset.articleIdeaDetailUrl || '',
+    skipArticleIdeaUrl: htmlEl.dataset.skipArticleIdeaUrl || '',
+    unskipArticleIdeaUrl: htmlEl.dataset.unskipArticleIdeaUrl || '',
+    generateFromIdeaUrl: htmlEl.dataset.generateFromIdeaUrl || '',
     csrfToken: document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
     filter: htmlEl.dataset.filter || 'needs_review',
   };

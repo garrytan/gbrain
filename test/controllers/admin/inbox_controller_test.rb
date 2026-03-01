@@ -861,4 +861,286 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     get admin_inbox_index_path
     assert_response :redirect
   end
+
+  # ─── Article Idea Detail ──────────────────────────────────────
+
+  test "article_idea_detail returns idea data with user context" do
+    idea = article_ideas(:enriched_unread_idea)
+    user = idea.user
+
+    user.create_applicant_screening!(
+      screening_status: "completed",
+      affinity_score: 72,
+      admin_summary: "Active admin user",
+      flags: [],
+      profile_snapshot: {}
+    )
+
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: idea.id)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal idea.id, data["id"]
+    assert_equal idea.body, data["body"]
+    assert_equal "enriched", data["status"]
+    assert_not_nil data["enrichment_data"]
+    assert_not_nil data["created_at"]
+
+    # User context
+    u = data["user"]
+    assert_equal user.id, u["id"]
+    assert_kind_of String, u["name"]
+    assert_equal 72, u["affinity_score"]
+    assert_equal "Active admin user", u["admin_summary"]
+  end
+
+  test "article_idea_detail sets admin_read_at on first view" do
+    idea = article_ideas(:enriched_unread_idea)
+    assert_nil idea.admin_read_at
+
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: idea.id)
+    assert_response :success
+
+    idea.reload
+    assert_not_nil idea.admin_read_at
+  end
+
+  test "article_idea_detail does not overwrite existing admin_read_at" do
+    idea = article_ideas(:enriched_read_idea)
+    original_read_at = idea.admin_read_at
+
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: idea.id)
+    assert_response :success
+
+    idea.reload
+    # Should not have changed since admin_read_at was already set
+    assert_in_delta original_read_at.to_f, idea.admin_read_at.to_f, 1.0
+  end
+
+  test "article_idea_detail includes past_ideas_count" do
+    idea = article_ideas(:enriched_idea) # belongs to verified_user
+    # verified_user has multiple ideas in fixtures
+
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: idea.id)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_kind_of Integer, data["user"]["past_ideas_count"]
+    # verified_user has many ideas, at least some besides this one
+    assert data["user"]["past_ideas_count"] >= 1
+  end
+
+  test "article_idea_detail includes post data when idea has generated post" do
+    idea = article_ideas(:generated_idea)
+
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: idea.id)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_not_nil data["post_id"]
+    assert_not_nil data["post_title"]
+  end
+
+  test "article_idea_detail returns 404 for unknown idea" do
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: 999999)
+    assert_response :not_found
+  end
+
+  # ─── Skip Article Idea ──────────────────────────────────────
+
+  test "skip_article_idea marks idea as skipped" do
+    idea = article_ideas(:enriched_idea)
+
+    post skip_article_idea_admin_inbox_index_path, params: { id: idea.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "skipped", data["status"]
+
+    idea.reload
+    assert_equal "skipped", idea.status
+    assert_not_nil idea.admin_read_at
+  end
+
+  test "skip_article_idea works on pending idea" do
+    idea = article_ideas(:pending_idea)
+
+    post skip_article_idea_admin_inbox_index_path, params: { id: idea.id }, as: :json
+    assert_response :success
+
+    idea.reload
+    assert_equal "skipped", idea.status
+  end
+
+  # ─── Unskip Article Idea ────────────────────────────────────
+
+  test "unskip_article_idea sets idea back to enriching and re-enqueues job" do
+    idea = article_ideas(:skipped_idea)
+
+    ArticleIdeaEnrichmentJob.expects(:perform_later).with(idea.id).once
+
+    post unskip_article_idea_admin_inbox_index_path, params: { id: idea.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "unskipped", data["status"]
+
+    idea.reload
+    assert_equal "enriching", idea.status
+  end
+
+  # ─── Generate From Idea ─────────────────────────────────────
+
+  test "generate_from_idea creates post and links idea" do
+    idea = article_ideas(:enriched_idea)
+
+    # Stub both jobs that PostCreationService may enqueue
+    PostReingestJob.stubs(:perform_later)
+    PostRegenerationJob.stubs(:perform_later)
+
+    post generate_from_idea_admin_inbox_index_path, params: { id: idea.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+    assert_not_nil data["post_id"]
+
+    idea.reload
+    assert_equal "generating", idea.status
+    assert_equal data["post_id"], idea.post_id
+  end
+
+  test "generate_from_idea passes selected URLs to prompt" do
+    idea = article_ideas(:enriched_idea)
+
+    PostReingestJob.stubs(:perform_later)
+    PostRegenerationJob.stubs(:perform_later)
+
+    post generate_from_idea_admin_inbox_index_path, params: {
+      id: idea.id,
+      selected_urls: ["https://example.com/article1", "https://example.com/article2"]
+    }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    created_post = Post.find(data["post_id"])
+
+    assert_includes created_post.user_prompt, idea.body
+    assert_includes created_post.user_prompt, "https://example.com/article1"
+    assert_includes created_post.user_prompt, "https://example.com/article2"
+  end
+
+  test "generate_from_idea passes tier to PostCreationService" do
+    idea = article_ideas(:enriched_idea)
+
+    PostReingestJob.stubs(:perform_later)
+    # Expect lfg tier → max_thinking
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking").once
+
+    post generate_from_idea_admin_inbox_index_path, params: {
+      id: idea.id,
+      tier: "lfg"
+    }, as: :json
+    assert_response :success
+  end
+
+  # ─── Double-generate guard ──────────────────────────────────
+
+  test "generate_from_idea returns already_generating if idea is generating" do
+    idea = article_ideas(:generating_idea)
+
+    PostCreationService.expects(:new).never
+
+    post generate_from_idea_admin_inbox_index_path, params: { id: idea.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "already_generating", data["status"]
+    assert_equal idea.post_id, data["post_id"]
+  end
+
+  test "generate_from_idea returns already_generating if idea is generated" do
+    idea = article_ideas(:generated_idea)
+
+    PostCreationService.expects(:new).never
+
+    post generate_from_idea_admin_inbox_index_path, params: { id: idea.id }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "already_generating", data["status"]
+  end
+
+  # ─── Article ideas in inbox index ───────────────────────────
+
+  test "inbox index JSON includes article idea items" do
+    get admin_inbox_index_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    idea_items = data["items"].select { |i| i["type"] == "article_idea" }
+
+    # We have fixture ideas in various states; at least some should appear in needs_review
+    assert idea_items.any?, "Should have article idea items in inbox"
+
+    idea_item = idea_items.first
+    assert idea_item["id"].start_with?("idea_"), "Idea item ID should be prefixed with idea_"
+    assert_equal "article_idea", idea_item["type"]
+    assert_kind_of String, idea_item["label"]
+    assert_kind_of String, idea_item["sub_label"]
+    assert_kind_of String, idea_item["status"]
+    assert_kind_of String, idea_item["latest_at"]
+  end
+
+  test "inbox index counts include article ideas" do
+    get admin_inbox_index_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    counts = data["counts"]
+
+    # Our fixtures include ideas in various states
+    assert counts["all"] > 0
+    assert counts["needs_review"] > 0
+  end
+
+  test "inbox index filter=skipped includes skipped article ideas" do
+    get admin_inbox_index_path(format: :json, filter: "skipped")
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    idea_items = data["items"].select { |i| i["type"] == "article_idea" }
+    skipped = idea_items.select { |i| i["status"] == "skipped" }
+    assert skipped.any?, "Should have skipped article ideas in skipped filter"
+  end
+
+  test "inbox index filter=sent includes generated article ideas" do
+    get admin_inbox_index_path(format: :json, filter: "sent")
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    idea_items = data["items"].select { |i| i["type"] == "article_idea" }
+    sent = idea_items.select { |i| i["status"] == "sent" }
+    assert sent.any?, "Should have generated (sent) article ideas in sent filter"
+  end
+
+  # ─── Non-admin rejected ─────────────────────────────────────
+
+  test "non-admin cannot access article_idea_detail" do
+    sign_out
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: article_ideas(:enriched_idea).id)
+    assert_response :redirect
+  end
+
+  test "non-admin cannot skip article idea" do
+    sign_out
+    post skip_article_idea_admin_inbox_index_path, params: { id: article_ideas(:enriched_idea).id }, as: :json
+    assert_response :redirect
+  end
+
+  test "non-admin cannot generate from idea" do
+    sign_out
+    post generate_from_idea_admin_inbox_index_path, params: { id: article_ideas(:enriched_idea).id }, as: :json
+    assert_response :redirect
+  end
 end

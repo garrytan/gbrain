@@ -553,6 +553,10 @@ module PostGenerationCore
     body = structured[:body]
     # Strip horizontal rules — LLM sometimes generates them despite instructions
     body = body.gsub(/\n---\n|\n___\n|\n\*\*\*\n/, "\n\n") if body
+    # Hat tip attribution for posts generated from member article ideas
+    if body && @post.article_idea&.user&.name.present?
+      body = body.rstrip + "\n\n*Hat tip to Garry's List member #{@post.article_idea.user.name} for suggesting this article.*"
+    end
     content = {
       "tldr" => structured[:tldr],
       "body" => body,

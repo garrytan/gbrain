@@ -200,7 +200,8 @@ CREATE TABLE public.posts (
     search_vector tsvector,
     publish_at timestamp(6) without time zone,
     synthesis_context jsonb,
-    fact_check_reviewed_at timestamp(6) without time zone
+    fact_check_reviewed_at timestamp(6) without time zone,
+    article_idea_id bigint
 );
 
 
@@ -695,6 +696,42 @@ CREATE SEQUENCE public.article_figure_mentions_id_seq
 --
 
 ALTER SEQUENCE public.article_figure_mentions_id_seq OWNED BY public.article_figure_mentions.id;
+
+
+--
+-- Name: article_ideas; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.article_ideas (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    body text NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    enrichment_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    post_id bigint,
+    admin_read_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: article_ideas_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.article_ideas_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: article_ideas_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.article_ideas_id_seq OWNED BY public.article_ideas.id;
 
 
 --
@@ -3921,6 +3958,13 @@ ALTER TABLE ONLY public.article_figure_mentions ALTER COLUMN id SET DEFAULT next
 
 
 --
+-- Name: article_ideas id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_ideas ALTER COLUMN id SET DEFAULT nextval('public.article_ideas_id_seq'::regclass);
+
+
+--
 -- Name: article_views id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4568,6 +4612,14 @@ ALTER TABLE ONLY public.article_entity_mentions
 
 ALTER TABLE ONLY public.article_figure_mentions
     ADD CONSTRAINT article_figure_mentions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: article_ideas article_ideas_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_ideas
+    ADD CONSTRAINT article_ideas_pkey PRIMARY KEY (id);
 
 
 --
@@ -5529,6 +5581,27 @@ CREATE INDEX index_article_figure_mentions_on_article_analysis_id ON public.arti
 --
 
 CREATE INDEX index_article_figure_mentions_on_figure_id ON public.article_figure_mentions USING btree (figure_id);
+
+
+--
+-- Name: index_article_ideas_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_ideas_on_post_id ON public.article_ideas USING btree (post_id);
+
+
+--
+-- Name: index_article_ideas_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_ideas_on_status ON public.article_ideas USING btree (status);
+
+
+--
+-- Name: index_article_ideas_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_article_ideas_on_user_id ON public.article_ideas USING btree (user_id);
 
 
 --
@@ -6785,6 +6858,13 @@ CREATE INDEX index_posts_on_approved_by_id ON public.posts USING btree (approved
 
 
 --
+-- Name: index_posts_on_article_idea_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_article_idea_id ON public.posts USING btree (article_idea_id);
+
+
+--
 -- Name: index_posts_on_author_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7783,6 +7863,14 @@ ALTER TABLE ONLY public.x_threads
 
 
 --
+-- Name: posts fk_rails_0bef75fa87; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts
+    ADD CONSTRAINT fk_rails_0bef75fa87 FOREIGN KEY (article_idea_id) REFERENCES public.article_ideas(id);
+
+
+--
 -- Name: x_posts fk_rails_1069cc1479; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7796,6 +7884,14 @@ ALTER TABLE ONLY public.x_posts
 
 ALTER TABLE ONLY public.districts
     ADD CONSTRAINT fk_rails_10b0286cb8 FOREIGN KEY (jurisdiction_id) REFERENCES public.jurisdictions(id);
+
+
+--
+-- Name: article_ideas fk_rails_12a4f70ccd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_ideas
+    ADD CONSTRAINT fk_rails_12a4f70ccd FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE SET NULL;
 
 
 --
@@ -8455,6 +8551,14 @@ ALTER TABLE ONLY public.comment_subscriptions
 
 
 --
+-- Name: article_ideas fk_rails_ad7c9b573f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.article_ideas
+    ADD CONSTRAINT fk_rails_ad7c9b573f FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: article_crawls fk_rails_b07f3837a0; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8845,6 +8949,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260301144613'),
 ('20260301140756'),
 ('20260301060054'),
 ('20260301043008'),

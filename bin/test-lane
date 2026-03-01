@@ -5,7 +5,7 @@
 # Max 2 concurrent runners. A 3rd runner is blocked until a lane frees up.
 #
 # Lane claiming uses atomic mkdir (universally atomic on all filesystems).
-# Cleanup runs on EXIT, INT, TERM, HUP — including Ctrl-C and errors.
+# Cleanup kills the child test process and removes the lock on EXIT, INT, TERM, HUP.
 #
 # Usage:
 #   bin/test-lane                                       # All Rails tests
@@ -16,7 +16,10 @@
 # Lane architecture:
 #   Lane A: INSTANCE=${BASE}_a → garryslist_test_${BASE}_a-{0..7}
 #   Lane B: INSTANCE=${BASE}_b → garryslist_test_${BASE}_b-{0..7}
-#   Locks:  tmp/test_lanes/lane_{a,b}/ (dirs with pid file inside)
+#   Locks:  tmp/test_lanes/lane_{a,b}/ (dirs with pid, test_pid, heartbeat)
+#
+# Heartbeat: each test touches lock_dir/heartbeat via after_teardown hook in
+# test_helper.rb. If heartbeat is >5 min stale, the lane is reclaimed.
 
 set -e
 
@@ -45,8 +48,21 @@ BASE_INSTANCE="${INSTANCE:-default}"
 
 LOCK_DIR="tmp/test_lanes"
 CLAIMED_LANE=""
+TEST_PID=""
+
+# Kill a test process by PID (SIGTERM → wait → SIGKILL if still alive)
+kill_test_pid() {
+  local pid="$1"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    echo "Killing test process: PID $pid"
+    kill -TERM "$pid" 2>/dev/null
+    sleep 1
+    kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
+  fi
+}
 
 cleanup() {
+  kill_test_pid "$TEST_PID"
   if [ -n "$CLAIMED_LANE" ]; then
     rm -rf "$LOCK_DIR/$CLAIMED_LANE"
   fi
@@ -68,11 +84,33 @@ claim_lane() {
     old_pid=$(cat "$lock_path/pid" 2>/dev/null)
     if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
       echo "Cleaning stale lock: $lane (was PID $old_pid)"
+      # Kill orphaned test process if still running
+      if [ -f "$lock_path/test_pid" ]; then
+        kill_test_pid "$(cat "$lock_path/test_pid" 2>/dev/null)"
+      fi
       rm -rf "$lock_path"
       if mkdir "$lock_path" 2>/dev/null; then
         echo $$ > "$lock_path/pid"
         CLAIMED_LANE="$lane"
         return 0
+      fi
+    fi
+    # Parent PID is alive, but check heartbeat — tests may be stuck (>5 min)
+    if [ -f "$lock_path/heartbeat" ]; then
+      local stale_heartbeat
+      stale_heartbeat=$(find "$lock_path/heartbeat" -mmin +5 -print 2>/dev/null)
+      if [ -n "$stale_heartbeat" ]; then
+        echo "Reclaiming stale lane: $lane (heartbeat >5min old, tests stuck)"
+        if [ -f "$lock_path/test_pid" ]; then
+          kill_test_pid "$(cat "$lock_path/test_pid" 2>/dev/null)"
+        fi
+        kill -TERM "$old_pid" 2>/dev/null
+        rm -rf "$lock_path"
+        if mkdir "$lock_path" 2>/dev/null; then
+          echo $$ > "$lock_path/pid"
+          CLAIMED_LANE="$lane"
+          return 0
+        fi
       fi
     fi
   fi
@@ -105,9 +143,16 @@ bin/rails db:test:prepare 2>/dev/null
 # so db:test:prepare can't set it up. Run queue migrations explicitly.
 RAILS_ENV=test bin/rails db:migrate:queue 2>/dev/null
 
-# Run tests — don't use set -e exit behavior, capture exit code instead
+# Set heartbeat path so test_helper.rb touches it after each test
+export TEST_LANE_HEARTBEAT="$LOCK_DIR/$CLAIMED_LANE/heartbeat"
+touch "$TEST_LANE_HEARTBEAT"
+
+# Run tests in background so we can track the PID for cleanup
 set +e
-bin/rails test "$@"
+bin/rails test "$@" &
+TEST_PID=$!
+echo "$TEST_PID" > "$LOCK_DIR/$CLAIMED_LANE/test_pid"
+wait $TEST_PID
 exit_code=$?
 set -e
 

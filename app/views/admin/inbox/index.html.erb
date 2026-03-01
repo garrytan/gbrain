@@ -6,6 +6,10 @@
      data-detail-url="<%= conversation_admin_inbox_index_path(format: :json) %>"
      data-send-queued-url="<%= send_queued_admin_inbox_index_path %>"
      data-retry-failed-url="<%= retry_failed_admin_inbox_index_path %>"
+     data-article-idea-detail-url="<%= article_idea_detail_admin_inbox_index_path(format: :json) %>"
+     data-skip-article-idea-url="<%= skip_article_idea_admin_inbox_index_path %>"
+     data-unskip-article-idea-url="<%= unskip_article_idea_admin_inbox_index_path %>"
+     data-generate-from-idea-url="<%= generate_from_idea_admin_inbox_index_path %>"
      data-filter="<%= @filter || 'needs_review' %>"
      style="height: 100%;">
 </div>

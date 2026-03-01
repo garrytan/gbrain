@@ -18,9 +18,9 @@ import React, { useMemo, useCallback } from 'react';
  */
 export function useListNavigation<T>(
   filteredItems: T[],
-  selectedId: number | null,
-  setSelectedId: (id: number | null) => void,
-  getId: (item: T) => number = (item: any) => item.id,
+  selectedId: number | string | null,
+  setSelectedId: (id: number | string | null) => void,
+  getId: (item: T) => number | string = (item: any) => item.id,
 ) {
   const filteredIndex = useMemo(
     () => filteredItems.findIndex(item => getId(item) === selectedId),
@@ -39,7 +39,7 @@ export function useListNavigation<T>(
     }
   }, [filteredItems, filteredIndex, setSelectedId, getId]);
 
-  const removeItem = useCallback((itemId: number, setItems: React.Dispatch<React.SetStateAction<T[]>>) => {
+  const removeItem = useCallback((itemId: number | string, setItems: React.Dispatch<React.SetStateAction<T[]>>) => {
     setItems(prev => {
       const idx = prev.findIndex(item => getId(item) === itemId);
       const next = prev.filter(item => getId(item) !== itemId);

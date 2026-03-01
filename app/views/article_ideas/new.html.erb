@@ -1,0 +1,31 @@
+<% content_for(:title, "Submit Article Idea") %>
+
+<div class="max-w-2xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+  <h1 class="font-display text-3xl text-earth-dark mb-2">Submit an Article Idea</h1>
+  <p class="text-base text-hills mb-8">Suggest a topic or story for Garry's List to cover. We'll automatically find relevant sources and queue it for review.</p>
+
+  <%= form_with(model: @article_idea, class: "space-y-6") do |f| %>
+    <% if @article_idea.errors.any? %>
+      <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
+        <ul class="list-disc list-inside">
+          <% @article_idea.errors.full_messages.each do |msg| %>
+            <li><%= msg %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <div>
+      <label for="article_idea_body" class="block text-sm font-medium text-earth-dark mb-1">Your idea</label>
+      <%= f.text_area :body,
+        rows: 4,
+        placeholder: "What topic or story should we cover? Include any relevant context, links, or angles you think are important.",
+        class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base text-earth-dark placeholder:text-hills/50",
+        data: { controller: "autoresize" } %>
+    </div>
+
+    <div>
+      <%= f.submit "Submit Idea", class: "bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+    </div>
+  <% end %>
+</div>

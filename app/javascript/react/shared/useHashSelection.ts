@@ -5,6 +5,8 @@ import { useEffect, useRef } from 'react';
  *
  * Hash format: #{prefix}-{id}  (e.g. #conv-100, #email-42, #membership-123)
  *
+ * For string IDs (e.g. "idea_123"), the hash is #{prefix}-{stringId}.
+ *
  * - Writes hash when selectedId changes
  * - Reads hash on mount and on browser back/forward (hashchange event)
  * - Returns the ID parsed from the current hash (or null), so callers can
@@ -12,16 +14,22 @@ import { useEffect, useRef } from 'react';
  */
 export function useHashSelection(
   prefix: string,
-  selectedId: number | null,
-  setSelectedId: (id: number) => void,
-): number | null {
-  const pattern = new RegExp(`^#${prefix}-(\\d+)$`);
-  const initialRef = useRef<number | null>(null);
+  selectedId: number | string | null,
+  setSelectedId: (id: number | string) => void,
+): number | string | null {
+  const pattern = new RegExp(`^#${prefix}-(.+)$`);
+  const initialRef = useRef<number | string | null | undefined>(undefined);
 
   // Parse hash once on first call (synchronous, for use during initial data load)
-  if (initialRef.current === null) {
+  if (initialRef.current === undefined) {
     const match = window.location.hash.match(pattern);
-    initialRef.current = match ? Number(match[1]) : -1; // -1 = "checked, nothing found"
+    if (match) {
+      const val = match[1];
+      // If it looks numeric, parse as number; otherwise keep as string
+      initialRef.current = /^\d+$/.test(val) ? Number(val) : val;
+    } else {
+      initialRef.current = null;
+    }
   }
 
   // Write hash when selection changes
@@ -38,12 +46,15 @@ export function useHashSelection(
   useEffect(() => {
     const readHash = () => {
       const match = window.location.hash.match(pattern);
-      if (match) setSelectedId(Number(match[1]));
+      if (match) {
+        const val = match[1];
+        setSelectedId(/^\d+$/.test(val) ? Number(val) : val);
+      }
     };
     readHash();
     window.addEventListener('hashchange', readHash);
     return () => window.removeEventListener('hashchange', readHash);
   }, [pattern, setSelectedId]);
 
-  return initialRef.current === -1 ? null : initialRef.current;
+  return initialRef.current === undefined ? null : initialRef.current;
 }

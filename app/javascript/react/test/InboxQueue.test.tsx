@@ -129,6 +129,10 @@ const defaultProps: InboxQueueProps = {
   detailUrl: '/admin/inbox/conversation.json',
   sendQueuedUrl: '/admin/inbox/send_queued',
   retryFailedUrl: '/admin/inbox/retry_failed',
+  articleIdeaDetailUrl: '/admin/inbox/article_idea_detail.json',
+  skipArticleIdeaUrl: '/admin/inbox/skip_article_idea',
+  unskipArticleIdeaUrl: '/admin/inbox/unskip_article_idea',
+  generateFromIdeaUrl: '/admin/inbox/generate_from_idea',
   csrfToken: 'test-csrf-token',
   filter: 'needs_review',
 };

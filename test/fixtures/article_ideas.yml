@@ -1,0 +1,63 @@
+# Article idea fixtures for testing
+#
+# Status lifecycle: pending → enriching → enriched → generating → generated
+#                    pending → skipped (admin) → pending (unskip)
+
+pending_idea:
+  user: verified_user
+  body: "Write about the new housing bill that just passed in Sacramento"
+  status: pending
+  enrichment_data: <%= {}.to_json %>
+
+enriching_idea:
+  user: verified_user
+  body: "Coverage of the BART extension to San Jose and its impact on commuters"
+  status: enriching
+  enrichment_data: <%= {}.to_json %>
+
+enriched_idea:
+  user: verified_user
+  body: "Analysis of SF's new public safety policies and their effectiveness"
+  status: enriched
+  enrichment_data: <%= { clusters: [{ headline: "SF Public Safety", articles: [{ title: "Article 1", url: "https://example.com/1" }] }], query: "SF public safety", article_count: 1 }.to_json %>
+
+enriched_unread_idea:
+  user: admin_user
+  body: "Deep dive into California water policy and drought management"
+  status: enriched
+  enrichment_data: <%= { clusters: [{ headline: "CA Water", articles: [] }], query: "CA water", article_count: 0 }.to_json %>
+  admin_read_at: null
+
+enriched_read_idea:
+  user: verified_user
+  body: "Article about school board reforms in Oakland"
+  status: enriched
+  enrichment_data: <%= { clusters: [], query: "Oakland schools", article_count: 0 }.to_json %>
+  admin_read_at: <%= 1.hour.ago.to_fs(:db) %>
+
+generating_idea:
+  user: verified_user
+  body: "How the tech layoffs are affecting Bay Area small businesses"
+  status: generating
+  enrichment_data: <%= {}.to_json %>
+  post: published_post
+
+generated_idea:
+  user: verified_user
+  body: "The impact of remote work on SF commercial real estate"
+  status: generated
+  enrichment_data: <%= {}.to_json %>
+  post: draft_post
+
+skipped_idea:
+  user: verified_user
+  body: "Something not quite right for the platform"
+  status: skipped
+  enrichment_data: <%= {}.to_json %>
+  admin_read_at: <%= 2.hours.ago.to_fs(:db) %>
+
+failed_idea:
+  user: verified_user
+  body: "Enrichment failed for this one"
+  status: failed
+  enrichment_data: <%= {}.to_json %>

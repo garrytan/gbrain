@@ -2,7 +2,8 @@ import React from 'react';
 import { statusIcon, statusColor } from './helpers';
 
 export interface ListItem {
-  id: number;
+  id: number | string;
+  type?: 'conversation' | 'article_idea';
   label: string;
   subLabel: string;
   status: string;
@@ -61,8 +62,8 @@ export function SidebarSearch({ value, onChange, placeholder }: {
 
 export function ItemList({ items, selectedId, onSelect, emptyMessage }: {
   items: ListItem[];
-  selectedId: number | null;
-  onSelect: (id: number) => void;
+  selectedId: number | string | null;
+  onSelect: (id: number | string) => void;
   emptyMessage?: string;
 }) {
   return (
@@ -88,6 +89,11 @@ export function ItemList({ items, selectedId, onSelect, emptyMessage }: {
             <span className="text-xs shrink-0" style={{ color: isSelected ? 'rgba(255,255,255,0.8)' : statusColor(item.status) }}>
               {statusIcon(item.status)}
             </span>
+            {item.type === 'article_idea' && (
+              <span className={`shrink-0 px-1 py-0.5 text-[9px] font-bold rounded ${isSelected ? 'bg-white/20' : 'bg-amber-100 text-amber-700'}`}>
+                IDEA
+              </span>
+            )}
             <span className="font-medium truncate">
               {item.label}
             </span>

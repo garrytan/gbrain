@@ -47,6 +47,8 @@ export function statusIcon(status: string): string {
   switch (status) {
     case 'approved': return '\u25CF'; // filled circle
     case 'pending': return '\u25CB'; // open circle
+    case 'enriching': return '\u25D0'; // half circle (processing)
+    case 'enriched': return '\u25CB'; // open circle (ready for review)
     case 'generating': return '\u25D0'; // half circle
     case 'generated': return '\u25CB';
     case 'sending': return '\u25D0';
@@ -61,6 +63,8 @@ export function statusColor(status: string): string {
   switch (status) {
     case 'approved': return '#2563eb';
     case 'pending': return '#6b7280';
+    case 'enriching': return '#d97706';
+    case 'enriched': return '#6b7280';
     case 'generating': return '#d97706';
     case 'generated': return '#6b7280';
     case 'sending': return '#d97706';

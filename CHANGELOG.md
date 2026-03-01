@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.0.0] - 2026-03-01
+
+### Added
+- **Article idea submission** — approved members can submit article ideas via a simple textarea (Submit Idea link in navbar)
+- **Polymorphic admin inbox** — article ideas appear alongside email conversations in the admin inbox with amber "IDEA" badge
+- **Exa enrichment pipeline** — submitted ideas are automatically enriched with source clusters via Exa search before admin review
+- **Generate from idea** — admins select tier (Quick/LFG) and generate posts directly from enriched ideas with pre-computed sources
+- **Hat tip attribution** — generated posts include "Hat tip to Garry's List member {name} for suggesting this article" in the body
+- `ArticleIdea` model with state machine: pending → enriching → enriched → generating → generated (with skipped/failed branches)
+- `PostCreationService` — replaces `PostFromUrlsService` with optional URL support and article idea linkage
+- `ArticleIdeaEnrichmentJob` on `:default` queue for non-blocking source discovery
+- `InboxConversationQuery` concern extracted from inbox controller for cleaner polymorphism
+- Shared `SourceClusters.tsx` component (extracted from AdminBar) for reuse in inbox
+- Widened `ItemList`, `useListNavigation`, `useHashSelection` types to support string IDs
+
+### Changed
+- Admin "Posts" nav link now goes directly to pending posts page
+- Ideas in `generating` status now stay visible in inbox "to review" section
+- Admins can view any article idea show page (not scoped to own ideas)
+
 ## [1.10.18.0] - 2026-03-01
 
 ### Added

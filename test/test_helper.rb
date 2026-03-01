@@ -8,6 +8,17 @@ require_relative "support/failure_scenario_helper"
 require_relative "support/api_fixture_helpers"
 require_relative "evals/support/eval_logger"
 
+# Touch heartbeat file after each test so bin/test-lane can detect stuck runs
+if ENV["TEST_LANE_HEARTBEAT"]
+  module HeartbeatOnTestComplete
+    def after_teardown
+      super
+      FileUtils.touch(ENV["TEST_LANE_HEARTBEAT"])
+    end
+  end
+  Minitest::Test.prepend(HeartbeatOnTestComplete)
+end
+
 module ActiveSupport
   class TestCase
     # Run tests in parallel with specified workers

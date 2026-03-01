@@ -1,0 +1,47 @@
+<% content_for(:title, "Article Idea Submitted") %>
+
+<div class="max-w-2xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+  <div class="mb-8">
+    <h1 class="font-display text-3xl text-earth-dark mb-2">Idea Submitted</h1>
+    <p class="text-base text-hills">Thanks for your suggestion! Our editorial team will review it.</p>
+  </div>
+
+  <div class="space-y-6">
+    <div>
+      <h2 class="text-sm font-medium text-hills mb-1">Your idea</h2>
+      <p class="text-base text-earth-dark whitespace-pre-wrap"><%= @article_idea.body %></p>
+    </div>
+
+    <div>
+      <h2 class="text-sm font-medium text-hills mb-1">Status</h2>
+      <% case @article_idea.status %>
+      <% when "pending", "enriching" %>
+        <p class="text-base text-earth-dark flex items-center gap-2">
+          <svg class="w-4 h-4 text-bridge animate-spin" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+          </svg>
+          Finding relevant sources...
+        </p>
+      <% when "enriched" %>
+        <p class="text-base text-earth-dark flex items-center gap-2">
+          <svg class="w-4 h-4 text-green-600" fill="currentColor" viewBox="0 0 20 20">
+            <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/>
+          </svg>
+          Sources found — queued for editorial review.
+        </p>
+      <% when "generating", "generated" %>
+        <p class="text-base text-earth-dark flex items-center gap-2">
+          <svg class="w-4 h-4 text-green-600" fill="currentColor" viewBox="0 0 20 20">
+            <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/>
+          </svg>
+          Your idea is being turned into an article!
+        </p>
+      <% when "failed" %>
+        <p class="text-base text-bridge">We had trouble finding sources for this idea, but our team will still review it.</p>
+      <% end %>
+    </div>
+
+    <%= link_to "Submit another idea", new_article_idea_path, class: "text-bridge hover:text-bridge-dark text-sm font-medium" %>
+  </div>
+</div>
