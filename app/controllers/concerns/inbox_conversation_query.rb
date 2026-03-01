@@ -322,7 +322,20 @@ module InboxConversationQuery
     raw_html = reply.html_body.presence
     plain_body = reply.extracted_body || reply.raw_body
     raw_html ||= plain_body if looks_like_html?(plain_body)
-    raw_html ? sanitize_html(raw_html) : nil
+    return nil unless raw_html
+
+    html = sanitize_html(raw_html)
+    convert_markdown_links(html)
+  end
+
+  # Convert markdown [text](url) patterns to <a> tags in sanitized HTML.
+  # Only matches http/https URLs to prevent javascript: injection.
+  def convert_markdown_links(html)
+    html.gsub(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/) do
+      text = Regexp.last_match(1)
+      url = Regexp.last_match(2)
+      %(<a href="#{ERB::Util.html_escape(url)}" target="_blank" rel="noopener noreferrer">#{ERB::Util.html_escape(text)}</a>)
+    end
   end
 
   def looks_like_html?(text)
