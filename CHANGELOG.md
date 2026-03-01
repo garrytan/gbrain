@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.14.0] - 2026-02-28
+
+### Added
+- **Admin database tools for chat agent** — 4 new tools give admins SQL query, schema exploration, user lookup, and pre-built stats directly in the chat interface
+- `QueryDatabaseTool` — read-only SQL with pg_query AST validation, 10s timeout, 100-row cap, column blocklist (password_digest, stripe_session_id), and audit logging
+- `ReadModelSchemaTool` — AR column/association introspection and model file reading; supports "list" mode to enumerate all models
+- `LookupUserTool` — find users by ID, email, or name (ILIKE) with eager-loaded membership and screening data
+- `AdminStatsTool` — pre-built metrics across 5 categories (members, content, engagement, applications, emails) with configurable period
+- **Admin model switcher** — admins can select Haiku/Sonnet/Opus and thinking mode (none/adaptive/extended) per message
+- **Token usage tracking** — per-message token counts, model name, and estimated cost displayed for admin users via SSE `token_usage` event
+- **Copy buttons on chat messages** — hover-visible buttons to copy response, input, or reasoning traces to clipboard
+- Domain knowledge appended to admin system prompt: tool routing, entity relationships, status enums, SQL templates, gotchas, admin links, and PII handling rules
+- 48 new Ruby tests (19 query_database, 10 read_model_schema, 10 lookup_user, 9 admin_stats) and 8 eval cases covering tool dispatch, security, and regression
+
 ## [1.10.13.0] - 2026-02-28
 
 ### Added
