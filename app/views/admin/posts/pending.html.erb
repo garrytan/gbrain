@@ -25,7 +25,8 @@
         data-react-component="AdminPostTable"
         data-context="pending"
         data-posts="<%= @posts.map { |p|
-          sa = p.structured_content&.dig("source_audit")
+          fc = p.structured_content&.dig("fact_check")
+          fc_summary = fc ? { status: fc["status"], actionable: fc.dig("summary", "actionable") || 0, advisory: fc.dig("summary", "advisory") || 0, red: fc.dig("summary", "red") || 0, yellow: fc.dig("summary", "yellow") || 0 } : nil
           {
             id: p.id, title: p.title, status: p.status, generation_status: p.generation_status,
             tldr: p.tldr, published_at: (p.display_date || p.created_at)&.iso8601,
@@ -35,14 +36,8 @@
             edit_url: edit_admin_post_path(p), view_url: post_path(p),
             pin_url: pin_admin_post_path(p), unpin_url: unpin_admin_post_path(p),
             generation_tier: p.generation_tier, versions_url: admin_post_post_versions_path(p),
-            source_audit: sa ? {
-              claims_found: sa["claims_found"].to_i,
-              claims_sourced: sa["claims_sourced"].to_i,
-              claims_unverifiable: sa["claims_unverifiable"].to_i,
-              warnings_count: Array(sa["warnings"]).size,
-              error: sa["error"],
-              skipped: sa["skipped"]
-            } : nil
+            fact_check_summary: fc_summary,
+            fact_check_url: fact_check_admin_post_path(p)
           }
         }.to_json %>"
       ></div>

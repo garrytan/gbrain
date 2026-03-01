@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.2.2] - 2026-03-01
+
+### Fixed
+- **Pending review "Sources" column** — replaced broken source audit badges (showing "Error" on every post) with fact-check status badges showing review state (Pending/Reviewed) and issue counts (red/yellow)
+
 ## [1.11.2.1] - 2026-03-01
 
 ### Fixed

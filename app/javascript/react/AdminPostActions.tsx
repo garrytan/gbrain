@@ -28,7 +28,7 @@ interface Post {
   unpin_url?: string;
   generation_tier?: Tier | null;
   versions_url?: string;
-  source_audit?: { claims_found: number; claims_sourced: number; claims_unverifiable: number; warnings_count: number; error?: string; skipped?: string } | null;
+  fact_check_url?: string;
   fact_check_summary?: {
     status: 'pending_review' | 'reviewed' | null;
     actionable: number;
@@ -271,7 +271,7 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
         <ListTierBadge post={currentPost} />
       </td>
       <td className="px-3 py-2.5 border-b border-fog align-top">
-        <SourceAuditBadge post={currentPost} />
+        <FactCheckBadge post={currentPost} />
       </td>
       <td className="px-3 py-2.5 border-b border-fog align-top">
         {currentPost.channels.length > 0 ? (
@@ -522,7 +522,7 @@ function StatusBadge({ post }: { post: Post }) {
       {post.generation_status === 'failed' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Gen Failed</span>}
       {post.pinned && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-bridge text-white rounded">HERO</span>}
       <ListTierBadge post={post} />
-      <SourceAuditBadge post={post} />
+      <FactCheckBadge post={post} />
     </span>
   );
 }
@@ -545,35 +545,24 @@ function ListTierBadge({ post }: { post: Post }) {
   return <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded ${cls}`}>{label}</span>;
 }
 
-function SourceAuditBadge({ post }: { post: Post }) {
-  const audit = post.source_audit;
-  if (!audit) return <span className="text-hills text-xs">-</span>;
+function FactCheckBadge({ post }: { post: Post }) {
+  const fc = post.fact_check_summary;
+  if (!fc) return <span className="text-hills text-xs">-</span>;
 
-  if (audit.error) {
-    return <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded" title={audit.error}>Error</span>;
-  }
-  if (audit.skipped) {
-    return <span className="text-hills text-xs" title={audit.skipped}>Skipped</span>;
-  }
+  const red = fc.red || 0;
+  const yellow = fc.yellow || 0;
 
-  const hasWarnings = audit.warnings_count > 0;
-  const sourced = audit.claims_sourced;
-  const found = audit.claims_found;
-
-  if (found === 0) {
-    return <span className="text-hills text-xs">No claims</span>;
-  }
-
-  return (
-    <div className="flex flex-col gap-0.5">
-      <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded ${hasWarnings ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
-        {sourced}/{found} sourced
-      </span>
-      {hasWarnings && (
-        <span className="text-xs text-amber-600">{audit.warnings_count} unverified</span>
-      )}
-    </div>
+  const badge = fc.status === 'reviewed' ? (
+    <span className="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Reviewed</span>
+  ) : (red > 0 || yellow > 0) ? (
+    <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">
+      {red > 0 && <span>{red}R</span>}{red > 0 && yellow > 0 && ' '}{yellow > 0 && <span>{yellow}Y</span>}
+    </span>
+  ) : (
+    <span className="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Pending</span>
   );
+
+  return post.fact_check_url ? <a href={post.fact_check_url} className="hover:opacity-80">{badge}</a> : badge;
 }
 
 function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPostRowProps) {
@@ -787,7 +776,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
             <tr className="bg-fog">
               <th className={`${thBase} text-left`}>Title</th>
               <th className={`${thBase} text-left`}>Tier</th>
-              <th className={`${thBase} text-left`}>Sources</th>
+              <th className={`${thBase} text-left`}>Fact Check</th>
               <th className={`${thBase} text-left`}>Channels</th>
               <th className={`${thBase} text-left`}>Published</th>
               <th className={`${thBase} text-left`}>Status</th>

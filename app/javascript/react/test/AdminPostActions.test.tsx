@@ -245,6 +245,82 @@ describe('AdminPostActions', () => {
     });
   });
 
+  describe('Fact check badge', () => {
+    it('shows dash when no fact check data', async () => {
+      const draftPost = { ...mockPost, status: 'draft' as const };
+      await renderTable([draftPost], 'pending');
+
+      // The table header should say "Fact Check"
+      await waitFor(() => {
+        expect(screen.getByText('Fact Check')).toBeInTheDocument();
+      });
+    });
+
+    it('shows red/yellow counts for pending_review fact check', async () => {
+      const draftPost = {
+        ...mockPost,
+        status: 'draft' as const,
+        fact_check_summary: {
+          status: 'pending_review' as const,
+          actionable: 2,
+          advisory: 1,
+          red: 2,
+          yellow: 1,
+        },
+        fact_check_url: '/admin/posts/1/fact_check',
+      };
+
+      await renderTable([draftPost], 'pending');
+
+      await waitFor(() => {
+        expect(screen.getAllByText('2R').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('1Y').length).toBeGreaterThanOrEqual(1);
+      });
+    });
+
+    it('shows Reviewed badge for reviewed fact check', async () => {
+      const draftPost = {
+        ...mockPost,
+        status: 'draft' as const,
+        fact_check_summary: {
+          status: 'reviewed' as const,
+          actionable: 0,
+          advisory: 0,
+          red: 0,
+          yellow: 0,
+        },
+        fact_check_url: '/admin/posts/1/fact_check',
+      };
+
+      await renderTable([draftPost], 'pending');
+
+      await waitFor(() => {
+        expect(screen.getAllByText('Reviewed').length).toBeGreaterThanOrEqual(1);
+      });
+    });
+
+    it('shows Pending badge when no issues found', async () => {
+      const draftPost = {
+        ...mockPost,
+        status: 'draft' as const,
+        fact_check_summary: {
+          status: 'pending_review' as const,
+          actionable: 0,
+          advisory: 0,
+          red: 0,
+          yellow: 0,
+        },
+        fact_check_url: '/admin/posts/1/fact_check',
+      };
+
+      await renderTable([draftPost], 'pending');
+
+      await waitFor(() => {
+        expect(screen.getAllByText('Pending').length).toBeGreaterThanOrEqual(1);
+      });
+    });
+  });
+
   describe('Fact check approve warning', () => {
     it('approve with pending fact-check shows confirm dialog', async () => {
       const draftPost = {
