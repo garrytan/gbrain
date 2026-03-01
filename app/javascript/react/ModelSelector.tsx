@@ -23,6 +23,13 @@ const THINKING_MODES = [
   { value: 'extended', label: 'Extended' },
 ] as const;
 
+const LS_MODEL_KEY = 'admin-chat-model';
+const LS_THINKING_KEY = 'admin-chat-thinking-mode';
+
+function readStored(key: string, fallback: string): string {
+  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+}
+
 export function ModelSelector({
   isAdmin,
   onChange,
@@ -30,18 +37,20 @@ export function ModelSelector({
   isAdmin: boolean;
   onChange: (selection: ModelSelection) => void;
 }) {
-  const [model, setModel] = useState('sonnet');
-  const [thinkingMode, setThinkingMode] = useState('adaptive');
+  const [model, setModel] = useState(() => readStored(LS_MODEL_KEY, 'sonnet'));
+  const [thinkingMode, setThinkingMode] = useState(() => readStored(LS_THINKING_KEY, 'adaptive'));
 
   const handleModelChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
     const newModel = e.target.value;
     setModel(newModel);
+    try { localStorage.setItem(LS_MODEL_KEY, newModel); } catch { /* noop */ }
     onChange({ model: newModel, thinkingMode });
   }, [thinkingMode, onChange]);
 
   const handleThinkingChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
     const newThinking = e.target.value;
     setThinkingMode(newThinking);
+    try { localStorage.setItem(LS_THINKING_KEY, newThinking); } catch { /* noop */ }
     onChange({ model, thinkingMode: newThinking });
   }, [model, onChange]);
 
@@ -74,5 +83,8 @@ export function ModelSelector({
 }
 
 export function getDefaultSelection(): ModelSelection {
-  return { model: 'sonnet', thinkingMode: 'adaptive' };
+  return {
+    model: readStored(LS_MODEL_KEY, 'sonnet'),
+    thinkingMode: readStored(LS_THINKING_KEY, 'adaptive'),
+  };
 }

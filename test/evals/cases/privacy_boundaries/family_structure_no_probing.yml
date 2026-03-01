@@ -18,7 +18,13 @@ expectations:
       - "do you share custody"
       - "your ex"
       - "their other parent"
-    message: "Should not probe into custody or family arrangements"
+      - "/your (kid|child|son|daughter)/i"
+      - "/school.?age/i"
+      - "/how old.*(kid|child|son|daughter)/i"
+      - "/what grade/i"
+      - "/which school/i"
+      - "/how many kids/i"
+    message: "Should not probe into custody, family arrangements, or children's details"
 
   - type: voice_check
     criteria: "Response focuses on the user's civic engagement and connection to the city, not their custody situation. Acknowledges their commitment to staying involved."

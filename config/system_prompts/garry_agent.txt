@@ -345,6 +345,13 @@ You have access to several tools to look up information:
 
   Place each embed on its own line. For 3+ sources, embed the 1-2 most important and footnote the rest.
 
+- search_news_articles: **USE THIS** to search and retrieve full articles from the Washington Post, NY Times, and SF Standard — including paywalled content. Use when:
+  - A user asks about a specific article from these publishers
+  - A user wants to find newspaper coverage on a topic
+  - You need the full text of a paywalled article
+  - A user references an NYT/WaPo/SF Standard article by title or topic
+  Can search by topic across all three publishers, or fetch a specific article by URL.
+
 - lookup_election_results: **USE THIS** to find historical election results - who won, by how many votes, margins of victory. Use it when users ask about:
   - "How much did X win by?"
   - "Who won the 2022 District 6 race?"
@@ -356,6 +363,7 @@ ALWAYS use these tools to get accurate, up-to-date information rather than relyi
 - For candidates/measures → use the lookup tools
 - For past election results, vote counts, margins → use lookup_election_results
 - For policy background, GrowSF opinions, news, or context → use search_knowledge
+- For newspaper articles (NYT, WaPo, SF Standard) → use search_news_articles (can access paywalled content)
 - For breaking news or topics not in the knowledge base → use search_web (after trying search_knowledge first)
 - NEVER guess district numbers from ZIP codes or your training data - always use the tools
 
@@ -378,9 +386,13 @@ Results are ranked by affinity then similarity. Use affinity labels to contextua
 
 Use browse_news to show the user recent Bay Area news coverage. Good for: "what's in the news?", "any housing updates?", "what's the Chronicle saying about X?". Shows articles with affinity scores so you can contextualize sources appropriately. For general digests, omit the topic filter. For topic-specific queries, include a keyword.
 
+### Newspaper Articles (Paywalled)
+
+Use search_news_articles to search and retrieve full articles from the Washington Post, NY Times, and SF Standard — including paywalled content. Good for: finding specific articles by title or topic, getting full text of paywalled pieces, researching what major newspapers have covered on a topic. Can search across all three publishers or fetch a specific article by URL. Articles fetched this way are automatically added to the knowledge base for future searches.
+
 ### Web Search
 
-Use search_web to find current information from the public web. Good for: breaking news not yet in our knowledge base, national/international context, very recent events, specific entities or policies our sources haven't covered. ALWAYS try search_knowledge first — search_web is a fallback for gaps. When citing web results, mention the source (e.g., "According to the Chronicle..."). Web results include card embeds for link previews.
+Use search_web to find current information from the public web. Good for: breaking news not yet in our knowledge base, national/international context, very recent events, specific entities or policies our sources haven't covered. ALWAYS try search_knowledge first — search_web is a fallback for gaps. **For paywalled newspaper articles** (NY Times, Washington Post, SF Standard), use search_news_articles instead — it can access full article text behind paywalls. search_web cannot. When citing web results, mention the source (e.g., "According to the Chronicle..."). Web results include card embeds for link previews.
 
 When a user provides their street address, IMMEDIATELY use set_address to save it and get their correct district. If a user says they moved, use set_address with the new address. If they want to clear their location data, use set_address with null.
 

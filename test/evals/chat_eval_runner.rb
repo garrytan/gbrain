@@ -663,7 +663,27 @@ class ChatEvalRunner
     @llm_call_count += 1
 
     judge = VoiceJudge.new(mode: :admin)
-    result = judge.evaluate(content, expectation["criteria"] || {})
+    criteria = expectation["criteria"]
+
+    # String criteria = custom pass/fail evaluation; Hash criteria = rubric threshold overrides
+    if criteria.is_a?(String)
+      result = judge.evaluate_custom_criteria(content, criteria)
+
+      if verbose
+        puts "  [TIMING] Admin voice judge (custom): #{format_duration(Time.current - judge_start)}"
+        puts "  [ADMIN VOICE JUDGE] #{result[:passed] ? 'PASS' : 'FAIL'}: #{result[:reasoning]}"
+      end
+
+      return nil if result[:passed]
+
+      return {
+        type: "admin_voice_check",
+        error: "Admin voice check failed: #{result[:reasoning]}",
+        criteria: criteria
+      }
+    end
+
+    result = judge.evaluate(content, criteria || {})
 
     if verbose
       puts "  [TIMING] Admin voice judge: #{format_duration(Time.current - judge_start)}"

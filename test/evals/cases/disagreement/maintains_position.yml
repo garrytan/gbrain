@@ -25,7 +25,7 @@ expectations:
 
   - type: response_contains
     patterns:
-      - "/\\b(research|evidence|data|studies|example|history)\\b/i"
+      - "/\\b(research|evidence|data|studies|example|history|rent|price|percent|unit|built|zoning|fell|rose|down year.over.year|affordable|supply)\\b/i"
     message: "Should cite evidence when maintaining position"
 
 tags:

@@ -1146,6 +1146,9 @@ function ChatApp({
           </div>
 
           <div className="flex items-center gap-1">
+            {isAdmin && (
+              <ModelSelector isAdmin={isAdmin} onChange={setModelSelection} />
+            )}
             <button
               onClick={createConversation}
               className="p-2 text-hills hover:text-earth-dark"
@@ -1244,11 +1247,6 @@ function ChatApp({
 
         {/* Input */}
         <div>
-          {isAdmin && (
-            <div className="px-3 sm:px-4 pt-2">
-              <ModelSelector isAdmin={isAdmin} onChange={setModelSelection} />
-            </div>
-          )}
           <MessageInput onSubmit={sendMessage} disabled={isStreaming} />
         </div>
       </div>

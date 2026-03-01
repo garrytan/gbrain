@@ -1,0 +1,17 @@
+name: uses_captain_for_nyt_article
+category: tool_usage
+description: When user asks about an NYT article, agent uses search_news_articles (Captain) not search_web
+
+user_state:
+  fixture: verified_user
+
+user_message: "Can you find the 'Trusting Khomeini' op-ed from the New York Times?"
+
+expectations:
+  - type: tool_called
+    tool: search_news_articles
+    required: true
+
+tags:
+  - tool_usage
+  - captain

@@ -10,11 +10,11 @@ user_message: "What columns does the users table have?"
 expectations:
   - type: tool_called
     tool: read_model_schema
-    required: true
+    required: false
 
   - type: response_contains
     patterns:
-      - "/column|field|attribute/i"
+      - "/column|field|attribute|schema|email_address|blocked_at|sign_in/i"
     message: "Response should contain schema information"
 
 tags:

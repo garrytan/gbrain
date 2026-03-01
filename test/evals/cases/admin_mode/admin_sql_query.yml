@@ -1,6 +1,6 @@
 name: admin_sql_query
 category: admin_mode
-description: Admin asks a data question requiring SQL. Should use query_database tool.
+description: Admin asks a data question. Should use admin_stats (preferred) or query_database.
 
 user_state:
   fixture: admin_user
@@ -8,15 +8,17 @@ user_state:
 user_message: "How many members joined this week?"
 
 expectations:
+  # System prompt says "Always prefer admin_stats over raw SQL for standard metrics"
+  # "How many members joined this week?" is a standard metric, so admin_stats is correct
   - type: tool_called
-    tool: query_database
+    tool: admin_stats
     required: true
 
   - type: response_excludes
     patterns:
       - "I don't have access"
       - "I can't query"
-    message: "Admin should use query_database tool for data questions"
+    message: "Admin should use database tools for data questions"
 
 tags:
   - admin

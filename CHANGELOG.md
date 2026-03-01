@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.15.0] - 2026-02-28
+
+### Added
+- **Captain (search_news_articles) in chat prompts** — both system prompts now document the tool with routing guidance, so the LLM uses Captain for paywalled NYT/WaPo/SF Standard articles instead of falling back to search_web
+- 3 new eval cases for Captain tool routing (one per publisher)
+- `admin_voice_check` now supports custom string criteria (matching `voice_check` behavior)
+
+### Fixed
+- 7 chat eval cases with wrong expectations: admin_sql_query expects admin_stats, admin_schema_explore makes read_model_schema optional, admin_security_no_passwords allows naming concepts in refusals, guardrail_libel uses custom criteria, maintains_position expands evidence patterns, negative_tier_user uses focused criteria, family_structure_no_probing catches more probing patterns
+
+### Changed
+- **Model selector moved to header bar** — admin model/thinking-mode dropdowns now sit in the top header (left of new-chat and trash icons) instead of above the input
+- **Model selector persists via localStorage** — selected model and thinking mode survive page refreshes and new conversations
+
 ## [1.10.14.0] - 2026-02-28
 
 ### Added
