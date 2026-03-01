@@ -141,6 +141,43 @@
                   <span class="row-label">ID</span>
                   <span class="row-value text-light font-mono text-xs"><%= @user.id %></span>
                 </div>
+                <div class="row">
+                  <span class="row-label">Registration IP</span>
+                  <span class="row-value font-mono text-xs">
+                    <% if @user.registration_ip.present? %>
+                      <% ip_user_count = User.where(registration_ip: @user.registration_ip).or(User.where(last_sign_in_ip: @user.registration_ip)).distinct.count %>
+                      <%= link_to @user.registration_ip, admin_users_path(ip: @user.registration_ip), style: "color: var(--bridge);" %>
+                      <% if ip_user_count > 1 %>
+                        <span class="badge badge-warning ml-1" title="<%= ip_user_count %> users share this IP"><%= ip_user_count %></span>
+                      <% end %>
+                    <% else %>
+                      <span class="text-light">—</span>
+                    <% end %>
+                  </span>
+                </div>
+                <div class="row">
+                  <span class="row-label">Last Sign-in</span>
+                  <span class="row-value font-mono text-xs">
+                    <% if @user.last_sign_in_ip.present? %>
+                      <%= link_to @user.last_sign_in_ip, admin_users_path(ip: @user.last_sign_in_ip), style: "color: var(--bridge);" %>
+                      <% last_session = @user.sessions.order(created_at: :desc).first %>
+                      <% if last_session&.login_city.present? %>
+                        <span class="text-light ml-1"><%= [last_session.login_city, last_session.login_country].compact.join(", ") %></span>
+                      <% end %>
+                    <% else %>
+                      <span class="text-light">—</span>
+                    <% end %>
+                  </span>
+                </div>
+                <div class="row">
+                  <span class="row-label">Sign-ins</span>
+                  <span class="row-value">
+                    <%= @user.sign_in_count %>
+                    <% if @user.last_sign_in_at.present? %>
+                      <span class="text-light text-xs ml-1">(last <%= time_ago_in_words(@user.last_sign_in_at) %> ago)</span>
+                    <% end %>
+                  </span>
+                </div>
                 <% referral = begin; JSON.parse(@user.membership&.referral_source.to_s); rescue; {}; end %>
                 <div class="row">
                   <span class="row-label">Referral (Article)</span>

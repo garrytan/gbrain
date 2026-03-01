@@ -69,6 +69,33 @@ class UserTest < ActiveSupport::TestCase
     refute_includes discovered_emails, "verified@example.com"
   end
 
+  # ─── registration_ip callback ──────────────────────────────
+
+  test "before_create sets registration_ip from Current.registration_ip" do
+    Current.registration_ip = "203.0.113.42"
+    user = User.create!(email_address: "ip-test-#{SecureRandom.hex(4)}@example.com")
+    assert_equal "203.0.113.42", user.registration_ip
+  ensure
+    Current.reset
+  end
+
+  test "before_create does not overwrite explicit registration_ip" do
+    Current.registration_ip = "203.0.113.42"
+    user = User.new(email_address: "ip-test-#{SecureRandom.hex(4)}@example.com", registration_ip: "10.0.0.1")
+    user.save!
+    assert_equal "10.0.0.1", user.registration_ip
+  ensure
+    Current.reset
+  end
+
+  test "before_create leaves registration_ip nil when Current.registration_ip is nil" do
+    Current.registration_ip = nil
+    user = User.create!(email_address: "ip-test-#{SecureRandom.hex(4)}@example.com")
+    assert_nil user.registration_ip
+  ensure
+    Current.reset
+  end
+
   # ─── avatar validation ──────────────────────────────────────
 
   test "accepts valid image content types for avatar" do

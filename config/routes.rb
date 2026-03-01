@@ -426,6 +426,10 @@ Rails.application.routes.draw do
     resources :ballotpedia_imports, only: [:index, :show, :create] do
       member { get :import_status }
     end
+    resource :user_map, only: [:show] do
+      get :data, on: :member
+      get :summary, on: :member
+    end
     resources :feature_flags, only: [:index, :update]
     resources :digests, only: [:index, :show, :create] do
       member do

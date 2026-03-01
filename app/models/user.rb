@@ -228,10 +228,17 @@ class User < ApplicationRecord
     first_name_extracted.presence || name.to_s.split.first
   end
 
+  # Set registration IP from request context on first creation
+  before_create :set_registration_ip
+
   # Queue first name extraction when name changes
   after_update :extract_first_name_if_name_changed
 
   private
+
+  def set_registration_ip
+    self.registration_ip ||= Current.registration_ip
+  end
 
   def extract_first_name_if_name_changed
     if saved_change_to_name? && name.present?

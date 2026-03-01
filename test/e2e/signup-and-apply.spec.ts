@@ -309,3 +309,27 @@ test.describe('TOS uncheck after email expand', () => {
     await expect(oauthLink).not.toHaveClass(/opacity-50/);
   });
 });
+
+// ═══════════════════════════════════════════════════════
+// Flow 8: Login Page Google OAuth
+// ═══════════════════════════════════════════════════════
+
+test.describe('Login page Google OAuth', () => {
+  test('Login page Google OAuth does not redirect to apply', async ({ page }) => {
+    // Capture server response from /auth/google to check the redirect target
+    const responsePromise = page.waitForResponse((resp) => resp.url().includes('/auth/google'));
+
+    await page.goto('/session/new');
+    const googleLink = page.getByRole('link', { name: /sign in with google/i });
+    await expect(googleLink).toBeVisible();
+
+    await googleLink.click();
+    const response = await responsePromise;
+
+    // The server should NOT redirect to /apply (that was the bug).
+    // It should redirect to Google OAuth (302 to accounts.google.com)
+    // or error if credentials aren't configured — either way, not /apply.
+    const location = response.headers()['location'] || '';
+    expect(location).not.toContain('/apply');
+  });
+});

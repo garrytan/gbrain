@@ -2931,7 +2931,11 @@ CREATE TABLE public.sessions (
     updated_at timestamp(6) without time zone NOT NULL,
     user_agent character varying,
     user_id bigint NOT NULL,
-    impersonating_user_id bigint
+    impersonating_user_id bigint,
+    login_latitude numeric(10,7),
+    login_longitude numeric(10,7),
+    login_city character varying,
+    login_country character varying
 );
 
 
@@ -3584,7 +3588,11 @@ CREATE TABLE public.users (
     force_password_reset boolean DEFAULT false NOT NULL,
     comment_notifications boolean DEFAULT true NOT NULL,
     date_of_birth date,
-    comments_require_approval boolean DEFAULT false NOT NULL
+    comments_require_approval boolean DEFAULT false NOT NULL,
+    registration_ip character varying,
+    last_sign_in_ip character varying,
+    sign_in_count integer DEFAULT 0 NOT NULL,
+    last_sign_in_at timestamp(6) without time zone
 );
 
 
@@ -5336,6 +5344,13 @@ CREATE INDEX index_admin_audit_events_on_admin_user_id ON public.admin_audit_eve
 
 
 --
+-- Name: index_admin_audit_events_on_ip_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_admin_audit_events_on_ip_address ON public.admin_audit_events USING btree (ip_address);
+
+
+--
 -- Name: index_admin_audit_events_on_target_type_and_target_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6967,6 +6982,13 @@ CREATE INDEX index_races_on_primary_race_id ON public.races USING btree (primary
 
 
 --
+-- Name: index_sessions_on_ip_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_sessions_on_ip_address ON public.sessions USING btree (ip_address);
+
+
+--
 -- Name: index_sessions_on_user_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7359,6 +7381,13 @@ CREATE UNIQUE INDEX index_users_on_email_address ON public.users USING btree (em
 
 
 --
+-- Name: index_users_on_last_sign_in_ip; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_users_on_last_sign_in_ip ON public.users USING btree (last_sign_in_ip);
+
+
+--
 -- Name: index_users_on_primary_district_type_and_primary_district_code; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7370,6 +7399,13 @@ CREATE INDEX index_users_on_primary_district_type_and_primary_district_code ON p
 --
 
 CREATE UNIQUE INDEX index_users_on_provider_and_uid ON public.users USING btree (provider, uid) WHERE ((provider IS NOT NULL) AND (uid IS NOT NULL));
+
+
+--
+-- Name: index_users_on_registration_ip; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_users_on_registration_ip ON public.users USING btree (registration_ip);
 
 
 --
@@ -8718,6 +8754,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260228183429'),
 ('20260228061001'),
 ('20260228060639'),
 ('20260228010931'),

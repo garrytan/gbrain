@@ -1,0 +1,21 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">User Map</h1>
+  </div>
+
+  <%# AI Summary %>
+  <div class="mb-3">
+    <%= turbo_frame_tag "user_map_summary", src: summary_admin_user_map_path, loading: :lazy do %>
+      <div class="card p-4">
+        <p class="text-muted text-xs">Loading summary...</p>
+      </div>
+    <% end %>
+  </div>
+
+  <%# React Map Widget %>
+  <div id="user-map-widget"
+       data-react-component="UserMap"
+       data-data-url="<%= data_admin_user_map_path %>"
+       data-google-maps-api-key="<%= Rails.application.credentials.dig(:google, :maps_api_key) %>">
+  </div>
+</div>

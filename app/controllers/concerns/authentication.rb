@@ -43,6 +43,7 @@ module Authentication
     end
 
     def set_current_session
+      Current.registration_ip = real_client_ip
       resume_session
     end
 
@@ -77,10 +78,40 @@ module Authentication
     end
 
     def start_new_session_for(user)
-      user.sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip).tap do |new_session|
+      ip = real_client_ip
+      user.sessions.create!(user_agent: request.user_agent, ip_address: ip).tap do |new_session|
         Current.session = new_session
         cookies.signed.permanent[CookieNames.session] = { value: new_session.id, httponly: true, same_site: :lax }
+
+        # IP tracking — must not break login if columns missing or error
+        begin
+          user.update_columns(
+            last_sign_in_ip: ip,
+            last_sign_in_at: Time.current,
+            sign_in_count: user.sign_in_count + 1,
+            registration_ip: user.registration_ip || ip
+          )
+        rescue => e
+          Rails.logger.error("[IP Tracking] Failed to update user #{user.id}: #{e.message}")
+        end
+
+        # GeoIP resolve — sub-millisecond local lookup
+        geo = GeoipService.lookup(ip)
+        if geo
+          new_session.update_columns(
+            login_latitude: geo[:latitude],
+            login_longitude: geo[:longitude],
+            login_city: geo[:city],
+            login_country: geo[:country]
+          )
+        end
       end
+    end
+
+    # Real client IP, accounting for Fly.io proxy.
+    # Matches Rack::Attack.real_ip in config/initializers/rack_attack.rb.
+    def real_client_ip
+      request.get_header("HTTP_FLY_CLIENT_IP") || request.remote_ip
     end
 
     def terminate_session

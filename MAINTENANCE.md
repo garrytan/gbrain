@@ -188,6 +188,13 @@ rake telemetry:stats    # Show ProcessingRun statistics
 
 **Admin UI:** `/admin/processing_runs` — visual dashboard for job runs and outcomes.
 
+### GeoIP Rake Tasks
+
+```bash
+rake geoip:download           # Download MaxMind GeoLite2-City database (requires license key in credentials)
+rake geoip:backfill_sessions   # Backfill GeoIP lat/lng/city/country on existing sessions
+```
+
 ### Sentry Daily Loop
 
 1. `rake sentry:issues` — check for unresolved errors
