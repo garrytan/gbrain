@@ -96,8 +96,10 @@ module Chat
     #
     # Event flow (per iteration):
     #   user_message → (thinking_start → thinking_chunk* → thinking_block_end)?
-    #                → chunk* → (tool_start → tool_result)* → (reasoning_end | answer_start)
+    #                → chunk* → (tool_start → tool_execute? → tool_result)*
+    #                → (reasoning_end | answer_start)
     #                → ... (repeat for next iteration) ... → done
+    #                → token_usage (admin only)
     #
     # Reasoning trace classification:
     #   :thinking events     → persisted as "model_thinking" traces (real Claude thinking)
@@ -119,7 +121,9 @@ module Chat
       service = ChatResponderService.new(
         conversation: @conversation,
         user_message: user_message,
-        skip_user_message: is_retry
+        skip_user_message: is_retry,
+        model_override: is_admin ? params[:model] : nil,
+        thinking_mode: is_admin ? params[:thinking_mode] : nil
       )
 
       # Send user message event (skip on retry — message already rendered from page load)
@@ -258,6 +262,19 @@ module Chat
       assistant_msg&.reload
       rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
       sse_write("done", { id: assistant_msg&.id, html: rendered_html })
+
+      # Emit token usage for admin cost tracking
+      if is_admin && assistant_msg&.metadata
+        token_meta = assistant_msg.metadata
+        if token_meta["input_tokens"] || token_meta["output_tokens"]
+          sse_write("token_usage", {
+            input_tokens: token_meta["input_tokens"],
+            output_tokens: token_meta["output_tokens"],
+            model: token_meta["model"]
+          })
+        end
+      end
+
       enqueue_classification_job
 
     rescue ActionController::Live::ClientDisconnected

@@ -166,7 +166,9 @@ module Chat
       ChatResponderService.expects(:new).with(
         conversation: @conversation,
         user_message: "Hello",
-        skip_user_message: true
+        skip_user_message: true,
+        model_override: nil,
+        thinking_mode: nil
       ).returns(stub(call: {
         content: "Response",
         metadata: {},
@@ -269,6 +271,103 @@ module Chat
       assert_equal 2, thinking_traces.length
       assert_equal "I should search for housing data.", thinking_traces[0]["content"]
       assert_equal "Now I can synthesize the results.", thinking_traces[1]["content"]
+    end
+
+    # ─── Model/thinking params ─────────────────────────────────
+
+    test "admin stream passes model param to service" do
+      admin = users(:admin_user)
+      sign_in_as(admin)
+      conversation = admin.chat_conversations.create!(title: "Admin Test")
+
+      ChatResponderService.expects(:new).with(
+        conversation: conversation,
+        user_message: "Hello",
+        skip_user_message: false,
+        model_override: "opus",
+        thinking_mode: "extended"
+      ).returns(stub(call: {
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      }))
+
+      conversation.chat_messages.create!(role: "user", content: "Hello")
+      conversation.chat_messages.create!(role: "assistant", content: "Response")
+
+      post stream_chat_conversation_messages_path(conversation),
+        params: { content: "Hello", model: "opus", thinking_mode: "extended" }
+
+      assert_equal "text/event-stream", response.headers["Content-Type"]
+    end
+
+    test "non-admin stream ignores model param" do
+      ChatResponderService.expects(:new).with(
+        conversation: @conversation,
+        user_message: "Hello",
+        skip_user_message: false,
+        model_override: nil,
+        thinking_mode: nil
+      ).returns(stub(call: {
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      }))
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Response")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello", model: "opus", thinking_mode: "extended" }
+
+      assert_equal "text/event-stream", response.headers["Content-Type"]
+    end
+
+    test "admin stream emits token_usage SSE event" do
+      admin = users(:admin_user)
+      sign_in_as(admin)
+      conversation = admin.chat_conversations.create!(title: "Admin Test")
+
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      })
+
+      conversation.chat_messages.create!(role: "user", content: "Hello")
+      conversation.chat_messages.create!(
+        role: "assistant",
+        content: "Response",
+        metadata: { "input_tokens" => 500, "output_tokens" => 200, "model" => "claude-sonnet-4-6" }
+      )
+
+      post stream_chat_conversation_messages_path(conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      assert_includes body, "event: token_usage"
+      assert_includes body, "input_tokens"
+    end
+
+    test "non-admin stream omits token_usage SSE event" do
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(
+        role: "assistant",
+        content: "Response",
+        metadata: { "input_tokens" => 500, "output_tokens" => 200, "model" => "claude-sonnet-4-6" }
+      )
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      refute_includes body, "event: token_usage"
     end
 
     test "stream without retry=1 emits user_message event normally" do
