@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.12.0] - 2026-02-28
+
+### Added
+- IP tracking on user sign-in — records `current_sign_in_ip`, `last_sign_in_ip`, `sign_in_count`, and sign-in timestamps on the User model, plus `last_ip` on sessions
+- `GeoipService` for resolving IP addresses to city/state/country using MaxMind GeoLite2 database
+- Rake tasks `geoip:download` and `geoip:lookup[ip]` for managing the GeoIP database
+- Admin User Map page (`/admin/user_map`) with Google Maps + deck.gl heatmap visualization of user sign-in locations
+- IP address and geo-location display on admin user show page
+- 19 Playwright E2E authorization security tests covering non-admin access, blocked users, and unauthenticated redirects
+
+### Fixed
+- Comment moderation E2E test using unscoped locator that matched sidebar widget
+
 ## [1.10.11.1] - 2026-02-28
 
 ### Fixed
