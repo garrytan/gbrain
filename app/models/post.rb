@@ -288,6 +288,11 @@ class Post < ApplicationRecord
   # Check if post is currently being processed (any processing state)
   PROCESSING_STATUSES = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_fact_check fact_checking].freeze
 
+  # Statuses that indicate a long-running job should be running but may be stuck.
+  # Used by StaleRunCleanupService and admin reingest_all_failed.
+  # Excludes fact_checking (short operation) and comparing_versions (transient).
+  STUCK_GENERATION_STATUSES = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write].freeze
+
   def generation_processing?
     PROCESSING_STATUSES.include?(generation_status)
   end

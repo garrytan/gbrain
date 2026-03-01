@@ -19,6 +19,7 @@
 #   - Per-item timeout (5 minutes)
 #   - Overall timeout awareness (don't start work if no time left)
 #   - ProcessingOutcome tracking for observability
+#   - Batch-level timeout on .wait() (prevents indefinite hangs)
 #   - SYNCHRONOUS_MODE for debugging
 #   - Smart error handling (4xx vs 5xx, rate limits)
 #   - Two-phase error handling in crawl_safely (fetch vs post-process)
@@ -77,7 +78,7 @@ module ParallelContentProcessor
       pio_log "Pass #{pass}: #{pending_work.size} items"
 
       # Process in batches
-      process_batches(pending_work)
+      process_batches(pending_work, overall_timeout: overall_timeout)
 
       # Reload bundle to pick up newly created records
       bundle.reload
@@ -159,7 +160,7 @@ module ParallelContentProcessor
   # BATCH PROCESSING
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def process_batches(pending_work)
+  def process_batches(pending_work, overall_timeout: OVERALL_TIMEOUT)
     batch_num = 0
     pending_work.each_slice(BATCH_SIZE) do |batch|
       batch_num += 1
@@ -188,8 +189,10 @@ module ParallelContentProcessor
           end
         end
 
-        # Wait for batch to complete
-        Concurrent::Promises.zip(*futures).wait!
+        # Wait for batch to complete (with timeout to prevent indefinite hangs)
+        remaining = overall_timeout - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @job_start_time)
+        resolved = Concurrent::Promises.zip(*futures).wait([remaining, 30].max)
+        raise Timeout::Error, "Batch wait exceeded timeout (#{remaining.round}s remaining)" unless resolved
       end
     end
   end

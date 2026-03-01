@@ -145,6 +145,23 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
     assert_operator @processor.current_pass, :<=, 1
   end
 
+  test "batch wait raises Timeout::Error when futures exceed remaining time" do
+    # Set job_start_time far in the past so remaining time is minimal
+    @processor.job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) - 14.minutes.to_i
+
+    # Create work that will hang (sleep longer than remaining time)
+    hanging_work = [{ type: :crawl, record: @article_source }]
+    @processor.stubs(:process_work_item).with do |work|
+      sleep 120  # Sleep longer than the 30s minimum wait
+    end
+
+    # Should raise Timeout::Error because remaining time is ~1 minute
+    # but the minimum wait floor is 30 seconds
+    assert_raises(Timeout::Error) do
+      @processor.process_batches(hanging_work, overall_timeout: 15.minutes)
+    end
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # SYNCHRONOUS_MODE TESTS
   # ═══════════════════════════════════════════════════════════════════════════

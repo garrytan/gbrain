@@ -115,6 +115,12 @@ production:
     queue: low
     schedule: every 5 minutes
 
+  # Stale processing run cleanup - recover stuck jobs every 15 minutes
+  stale_run_cleanup:
+    class: StaleRunCleanupJob
+    queue: low
+    schedule: every 15 minutes
+
   # RAG sync - daily maintenance at 4am (after db backup)
   # Uses bulk queue so it doesn't starve low-queue work (runs 30+ min)
   rag_sync_daily:

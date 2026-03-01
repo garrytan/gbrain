@@ -67,7 +67,7 @@ class Admin::PostsController < Admin::BaseController
 
   def reingest_all_failed
     # Reset and reingest all stuck/failed posts
-    stuck_statuses = %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write failed]
+    stuck_statuses = Post::STUCK_GENERATION_STATUSES + %w[failed]
     stuck_posts = Post.where(generation_status: stuck_statuses).where.not(content_bundle_id: nil)
     count = 0
 
