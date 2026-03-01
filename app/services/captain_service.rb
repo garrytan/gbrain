@@ -99,21 +99,29 @@ class CaptainService
       }
     end
 
-    # Search all supported datasets for a query.
-    # Makes 3 sequential HTTP calls (one per dataset). Worst case ~90s if all timeout,
-    # but real-world responses are <2s each.
+    # Search all supported datasets for a query in parallel.
+    # Makes 3 parallel HTTP calls (one per dataset). Wall-clock time ≈ slowest single call.
     # Returns combined results across all publishers.
     def search_all(query, limit_per_dataset: 5)
+      futures = DATASETS.each_value.map do |dataset|
+        Concurrent::Promises.future do
+          { dataset: dataset, result: search(dataset, query, limit: limit_per_dataset) }
+        rescue Error => e
+          Rails.logger.warn("[CaptainService] search_all error for #{dataset}: #{e.message}")
+          { dataset: dataset, error: "#{dataset}: #{e.message}" }
+        end
+      end
+
       results = []
       errors = []
-
-      DATASETS.each_value do |dataset|
-        begin
-          result = search(dataset, query, limit: limit_per_dataset)
-          results.concat(result[:results])
-        rescue Error => e
-          errors << "#{dataset}: #{e.message}"
-          Rails.logger.warn("[CaptainService] search_all error for #{dataset}: #{e.message}")
+      futures.each do |future|
+        outcome = future.value(30) # 30s timeout per dataset
+        if outcome.nil?
+          errors << "timeout waiting for Captain dataset"
+        elsif outcome[:error]
+          errors << outcome[:error]
+        else
+          results.concat(outcome[:result][:results])
         end
       end
 

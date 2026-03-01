@@ -477,7 +477,8 @@
     border-bottom-color: var(--color-fog-dark);
   }
 
-  .tab--active {
+  .tab--active,
+  .tab.active {
     color: var(--color-earth-dark);
     border-bottom-color: var(--color-earth-dark);
   }
@@ -529,7 +530,8 @@
       border-left-color: var(--color-fog-dark);
     }
 
-    .tab--active {
+    .tab--active,
+    .tab.active {
       background: white;
       border-left-color: var(--color-bridge);
     }

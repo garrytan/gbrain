@@ -47,8 +47,11 @@ known_issues:
 
 expectations:
   - type: item_count_range
-    min: 5
-    max: 20
+    min: 7
+    max: 25
+  - type: has_severity
+    severity: yellow
+    min: 3
   - type: proposed_text_present
   - type: current_text_in_body
   - type: quality_check

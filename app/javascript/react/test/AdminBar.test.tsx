@@ -1592,4 +1592,58 @@ describe('AdminBar', () => {
       expect(confirm).not.toHaveBeenCalled();
     });
   });
+
+  describe('Fact Check Nav Link', () => {
+    it('shows Fact Check nav link when fact_check_summary present', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        fact_check_summary: {
+          status: 'pending_review',
+          actionable: 1,
+          advisory: 1,
+          red: 1,
+          yellow: 1,
+        },
+        fact_check_url: '/admin/posts/1/fact_check',
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const link = screen.getByRole('link', { name: /Fact Check/i });
+      expect(link).toBeInTheDocument();
+      expect(link).toHaveAttribute('href', '/admin/posts/1/fact_check');
+    });
+
+    it('hides Fact Check nav link when no fact_check_summary', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        fact_check_summary: null,
+        fact_check_url: '/admin/posts/1/fact_check',
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.queryByRole('link', { name: /Fact Check/i })).not.toBeInTheDocument();
+    });
+
+    it('shows red/yellow count badge in Fact Check nav link', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        fact_check_summary: {
+          status: 'pending_review',
+          actionable: 3,
+          advisory: 2,
+          red: 2,
+          yellow: 3,
+        },
+        fact_check_url: '/admin/posts/1/fact_check',
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const link = screen.getByRole('link', { name: /Fact Check/i });
+      expect(link).toHaveTextContent('2R');
+      expect(link).toHaveTextContent('3Y');
+    });
+  });
 });

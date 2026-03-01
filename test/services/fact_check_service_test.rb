@@ -164,6 +164,49 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert_equal "claim_1", claims.first[:id]
   end
 
+  test "retries extraction when first pass returns 0 claims" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    empty_response = {
+      content: "", tool_use: nil,
+      metadata: { model: "test", input_tokens: 100, output_tokens: 10, latency_ms: 100 },
+      usage: { input_tokens: 100, output_tokens: 10 }
+    }
+    retry_response = {
+      content: "",
+      tool_use: [{
+        id: "tu_1", name: "report_claims",
+        input: { "claims" => [
+          { "text" => "voted 8-3", "category" => "statistic", "context_sentence" => "Board voted 8-3", "has_existing_link" => false }
+        ] }
+      }],
+      metadata: { model: "test", input_tokens: 200, output_tokens: 50, latency_ms: 200 },
+      usage: { input_tokens: 200, output_tokens: 50 }
+    }
+
+    # First call (extraction) returns empty, second call (retry) returns claims
+    call_count = 0
+    LlmClient.any_instance.stubs(:chat).with { |**args|
+      call_count += 1
+      true
+    }.returns(empty_response).then.returns(retry_response).then.returns({
+      content: "", tool_use: [{ id: "tu_3", name: "condense_evidence", input: { "condensed" => [] } }],
+      metadata: { model: "test", input_tokens: 50, output_tokens: 30, latency_ms: 50 },
+      usage: { input_tokens: 50, output_tokens: 30 }
+    }).then.returns({
+      content: "", tool_use: [{ id: "tu_4", name: "report_fact_check", input: { "items" => [
+        { "claim_id" => "claim_1", "confidence" => 0.9, "type" => "verified", "severity" => "green", "category" => "factual_error", "commentary" => "ok", "context_sentence" => "ctx" }
+      ] } }],
+      metadata: { model: "test", input_tokens: 100, output_tokens: 50, latency_ms: 100 },
+      usage: { input_tokens: 100, output_tokens: 50 }
+    })
+
+    result = service.check
+
+    assert result["tool_log"]["extraction_retry"], "Should record extraction retry in tool_log"
+    assert result["items"].size >= 1, "Should produce items after retry"
+  end
+
   test "extract_claims returns empty array when no tool_use" do
     service = FactCheckService.new(body: @body, mode: :editor)
 
@@ -211,14 +254,14 @@ class FactCheckServiceTest < ActiveSupport::TestCase
   test "parallel_evidence_blast searches Exa when available" do
     WebSearchService.unstub(:available?)
     WebSearchService.stubs(:available?).returns(true)
-    WebSearchService.expects(:search).with(
-      "voted 8-3", num_results: 3, include_content: true, category: "news"
-    ).returns({
+    WebSearchService.expects(:search).with { |query, **_opts|
+      query.include?("voted 8-3")  # Query expansion adds context, but claim text is always present
+    }.returns({
       results: [{ title: "Vote Article", url: "https://news.com/vote", content: "8-3 vote text", score: 0.8 }]
     })
 
     service = FactCheckService.new(body: @body, mode: :editor)
-    claims = [{ id: "claim_1", text: "voted 8-3", has_existing_link: false, existing_link_url: "" }]
+    claims = [{ id: "claim_1", text: "voted 8-3", context_sentence: "Board of Supervisors voted 8-3", has_existing_link: false, existing_link_url: "" }]
 
     evidence = service.send(:parallel_evidence_blast, claims)
 
@@ -524,8 +567,8 @@ class FactCheckServiceTest < ActiveSupport::TestCase
       Some text here. {{tweet:https://x.com/elonmusk/status/123456}} and more text.
       Also {{tweet:https://twitter.com/sfmayor/status/789012|compact}} here.
     BODY
-    service = FactCheckService.new(body: body_with_tweets, mode: :editor)
 
+    # Stub XApiService.new BEFORE creating the service so @x_api gets set in constructor
     mock_api = mock("x_api")
     mock_api.stubs(:fetch_tweets).returns([
       { "id" => "123456", "text" => "Elon tweet text", "author" => { "username" => "elonmusk" } },
@@ -533,8 +576,11 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     ])
     mock_api.stubs(:full_text).with(has_entry("id", "123456")).returns("Elon tweet text")
     mock_api.stubs(:full_text).with(has_entry("id", "789012")).returns("Mayor tweet text")
+    Rails.application.credentials.stubs(:dig).with(:x, :bearer_token).returns("test-token")
+    Rails.application.credentials.stubs(:dig).with(:xai, :api_key).returns(nil)
     XApiService.stubs(:new).returns(mock_api)
 
+    service = FactCheckService.new(body: body_with_tweets, mode: :editor)
     result = service.send(:fetch_embedded_tweets)
 
     assert_equal 2, result.size
@@ -552,16 +598,17 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert_equal({}, result)
   end
 
-  test "fetch_embedded_tweets rescues XApiService errors" do
+  test "fetch_embedded_tweets rescues when X API not available" do
     body_with_tweet = "Text {{tweet:https://x.com/user/status/111}} here."
+    # Don't set bearer_token → @x_api stays nil → raises "X API not available"
+    Rails.application.credentials.stubs(:dig).with(:x, :bearer_token).returns(nil)
+    Rails.application.credentials.stubs(:dig).with(:xai, :api_key).returns(nil)
+
     service = FactCheckService.new(body: body_with_tweet, mode: :editor)
-
-    XApiService.stubs(:new).raises(RuntimeError.new("X API bearer token not configured"))
-
     result = service.send(:fetch_embedded_tweets)
 
     assert_equal({}, result)
-    assert_equal "X API bearer token not configured", service.instance_variable_get(:@tool_log)["embedded_tweets"]["error"]
+    assert_equal "X API not available", service.instance_variable_get(:@tool_log)["embedded_tweets"]["error"]
   end
 
   test "parallel_evidence_blast injects embedded tweet as primary source" do
@@ -678,6 +725,68 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert_equal 1, filtered.size
   end
 
+  test "auto-flags unjudged claims with specific numbers" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [
+      { id: "claim_1", text: "ridership is down 40%", category: "statistic", context_sentence: "BART ridership down 40%", has_existing_link: false },
+      { id: "claim_2", text: "$30 million per month", category: "statistic", context_sentence: "Burning $30 million", has_existing_link: false },
+      { id: "claim_3", text: "an opinion about transit", category: "cause_effect", context_sentence: "Transit is important", has_existing_link: false }
+    ]
+    # No items from judge — all claims were skipped
+    items = []
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    auto_items = filtered.select { |i| i["id"].to_s.start_with?("fc_auto_") }
+    assert_equal 2, auto_items.size, "Should auto-flag the two claims with specific numbers"
+    assert auto_items.all? { |i| i["type"] == "advisory" && i["severity"] == "yellow" }
+    assert auto_items.all? { |i| i["category"] == "unsourced" }
+  end
+
+  test "auto-flag skips claims with existing links" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [
+      { id: "claim_1", text: "cost $2.3 million", category: "statistic", context_sentence: "Cost $2.3 million", has_existing_link: true, existing_link_url: "https://example.com" }
+    ]
+    items = []
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    assert_equal 0, filtered.size, "Should not auto-flag claims with existing links"
+  end
+
+  test "auto-flag skips claims already judged" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [
+      { id: "claim_1", text: "cost $2.3 million", category: "statistic", context_sentence: "Cost", has_existing_link: false }
+    ]
+    items = [
+      { "type" => "verified", "severity" => "green", "claim_id" => "claim_1", "confidence" => 0.9, "commentary" => "Confirmed" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    auto_items = filtered.select { |i| i["id"].to_s.start_with?("fc_auto_") }
+    assert_equal 0, auto_items.size, "Should not auto-flag claims already judged"
+  end
+
+  test "auto-flag items bypass confidence floor filter" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [
+      { id: "claim_1", text: "cost $2.3 million", category: "statistic", context_sentence: "Cost", has_existing_link: false }
+    ]
+    # Start with no items — auto-flagging will add one with confidence 0.5
+    items = []
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    # Auto-flagged item has confidence 0.5, below min_advisory_confidence of 0.6
+    # But it should NOT be filtered out
+    auto_items = filtered.select { |i| i["id"].to_s.start_with?("fc_auto_") }
+    assert_equal 1, auto_items.size, "Auto-flagged items should bypass confidence floor"
+    assert_equal 0.5, auto_items.first["confidence"]
+  end
+
   test "filter populates tool_log with filter stats" do
     service = FactCheckService.new(body: @body, mode: :editor)
     claims = [
@@ -731,6 +840,261 @@ class FactCheckServiceTest < ActiveSupport::TestCase
   # RESULT STRUCTURE
   # ─────────────────────────────────────────────────────────
 
+  # ─────────────────────────────────────────────────────
+  # BUNDLE SOURCE CROSS-REFERENCE
+  # ─────────────────────────────────────────────────────
+
+  test "bundle cross-reference finds matching sources from content_bundle" do
+    # Create mock post with content_bundle
+    mock_source = mock("content_source")
+    mock_source.stubs(:ai_readable_content).returns("The Board of Supervisors voted 8-3 to approve the housing plan in January 2026.")
+    mock_source.stubs(:title).returns("SF Chronicle Article")
+    mock_source.stubs(:source_url).returns("https://sfchronicle.com/article")
+
+    mock_bundle = mock("content_bundle")
+    mock_bundle.stubs(:content_sources).returns([mock_source])
+
+    mock_post = mock("post")
+    mock_post.stubs(:content_bundle).returns(mock_bundle)
+
+    service = FactCheckService.new(body: @body, mode: :editor, post: mock_post)
+    claim = { text: "voted 8-3 to approve the housing plan", context_sentence: "Board voted 8-3", has_existing_link: false }
+
+    results = service.send(:search_bundle_sources, claim)
+
+    assert_equal 1, results.size
+    assert_equal "bundle", results.first[:source]
+    assert_equal "SF Chronicle Article", results.first[:title]
+    assert_equal "https://sfchronicle.com/article", results.first[:url]
+  end
+
+  test "bundle cross-reference returns empty when no post" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claim = { text: "voted 8-3", context_sentence: "Board voted 8-3", has_existing_link: false }
+
+    results = service.send(:search_bundle_sources, claim)
+
+    assert_equal [], results
+  end
+
+  test "bundle cross-reference returns empty when claim terms don't match" do
+    mock_source = mock("content_source")
+    mock_source.stubs(:ai_readable_content).returns("Completely unrelated article about cooking recipes and food preparation techniques.")
+    mock_source.stubs(:title).returns("Recipe Article")
+    mock_source.stubs(:source_url).returns("https://example.com")
+
+    mock_bundle = mock("content_bundle")
+    mock_bundle.stubs(:content_sources).returns([mock_source])
+
+    mock_post = mock("post")
+    mock_post.stubs(:content_bundle).returns(mock_bundle)
+
+    service = FactCheckService.new(body: @body, mode: :editor, post: mock_post)
+    claim = { text: "voted 8-3 to approve the housing plan", context_sentence: "Board voted 8-3", has_existing_link: false }
+
+    results = service.send(:search_bundle_sources, claim)
+
+    assert_equal 0, results.size
+  end
+
+  # ─────────────────────────────────────────────────────
+  # QUERY EXPANSION
+  # ─────────────────────────────────────────────────────
+
+  test "build_search_query combines claim text with context and title" do
+    body = "## Housing Crisis\nSome content about housing."
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    claim = { text: "voted 8-3", context_sentence: "Board of Supervisors voted 8-3 to approve", has_existing_link: false }
+    query = service.send(:build_search_query, claim)
+
+    assert_includes query, "voted 8-3"
+    assert_includes query, "Board of Supervisors voted 8-3 to approve"
+    assert_includes query, "Housing Crisis"
+  end
+
+  test "build_search_query omits context when same as claim text" do
+    body = "## Title\nContent."
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    claim = { text: "voted 8-3", context_sentence: "voted 8-3", has_existing_link: false }
+    query = service.send(:build_search_query, claim)
+
+    # Should not duplicate "voted 8-3"
+    assert_equal 1, query.scan("voted 8-3").size
+  end
+
+  test "build_search_query truncates to 200 chars" do
+    body = "## Title\nContent."
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    claim = { text: "a" * 100, context_sentence: "b" * 100, has_existing_link: false }
+    query = service.send(:build_search_query, claim)
+
+    assert query.length <= 200
+  end
+
+  test "post_title extracts title from markdown header" do
+    body = "## San Francisco Housing Vote\nContent here."
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    assert_equal "San Francisco Housing Vote", service.send(:post_title)
+  end
+
+  # ─────────────────────────────────────────────────────
+  # GROK WARNING
+  # ─────────────────────────────────────────────────────
+
+  test "Grok warning logged when API key missing" do
+    Rails.application.credentials.stubs(:dig).with(:xai, :api_key).returns(nil)
+    Rails.application.credentials.stubs(:dig).with(:x, :bearer_token).returns("test-token")
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    service.stubs(:extract_claims).returns([])
+
+    result = service.check
+
+    grok_log = result["tool_log"]["services"]["grok"]
+    assert_equal false, grok_log["available"]
+    assert_equal "xAI API key not configured", grok_log["warning"]
+  end
+
+  # ─────────────────────────────────────────────────────
+  # RESULT STRUCTURE
+  # ─────────────────────────────────────────────────────
+
+  # ─────────────────────────────────────────────────────
+  # X.COM LINK VALIDATION (XPost DB → API → fail)
+  # ─────────────────────────────────────────────────────
+
+  test "parallel_evidence_blast resolves x.com links from local XPost table" do
+    Rails.application.credentials.stubs(:dig).with(:x, :bearer_token).returns(nil)
+    Rails.application.credentials.stubs(:dig).with(:xai, :api_key).returns(nil)
+
+    mock_xpost = mock("xpost")
+    mock_xpost.stubs(:tweet_id).returns("123456")
+    XPost.stubs(:find_by).with(tweet_id: "123456").returns(mock_xpost)
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{
+      id: "claim_1", text: "Mayor said X", category: "attribution",
+      has_existing_link: true, existing_link_url: "https://x.com/sfmayor/status/123456"
+    }]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    assert_equal true, evidence["claim_1"][:link_status][:reachable]
+    assert_equal 200, evidence["claim_1"][:link_status][:status]
+  end
+
+  test "parallel_evidence_blast falls back to XPost.retrieve when not in local DB" do
+    Rails.application.credentials.stubs(:dig).with(:x, :bearer_token).returns(nil)
+    Rails.application.credentials.stubs(:dig).with(:xai, :api_key).returns(nil)
+
+    XPost.stubs(:find_by).with(tweet_id: "999999").returns(nil)
+    mock_retrieved = mock("retrieved_xpost")
+    XPost.stubs(:retrieve).with("999999").returns(mock_retrieved)
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{
+      id: "claim_1", text: "Some tweet", category: "statistic",
+      has_existing_link: true, existing_link_url: "https://x.com/user/status/999999"
+    }]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    assert_equal true, evidence["claim_1"][:link_status][:reachable]
+  end
+
+  test "parallel_evidence_blast marks missing tweets as unreachable" do
+    Rails.application.credentials.stubs(:dig).with(:x, :bearer_token).returns(nil)
+    Rails.application.credentials.stubs(:dig).with(:xai, :api_key).returns(nil)
+
+    XPost.stubs(:find_by).with(tweet_id: "404404").returns(nil)
+    XPost.stubs(:retrieve).with("404404").returns(nil)
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{
+      id: "claim_1", text: "Deleted tweet", category: "attribution",
+      has_existing_link: true, existing_link_url: "https://x.com/deleted_user/status/404404"
+    }]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    assert_equal false, evidence["claim_1"][:link_status][:reachable]
+    assert_equal 404, evidence["claim_1"][:link_status][:status]
+  end
+
+  test "parallel_evidence_blast uses HEAD for non-x.com URLs" do
+    Rails.application.credentials.stubs(:dig).with(:x, :bearer_token).returns(nil)
+    Rails.application.credentials.stubs(:dig).with(:xai, :api_key).returns(nil)
+
+    LinkValidatorService.expects(:validate).with(["https://sfchronicle.com/article"]).returns({
+      "https://sfchronicle.com/article" => { reachable: true, status: 200 }
+    })
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{
+      id: "claim_1", text: "article says", category: "attribution",
+      has_existing_link: true, existing_link_url: "https://sfchronicle.com/article"
+    }]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    assert_equal true, evidence["claim_1"][:link_status][:reachable]
+  end
+
+  # ─────────────────────────────────────────────────────
+  # POSITION ANNOTATION
+  # ─────────────────────────────────────────────────────
+
+  test "annotate_positions finds line and column for current_text" do
+    body = "Line one\nLine two has a claim here\nLine three"
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    items = [
+      { "current_text" => "a claim here", "context_sentence" => "Line two has a claim here" }
+    ]
+
+    result = service.send(:annotate_positions, items)
+
+    assert result.first["position"].present?
+    assert_equal 2, result.first["position"]["line"]
+    assert_equal 14, result.first["position"]["col"]
+    assert_equal 12, result.first["position"]["length"]
+  end
+
+  test "annotate_positions uses context_sentence when no current_text" do
+    body = "First line\nSecond line with context\nThird line"
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    items = [
+      { "current_text" => nil, "context_sentence" => "Second line with context" }
+    ]
+
+    result = service.send(:annotate_positions, items)
+
+    assert result.first["position"].present?
+    assert_equal 2, result.first["position"]["line"]
+  end
+
+  test "annotate_positions skips items with no body match" do
+    body = "Completely unrelated text"
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    items = [
+      { "current_text" => "this text does not exist", "context_sentence" => "also not in body" }
+    ]
+
+    result = service.send(:annotate_positions, items)
+
+    assert_nil result.first["position"]
+  end
+
+  # ─────────────────────────────────────────────────────
+  # RESULT STRUCTURE
+  # ─────────────────────────────────────────────────────
+
   test "build_result computes correct summary" do
     service = FactCheckService.new(body: @body, mode: :editor)
 
@@ -751,5 +1115,107 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert_equal 1, result["summary"]["red"]
     assert_equal 2, result["summary"]["yellow"]
     assert_equal 2, result["summary"]["green"]
+  end
+
+  # ─────────────────────────────────────────────────────
+  # DEDUPLICATION
+  # ─────────────────────────────────────────────────────
+
+  test "deduplicate_items collapses items with same context_sentence" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "verified", "severity" => "green", "confidence" => 0.9,
+        "context_sentence" => "The board voted 8-3.", "commentary" => "First" },
+      { "id" => "fc_2", "type" => "verified", "severity" => "green", "confidence" => 0.8,
+        "context_sentence" => "The board voted 8-3.", "commentary" => "Second" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    assert_equal 1, result.size
+    assert_equal "fc_1", result.first["id"]  # higher confidence kept
+    assert_equal 1, service.instance_variable_get(:@tool_log)["deduped_count"]
+  end
+
+  test "deduplicate_items keeps higher severity item" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "advisory", "severity" => "green", "confidence" => 0.9,
+        "context_sentence" => "Revenue grew 15%.", "commentary" => "Green" },
+      { "id" => "fc_2", "type" => "advisory", "severity" => "yellow", "confidence" => 0.7,
+        "context_sentence" => "Revenue grew 15%.", "commentary" => "Yellow" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    assert_equal 1, result.size
+    assert_equal "fc_2", result.first["id"]  # yellow > green
+  end
+
+  test "deduplicate_items skips blank context_sentence" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "verified", "severity" => "green", "confidence" => 0.9,
+        "context_sentence" => "", "commentary" => "First" },
+      { "id" => "fc_2", "type" => "verified", "severity" => "green", "confidence" => 0.8,
+        "context_sentence" => "", "commentary" => "Second" },
+      { "id" => "fc_3", "type" => "verified", "severity" => "green", "confidence" => 0.7,
+        "context_sentence" => nil, "commentary" => "Third" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    assert_equal 3, result.size  # all kept — blank context not grouped
+    assert_equal 0, service.instance_variable_get(:@tool_log)["deduped_count"]
+  end
+
+  test "deduplicate_items actionable beats advisory for same context" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "advisory", "severity" => "yellow", "confidence" => 0.9,
+        "context_sentence" => "Spending hit $2.5 billion.", "commentary" => "Advisory" },
+      { "id" => "fc_2", "type" => "actionable", "severity" => "red", "confidence" => 0.85,
+        "context_sentence" => "Spending hit $2.5 billion.", "commentary" => "Actionable" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    assert_equal 1, result.size
+    assert_equal "fc_2", result.first["id"]  # actionable > advisory
+    assert_equal 1, service.instance_variable_get(:@tool_log)["deduped_count"]
+  end
+
+  test "deduplicate_items collapses items with same current_text and proposed_text" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "actionable", "severity" => "red", "confidence" => 0.9,
+        "context_sentence" => "First sentence with the link.", "commentary" => "Broken link",
+        "current_text" => "https://cnbc.com/article", "proposed_text" => "https://www.cnbc.com/article" },
+      { "id" => "fc_2", "type" => "actionable", "severity" => "red", "confidence" => 0.85,
+        "context_sentence" => "Second sentence with same link.", "commentary" => "Broken link",
+        "current_text" => "https://cnbc.com/article", "proposed_text" => "https://www.cnbc.com/article" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    assert_equal 1, result.size
+    assert_equal "fc_1", result.first["id"]  # higher confidence wins
+    assert_equal 1, service.instance_variable_get(:@tool_log)["deduped_count"]
+  end
+
+  test "deduplicate_items keeps both when same current_text but different proposed_text" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "actionable", "severity" => "red", "confidence" => 0.9,
+        "context_sentence" => "Sentence one.", "commentary" => "Fix A",
+        "current_text" => "broken link", "proposed_text" => "fix A" },
+      { "id" => "fc_2", "type" => "actionable", "severity" => "red", "confidence" => 0.85,
+        "context_sentence" => "Sentence two.", "commentary" => "Fix B",
+        "current_text" => "broken link", "proposed_text" => "fix B" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    assert_equal 2, result.size  # different proposed_text = different fixes, keep both
   end
 end

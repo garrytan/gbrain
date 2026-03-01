@@ -4,6 +4,40 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.1.0] - 2026-03-01
+
+### Added
+- **Fact-check pipeline overhaul** — extraction retry with fallback, evidence surfacing via Exa/Captain/Grok, bundle source cross-referencing, and diagnostic logging (file + Sentry + dev log viewer)
+- **Newspaper archives tool** — dedicated `search_newspaper_archives` tool with heterodox take mining for research pipeline
+- **Fact-check corrections carryforward** — accepted corrections are injected into regeneration prompts so fixes persist across rewrites
+- **Skip discovery checkbox** — regeneration UI option to bypass research phase and rewrite from existing sources
+- **Fact-check review page** — redesigned admin UI with stat cards, tabbed Issues/Diff views, GitHub PR-style annotations, and Accept/Ignore workflow
+- **Fact-check nav link** — admin bar badge shows red/yellow severity counts with link to review page
+- **Diff view tab** — side-by-side fact-check annotations overlaid on post body with color-coded severity markers
+- **Re-run Fact Check button** — allows re-running fact-check from the review page; empty state shown when no results
+- **`XPost.extract_tweet_id`** — extracts tweet ID from x.com/twitter.com URLs for link validation
+- **Design alternatives doc** — `docs/designs/FACT_CHECK_ALTERNATIVES.md` documenting rejected approaches
+
+### Changed
+- **Fact-check extraction** — `max_tokens: 8192` prevents truncation on long posts (was defaulting to 4096, causing 60% extraction failure)
+- **Two-pass dedup filter** — collapses duplicate items by context_sentence AND by current_text+proposed_text (fixes duplicate patch bug where SafeTextPatcher skipped the second identical fix)
+- **Fact-check save** — redirects back to review page (not editor) with Applied/Ignored visual state on decided items
+- **Token logging fixed** — corrected path from `response[:usage]` to `response.dig(:metadata, ...)` across all 4 LLM call phases
+- **`stop_reason` logged** on all LLM calls (was only on judgment phase), enabling detection of truncation failures
+- **Auto-flag unsourced specifics** — numeric/date/specific claims without evidence sources are auto-flagged as advisory
+- **Calibration rewrite** — severity/confidence scoring overhauled with clearer thresholds
+- **CaptainService.search_all parallelized** — concurrent futures for multi-query evidence search
+- **Controller DRY refactor** — shared `trigger_async_job` helper for regenerate/reingest/fact-check flows
+- **x.com link validation** — validates tweet URLs resolve correctly for broken link detection
+
+### Fixed
+- **Extraction failures** — 3 of 5 posts returned 0 claims due to low max_tokens default; now 0% failure rate
+- **Duplicate fact-check items** — items with same fix from different sentences no longer produce duplicate patches
+- **Controller patch dedup** — `.uniq` on patches before SafeTextPatcher as defense-in-depth
+- **Empty fact-check page** — renders empty state instead of redirecting away when no results
+- **Eval case expectations** — updated to match calibration and pipeline changes
+- **`deep_stringify_keys` bug** — fixed serialization issue in fact-check pipeline
+
 ## [1.11.0.0] - 2026-03-01
 
 ### Added

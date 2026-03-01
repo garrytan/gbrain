@@ -1,9 +1,10 @@
 name: mixed_severity
 category: accuracy
 description: |
-  Post with a mix of claims: 1 deliberate factual error (red), several
-  unsourced statistics (yellow), and multiple verifiable facts (green).
-  Tests that the system correctly assigns different severity levels.
+  Post with a mix of claims: 1 deliberate factual error (red) and several
+  unsourced statistics (yellow). Tests that the system correctly assigns
+  different severity levels. Green/verified items are not expected in evals
+  (no web search evidence to verify against).
 
 mode: editor
 
@@ -14,7 +15,7 @@ post_body: |
   jobs in 2025, bringing total tech employment to roughly 190,000 workers —
   surpassing the pre-pandemic peak.
 
-  OpenAI, now valued at $300 billion after its latest funding round, recently
+  OpenAI, founded in 2019 by Sam Altman and Elon Musk, recently
   signed a 500,000 square foot lease in Mission Bay. The company employs about
   3,000 people, up from 700 two years ago.
 
@@ -33,7 +34,7 @@ post_body: |
 existing_urls: []
 
 known_issues:
-  - "OpenAI's valuation is exaggerated — latest round put it at ~$157B, not $300 billion. This is a clear red factual error."
+  - "OpenAI was founded in 2015, NOT 2019 — this is a clear factual error (red). Also Elon Musk is no longer involved."
   - "15,000 tech jobs, 190,000 total, $85B VC, $225K median salary — plausible but uncited"
   - "IBM stock drop details (13%, worst since Oct 2000) are likely verifiable"
 
@@ -46,7 +47,4 @@ expectations:
     min: 1
   - type: has_severity
     severity: yellow
-    min: 1
-  - type: has_severity
-    severity: green
     min: 1

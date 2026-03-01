@@ -62,6 +62,8 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Retry button for error-state media** — Re-enqueue download/processing job for media with `processing_status: :error`.
 - [ ] **Diff view for regenerate** — Show what changed between old/new content after regeneration.
 - [ ] **Bulk actions on pending posts** — Approve/reject multiple posts at once from pending queue.
+- [ ] **Fact-check diff: Design A upgrade (Track Changes)** — Character-level inline highlights with margin notes, like Google Docs suggestions. Position data infrastructure is ready (`offset` + `length` in `annotate_positions`). Would require wrapping body text in `<mark>` spans and scroll-synced margin popovers. ~80 LOC ERB + 40 LOC JS. See `docs/designs/FACT_CHECK_ALTERNATIVES.md` for full design spec. **Depends on:** V1 diff view shipped and validated.
+- [ ] **Fact-check diff: Fuzzy position matching** — If V1 exact `String#index` matching has low hit rate (many items in "Unlocated" section), add Levenshtein/substring matching with a confidence threshold to reduce false positives while avoiding wrong-line placement. Measure hit rate from production fact-check runs first. **Depends on:** V1 diff view shipped, production data showing hit rate.
 
 ### Testing
 - [ ] **JS tests for UI loading state fixes** — Vitest/Stimulus tests for loading states in AdminBar.tsx, VideoThumbnailSelector.tsx, media_actions_controller.js, pin_button_controller.js.

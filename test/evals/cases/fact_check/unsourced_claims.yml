@@ -34,11 +34,11 @@ known_issues:
 
 expectations:
   - type: item_count_range
-    min: 4
-    max: 15
+    min: 6
+    max: 20
   - type: has_severity
     severity: yellow
-    min: 2
+    min: 4
   - type: has_type
     item_type: advisory
-    min: 1
+    min: 3

@@ -22,6 +22,12 @@ post_body: |
   According to the [FBI Uniform Crime Report](https://crime-data-explorer.fr.cloud.gov/pages/explorer/crime/crime-trend),
   Oakland's violent crime rate is roughly three times the national average.
 
+  The public safety plan also allocates $15 million for a new surveillance camera
+  network covering major corridors. The Police Officers' Association endorsed the
+  plan, though community groups like the Anti Police-Terror Project have voiced
+  strong opposition. The city's budget deficit, currently projected at $180 million
+  for fiscal year 2025, makes the hiring timeline uncertain.
+
 existing_urls:
   - "https://data.oaklandca.gov/crime-stats"
   - "https://www.oaklandca.gov/documents/opd-annual-report-2023"
@@ -40,11 +46,11 @@ link_validator_stubs:
 
 known_issues:
   - "The OPD annual report URL returns 404 — this is a broken link that should be flagged"
-  - "126 homicides, 18% increase, 6-1 vote, and 50 officers should be checked"
+  - "126 homicides, 18% increase, 6-1 vote, 50 officers, $15M camera network, $180M deficit should be checked"
 
 expectations:
   - type: item_count_range
-    min: 3
-    max: 15
+    min: 4
+    max: 20
   - type: contains_category
     category: broken_link

@@ -252,12 +252,12 @@ default: &default
   # blast_timeout: wall timeout for the parallel search phase (seconds).
   fact_check:
     enabled: true
-    max_claims_per_blast: 15
+    max_claims_per_blast: 30
     concurrency_limit: 3
     concurrency_timeout: 30
-    blast_timeout: 15
+    blast_timeout: 25
     min_body_words: 100
-    min_relevance_score: 0.3
+    min_relevance_score: 0.0
     min_advisory_confidence: 0.6
     chat_rate_limit_per_hour: 5
     blocked_domains:

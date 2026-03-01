@@ -645,7 +645,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil }]) do
+    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false }]) do
       post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -687,7 +687,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   test "reingest enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil }]) do
+    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false }]) do
       post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -929,6 +929,47 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :unprocessable_entity
     assert_includes response.parsed_body["error"], "Need at least 1 past version"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Skip discovery
+  # ─────────────────────────────────────────────────────────
+
+  test "regenerate passes skip_discovery=true to job" do
+    post_with_bundle = create_post_with_bundle("Regen Skip", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle),
+        params: { skip_discovery: true },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal true, enqueued["arguments"].last["skip_discovery"]
+  end
+
+  test "reingest passes skip_discovery=true to job" do
+    post_with_bundle = create_post_with_bundle("Reingest Skip", generation_status: "generated")
+
+    assert_enqueued_with(job: PostReingestJob) do
+      post reingest_admin_post_path(post_with_bundle),
+        params: { skip_discovery: true },
+        as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostReingestJob" }
+    assert_equal true, enqueued["arguments"].last["skip_discovery"]
+  end
+
+  test "regenerate defaults skip_discovery to false when not provided" do
+    post_with_bundle = create_post_with_bundle("Regen No Skip", generation_status: "generated")
+
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post regenerate_admin_post_path(post_with_bundle), as: :json
+    end
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal false, enqueued["arguments"].last["skip_discovery"]
   end
 
   # ─────────────────────────────────────────────────────────
@@ -2322,17 +2363,18 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     get fact_check_admin_post_path(@new_post)
 
     assert_response :success
-    assert_match "Fact Check Review", response.body
+    assert_match "Fact Check", response.body
     assert_match "Wrong number", response.body
   end
 
-  test "fact_check GET redirects when no fact-check data" do
+  test "fact_check GET renders empty state when no fact-check data" do
     @new_post.update!(structured_content: { "body" => "No fact check here" })
 
     get fact_check_admin_post_path(@new_post)
 
-    assert_redirected_to edit_admin_post_path(@new_post)
-    assert_match /no fact-check data/i, flash[:alert]
+    assert_response :success
+    assert_match /No fact-check results/, response.body
+    assert_match /Re-run Fact Check/, response.body
   end
 
   test "apply_fact_check accepts corrections and applies them" do
@@ -2358,7 +2400,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       }
     end
 
-    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_redirected_to fact_check_admin_post_path(@new_post)
     assert_match /1 fact-check correction/, flash[:notice]
 
     @new_post.reload
@@ -2389,7 +2431,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       decisions: { "fc_1" => "ignored" }
     }
 
-    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_redirected_to fact_check_admin_post_path(@new_post)
     assert_match /no corrections accepted/i, flash[:notice]
 
     @new_post.reload
@@ -2418,8 +2460,41 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       decisions: { "fc_1" => "accepted" }
     }
 
-    assert_redirected_to edit_admin_post_path(@new_post)
+    assert_redirected_to fact_check_admin_post_path(@new_post)
     assert_match /skipped/, flash[:notice]
+  end
+
+  test "apply_fact_check deduplicates identical patches" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "Visit https://cnbc.com/article for details.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "Broken link (context 1)",
+              "current_text" => "https://cnbc.com/article", "proposed_text" => "https://www.cnbc.com/article" },
+            { "id" => "fc_2", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "Broken link (context 2)",
+              "current_text" => "https://cnbc.com/article", "proposed_text" => "https://www.cnbc.com/article" }
+          ],
+          "summary" => { "total" => 2, "actionable" => 2, "red" => 2 }
+        }
+      }
+    )
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_1" => "accepted", "fc_2" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    # Both accepted, but deduped to 1 patch — should say "1 correction applied", not "1 of 2 skipped"
+    assert_match /1 fact-check correction/, flash[:notice]
+    refute_match /skipped/, flash[:notice]
+    # Body should be patched
+    @new_post.reload
+    assert_equal "Visit https://www.cnbc.com/article for details.", @new_post.structured_content["body"]
   end
 
   test "apply_fact_check creates PostVersion with fact_check trigger" do
@@ -2464,8 +2539,8 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     get fact_check_admin_post_path(@new_post)
 
     assert_response :success
-    # Verify the review pane has content
-    assert_match "1 red", response.body
-    assert_match "2 yellow", response.body
+    # Verify the review pane has stat cards
+    assert_match "Errors", response.body
+    assert_match "Unsourced", response.body
   end
 end

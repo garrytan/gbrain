@@ -36,10 +36,11 @@ class PostRegenerationJob < ApplicationJob
     "PostRegenerationJob(Post##{post_id})"
   end
 
-  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil)
+  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false)
     @thinking_mode = thinking_mode.to_sym
     @synthesis = ActiveModel::Type::Boolean.new.cast(synthesis)
     @chain_next = chain_next&.to_sym
+    @skip_discovery = ActiveModel::Type::Boolean.new.cast(skip_discovery)
     timeout = @synthesis ? SYNTHESIS_TIMEOUT :
               @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
 
@@ -73,7 +74,8 @@ class PostRegenerationJob < ApplicationJob
         processing_run: @processing_run,
         thinking_mode: @thinking_mode,
         synthesis_context: comparison,
-        preserve_async_fields: @chain_next.present?
+        preserve_async_fields: @chain_next.present?,
+        skip_discovery: @skip_discovery
       ).regenerate!
     end
 
@@ -125,7 +127,7 @@ class PostRegenerationJob < ApplicationJob
 
     log "Chaining to Part B (MEGA) for Post##{@post.id} (async_job_type: #{part_b_type})"
     @post.update!(async_job_type: part_b_type, async_job_started_at: Time.current)
-    PostRegenerationJob.perform_later(@post.id, thinking_mode: "max_thinking", synthesis: true)
+    PostRegenerationJob.perform_later(@post.id, thinking_mode: "max_thinking", synthesis: true, skip_discovery: @skip_discovery)
   rescue => e
     # Enqueue failed (e.g. queue down). Post keeps Part A content with status "generated".
     Rails.logger.error("[PostRegenerationJob] Failed to enqueue Part B for Post##{@post&.id}: #{e.class}: #{e.message}")

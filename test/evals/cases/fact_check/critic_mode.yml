@@ -38,5 +38,5 @@ known_issues:
 
 expectations:
   - type: item_count_range
-    min: 3
-    max: 20
+    min: 5
+    max: 25

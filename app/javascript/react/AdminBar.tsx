@@ -47,6 +47,7 @@ interface Post {
   can_design_thread: boolean;
   versions_url?: string;
   versions_count?: number;
+  fact_check_url?: string;
   generation_tier?: Tier | null;
   fact_check_summary?: {
     status: 'pending_review' | 'reviewed' | null;
@@ -399,6 +400,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [tier, setTier] = useState<Tier>(
     (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg_mega'
   );
+  const [skipDiscovery, setSkipDiscovery] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
@@ -535,7 +537,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions, tier }),
+        body: JSON.stringify({ user_prompt: revisionInstructions, tier, skip_discovery: skipDiscovery }),
       });
 
       if (!response.ok) throw new Error('Regenerate failed');
@@ -550,7 +552,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, tier]);
+  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery]);
 
   const handleReingest = useCallback(async () => {
     if (!window.confirm('Re-download all source content and regenerate? Full refresh.')) return;
@@ -566,7 +568,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions, tier }),
+        body: JSON.stringify({ user_prompt: revisionInstructions, tier, skip_discovery: skipDiscovery }),
       });
 
       if (!response.ok) throw new Error('Reingest failed');
@@ -581,7 +583,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, tier]);
+  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery]);
 
   const handleDesignThread = useCallback(async () => {
     setLoading('design_thread');
@@ -690,6 +692,18 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                 <a href={post.edit_url} className={btnNav}>Edit</a>
               )}
               <a href={post.versions_url} className={btnNav}>Versions ({post.versions_count ?? 0})</a>
+              {post.fact_check_summary && post.fact_check_url && (
+                <a href={post.fact_check_url} className={btnNav}>
+                  Fact Check
+                  {((post.fact_check_summary.red ?? 0) > 0 || (post.fact_check_summary.yellow ?? 0) > 0) && (
+                    <span className="ml-1 text-xs opacity-80">
+                      ({(post.fact_check_summary.red ?? 0) > 0 && <span className="text-red-300">{post.fact_check_summary.red}R</span>}
+                      {(post.fact_check_summary.red ?? 0) > 0 && (post.fact_check_summary.yellow ?? 0) > 0 && ' '}
+                      {(post.fact_check_summary.yellow ?? 0) > 0 && <span className="text-amber-300">{post.fact_check_summary.yellow}Y</span>})
+                    </span>
+                  )}
+                </a>
+              )}
 
               {/* Draft actions */}
               {post.status === 'draft' && (
@@ -935,6 +949,18 @@ Make the tone more measured`}
                   </select>
                 </div>
 
+                <label className="flex items-center gap-2 mt-2 text-sm text-white/70 select-none cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={skipDiscovery}
+                    onChange={(e) => setSkipDiscovery(e.target.checked)}
+                    disabled={isGenerating}
+                    className="rounded border-white/20 bg-white/10 text-bridge"
+                    data-testid="skip-discovery"
+                  />
+                  Skip new source discovery (Exa, newspapers, related content)
+                </label>
+
                 <div className="flex flex-wrap gap-3 mt-3">
                   <ActionButton
                     onClick={handleRegenerate}
@@ -1002,12 +1028,18 @@ Make the tone more measured`}
                       const count = (fc.actionable || 0) + (fc.advisory || 0);
                       return (
                         <>
-                          <a
-                            href={`/admin/posts/${post.id}/fact_check`}
-                            className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors text-sm"
-                          >
-                            Apply Factcheck ({count})
-                          </a>
+                          {count > 0 ? (
+                            <a
+                              href={`/admin/posts/${post.id}/fact_check`}
+                              className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors text-sm"
+                            >
+                              Apply Factcheck ({count})
+                            </a>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-4 py-2 text-sm font-medium bg-green-600/30 rounded opacity-80 cursor-default">
+                              No Issues Found
+                            </span>
+                          )}
                           <ActionButton
                             onClick={handleGenerateFactCheck}
                             loading={loading === 'fact_check'}

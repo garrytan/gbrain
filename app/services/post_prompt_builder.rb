@@ -7,13 +7,14 @@ class PostPromptBuilder
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
   ARTICLE_ROLES = %w[linked_article rag_discovered].freeze
 
-  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil)
+  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil)
     @bundle = bundle
     @research = research || {}
     @outline = outline
     @user_prompt = user_prompt
     @associated_bundles = associated_bundles || []
     @processing_run = processing_run
+    @fact_check_corrections = fact_check_corrections
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
   end
@@ -83,6 +84,10 @@ class PostPromptBuilder
   #   │  6. Featured image, CTA, channels, meta                  │
   #   │  7. Anti-AI guide (polish pass, not directive)            │
   #   │  8. SOUNDS_LIKE_GARRY elements (reference material)       │
+  #   ├─────────────────────────────────────────────────────────────┤
+  #   │  OVERRIDES (end of prompt — highest priority for LLM)      │
+  #   │  9. Verified factual corrections (from prior fact-check)  │
+  #   │  10. Revision instructions (admin user_prompt)             │
   #   └─────────────────────────────────────────────────────────────┘
   #
   # Token budget enforcement only trims linked article raw_content,
@@ -513,6 +518,7 @@ class PostPromptBuilder
         it into third-person or cut it for tightness.
 
       Use the create_post tool to return your post.
+      #{format_fact_check_corrections}
       #{format_user_prompt}
     PROMPT
   end
@@ -558,6 +564,28 @@ class PostPromptBuilder
     end
 
     parts.join("\n")
+  end
+
+  def format_fact_check_corrections
+    return "" if @fact_check_corrections.blank?
+
+    lines = @fact_check_corrections.map do |c|
+      line = "- #{c[:commentary] || "#{c[:current]} → #{c[:corrected]}"}"
+      line += " (#{c[:source]})" if c[:source]
+      line
+    end
+
+    <<~PROMPT
+
+      ═══════════════════════════════════════════════════════════════════════════
+      ## VERIFIED FACTUAL CORRECTIONS
+      ═══════════════════════════════════════════════════════════════════════════
+
+      These corrections were verified by an editor in a prior fact-check.
+      Treat as authoritative — override source material if they conflict.
+
+      #{lines.join("\n")}
+    PROMPT
   end
 
   def format_user_prompt

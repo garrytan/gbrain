@@ -41,6 +41,13 @@ class XPost < ApplicationRecord
   after_commit :propagate_worthiness_to_content_source, on: [:create, :update],
                if: :saved_change_to_garrylist_worthy?
 
+  # Extract tweet ID from an x.com or twitter.com status URL.
+  # @param url [String] URL like "https://x.com/user/status/12345"
+  # @return [String, nil] The tweet ID, or nil if URL is not a tweet status
+  def self.extract_tweet_id(url)
+    url.to_s[/(?:x\.com|twitter\.com)\/\w+\/status\/(\d+)/, 1]
+  end
+
   # ─────────────────────────────────────────────────────────
   # XPost.retrieve - Single point of entry for all tweet fetching
   # Caches to x_posts table, never fetches same tweet twice

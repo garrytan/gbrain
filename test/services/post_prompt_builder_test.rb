@@ -991,4 +991,49 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert voice_pos, "Voice instructions should appear in prompt"
     assert voice_pos < body_rules_pos, "Voice instructions should appear BEFORE body content rules"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Fact-check corrections carryforward
+  # ─────────────────────────────────────────────────────────
+
+  test "includes fact-check corrections in prompt when provided" do
+    corrections = [
+      { current: "voted 9-2", corrected: "voted 8-3", source: "sfgov.org/board-minutes", commentary: "Board voted 8-3, not 9-2" },
+      { current: "passed in 2024", corrected: "passed in 2023", commentary: "The bill passed in 2023" }
+    ]
+    builder = PostPromptBuilder.new(@bundle, fact_check_corrections: corrections)
+    prompt = builder.build
+
+    assert_includes prompt, "VERIFIED FACTUAL CORRECTIONS"
+    assert_includes prompt, "Board voted 8-3, not 9-2"
+    assert_includes prompt, "sfgov.org/board-minutes"
+    assert_includes prompt, "The bill passed in 2023"
+  end
+
+  test "omits fact-check section when no corrections provided" do
+    builder = PostPromptBuilder.new(@bundle, fact_check_corrections: nil)
+    prompt = builder.build
+
+    refute_includes prompt, "VERIFIED FACTUAL CORRECTIONS"
+  end
+
+  test "omits fact-check section when corrections array is empty" do
+    builder = PostPromptBuilder.new(@bundle, fact_check_corrections: [])
+    prompt = builder.build
+
+    refute_includes prompt, "VERIFIED FACTUAL CORRECTIONS"
+  end
+
+  test "fact-check corrections appear before user prompt" do
+    corrections = [{ current: "old", corrected: "new", commentary: "Fix this" }]
+    builder = PostPromptBuilder.new(@bundle, fact_check_corrections: corrections, user_prompt: "Make it shorter")
+    prompt = builder.build
+
+    corrections_pos = prompt.index("VERIFIED FACTUAL CORRECTIONS")
+    user_prompt_pos = prompt.index("REVISION INSTRUCTIONS")
+
+    assert corrections_pos, "Fact-check corrections should appear in prompt"
+    assert user_prompt_pos, "User prompt should appear in prompt"
+    assert corrections_pos < user_prompt_pos, "Fact-check corrections should appear BEFORE revision instructions"
+  end
 end

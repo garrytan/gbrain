@@ -30,15 +30,19 @@ module PostGenerationCore
     bundle_id = @bundle.id
     post_id = @post&.id
 
-    # Get revision instructions and associated bundles from post (for regeneration)
+    # Get revision instructions, associated bundles, and fact-check corrections from post (for regeneration)
     user_prompt = @post&.user_prompt.presence
     associated_bundles = @post&.associated_bundles.to_a || []
+    fact_check_corrections = extract_fact_check_corrections(@post)
 
     if user_prompt.present?
       log_info "Found revision instructions (#{user_prompt.length} chars)"
     end
     if associated_bundles.any?
       log_info "Found #{associated_bundles.length} associated bundles"
+    end
+    if fact_check_corrections.present?
+      log_info "Found #{fact_check_corrections.length} verified fact-check corrections to carry forward"
     end
 
     # ─────────────────────────────────────────────────────────────
@@ -73,7 +77,8 @@ module PostGenerationCore
       associated_bundles: associated_bundles,
       thinking_mode: @thinking_mode,
       prior_insights: prior_insights,
-      synthesis_context: synth_ctx
+      synthesis_context: synth_ctx,
+      skip_discovery: @skip_discovery || false
     )
     research = research_service.research!
 
@@ -124,7 +129,7 @@ module PostGenerationCore
     # ─────────────────────────────────────────────────────────────
     # MATERIALIZE RAG DISCOVERIES (between Phase 1 and Phase 2)
     # ─────────────────────────────────────────────────────────────
-    if research[:discovered_source_ids].present?
+    if research[:discovered_source_ids].present? && !@skip_discovery
       materialize_rag_discoveries(research[:discovered_source_ids])
     end
 
@@ -141,6 +146,7 @@ module PostGenerationCore
       outline: outline,
       user_prompt: user_prompt,
       associated_bundles: associated_bundles,
+      fact_check_corrections: fact_check_corrections,
       processing_run: @processing_run
     ).build
 
@@ -402,6 +408,35 @@ module PostGenerationCore
     }.compact
   end
 
+  # Extract accepted fact-check corrections to carry into the next regeneration.
+  # Reads fact_check first (most recent), falls back to prior_fact_check (survived prior regen).
+  # Returns nil if no reviewed corrections exist, or an array of correction hashes.
+  def extract_fact_check_corrections(post)
+    return nil unless post
+
+    sc = post.structured_content
+    return nil unless sc.is_a?(Hash)
+
+    # Most recent wins: fact_check (current cycle) takes priority over prior_fact_check (prior regen)
+    fc = if sc.dig("fact_check", "status") == "reviewed"
+      sc["fact_check"]
+    elsif sc.dig("prior_fact_check", "status") == "reviewed"
+      sc["prior_fact_check"]
+    end
+    return nil unless fc
+
+    decisions = fc["decisions"] || {}
+    items = fc["items"] || []
+
+    accepted = items.select { |i| decisions[i["id"]] == "accepted" && i["proposed_text"].present? }
+    return nil if accepted.empty?
+
+    accepted.map do |i|
+      { current: i["current_text"], corrected: i["proposed_text"],
+        source: i["source_url"], commentary: i["commentary"] }.compact
+    end
+  end
+
   def format_prior_insights_for_prompt(insights)
     return nil if insights.blank?
 
@@ -570,6 +605,11 @@ module PostGenerationCore
     content["featured_media_id"] = outline[:featured_media_id] if outline&.dig(:featured_media_id)
     # Include Phase 3 source audit results if present
     content["source_audit"] = structured[:source_audit] if structured[:source_audit].present?
+    # Preserve reviewed fact-check decisions so they survive regeneration cycles.
+    # Stored as "prior_fact_check" to avoid conflicting with a fresh fact-check run.
+    if @post&.structured_content&.dig("fact_check", "status") == "reviewed"
+      content["prior_fact_check"] = @post.structured_content["fact_check"]
+    end
     content
   end
 

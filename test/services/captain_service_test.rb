@@ -149,43 +149,34 @@ class CaptainServiceTest < ActiveSupport::TestCase
     end
   end
 
-  # --- search_all ---
+  # --- search_all (parallel) ---
 
-  test "search_all combines results from all datasets" do
-    stub_response = {
-      "results" => [
-        { "title" => "Article 1", "url" => "https://example.com/1", "snippet" => "...", "date" => "2026-02-01" }
-      ],
-      "total_results" => 1,
-      "query" => "test"
-    }
-
-    stub_faraday_get(200, stub_response)
+  test "search_all combines results from all datasets in parallel" do
+    # Stub search per-dataset (search_all calls search() which is now parallelized)
+    CaptainService::DATASETS.each_value do |dataset|
+      CaptainService.stubs(:search).with(dataset, "housing", limit: 3).returns(
+        results: [{ title: "Article from #{dataset}", url: "https://example.com/#{dataset}" }],
+        total_results: 1, query: "housing"
+      )
+    end
 
     result = CaptainService.search_all("housing", limit_per_dataset: 3)
 
-    # 3 datasets, each returning 1 result
     assert_equal 3, result[:results].size
     assert_empty result[:errors]
   end
 
   test "search_all returns partial results when one dataset fails" do
-    success_body = {
-      "results" => [{ "title" => "Article", "url" => "https://example.com/1" }],
-      "total_results" => 1, "query" => "test"
-    }
-    error_body = { "error" => "unavailable" }
-
-    success_response = stub(status: 200, body: success_body)
-    error_response = stub(status: 503, body: error_body)
-
-    # washpost succeeds, nytimes fails (503), sfstandard succeeds
-    connection = stub
-    connection.stubs(:get)
-      .returns(success_response)
-      .then.returns(error_response)
-      .then.returns(success_response)
-    CaptainService.stubs(:connection).returns(connection)
+    CaptainService.stubs(:search).with("washpost", "test", limit: 1).returns(
+      results: [{ title: "WaPo Article", url: "https://washingtonpost.com/1" }],
+      total_results: 1, query: "test"
+    )
+    CaptainService.stubs(:search).with("nytimes", "test", limit: 1)
+      .raises(CaptainService::ServerError.new("Dataset service unavailable", status_code: 503))
+    CaptainService.stubs(:search).with("sfstandard", "test", limit: 1).returns(
+      results: [{ title: "SFStd Article", url: "https://sfstandard.com/1" }],
+      total_results: 1, query: "test"
+    )
 
     result = CaptainService.search_all("test", limit_per_dataset: 1)
 
@@ -195,10 +186,10 @@ class CaptainServiceTest < ActiveSupport::TestCase
   end
 
   test "search_all raises when all datasets fail" do
-    error_response = stub(status: 503, body: { "error" => "unavailable" })
-    connection = stub
-    connection.stubs(:get).returns(error_response)
-    CaptainService.stubs(:connection).returns(connection)
+    CaptainService::DATASETS.each_value do |dataset|
+      CaptainService.stubs(:search).with(dataset, "test", limit: 1)
+        .raises(CaptainService::ServerError.new("unavailable", status_code: 503))
+    end
 
     error = assert_raises(CaptainService::Error) do
       CaptainService.search_all("test", limit_per_dataset: 1)

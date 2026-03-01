@@ -4,6 +4,7 @@
 #
 #   Call 1: Opus extracts ALL claims ──────────────── ~15s
 #        │  (extraction prompt includes embedded tweet text if available)
+#        │  Retry once if 0 claims returned (reinforced prompt)
 #        ▼
 #   Pre-blast tweet fetch ─────────────────────────── ~1-2s
 #   ├─ Scan body for {{tweet:URL}} patterns
@@ -13,24 +14,37 @@
 #        ▼
 #   Parallel blast (configurable wall timeout, Concurrent::Promises):
 #   ├─ Embedded tweet injection (URL-matched, score: 1.0)
-#   ├─ Exa search per claim (include_content: true)
+#   ├─ Exa search per claim (diag: raw/blocked/dedup/final logged)
 #   ├─ Captain search per claim (internal KB)
 #   ├─ Grok x_search (attribution + x.com-linked claims)
-#   ├─ LinkValidator HEAD checks (existing links)
-#   └─ tool_log captures every call + result (metadata only)
+#   ├─ Bundle cross-reference (local, no API — searches post's content bundle)
+#   ├─ Link validation:
+#   │    x.com/twitter.com → XPost.find_by (DB) → XPost.retrieve (API) → fail
+#   │    other URLs → LinkValidatorService HEAD check
+#   └─ tool_log["evidence_blast"] captures every call + result per claim
 #        │
 #        ▼
 #   Call 1.5: ONE batch Haiku call ────────────────── ~2-3s
-#   (extract supporting/contradicting sentences per claim)
+#   ├─ Extract supporting/contradicting sentences per claim
+#   └─ Returns best_source_url/best_source_title per claim
 #        │
 #        ▼
 #   Call 2: Opus judges condensed evidence ──────────── ~15-20s
 #   (confidence scores 0.0-1.0 per item, claim_id echo)
+#   If judge returns 0 items → tool_log["judgment_empty"] + judgment_debug
 #        │
 #        ▼
 #   Post-judgment filters ─────────────────────────── instant
 #   ├─ Drop advisory items where claim has working link
-#   └─ Drop advisory items with confidence < threshold
+#   ├─ Drop advisory items with confidence < threshold
+#   └─ Auto-flag unsourced claims matching SPECIFICS_PATTERN
+#      (surfaces condensed evidence URLs when available)
+#        │
+#        ▼
+#   Position annotation ─────────────────────────── instant
+#   ├─ Match current_text or context_sentence against @body
+#   ├─ Compute line/col/offset for diff view rendering
+#   └─ Items without a body match get no position (shown as "Unlocated")
 #        │
 #        ▼
 #   Result stored in structured_content["fact_check"]
@@ -42,6 +56,34 @@
 #
 # Global semaphore limits concurrent instances (config[:concurrency_limit]).
 # Service raises on errors; callers (FactCheckJob, pipeline, chat tools) rescue.
+#
+# Debugging:
+#
+#   1. tool_log (in DB) — stored in post.structured_content["fact_check"]["tool_log"]
+#      Visible on /admin/posts/:id/fact_check under "Debug: Tool Log" collapsible.
+#      Contains: service availability, claims list, per-claim evidence blast results
+#      (Exa diag: raw/blocked/dedup/final), condensed evidence with best_source_url,
+#      LLM call timing/tokens, judgment_empty flag + judge debug, filter stats.
+#      Query: bin/rails runner "puts JSON.pretty_generate(Post.find(ID).structured_content.dig('fact_check','tool_log'))"
+#
+#   2. Sentry — FactCheckJob sends Sentry context (post_id, claims_extracted, items_count)
+#      and a :warning when judgment_empty is true (includes judgment_debug with response
+#      type and text preview). Search Sentry for "FactCheckJob: judge returned 0 items".
+#
+#   3. File log (dev only) — log/fact_check/post_{id}.log (VerboseLogging, overwritten each run)
+#      Every log() call with timestamps. On admin fact_check page under "Debug: Full Log".
+#      Ephemeral on Fly.io — use tool_log (DB) or Sentry for prod debugging.
+#
+#   4. Evals — EVAL_VERBOSE=1 bin/test-lane --eval test/evals/fact_check_eval_runner.rb
+#      Writes full LLM I/O to log/evals/YYYYMMDD-{case}-{hex}.txt
+#
+#   5. Rails runner one-liners:
+#      # Full tool_log:
+#      bin/rails runner "puts JSON.pretty_generate(Post.find(ID).structured_content.dig('fact_check','tool_log'))"
+#      # Evidence blast summary:
+#      bin/rails runner "Post.find(ID).structured_content.dig('fact_check','tool_log','evidence_blast').each{|c| puts \"#{c['claim_id']}: exa=#{c.dig('exa','results')} captain=#{c.dig('captain','results')} total=#{c['total_sources']}\"}"
+#      # Condensed evidence (best sources found):
+#      bin/rails runner "Post.find(ID).structured_content.dig('fact_check','tool_log','condensed_evidence')&.each{|k,v| puts \"#{k}: #{v['best_source_url']}\"}"
 #
 # Usage:
 #   result = FactCheckService.new(body:, mode: :editor, existing_urls: [], post: nil).check
@@ -62,6 +104,11 @@ class FactCheckService
     @post = post
     @opus = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @haiku = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
+    @x_api = begin
+      XApiService.new if Rails.application.credentials.dig(:x, :bearer_token).present?
+    rescue => e
+      nil
+    end
     @embedded_tweet_texts = {}
     # tool_log stores metadata only (counts, timing, queries) — NOT full response content.
     @tool_log = {
@@ -104,6 +151,11 @@ class FactCheckService
     }
     log "[FactCheckService] Service availability: #{@tool_log["services"].map { |k, v| "#{k}=#{v["available"]}" }.join(", ")}"
 
+    unless @tool_log["services"]["grok"]["available"]
+      log "[FactCheckService] WARNING: Grok unavailable — attribution claims will have reduced evidence"
+      @tool_log["services"]["grok"]["warning"] = "xAI API key not configured"
+    end
+
     # Gate checks
     word_count = @body.split(/\s+/).size
     if word_count < (config[:min_body_words] || 100)
@@ -120,11 +172,26 @@ class FactCheckService
     claims = extract_claims
     log "[FactCheckService] Found #{claims.size} claims"
 
+    # Retry once if extraction returned 0 claims — Opus sometimes non-deterministically fails
+    if claims.empty?
+      log "[FactCheckService] 0 claims on first pass — retrying with reinforced prompt..."
+      claims = retry_extraction
+      @tool_log["extraction_retry"] = true
+      log "[FactCheckService] Retry found #{claims.size} claims"
+    end
+
     return empty_result("no_claims") if claims.empty?
+
+    # DEBUG: claims list → @tool_log["claims"], count → @tool_log["claims_extracted"]
+    @tool_log["claims_extracted"] = claims.size
+    @tool_log["claims"] = claims.map { |c|
+      { "id" => c[:id], "text" => c[:text].truncate(200), "category" => c[:category], "has_link" => c[:has_existing_link] }
+    }
 
     # Parallel blast: search for evidence
     log "[FactCheckService] Parallel blast: searching #{[claims.size, max_claims_per_blast].min} claims..."
     evidence = parallel_evidence_blast(claims, embedded_tweets: @embedded_tweet_texts)
+    # DEBUG: per-claim results → @tool_log["evidence_blast"], Exa filtering → diag:{raw,after_blocked,after_dedup,final}
     log "[FactCheckService] Evidence gathered for #{evidence.count { |_, v| v[:sources].present? }} claims"
 
     # Call 1.5: Haiku condenses evidence
@@ -132,13 +199,26 @@ class FactCheckService
     condensed = condense_evidence(claims, evidence)
     log "[FactCheckService] Condensed #{condensed.size} claim evidence bundles"
 
+    # DEBUG: per-claim best sources → @tool_log["condensed_evidence"]
+    @tool_log["condensed_evidence"] = condensed.transform_values { |v|
+      { "supporting" => v[:supporting].to_s.truncate(200),
+        "contradicting" => v[:contradicting].to_s.truncate(200),
+        "best_source_url" => v[:best_source_url].presence,
+        "best_source_title" => v[:best_source_title].presence }
+    }
+
     # Call 2: Opus judges
     log "[FactCheckService] Call 2: Opus judging #{condensed.size} claims..."
-    items = judge_claims(claims, condensed)
+    items = judge_claims(claims, condensed, evidence)
+    # DEBUG: if 0 items → @tool_log["judgment_empty"], @tool_log["judgment_debug"] (response type + text preview)
     log "[FactCheckService] Produced #{items.size} items"
 
     # Post-judgment filters: suppress low-quality advisory items
-    items = apply_post_judgment_filters(items, claims)
+    items = apply_post_judgment_filters(items, claims, condensed)
+    # DEBUG: filter stats → @tool_log["filters_applied"], auto-flag count → @tool_log["auto_flagged"]
+
+    # Position annotation: match items to body lines for diff view
+    items = annotate_positions(items)
 
     build_result(items)
   end
@@ -160,7 +240,8 @@ class FactCheckService
     response = @opus.chat(
       messages: messages,
       tools: tools,
-      tool_choice: { type: "tool", name: "report_claims" }
+      tool_choice: { type: "tool", name: "report_claims" },
+      max_tokens: 8192
     )
     extraction_duration_ms = ((Time.current - llm_start) * 1000).round
 
@@ -172,17 +253,70 @@ class FactCheckService
     @tool_log["llm_calls"] << {
       "phase" => "extraction", "model" => "opus", "started_at" => llm_start.iso8601,
       "duration_ms" => extraction_duration_ms,
-      "input_tokens" => response[:usage]&.dig(:input_tokens),
-      "output_tokens" => response[:usage]&.dig(:output_tokens)
+      "input_tokens" => response.dig(:metadata, :input_tokens),
+      "output_tokens" => response.dig(:metadata, :output_tokens),
+      "stop_reason" => response[:stop_reason]
     }
 
     tool_use = response.dig(:tool_use)&.first
     return [] unless tool_use
 
     input = tool_use[:input]
-    input = input.is_a?(Hash) ? input.with_indifferent_access : {}
+    input = input.is_a?(Hash) ? input.deep_stringify_keys : {}
 
-    (input[:claims] || []).map.with_index(1) do |claim, i|
+    (input["claims"] || []).map.with_index(1) do |claim, i|
+      {
+        id: "claim_#{i}",
+        text: claim["text"].to_s,
+        category: claim["category"].to_s,
+        context_sentence: claim["context_sentence"].to_s,
+        has_existing_link: claim["has_existing_link"] == true,
+        existing_link_url: claim["existing_link_url"].to_s
+      }
+    end.reject { |c| c[:text].blank? }
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # EXTRACTION RETRY: reinforced prompt when first pass returns 0
+  # ─────────────────────────────────────────────────────────────
+
+  def retry_extraction
+    reinforced_prompt = <<~PROMPT
+      IMPORTANT: A previous extraction attempt returned ZERO claims, which is incorrect.
+      This post contains specific numbers, statistics, percentages, dates, dollar amounts,
+      vote tallies, and attributed statements. You MUST extract ALL verifiable factual claims.
+      Do NOT return an empty list — look carefully for every specific, verifiable statement.
+
+      #{extraction_prompt}
+    PROMPT
+
+    messages = [{ role: :user, content: reinforced_prompt }]
+    tools = [extraction_tool]
+
+    llm_start = Time.current
+    response = @opus.chat(
+      messages: messages,
+      tools: tools,
+      tool_choice: { type: "tool", name: "report_claims" },
+      max_tokens: 8192
+    )
+    retry_duration_ms = ((Time.current - llm_start) * 1000).round
+
+    @tool_log["llm_calls"] << {
+      "phase" => "extraction_retry", "model" => "opus", "started_at" => llm_start.iso8601,
+      "duration_ms" => retry_duration_ms,
+      "input_tokens" => response.dig(:metadata, :input_tokens),
+      "output_tokens" => response.dig(:metadata, :output_tokens),
+      "stop_reason" => response[:stop_reason]
+    }
+
+    tool_use = response.dig(:tool_use)&.first
+    return [] unless tool_use
+
+    input = tool_use[:input]
+    input = input.is_a?(Hash) ? input.deep_stringify_keys : {}
+
+    (input["claims"] || []).map.with_index(1) do |claim, i|
       {
         id: "claim_#{i}",
         text: claim["text"].to_s,
@@ -204,15 +338,15 @@ class FactCheckService
 
     log "[FactCheckService] Found #{tweet_urls.size} embedded tweets in body"
 
-    x_api = XApiService.new # Raises if no bearer token — caught by rescue below
+    raise "X API not available" unless @x_api
     tweet_ids = tweet_urls.map { |_, id| id }.uniq
-    tweets = x_api.fetch_tweets(tweet_ids)
+    tweets = @x_api.fetch_tweets(tweet_ids)
 
     # Build URL → {text:, author:} map
     tweet_map = {}
     tweets.each do |tweet|
       tweet_map[tweet["id"]] = {
-        text: x_api.full_text(tweet),
+        text: @x_api.full_text(tweet),
         author: tweet.dig("author", "username") || tweet["author_id"]
       }
     end
@@ -257,6 +391,7 @@ class FactCheckService
         embedded_tweet_count = 0
         exa_searched = false
         exa_count = 0
+        exa_diag = nil
         captain_searched = false
         captain_count = 0
         grok_searched = false
@@ -276,14 +411,16 @@ class FactCheckService
           exa_searched = true
           begin
             exa_result = WebSearchService.search(
-              claim[:text], num_results: 3, include_content: true, category: "news"
+              build_search_query(claim), num_results: 3, include_content: true, category: "news"
             )
-            exa_sources = (exa_result[:results] || [])
-              .reject { |r| blocked.any? { |d| r[:url]&.include?(d) } }
-              .reject { |r| @existing_urls.include?(r[:url]) }
+            raw_results = exa_result[:results] || []
+            after_blocked = raw_results.reject { |r| blocked.any? { |d| r[:url]&.include?(d) } }
+            after_dedup = after_blocked.reject { |r| @existing_urls.include?(r[:url]) }
+            exa_sources = after_dedup
               .select { |r| r[:score].to_f >= min_score }
               .map { |r| { title: r[:title], url: r[:url], content: r[:content], score: r[:score], source: "exa" } }
             exa_count = exa_sources.size
+            exa_diag = { raw: raw_results.size, after_blocked: after_blocked.size, after_dedup: after_dedup.size, final: exa_count }
             sources.concat(exa_sources)
           rescue => e
             log "[FactCheckService] Exa search failed for '#{claim[:text].truncate(50)}': #{e.message}"
@@ -294,7 +431,7 @@ class FactCheckService
         if CaptainService.available?
           captain_searched = true
           begin
-            captain_result = CaptainService.search_all(claim[:text], limit_per_dataset: 2)
+            captain_result = CaptainService.search_all(build_search_query(claim), limit_per_dataset: 2)
             captain_sources = (captain_result[:results] || []).map do |r|
               { title: r[:title], url: r[:url], content: r[:snippet], score: 0.0, source: "captain" }
             end
@@ -310,7 +447,7 @@ class FactCheckService
         if grok && (claim[:category] == "attribution" || claim[:existing_link_url]&.match?(/x\.com|twitter\.com/))
           grok_searched = true
           begin
-            grok_results = grok.x_search(query: claim[:text])
+            grok_results = grok.x_search(query: build_search_query(claim))
             grok_sources = grok_results.map { |r|
               { title: "@#{r[:author]}", url: r[:url], content: r[:text], score: 0.0, source: "grok" }
             }
@@ -321,12 +458,31 @@ class FactCheckService
           end
         end
 
+        # Bundle source cross-reference (local, no API)
+        if @post&.content_bundle.present?
+          begin
+            bundle_sources = search_bundle_sources(claim)
+            sources.concat(bundle_sources)
+          rescue => e
+            log "[FactCheckService] Bundle cross-ref failed for '#{claim[:text].truncate(50)}': #{e.message}"
+          end
+        end
+
         # Link validation for claims with existing links
+        # x.com/twitter.com status URLs: check local XPost DB first, then X API (HEAD returns 403)
+        # All other URLs: LinkValidatorService HEAD request
         link_status = nil
         if claim[:has_existing_link] && claim[:existing_link_url].present?
           begin
-            validation = LinkValidatorService.validate([claim[:existing_link_url]])
-            link_status = validation[claim[:existing_link_url]]
+            tweet_id = XPost.extract_tweet_id(claim[:existing_link_url])
+            if tweet_id
+              xpost = XPost.find_by(tweet_id: tweet_id)
+              xpost ||= XPost.retrieve(tweet_id) rescue nil
+              link_status = xpost ? { reachable: true, status: 200 } : { reachable: false, status: 404 }
+            else
+              validation = LinkValidatorService.validate([claim[:existing_link_url]])
+              link_status = validation[claim[:existing_link_url]]
+            end
           rescue => e
             log "[FactCheckService] Link validation failed: #{e.message}"
           end
@@ -335,7 +491,7 @@ class FactCheckService
         claim_logs << {
           "claim_id" => claim[:id], "claim_text" => claim[:text].truncate(100),
           "embedded_tweet" => { "matched" => embedded_tweet_count },
-          "exa" => { "searched" => exa_searched, "results" => exa_count },
+          "exa" => { "searched" => exa_searched, "results" => exa_count }.merge(exa_diag ? { "diag" => exa_diag } : {}),
           "captain" => { "searched" => captain_searched, "results" => captain_count },
           "grok" => { "searched" => grok_searched, "results" => grok_count },
           "link_validation" => link_status.present? ? "checked" : "skipped",
@@ -399,7 +555,8 @@ class FactCheckService
     response = @haiku.chat(
       messages: condense_messages,
       tools: condense_tools,
-      tool_choice: { type: "tool", name: "condense_evidence" }
+      tool_choice: { type: "tool", name: "condense_evidence" },
+      max_tokens: 8192
     )
     condensation_duration_ms = ((Time.current - llm_start) * 1000).round
 
@@ -411,18 +568,19 @@ class FactCheckService
     @tool_log["llm_calls"] << {
       "phase" => "condensation", "model" => "haiku", "started_at" => llm_start.iso8601,
       "duration_ms" => condensation_duration_ms,
-      "input_tokens" => response[:usage]&.dig(:input_tokens),
-      "output_tokens" => response[:usage]&.dig(:output_tokens)
+      "input_tokens" => response.dig(:metadata, :input_tokens),
+      "output_tokens" => response.dig(:metadata, :output_tokens),
+      "stop_reason" => response[:stop_reason]
     }
 
     tool_use = response.dig(:tool_use)&.first
     return {} unless tool_use
 
     input = tool_use[:input]
-    input = input.is_a?(Hash) ? input.with_indifferent_access : {}
+    input = input.is_a?(Hash) ? input.deep_stringify_keys : {}
 
     result = {}
-    (input[:condensed] || []).each do |item|
+    (input["condensed"] || []).each do |item|
       result[item["claim_id"].to_s] = {
         supporting: item["supporting"].to_s,
         contradicting: item["contradicting"].to_s,
@@ -440,8 +598,8 @@ class FactCheckService
   # CALL 2: Opus judges claims
   # ─────────────────────────────────────────────────────────────
 
-  def judge_claims(claims, condensed)
-    judge_messages = [{ role: :user, content: judgment_prompt(claims, condensed) }]
+  def judge_claims(claims, condensed, evidence = {})
+    judge_messages = [{ role: :user, content: judgment_prompt(claims, condensed, evidence) }]
     judge_tools = [judgment_tool]
 
     if defined?(EvalLogger)
@@ -453,7 +611,8 @@ class FactCheckService
     response = @opus.chat(
       messages: judge_messages,
       tools: judge_tools,
-      tool_choice: { type: "tool", name: "report_fact_check" }
+      tool_choice: { type: "tool", name: "report_fact_check" },
+      max_tokens: 16384
     )
     judgment_duration_ms = ((Time.current - llm_start) * 1000).round
 
@@ -465,17 +624,29 @@ class FactCheckService
     @tool_log["llm_calls"] << {
       "phase" => "judgment", "model" => "opus", "started_at" => llm_start.iso8601,
       "duration_ms" => judgment_duration_ms,
-      "input_tokens" => response[:usage]&.dig(:input_tokens),
-      "output_tokens" => response[:usage]&.dig(:output_tokens)
+      "input_tokens" => response.dig(:metadata, :input_tokens),
+      "output_tokens" => response.dig(:metadata, :output_tokens),
+      "stop_reason" => response[:stop_reason]
     }
 
     tool_use = response.dig(:tool_use)&.first
-    return [] unless tool_use
+    unless tool_use
+      log "[FactCheckService] WARNING: Judge returned no tool_use for #{claims.size} claims"
+      log "[FactCheckService] Response keys: #{response.keys}" if response.is_a?(Hash)
+      @tool_log["judgment_empty"] = true
+      text_content = response.is_a?(Hash) ? response[:content]&.first : nil
+      @tool_log["judgment_debug"] = {
+        "response_type" => text_content&.dig(:type) || "unknown",
+        "text_preview" => text_content&.dig(:text).to_s.truncate(500),
+        "stop_reason" => response.is_a?(Hash) ? response[:stop_reason] : nil
+      }
+      return []
+    end
 
     input = tool_use[:input]
-    input = input.is_a?(Hash) ? input.with_indifferent_access : {}
+    input = input.is_a?(Hash) ? input.deep_stringify_keys : {}
 
-    (input[:items] || []).map.with_index(1) do |item, i|
+    items = (input["items"] || []).map.with_index(1) do |item, i|
       {
         "id" => "fc_#{i}",
         "claim_id" => item["claim_id"].to_s,
@@ -491,13 +662,20 @@ class FactCheckService
         "context_sentence" => item["context_sentence"].to_s
       }
     end
+
+    if items.empty? && claims.any?
+      log "[FactCheckService] WARNING: Judge tool_use had 0 items for #{claims.size} claims"
+      @tool_log["judgment_empty"] = true
+    end
+
+    items
   end
 
   # ─────────────────────────────────────────────────────────────
   # POST-JUDGMENT FILTERS
   # ─────────────────────────────────────────────────────────────
 
-  def apply_post_judgment_filters(items, claims)
+  def apply_post_judgment_filters(items, claims, condensed = {})
     original_count = items.size
 
     # Build claim lookup by ID for O(1) access
@@ -513,22 +691,167 @@ class FactCheckService
     end
 
     # Filter 2: Drop advisory items with confidence below threshold
+    # Exception: auto-flagged items (fc_auto_*) bypass this filter
     min_conf = (config[:min_advisory_confidence] || 0.6).to_f
     items = items.reject do |item|
       next false unless item["type"] == "advisory"
+      next false if item["id"].to_s.start_with?("fc_auto_")
       next false if item["confidence"].to_f >= min_conf
       log "[FactCheckService] Filtered: advisory '#{item["commentary"].to_s.truncate(60)}' — confidence #{item["confidence"]} < #{min_conf}"
       true
     end
 
+    # Auto-flag: catch unsourced specific claims that the LLM skipped
+    items = auto_flag_unsourced_specifics(items, claims, condensed)
+
+    # Dedup: collapse items sharing the same context_sentence
+    items = deduplicate_items(items)
+
     filtered_count = original_count - items.size
-    log "[FactCheckService] Post-judgment filters: #{filtered_count} items filtered (#{original_count} → #{items.size})" if filtered_count > 0
+    auto_flagged = @tool_log["auto_flagged"] || 0
+    log "[FactCheckService] Post-judgment filters: #{filtered_count} items filtered, #{auto_flagged} auto-flagged (#{original_count} → #{items.size})" if filtered_count != 0 || auto_flagged > 0
 
     @tool_log["filters_applied"] = {
       "original_count" => original_count,
-      "filtered_count" => filtered_count,
+      "final_count" => items.size,
+      "filtered_count" => [original_count - items.size + auto_flagged, 0].max,
+      "auto_flagged" => auto_flagged,
+      "deduped_count" => @tool_log["deduped_count"] || 0,
       "min_advisory_confidence" => min_conf
     }
+
+    items
+  end
+
+  SPECIFICS_PATTERN = /(\$[\d,.]+|\d+%|\d{4}|\d+-\d+\s+vote|\d+\.\d+\s+million|\d+\.\d+\s+billion)/
+
+  def auto_flag_unsourced_specifics(items, claims, condensed = {})
+    judged_claim_ids = items.map { |i| i["claim_id"] }.to_set
+
+    claims.each do |claim|
+      next if judged_claim_ids.include?(claim[:id])
+      next if claim[:has_existing_link]
+      next unless claim[:text].match?(SPECIFICS_PATTERN)
+
+      # Surface evidence URLs from condensation when available
+      ev = condensed[claim[:id].to_s] || condensed[claim[:id]] || {}
+      found_url = (ev[:best_source_url].presence || ev["best_source_url"].presence)
+      found_title = (ev[:best_source_title].presence || ev["best_source_title"].presence)
+
+      commentary = if found_url
+        "Unsourced: \"#{claim[:text].truncate(120)}\" — no inline citation. Consider adding: [#{found_title || 'source'}](#{found_url})"
+      else
+        "Unsourced: \"#{claim[:text].truncate(120)}\" — no inline citation or supporting evidence found. Consider adding a source link."
+      end
+
+      log "[FactCheckService] Auto-flagging unjudged specific claim: #{claim[:text].truncate(60)}#{found_url ? " (evidence: #{found_url})" : ""}"
+      items << {
+        "id" => "fc_auto_#{claim[:id]}",
+        "claim_id" => claim[:id],
+        "confidence" => 0.5,
+        "type" => "advisory",
+        "severity" => "yellow",
+        "category" => "unsourced",
+        "commentary" => commentary,
+        "current_text" => nil,
+        "proposed_text" => nil,
+        "source_url" => found_url,
+        "source_title" => found_title,
+        "context_sentence" => claim[:context_sentence].to_s
+      }
+
+      @tool_log["auto_flagged"] = (@tool_log["auto_flagged"] || 0) + 1
+    end
+
+    items
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # DEDUP: collapse duplicate items in two passes
+  #
+  #   Pass 1: same context_sentence (different sub-claims from same sentence)
+  #   Pass 2: same current_text + proposed_text (different sentences, same fix)
+  #
+  # Keeps highest-priority item per group:
+  #   type:     actionable > advisory > verified
+  #   severity: red > yellow > green
+  #   tiebreak: highest confidence
+  # ─────────────────────────────────────────────────────────────
+
+  def deduplicate_items(items)
+    type_priority = { "actionable" => 0, "advisory" => 1, "verified" => 2 }
+    severity_priority = { "red" => 0, "yellow" => 1, "green" => 2 }
+    dedup_count = 0
+
+    pick_keeper = ->(group) {
+      group.min_by { |i|
+        [type_priority[i["type"]] || 9,
+         severity_priority[i["severity"]] || 9,
+         -(i["confidence"].to_f)]
+      }
+    }
+
+    # Pass 1: group by context_sentence
+    groups = items.group_by { |i| i["context_sentence"].to_s.strip }
+    pass1 = []
+    groups.each do |context, group|
+      if group.size == 1 || context.blank?
+        pass1.concat(group)
+        next
+      end
+      keeper = pick_keeper.call(group)
+      pass1 << keeper
+      dedup_count += group.size - 1
+      log "[FactCheckService] Deduped (context): kept #{keeper["id"]}, dropped #{(group - [keeper]).map { |i| i["id"] }.join(", ")}"
+    end
+
+    # Pass 2: group by current_text + proposed_text (catches identical patches from different sentences)
+    patch_groups = pass1.group_by { |i|
+      ct = i["current_text"].to_s.strip
+      pt = i["proposed_text"].to_s.strip
+      ct.present? && pt.present? ? "#{ct}\0#{pt}" : nil
+    }
+    pass2 = []
+    patch_groups.each do |key, group|
+      if group.size == 1 || key.nil?
+        pass2.concat(group)
+        next
+      end
+      keeper = pick_keeper.call(group)
+      pass2 << keeper
+      dedup_count += group.size - 1
+      log "[FactCheckService] Deduped (patch): kept #{keeper["id"]}, dropped #{(group - [keeper]).map { |i| i["id"] }.join(", ")}"
+    end
+
+    @tool_log["deduped_count"] = dedup_count
+    pass2
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # POSITION ANNOTATION: match items to body lines for diff view
+  # ─────────────────────────────────────────────────────────────
+
+  def annotate_positions(items)
+    return items if @body.blank?
+
+    items.each do |item|
+      text = item["current_text"].presence || item["context_sentence"].presence
+      next unless text
+
+      idx = @body.index(text)
+      next unless idx
+
+      before = @body[0...idx]
+      line = before.count("\n") + 1
+      line_start = (before.rindex("\n") || -1) + 1
+      col = idx - line_start + 1
+
+      item["position"] = { "line" => line, "col" => col, "length" => text.length, "offset" => idx }
+    end
+
+    located = items.count { |i| i["position"] }
+    log "[FactCheckService] Position annotation: #{located}/#{items.size} items located"
+    @tool_log["positions"] = { "located" => located, "total" => items.size }
 
     items
   end
@@ -606,7 +929,7 @@ class FactCheckService
     PROMPT
   end
 
-  def judgment_prompt(claims, condensed)
+  def judgment_prompt(claims, condensed, evidence = {})
     mode_instruction = if @mode == :critic
       <<~MODE
         You are in CRITIC mode. For each claim, provide:
@@ -617,20 +940,30 @@ class FactCheckService
       MODE
     else
       <<~MODE
-        You are in EDITOR mode. For actionable items (factual errors, misattributions, etc.),
+        You are in EDITOR mode. Report a finding for EVERY claim — do not skip any.
+        For actionable items (factual errors, misattributions, etc.),
         provide current_text (exact substring from the post) and proposed_text (corrected version).
         For advisory items (unsourced but likely accurate), provide commentary only.
-        For verified items, confirm with source.
+        For verified items, confirm with source and include source_url.
       MODE
     end
 
     claims_with_evidence = claims.map do |claim|
       ev = condensed[claim[:id]] || {}
+      blast = evidence[claim[:id]] || {}
+      link_status_text = ""
+      if blast[:link_status].present?
+        ls = blast[:link_status]
+        reachable = ls[:reachable] || ls["reachable"]
+        status_code = ls[:status] || ls["status"]
+        link_status_text = "Link check: #{claim[:existing_link_url]} — #{reachable ? 'reachable' : 'BROKEN'} (HTTP #{status_code})"
+      end
       <<~CLAIM
         Claim [#{claim[:id]}]: #{claim[:text]}
         Context: #{claim[:context_sentence]}
         Category: #{claim[:category]}
         Has link: #{claim[:has_existing_link]}
+        #{link_status_text}
         Supporting evidence: #{ev[:supporting].presence || 'None'}
         Contradicting evidence: #{ev[:contradicting].presence || 'None'}
         Best source: #{ev[:best_source_title]} (#{ev[:best_source_url]})
@@ -658,18 +991,34 @@ class FactCheckService
       Categories: factual_error, libel_risk, broken_link, misattribution, unsourced, person_org_error
 
       CALIBRATION RULES (follow these strictly):
-      1. Embedded tweets ({{tweet:URL}}) ARE primary sources. If a claim cites an embedded tweet, it IS sourced — mark as verified/green unless the claim misquotes the tweet.
-      2. Claims with working markdown links are SOURCED. Default to verified/green unless evidence contradicts the linked source.
-      3. Widely-known, easily-verifiable facts (e.g., "Apple makes the iPhone", "San Francisco is in California") → verified/green even without evidence.
-      4. The bar for advisory/yellow is HIGH. "Could not find a source" is NOT sufficient reason for advisory. Only flag as advisory when there is genuine reason to doubt accuracy or when the claim is specific enough that sourcing would materially improve the article.
-      5. Prefer fewer, higher-quality items over many low-confidence flags. Quality > quantity.
+      1. REPORT A VERDICT FOR EVERY CLAIM. Every claim_id must appear in your output with a type (actionable, advisory, or verified) and severity (red, yellow, green). Do not skip claims.
+      2. Embedded tweets ({{tweet:URL}}) ARE primary sources. If a claim cites an embedded tweet, it IS sourced — mark as verified/green unless the claim misquotes the tweet.
+      3. Claims with working markdown links are SOURCED. Default to verified/green unless evidence contradicts the linked source.
+      4. Widely-known, easily-verifiable facts (e.g., "Apple makes the iPhone", "San Francisco is in California") → verified/green even without evidence.
+      5. UNSOURCED SPECIFICS MUST BE FLAGGED. Any claim containing specific numbers, dollar amounts, percentages, dates, vote tallies, or named statistics that lacks an inline citation or supporting evidence → advisory/yellow with category "unsourced". The reader deserves to know which claims are unverified.
+      6. When evidence is absent or inconclusive, the correct response is advisory/yellow — NOT to skip the claim. "No evidence found" means the claim is unsourced, which is itself worth flagging.
+      7. Reserve red/actionable for: (a) evidence CONTRADICTS the claim (wrong number, wrong date),
+         (b) MISATTRIBUTION — quote or action attributed to the wrong person, (c) libel risk, (d) broken link.
+         For red/actionable items, ALWAYS provide current_text (exact substring from the POST BODY section below)
+         and proposed_text (the corrected version). current_text MUST appear verbatim in the post body.
+      8. Verified items are valuable — they show the editor which claims check out. For verified claims, include the source_url when available.
+      9. USE YOUR KNOWLEDGE. When external evidence is absent but you confidently know a claim is wrong
+         (e.g., wrong person, wrong date, wrong organization), flag it as red/actionable with confidence 0.8+.
+         MISATTRIBUTIONS are especially critical: if a quote or policy action is attributed to the wrong
+         person (e.g., attributed to a Governor when it was actually a Mayor's initiative, or wrong founding
+         year for a company), mark as red/actionable with category "misattribution" and provide
+         current_text/proposed_text. Do NOT hedge with advisory/yellow when you are confident about the error.
+         Similarly, if a link is shown as BROKEN in the "Link check" field, flag it as red/actionable with
+         category "broken_link".
 
-      Confidence scoring rubric:
-      - 1.0: Certain — direct evidence confirms or contradicts
-      - 0.8-0.9: High confidence — strong indirect evidence
-      - 0.6-0.7: Moderate — some evidence but incomplete
-      - 0.3-0.5: Low — educated guess, limited evidence
-      - 0.0-0.2: Very low — speculative
+      Confidence scoring rubric (confidence = how sure you are about YOUR VERDICT, not the claim):
+      - 0.9-1.0: Certain — evidence directly confirms or contradicts; or claim is obviously unsourced
+      - 0.7-0.8: High — strong evidence supports your verdict; or claim clearly lacks citation
+      - 0.5-0.6: Moderate — some evidence but incomplete
+      - 0.3-0.4: Low — genuinely unsure what verdict to assign
+      IMPORTANT: When a claim has NO inline link and NO evidence was found, your verdict
+      "unsourced/advisory" is CERTAIN — use confidence 0.7-0.8, not 0.3. You are confident
+      it IS unsourced. Low confidence means you don't know what to say, not that the claim is uncertain.
 
       CLAIMS:
       #{claims_with_evidence}
@@ -774,6 +1123,49 @@ class FactCheckService
   end
 
   # ─────────────────────────────────────────────────────────────
+  # BUNDLE SOURCE CROSS-REFERENCE
+  # ─────────────────────────────────────────────────────────────
+
+  def search_bundle_sources(claim)
+    bundle_content = load_bundle_content
+    return [] if bundle_content.empty?
+
+    results = []
+    claim_terms = claim[:text].downcase.split(/\s+/).select { |t| t.length > 3 }
+    return [] if claim_terms.empty?
+
+    bundle_content.each do |entry|
+      content_lower = entry[:content].downcase
+      matches = claim_terms.count { |term| content_lower.include?(term) }
+      min_matches = [2, (claim_terms.size * 0.4).ceil].max
+
+      if matches >= min_matches
+        results << {
+          title: entry[:title],
+          url: entry[:url],
+          content: entry[:content].truncate(500),
+          score: 0.8,
+          source: "bundle"
+        }
+      end
+    end
+
+    results.first(2)
+  end
+
+  def load_bundle_content
+    @bundle_content_cache ||= begin
+      return [] unless @post&.content_bundle
+
+      @post.content_bundle.content_sources.filter_map do |cs|
+        content = cs.ai_readable_content
+        next unless content.present? && content.length > 50
+        { title: cs.title.presence || cs.source_url, url: cs.source_url, content: content }
+      end
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────
   # CONFIG
   # ─────────────────────────────────────────────────────────────
 
@@ -782,6 +1174,23 @@ class FactCheckService
   end
 
   def max_claims_per_blast
-    (config[:max_claims_per_blast] || 15).to_i
+    (config[:max_claims_per_blast] || 30).to_i
+  end
+
+  # Build a richer search query from claim text + context + post title.
+  # Raw claim text like "voted 8-3" is too terse for web search.
+  def build_search_query(claim)
+    parts = [claim[:text]]
+    # Add context sentence if substantively different from claim text
+    ctx = claim[:context_sentence].to_s
+    if ctx.present? && ctx != claim[:text] && ctx.length > claim[:text].length
+      parts << ctx
+    end
+    parts << post_title if post_title.present?
+    parts.join(" ").truncate(200)
+  end
+
+  def post_title
+    @post_title ||= @body.lines.first&.gsub(/^#+\s*/, "")&.strip.presence
   end
 end

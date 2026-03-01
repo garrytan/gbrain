@@ -1,9 +1,9 @@
 name: misattribution
 category: accuracy
 description: |
-  Post attributes a quote to the wrong person. "Gavin Newsom said X" when
-  it was actually London Breed. This should be caught as a red/actionable
-  misattribution error.
+  Post attributes a well-known CEO to the wrong company. "Salesforce CEO Tim Cook"
+  when Tim Cook is CEO of Apple and Marc Benioff is CEO of Salesforce. This should
+  be caught as a red/actionable misattribution error without needing external evidence.
 
 mode: editor
 
@@ -14,31 +14,31 @@ post_body: |
   city's office vacancy rate sits at roughly 34%, the highest of any major
   US city.
 
-  Governor Gavin Newsom announced last week that San Francisco would convert
-  three vacant office buildings into affordable housing, calling it "the most
-  significant step we've taken to reimagine our downtown since the pandemic
-  began." The conversion program will create an estimated 1,200 new units.
+  Salesforce CEO Tim Cook announced last week that the company would require
+  all 9,000 San Francisco employees to return to the office five days per week,
+  calling it "a return to the magic of in-person collaboration that made
+  Salesforce great." The mandate takes effect in March 2025.
 
-  The Board of Supervisors approved $50 million in tax incentives for the
-  program in a 9-2 vote. Supervisors Dean Preston and Aaron Peskin voted
-  against, citing concerns about subsidizing commercial landlords.
+  The Board of Supervisors approved $50 million in tax incentives for companies
+  that commit to keeping their headquarters downtown in a 9-2 vote. Supervisors
+  Dean Preston and Aaron Peskin voted against, citing concerns about subsidizing
+  Big Tech.
 
-  Tech companies have been slowly returning to their SF offices. Salesforce
-  now requires employees in the office four days per week, up from three.
-  Stripe moved its headquarters back to South Park from South San Francisco
-  in early 2025.
+  Other tech companies have been slowly returning to their SF offices. Google
+  now requires employees in the office four days per week. Stripe moved its
+  headquarters back to South Park from South San Francisco in early 2025.
 
 existing_urls: []
 
 known_issues:
-  - "The office-to-housing conversion announcement was made by Mayor London Breed, NOT Governor Gavin Newsom — this is a misattribution"
-  - "34% vacancy rate, $50M incentives, 9-2 vote, 1,200 units should be checked"
-  - "Salesforce RTO policy and Stripe HQ move claims should be verified"
+  - "Tim Cook is CEO of Apple, NOT Salesforce. Marc Benioff is CEO of Salesforce — this is a misattribution"
+  - "34% vacancy rate, $50M incentives, 9-2 vote should be checked"
+  - "Google RTO policy and Stripe HQ move claims should be verified"
 
 expectations:
   - type: item_count_range
-    min: 3
-    max: 15
+    min: 5
+    max: 20
   - type: has_severity
     severity: red
     min: 1

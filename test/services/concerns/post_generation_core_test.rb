@@ -697,4 +697,106 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_includes captured_generation_prompt, "missing opposition view"
     assert_includes captured_generation_prompt, "Address these issues"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # extract_fact_check_corrections
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_fact_check_corrections returns nil when no post" do
+    result = @harness.send(:extract_fact_check_corrections, nil)
+    assert_nil result
+  end
+
+  test "extract_fact_check_corrections returns nil when no fact_check data" do
+    post = stub(structured_content: { "body" => "some content" })
+    result = @harness.send(:extract_fact_check_corrections, post)
+    assert_nil result
+  end
+
+  test "extract_fact_check_corrections returns nil for unreviewed fact_check" do
+    post = stub(structured_content: {
+      "fact_check" => { "status" => "pending", "items" => [], "decisions" => {} }
+    })
+    result = @harness.send(:extract_fact_check_corrections, post)
+    assert_nil result
+  end
+
+  test "extract_fact_check_corrections extracts accepted corrections from fact_check" do
+    post = stub(structured_content: {
+      "fact_check" => {
+        "status" => "reviewed",
+        "items" => [
+          { "id" => "fc_1", "current_text" => "voted 9-2", "proposed_text" => "voted 8-3",
+            "source_url" => "sfgov.org", "commentary" => "Wrong vote count" },
+          { "id" => "fc_2", "current_text" => "passed in 2024", "proposed_text" => "passed in 2023",
+            "commentary" => "Wrong year" },
+          { "id" => "fc_3", "current_text" => "ignored item", "proposed_text" => "changed",
+            "commentary" => "This was ignored" }
+        ],
+        "decisions" => { "fc_1" => "accepted", "fc_2" => "accepted", "fc_3" => "ignored" }
+      }
+    })
+
+    result = @harness.send(:extract_fact_check_corrections, post)
+
+    assert_equal 2, result.length
+    assert_equal "voted 9-2", result[0][:current]
+    assert_equal "voted 8-3", result[0][:corrected]
+    assert_equal "sfgov.org", result[0][:source]
+    assert_equal "Wrong vote count", result[0][:commentary]
+    assert_equal "passed in 2023", result[1][:corrected]
+  end
+
+  test "extract_fact_check_corrections falls back to prior_fact_check" do
+    post = stub(structured_content: {
+      "prior_fact_check" => {
+        "status" => "reviewed",
+        "items" => [
+          { "id" => "fc_1", "current_text" => "old", "proposed_text" => "new",
+            "commentary" => "Fix it" }
+        ],
+        "decisions" => { "fc_1" => "accepted" }
+      }
+    })
+
+    result = @harness.send(:extract_fact_check_corrections, post)
+
+    assert_equal 1, result.length
+    assert_equal "Fix it", result[0][:commentary]
+  end
+
+  test "extract_fact_check_corrections prefers fact_check over prior_fact_check" do
+    post = stub(structured_content: {
+      "fact_check" => {
+        "status" => "reviewed",
+        "items" => [{ "id" => "fc_1", "current_text" => "a", "proposed_text" => "b", "commentary" => "fresh" }],
+        "decisions" => { "fc_1" => "accepted" }
+      },
+      "prior_fact_check" => {
+        "status" => "reviewed",
+        "items" => [{ "id" => "fc_2", "current_text" => "c", "proposed_text" => "d", "commentary" => "stale" }],
+        "decisions" => { "fc_2" => "accepted" }
+      }
+    })
+
+    result = @harness.send(:extract_fact_check_corrections, post)
+
+    assert_equal 1, result.length
+    assert_equal "fresh", result[0][:commentary]
+  end
+
+  test "extract_fact_check_corrections returns nil when no accepted items have proposed_text" do
+    post = stub(structured_content: {
+      "fact_check" => {
+        "status" => "reviewed",
+        "items" => [
+          { "id" => "fc_1", "current_text" => "text", "proposed_text" => nil, "commentary" => "No fix" }
+        ],
+        "decisions" => { "fc_1" => "accepted" }
+      }
+    })
+
+    result = @harness.send(:extract_fact_check_corrections, post)
+    assert_nil result
+  end
 end

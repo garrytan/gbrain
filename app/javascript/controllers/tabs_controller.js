@@ -15,14 +15,15 @@ export default class extends Controller {
   static values = { default: String }
 
   connect() {
-    if (this.defaultValue) {
-      this.showTab(this.defaultValue)
-    }
+    const hash = window.location.hash.replace("#", "")
+    const validTab = hash && this.tabTargets.some(t => t.dataset.tabsIdParam === hash)
+    this.showTab(validTab ? hash : this.defaultValue)
   }
 
   switch(event) {
     const id = event.params.id
     this.showTab(id)
+    history.replaceState(null, "", `#${id}`)
   }
 
   showTab(id) {

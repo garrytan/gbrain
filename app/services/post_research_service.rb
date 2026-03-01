@@ -15,7 +15,7 @@ class PostResearchService
     AppConstants.max_research_iterations || 5
   end
 
-  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil, synthesis_context: nil)
+  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil, synthesis_context: nil, skip_discovery: false)
     @bundle = bundle
     @post = post
     @processing_run = processing_run
@@ -23,6 +23,7 @@ class PostResearchService
     @thinking_mode = thinking_mode
     @prior_insights = prior_insights
     @synthesis_context = synthesis_context
+    @skip_discovery = skip_discovery
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @tool_log = []
     @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution
@@ -969,6 +970,7 @@ class PostResearchService
       coverage and to build on it.
 
       #{related_content_discovery_prompt}
+      #{newspaper_archive_prompt}
       ## Efficiency
       You can call multiple search tools in a single response. When exploring a topic,
       issue 2-3 searches simultaneously. For example, call both search_garry_takes AND
@@ -986,6 +988,17 @@ class PostResearchService
         But when instructions conflict with source material facts or content direction, follow the instructions.
         Factual corrections in revision instructions are AUTHORITATIVE - treat them as ground truth.
       REVISION
+    end
+
+    if @skip_discovery
+      base_prompt += <<~SKIP
+
+        **SKIP DISCOVERY MODE**
+
+        Web search, newspaper archives, and related content discovery are disabled for this pass.
+        The editor requested regeneration without new source discovery. Focus on internal knowledge
+        (search_knowledge, search_garry_takes) and compile research from existing sources only.
+      SKIP
     end
 
     base_prompt
@@ -1008,10 +1021,36 @@ class PostResearchService
     PROMPT
   end
 
+  def newspaper_archive_prompt
+    return "" unless CaptainService.available?
+
+    <<~PROMPT
+      ## Newspaper Archive Strategy
+
+      You have access to `search_newspaper_archives` which searches NY Times, Washington
+      Post, and SF Standard. ALWAYS call this tool at least once per research pass.
+
+      These outlets generally lean progressive/left. When they publish takes that break
+      from progressive orthodoxy — pro-housing, pro-merit, critical of progressive DAs,
+      supportive of business/growth — that is EXCEPTIONALLY powerful for our arguments.
+      A NYT columnist agreeing that rent control doesn't work carries more weight than
+      any libertarian think tank saying the same thing.
+
+      Craft queries to surface heterodox positions:
+      - "[topic] criticism progressive" or "[topic] moderate reform"
+      - "[politician/policy] bipartisan support"
+      - "[issue] unintended consequences" or "[issue] rethinking"
+
+    PROMPT
+  end
+
   def tool_definitions
     tools = [search_knowledge_tool, search_garry_takes_tool]
-    tools << search_web_tool if WebSearchService.available?
-    tools << discover_related_content_tool if discover_related_available?
+    unless @skip_discovery
+      tools << search_web_tool if WebSearchService.available?
+      tools << search_newspaper_archives_tool if CaptainService.available?
+      tools << discover_related_content_tool if discover_related_available?
+    end
     tools << complete_research_tool
     tools
   end
@@ -1102,6 +1141,35 @@ class PostResearchService
             enum: %w[day week month year],
             description: "How recent the results should be. Use 'day' or 'week' for breaking news, " \
                          "'month' for recent developments, 'year' for general context."
+          }
+        },
+        required: ["query"]
+      }
+    }
+  end
+
+  def search_newspaper_archives_tool
+    {
+      name: "search_newspaper_archives",
+      description: "Search newspaper archives (NY Times, Washington Post, SF Standard) " \
+                   "for coverage of this topic. ESPECIALLY useful for finding HETERODOX " \
+                   "and CENTRIST takes from mainstream outlets. When NYT or WaPo publishes " \
+                   "something pro-housing, pro-growth, or critical of progressive orthodoxy " \
+                   "— that is POWERFUL evidence. A WaPo columnist saying CEQA needs reform " \
+                   "is worth more than 10 conservative sources saying the same. " \
+                   "Craft queries to find these surprising takes.",
+      input_schema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Search query — craft to surface heterodox/centrist takes " \
+                         "(e.g., 'rent control criticism', 'housing reform bipartisan')"
+          },
+          outlet: {
+            type: "string",
+            enum: %w[nytimes washpost sfstandard],
+            description: "Search a specific outlet. Omit to search all three in parallel."
           }
         },
         required: ["query"]
@@ -1407,6 +1475,8 @@ class PostResearchService
         execute_search_garry_takes(input)
       when "search_web"
         execute_search_web(input)
+      when "search_newspaper_archives"
+        execute_search_newspaper_archives(input)
       when "discover_related_content"
         execute_discover_related_content(input)
       when "complete_research"
@@ -1415,7 +1485,7 @@ class PostResearchService
         "Unknown tool: #{name}"
       end
 
-      # search_web returns { text:, raw_results: } hash; extract text for LLM, store raw for debugging
+      # search_web/search_newspaper_archives return { text:, raw_results: } hash; extract text for LLM, store raw for debugging
       if raw_result.is_a?(Hash)
         result_text = raw_result[:text]
         entry[:raw_results] = raw_result[:raw_results]
@@ -1557,31 +1627,12 @@ class PostResearchService
     when "year" then 1.year.ago.to_date.iso8601
     end
 
-    # Parallel: Exa + Captain newspaper archives
-    exa_future = Concurrent::Promises.future do
-      WebSearchService.search(query, num_results: num_results, category: category, start_date: start_date)
+    # Exa-only — newspaper archives are handled by search_newspaper_archives
+    all_results = begin
+      WebSearchService.search(query, num_results: num_results, category: category, start_date: start_date)[:results]
     rescue WebSearchService::Error => e
       Rails.logger.warn "[PostResearchService] Web search failed: #{e.message}"
-      { results: [] }
-    end
-
-    captain_future = if CaptainService.available? && captain_search_allowed?
-      @captain_search_count = (@captain_search_count || 0) + 1
-      Concurrent::Promises.future do
-        CaptainService.search_all(query, limit_per_dataset: 2)
-      rescue CaptainService::Error
-        { results: [] }
-      end
-    end
-
-    exa_result = exa_future.value(30) || { results: [] }
-    captain_result = captain_future&.value(15) || { results: [] }
-
-    # Merge: Exa results first, Captain appended
-    all_results = Array(exa_result[:results])
-    Array(captain_result[:results]).each do |cr|
-      all_results << { title: cr[:title], url: cr[:url], content: cr[:snippet],
-                       published_date: cr[:date], score: 0.0 }
+      []
     end
 
     if all_results.empty?
@@ -1607,9 +1658,48 @@ class PostResearchService
     { text: formatted_text, raw_results: all_results }
   end
 
-  def captain_search_allowed?
-    max = AppConstants.captain[:max_searches_per_research] || 2
-    (@captain_search_count || 0) < max
+  # Search newspaper archives (NYT, WaPo, SF Standard) via Captain.
+  # Separate from search_web so the LLM can craft queries specifically for
+  # heterodox/centrist takes from mainstream outlets.
+  def execute_search_newspaper_archives(input)
+    query = input["query"] || input[:query]
+    outlet = input["outlet"] || input[:outlet]
+
+    return "Please provide a search query." if query.blank?
+
+    # Enforce per-research newspaper search limit
+    @newspaper_search_count ||= 0
+    max_searches = AppConstants.captain[:max_searches_per_research] || 3
+    if @newspaper_search_count >= max_searches
+      return "Newspaper archive search limit reached (#{max_searches} per article). Use search_knowledge for additional research."
+    end
+    @newspaper_search_count += 1
+
+    # Single outlet or parallel search all
+    all_results = if outlet.present?
+      result = CaptainService.search(outlet, query, limit: 5)
+      result[:results]
+    else
+      result = CaptainService.search_all(query, limit_per_dataset: 3)
+      result[:results]
+    end
+
+    if all_results.empty?
+      return "No newspaper archive results found for: \"#{query}\""
+    end
+
+    formatted = all_results.map.with_index(1) do |r, i|
+      parts = []
+      parts << "**Result #{i}: #{r[:title] || 'Untitled'}** [#{r[:source] || outlet || 'newspaper'}]"
+      parts << "URL: #{r[:url]}" if r[:url]
+      parts << "Date: #{r[:date]}" if r[:date]
+      parts << r[:snippet] if r[:snippet].present?
+      parts.join("\n")
+    end
+
+    formatted_text = "Found #{all_results.size} newspaper archive results for \"#{query}\":\n\n#{formatted.join("\n---\n")}"
+
+    { text: formatted_text, raw_results: all_results }
   end
 
   def execute_discover_related_content(_input)

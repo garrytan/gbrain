@@ -52,6 +52,7 @@
     can_design_thread: post.published? || post.generation_status.in?(%w[generated edited]),
     versions_url: admin_post_post_versions_path(post),
     versions_count: post.post_versions.count,
+    fact_check_url: fact_check_admin_post_path(post),
     generation_tier: post.generation_tier,
     fact_check_summary: begin
       fc = post.structured_content&.dig("fact_check")

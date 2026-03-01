@@ -579,4 +579,27 @@ class XPostTest < ActiveSupport::TestCase
     urls = x_post.extracted_urls
     assert_equal ["https://example.com/article"], urls
   end
+
+  # ─────────────────────────────────────────────────────────
+  # XPost.extract_tweet_id
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_tweet_id parses x.com status URL" do
+    assert_equal "1234567890", XPost.extract_tweet_id("https://x.com/garrytan/status/1234567890")
+  end
+
+  test "extract_tweet_id parses twitter.com status URL" do
+    assert_equal "9876543210", XPost.extract_tweet_id("https://twitter.com/elonmusk/status/9876543210")
+  end
+
+  test "extract_tweet_id returns nil for non-status URLs" do
+    assert_nil XPost.extract_tweet_id("https://x.com/garrytan")
+    assert_nil XPost.extract_tweet_id("https://example.com/article")
+    assert_nil XPost.extract_tweet_id("https://x.com/garrytan/likes")
+  end
+
+  test "extract_tweet_id returns nil for nil input" do
+    assert_nil XPost.extract_tweet_id(nil)
+    assert_nil XPost.extract_tweet_id("")
+  end
 end

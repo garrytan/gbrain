@@ -141,8 +141,10 @@ class FactCheckEvalRunner
 
     if @cache_enabled && (cached = EvalCache.read(SUITE_NAME, cache_key) { |d| d[:items].is_a?(Array) || d["items"].is_a?(Array) })
       EvalLogger.step("Cache hit: #{cache_key}")
-      # Normalize keys to strings for consistency
-      return cached.transform_keys(&:to_s)
+      # Deep-normalize keys to strings — EvalCache.read uses symbolize_names: true
+      # which converts ALL keys (including nested item hashes) to symbols, but
+      # evaluate_has_severity/evaluate_has_type check string keys like i["severity"]
+      return cached.deep_stringify_keys
     end
 
     # Stub external services — we're testing LLM prompt quality, not search integration
@@ -154,8 +156,11 @@ class FactCheckEvalRunner
     FactCheckService::SEMAPHORE.stubs(:release)
 
     # For broken_links case: stub LinkValidatorService with controlled broken-link data
+    # Symbolize inner keys to match production format (service accesses :reachable, :status)
     if @test_case["link_validator_stubs"]
-      stubs = @test_case["link_validator_stubs"].transform_keys(&:to_s)
+      stubs = @test_case["link_validator_stubs"].transform_keys(&:to_s).transform_values do |v|
+        v.is_a?(Hash) ? v.symbolize_keys : v
+      end
       LinkValidatorService.stubs(:validate).returns(stubs)
     end
 
@@ -314,18 +319,24 @@ class FactCheckEvalRunner
     end
   end
 
-  # Every current_text must be an exact substring of the post body (strict — no normalization)
+  # Every current_text must be a substring of the post body.
+  # Normalizes whitespace (collapse \n, \t, multiple spaces → single space) because
+  # LLMs often normalize line breaks when extracting substrings.
   def evaluate_current_text_in_body(result)
     items = result["items"] || []
     body = @test_case["post_body"] || ""
+    normalized_body = body.gsub(/\s+/, " ")
 
     items_with_text = items.select { |i| i["current_text"].present? }
 
-    not_found = items_with_text.reject { |i| body.include?(i["current_text"]) }
+    not_found = items_with_text.reject do |i|
+      text = i["current_text"]
+      body.include?(text) || normalized_body.include?(text.gsub(/\s+/, " "))
+    end
 
     if not_found.any?
       details = not_found.map { |i| "#{i['id']}: \"#{i['current_text'].truncate(60)}\"" }.join("; ")
-      { type: :current_text_in_body, error: "current_text not found as exact substring in post body: #{details}" }
+      { type: :current_text_in_body, error: "current_text not found as substring in post body: #{details}" }
     end
   end
 

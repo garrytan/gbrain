@@ -28,6 +28,11 @@ post_body: |
   integrates with the broader Apple Intelligence platform announced at
   [WWDC 2025](https://developer.apple.com/wwdc25/).
 
+  Apple's home automation push comes as the smart home market is projected to
+  reach $338 billion globally by 2030, according to Fortune Business Insights.
+  The company sold roughly 26 million HomePod units last year, making it the
+  third-largest smart speaker vendor behind Amazon and Google.
+
 existing_urls:
   - "https://developer.apple.com/homekit/"
   - "https://developer.apple.com/wwdc25/"
@@ -37,11 +42,12 @@ known_issues:
   - "Linked claims (HomeKit, WWDC 2025) should be verified, not flagged"
   - "Mac mini $599 price is verifiable — should not be flagged as error"
   - "Tim Cook and Mark Gurman attributions are sourced via embedded tweets"
+  - "$338B market projection, 26M HomePod units — plausible but unsourced"
 
 expectations:
   - type: item_count_range
-    min: 2
-    max: 12
+    min: 3
+    max: 15
   - type: no_false_positives
     max_actionable: 1
   - type: has_severity

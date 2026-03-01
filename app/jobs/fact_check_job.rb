@@ -34,6 +34,7 @@ class FactCheckJob < ApplicationJob
     end
 
     start_processing_run!(target: @post, metadata: { type: "fact_check" })
+    setup_file_logging(Rails.root.join("log/fact_check/post_#{post_id}.log"))
 
     log "Starting FactCheckJob for Post##{@post.id}: #{@post.title.truncate(50)}"
 
@@ -43,6 +44,25 @@ class FactCheckJob < ApplicationJob
         body: body, mode: :editor, existing_urls: existing_urls, post: @post
       ).check
 
+      # Sentry context for prod debugging (persists beyond ephemeral log files)
+      Sentry.set_context("fact_check", {
+        post_id: @post.id,
+        claims_extracted: fc_result.dig("tool_log", "claims_extracted"),
+        judgment_empty: fc_result.dig("tool_log", "judgment_empty"),
+        items_count: fc_result.dig("items")&.size || 0,
+        duration_seconds: fc_result["duration_seconds"]
+      })
+
+      if fc_result.dig("tool_log", "judgment_empty")
+        Sentry.capture_message("FactCheckJob: judge returned 0 items",
+          level: :warning,
+          extra: {
+            post_id: @post.id,
+            claims_extracted: fc_result.dig("tool_log", "claims_extracted"),
+            judgment_debug: fc_result.dig("tool_log", "judgment_debug")
+          })
+      end
+
       @post.structured_content["fact_check"] = fc_result.merge("status" => "pending_review")
       @post.generation_status = @previous_status
       @post.async_job_type = nil
@@ -51,15 +71,18 @@ class FactCheckJob < ApplicationJob
     end
 
     log "FactCheckJob complete for Post##{@post.id}"
+    teardown_file_logging
     complete_processing_run!(final_step: "complete")
 
   rescue Timeout::Error => e
+    teardown_file_logging
     log "FactCheckJob timed out for Post##{@post&.id}"
     Sentry.capture_message("FactCheckJob hit timeout", level: :warning, extra: { post_id: @post&.id })
     timeout_processing_run!(final_step: "timeout")
     @post&.update!(generation_status: @previous_status, async_job_type: nil, async_job_started_at: nil)
 
   rescue => e
+    teardown_file_logging
     log "FactCheckJob failed: #{e.class}: #{e.message}"
     log e.backtrace.first(5).join("\n") if e.backtrace
 

@@ -314,122 +314,26 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def regenerate
-    unless @post.can_regenerate?
-      respond_to do |format|
-        format.json { render json: { error: "Cannot regenerate manual posts" }, status: :unprocessable_entity }
-        format.html { redirect_to edit_admin_post_path(@post), alert: "Cannot regenerate manual posts" }
-      end
-      return
-    end
-
-    # Save revision instructions if provided
-    previous_status = @post.generation_status
-    updates = {
-      generation_status: :generating,
-      async_job_type: "regenerating",
-      async_job_started_at: Time.current
-    }
-    updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
-    # Update display_date for draft posts so they appear fresh in the queue
-    updates[:display_date] = Time.current if @post.draft?
-
-    @post.update!(updates)
-
-    tier = params[:tier] || "quick"
-    thinking_mode = tier.in?(%w[lfg mega lfg_mega]) ? "max_thinking" : "standard"
-    synthesis = tier == "mega"
-    chain_next = tier == "lfg_mega" ? :mega : nil
-
-    # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
-    # LFG→MEGA skips this — Part A creates the version that Part B needs
-    if synthesis && @post.post_versions.count < 1
-      respond_to do |format|
-        format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
-        format.html { redirect_to edit_admin_post_path(@post), alert: "Need at least 1 past version for MEGA ULTRA LFG" }
-      end
-      return
-    end
-
-    # Set async_job_type based on tier
-    async_type = case tier
-    when "mega"      then "regenerating_mega"
-    when "lfg_mega"  then "lfg_mega_regen_a"
-    else                  "regenerating"
-    end
-    @post.update!(async_job_type: async_type)
-
-    begin
-      PostRegenerationJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis, chain_next: chain_next)
-    rescue => e
-      @post.update!(generation_status: previous_status, async_job_type: nil, async_job_started_at: nil)
-      raise
-    end
-
-    respond_to do |format|
-      format.json { render json: { post: post_json_full(@post) } }
-      format.turbo_stream
-      format.html { redirect_to edit_admin_post_path(@post), notice: "Regeneration started..." }
+    enqueue_generation_job!(
+      job_class: PostRegenerationJob,
+      initial_status: :generating,
+      async_type_prefix: "regenerating",
+      async_type_lfg_mega: "lfg_mega_regen_a",
+      notice: "Regeneration started..."
+    ) do |updates|
+      updates[:display_date] = Time.current if @post.draft?
     end
   end
 
   def reingest
-    unless @post.can_regenerate?
-      respond_to do |format|
-        format.json { render json: { error: "Cannot reingest manual posts" }, status: :unprocessable_entity }
-        format.html { redirect_to edit_admin_post_path(@post), alert: "Cannot reingest manual posts" }
-      end
-      return
-    end
-
-    # Save revision instructions if provided
-    previous_status = @post.generation_status
-    previous_post_status = @post.status
-    updates = {
-      generation_status: :reingesting,
-      status: :draft,
-      async_job_type: "reingesting",
-      async_job_started_at: Time.current,
-      display_date: Time.current  # Fresh date for the queue
-    }
-    updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
-
-    @post.update!(updates)
-
-    tier = params[:tier] || "quick"
-    thinking_mode = tier.in?(%w[lfg mega lfg_mega]) ? "max_thinking" : "standard"
-    synthesis = tier == "mega"
-    chain_next = tier == "lfg_mega" ? :mega : nil
-
-    # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
-    # LFG→MEGA skips this — Part A creates the version that Part B needs
-    if synthesis && @post.post_versions.count < 1
-      respond_to do |format|
-        format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
-        format.html { redirect_to edit_admin_post_path(@post), alert: "Need at least 1 past version for MEGA ULTRA LFG" }
-      end
-      return
-    end
-
-    # Set async_job_type based on tier
-    async_type = case tier
-    when "mega"      then "reingesting_mega"
-    when "lfg_mega"  then "lfg_mega_reingest_a"
-    else                  "reingesting"
-    end
-    @post.update!(async_job_type: async_type)
-
-    begin
-      PostReingestJob.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis, chain_next: chain_next)
-    rescue => e
-      @post.update!(generation_status: previous_status, status: previous_post_status, async_job_type: nil, async_job_started_at: nil)
-      raise
-    end
-
-    respond_to do |format|
-      format.json { render json: { post: post_json_full(@post) } }
-      format.turbo_stream
-      format.html { redirect_to edit_admin_post_path(@post), notice: "Reingest started..." }
-    end
+    enqueue_generation_job!(
+      job_class: PostReingestJob,
+      initial_status: :reingesting,
+      async_type_prefix: "reingesting",
+      async_type_lfg_mega: "lfg_mega_reingest_a",
+      notice: "Reingest started...",
+      extra_status_fields: { status: :draft, display_date: Time.current }
+    )
   end
 
   def generation_status
@@ -507,18 +411,13 @@ class Admin::PostsController < Admin::BaseController
 
     respond_to do |format|
       format.json { render json: { post: post_json_full(@post) } }
-      format.html { redirect_to edit_admin_post_path(@post), notice: "Fact-check started..." }
+      format.html { redirect_to fact_check_admin_post_path(@post), notice: "Fact-check started — results will appear when complete." }
     end
   end
 
   # GET /admin/posts/:id/fact_check
   def fact_check
-    @fact_check = @post.structured_content&.dig("fact_check")
-
-    unless @fact_check&.dig("items").present?
-      redirect_to edit_admin_post_path(@post), alert: "No fact-check data"
-      nil
-    end
+    @fact_check = @post.structured_content&.dig("fact_check") || {}
   end
 
   # PATCH /admin/posts/:id/apply_fact_check
@@ -534,7 +433,7 @@ class Admin::PostsController < Admin::BaseController
 
       patches = (accepted_items || []).map { |item|
         { original_text: item["current_text"], patched_text: item["proposed_text"] }
-      }
+      }.uniq { |p| [p[:original_text], p[:patched_text]] }
       patch_result = SafeTextPatcher.apply_patches(body, patches)
 
       @post.structured_content["body"] = patch_result[:patched_body]
@@ -556,7 +455,7 @@ class Admin::PostsController < Admin::BaseController
       "Applied #{applied} of #{accepted_count} corrections (#{accepted_count - applied} skipped — body may have been edited since fact-check ran)"
     end
 
-    redirect_to edit_admin_post_path(@post), notice: notice
+    redirect_to fact_check_admin_post_path(@post), notice: notice
   end
 
   def set_featured_media
@@ -898,6 +797,86 @@ class Admin::PostsController < Admin::BaseController
   end
 
   private
+
+  # Shared flow for regenerate and reingest actions.
+  #
+  #   ┌────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
+  #   │ Guard:     │ →  │ Parse tier,  │ →  │ MEGA valid?  │ →  │ Enqueue job  │
+  #   │ can_regen? │    │ update post  │    │ (versions≥1) │    │ + respond    │
+  #   └────────────┘    └──────────────┘    └──────────────┘    └──────────────┘
+  #
+  # Callers pass action-specific differences:
+  #   job_class:           PostRegenerationJob or PostReingestJob
+  #   initial_status:      :generating or :reingesting
+  #   async_type_prefix:   "regenerating" or "reingesting"
+  #   async_type_lfg_mega: "lfg_mega_regen_a" or "lfg_mega_reingest_a"
+  #   notice:              success message
+  #   extra_status_fields: additional fields for initial update (e.g. status: :draft)
+  #
+  # Yields updates hash for caller-specific additions (e.g. conditional display_date).
+  def enqueue_generation_job!(job_class:, initial_status:, async_type_prefix:, async_type_lfg_mega:, notice:, extra_status_fields: {})
+    unless @post.can_regenerate?
+      message = "Cannot #{action_name} manual posts"
+      respond_to do |format|
+        format.json { render json: { error: message }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: message }
+      end
+      return
+    end
+
+    previous_status = @post.generation_status
+    previous_post_status = @post.status
+
+    updates = {
+      generation_status: initial_status,
+      async_job_type: async_type_prefix,
+      async_job_started_at: Time.current
+    }.merge(extra_status_fields)
+    updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
+    yield updates if block_given?
+
+    @post.update!(updates)
+
+    tier = params[:tier] || "quick"
+    thinking_mode = tier.in?(%w[lfg mega lfg_mega]) ? "max_thinking" : "standard"
+    synthesis = tier == "mega"
+    chain_next = tier == "lfg_mega" ? :mega : nil
+
+    # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
+    # LFG→MEGA skips this — Part A creates the version that Part B needs
+    if synthesis && @post.post_versions.count < 1
+      respond_to do |format|
+        format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Need at least 1 past version for MEGA ULTRA LFG" }
+      end
+      return
+    end
+
+    # Set async_job_type based on tier
+    async_type = case tier
+    when "mega"      then "#{async_type_prefix}_mega"
+    when "lfg_mega"  then async_type_lfg_mega
+    else                  async_type_prefix
+    end
+    @post.update!(async_job_type: async_type)
+
+    skip_discovery = params[:skip_discovery].present? && ActiveModel::Type::Boolean.new.cast(params[:skip_discovery])
+
+    begin
+      job_class.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis, chain_next: chain_next, skip_discovery: skip_discovery)
+    rescue => e
+      rollback = { generation_status: previous_status, async_job_type: nil, async_job_started_at: nil }
+      rollback[:status] = previous_post_status if extra_status_fields.key?(:status)
+      @post.update!(rollback)
+      raise
+    end
+
+    respond_to do |format|
+      format.json { render json: { post: post_json_full(@post) } }
+      format.turbo_stream
+      format.html { redirect_to edit_admin_post_path(@post), notice: notice }
+    end
+  end
 
   # Maps generation_status → { number:, total:, label: } for the progress bar.
   # Server computes step number + total; frontend just renders.

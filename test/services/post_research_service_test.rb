@@ -707,7 +707,8 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   # C1: Captain results merged into search_web output
-  test "execute_search_web merges Captain results with Exa results" do
+  # search_web is Exa-only (Captain moved to search_newspaper_archives)
+  test "execute_search_web returns Exa results only" do
     WebSearchService.stubs(:search).returns({
       results: [
         { title: "Exa Article", url: "https://example.com/exa", content: "Exa content.", published_date: "2026-02-20", score: 0.9 }
@@ -715,84 +716,24 @@ class PostResearchServiceTest < ActiveSupport::TestCase
       query: "housing policy", total: 1
     })
 
-    CaptainService.stubs(:available?).returns(true)
-    CaptainService.stubs(:search_all).with("housing policy", limit_per_dataset: 2).returns({
-      results: [
-        { title: "WaPo Housing", url: "https://washingtonpost.com/housing", snippet: "WaPo content.", date: "2026-02-19", source: "washpost" }
-      ],
-      errors: []
-    })
+    CaptainService.expects(:search_all).never
+    CaptainService.expects(:search).never
 
     result = @service.send(:execute_search_web, { "query" => "housing policy" })
 
     assert_kind_of Hash, result
-    assert_equal 2, result[:raw_results].size
+    assert_equal 1, result[:raw_results].size
     assert_equal "Exa Article", result[:raw_results][0][:title]
-    assert_equal "WaPo Housing", result[:raw_results][1][:title]
-    assert_includes result[:text], "Found 2 web results"
+    assert_includes result[:text], "Found 1 web result"
   end
 
-  # C2: Captain called when under per-research cap
-  test "execute_search_web calls Captain when under search cap" do
-    WebSearchService.stubs(:search).returns({ results: [], query: "test", total: 0 })
-    CaptainService.stubs(:available?).returns(true)
-
-    CaptainService.expects(:search_all).with("test query", limit_per_dataset: 2).returns({
-      results: [{ title: "Captain Result", url: "https://nytimes.com/article", snippet: "Content.", date: "2026-02-20", source: "nytimes" }],
-      errors: []
-    })
+  test "execute_search_web returns empty message when Exa fails" do
+    WebSearchService.stubs(:search).raises(WebSearchService::Error.new("Exa down"))
 
     result = @service.send(:execute_search_web, { "query" => "test query" })
 
-    assert_equal 1, result[:raw_results].size
-    assert_equal "Captain Result", result[:raw_results].first[:title]
-  end
-
-  # C3: Captain skipped when over per-research cap
-  test "execute_search_web skips Captain when over search cap" do
-    WebSearchService.stubs(:search).returns({
-      results: [{ title: "Exa", url: "https://example.com", content: "...", score: 0.8 }],
-      query: "test", total: 1
-    })
-    CaptainService.stubs(:available?).returns(true)
-
-    # Simulate already at cap
-    @service.instance_variable_set(:@captain_search_count, 2)
-
-    CaptainService.expects(:search_all).never
-
-    result = @service.send(:execute_search_web, { "query" => "test query" })
-    assert_equal 1, result[:raw_results].size
-  end
-
-  # C4: Captain unavailable — Exa-only results
-  test "execute_search_web returns Exa-only when Captain unavailable" do
-    WebSearchService.stubs(:search).returns({
-      results: [{ title: "Exa Only", url: "https://example.com", content: "...", published_date: "2026-02-20", score: 0.9 }],
-      query: "test", total: 1
-    })
-    CaptainService.stubs(:available?).returns(false)
-
-    CaptainService.expects(:search_all).never
-
-    result = @service.send(:execute_search_web, { "query" => "test query" })
-    assert_equal 1, result[:raw_results].size
-    assert_equal "Exa Only", result[:raw_results].first[:title]
-  end
-
-  # C5: Captain error — Exa results still returned
-  test "execute_search_web returns Exa results when Captain errors" do
-    WebSearchService.stubs(:search).returns({
-      results: [{ title: "Exa Result", url: "https://example.com", content: "...", published_date: "2026-02-20", score: 0.9 }],
-      query: "test", total: 1
-    })
-    CaptainService.stubs(:available?).returns(true)
-    CaptainService.stubs(:search_all).raises(CaptainService::Error.new("Service down"))
-
-    result = @service.send(:execute_search_web, { "query" => "test query" })
-
-    assert_equal 1, result[:raw_results].size
-    assert_equal "Exa Result", result[:raw_results].first[:title]
+    assert_kind_of String, result
+    assert_includes result, "No web results found"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -959,5 +900,172 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert_includes result, "- Find actual vote count on SB 423"
     assert_includes result, "**Missing info:** no budget impact numbers"
     assert_includes result, "**Confusing points:** unclear timeline"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # search_newspaper_archives tool
+  # ─────────────────────────────────────────────────────────
+
+  test "tool_definitions includes search_newspaper_archives when Captain available" do
+    CaptainService.stubs(:available?).returns(true)
+    service = PostResearchService.new(@bundle)
+
+    tools = service.send(:tool_definitions)
+    tool_names = tools.map { |t| t[:name] }
+
+    assert_includes tool_names, "search_newspaper_archives"
+  end
+
+  test "tool_definitions excludes search_newspaper_archives when Captain unavailable" do
+    CaptainService.stubs(:available?).returns(false)
+    service = PostResearchService.new(@bundle)
+
+    tools = service.send(:tool_definitions)
+    tool_names = tools.map { |t| t[:name] }
+
+    refute_includes tool_names, "search_newspaper_archives"
+  end
+
+  test "execute_search_newspaper_archives returns formatted results for single outlet" do
+    CaptainService.stubs(:search).with("washpost", "housing reform", limit: 5).returns(
+      results: [
+        { title: "Housing Reform Needed", url: "https://washingtonpost.com/1", snippet: "A surprising take...", date: "2026-02-01", source: "washpost" }
+      ],
+      total_results: 1, query: "housing reform"
+    )
+
+    CaptainService.stubs(:available?).returns(true)
+    service = PostResearchService.new(@bundle)
+
+    result = service.send(:execute_search_newspaper_archives, { "query" => "housing reform", "outlet" => "washpost" })
+
+    assert_kind_of Hash, result
+    assert_includes result[:text], "Housing Reform Needed"
+    assert_includes result[:text], "washpost"
+    assert_equal 1, result[:raw_results].size
+  end
+
+  test "execute_search_newspaper_archives searches all outlets when no outlet specified" do
+    CaptainService.stubs(:search_all).with("rent control", limit_per_dataset: 3).returns(
+      results: [
+        { title: "NYT Article", url: "https://nytimes.com/1", snippet: "Rethinking...", source: "nytimes" },
+        { title: "WaPo Article", url: "https://washingtonpost.com/1", snippet: "Critical...", source: "washpost" }
+      ],
+      errors: []
+    )
+
+    CaptainService.stubs(:available?).returns(true)
+    service = PostResearchService.new(@bundle)
+
+    result = service.send(:execute_search_newspaper_archives, { "query" => "rent control" })
+
+    assert_includes result[:text], "NYT Article"
+    assert_includes result[:text], "WaPo Article"
+    assert_equal 2, result[:raw_results].size
+  end
+
+  test "execute_search_newspaper_archives enforces rate limit" do
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).returns(results: [{ title: "R", url: "u" }], errors: [])
+
+    service = PostResearchService.new(@bundle)
+
+    # Exhaust the limit (default 3)
+    3.times do |i|
+      service.send(:execute_search_newspaper_archives, { "query" => "query #{i}" })
+    end
+
+    # Fourth call should be rate-limited
+    result = service.send(:execute_search_newspaper_archives, { "query" => "one more" })
+    assert_includes result, "search limit reached"
+  end
+
+  test "execute_search_newspaper_archives requires query" do
+    CaptainService.stubs(:available?).returns(true)
+    service = PostResearchService.new(@bundle)
+
+    result = service.send(:execute_search_newspaper_archives, {})
+    assert_includes result, "Please provide a search query"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Newspaper archive directive in system prompt
+  # ─────────────────────────────────────────────────────────
+
+  test "system_prompt includes newspaper archive strategy when Captain available" do
+    CaptainService.stubs(:available?).returns(true)
+    service = PostResearchService.new(@bundle)
+
+    prompt = service.send(:system_prompt)
+
+    assert_includes prompt, "Newspaper Archive Strategy"
+    assert_includes prompt, "heterodox"
+  end
+
+  test "system_prompt omits newspaper archive strategy when Captain unavailable" do
+    CaptainService.stubs(:available?).returns(false)
+    service = PostResearchService.new(@bundle)
+
+    prompt = service.send(:system_prompt)
+
+    refute_includes prompt, "Newspaper Archive Strategy"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # skip_discovery
+  # ─────────────────────────────────────────────────────────
+
+  test "skip_discovery excludes web, newspaper, and discover tools" do
+    CaptainService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:available?).returns(true)
+    service = PostResearchService.new(@bundle, skip_discovery: true)
+
+    tools = service.send(:tool_definitions)
+    tool_names = tools.map { |t| t[:name] }
+
+    assert_includes tool_names, "search_knowledge"
+    assert_includes tool_names, "search_garry_takes"
+    assert_includes tool_names, "complete_research"
+    refute_includes tool_names, "search_web"
+    refute_includes tool_names, "search_newspaper_archives"
+    refute_includes tool_names, "discover_related_content"
+  end
+
+  test "skip_discovery adds notice to system prompt" do
+    service = PostResearchService.new(@bundle, skip_discovery: true)
+
+    prompt = service.send(:system_prompt)
+
+    assert_includes prompt, "SKIP DISCOVERY MODE"
+    assert_includes prompt, "Web search, newspaper archives, and related content discovery are disabled"
+  end
+
+  test "skip_discovery false includes all available tools" do
+    CaptainService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:available?).returns(true)
+    service = PostResearchService.new(@bundle, skip_discovery: false)
+
+    tools = service.send(:tool_definitions)
+    tool_names = tools.map { |t| t[:name] }
+
+    assert_includes tool_names, "search_web"
+    assert_includes tool_names, "search_newspaper_archives"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # search_web is now Exa-only (Captain removed)
+  # ─────────────────────────────────────────────────────────
+
+  test "execute_search_web does not call Captain" do
+    WebSearchService.stubs(:search).returns(
+      results: [{ title: "Exa Result", url: "https://example.com", content: "content", published_date: "2026-02-01" }]
+    )
+    CaptainService.expects(:search_all).never
+    CaptainService.expects(:search).never
+
+    service = PostResearchService.new(@bundle)
+    result = service.send(:execute_search_web, { "query" => "test" })
+
+    assert_includes result[:text], "Exa Result"
   end
 end

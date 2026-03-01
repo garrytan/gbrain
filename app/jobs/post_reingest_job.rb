@@ -48,10 +48,11 @@ class PostReingestJob < ApplicationJob
     "PostReingestJob(Post##{post_id})"
   end
 
-  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil)
+  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false)
     @thinking_mode = thinking_mode.to_sym
     @synthesis = ActiveModel::Type::Boolean.new.cast(synthesis)
     @chain_next = chain_next&.to_sym
+    @skip_discovery = ActiveModel::Type::Boolean.new.cast(skip_discovery)
     @post = Post.find(post_id)
     @bundle = @post.content_bundle
     @original_status = @post.status  # Preserve original status to restore after reingest
@@ -213,7 +214,8 @@ class PostReingestJob < ApplicationJob
       thinking_mode: @thinking_mode,
       snapshot_trigger: "reingest",
       synthesis_context: comparison,
-      preserve_async_fields: @chain_next.present?
+      preserve_async_fields: @chain_next.present?,
+      skip_discovery: @skip_discovery
     ).regenerate!
     log "  Done"
   end
@@ -230,7 +232,7 @@ class PostReingestJob < ApplicationJob
       async_job_started_at: Time.current,
       generation_status: "generating"
     )
-    PostRegenerationJob.perform_later(@post.id, thinking_mode: "max_thinking", synthesis: true)
+    PostRegenerationJob.perform_later(@post.id, thinking_mode: "max_thinking", synthesis: true, skip_discovery: @skip_discovery)
   rescue => e
     Rails.logger.error("[PostReingestJob] Failed to enqueue Part B for Post##{@post&.id}: #{e.class}: #{e.message}")
     @post&.update!(async_job_type: nil, async_job_started_at: nil)

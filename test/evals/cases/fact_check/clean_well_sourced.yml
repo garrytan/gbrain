@@ -36,10 +36,10 @@ known_issues:
 
 expectations:
   - type: item_count_range
-    min: 3
-    max: 15
+    min: 5
+    max: 20
   - type: no_false_positives
     max_actionable: 2
   - type: has_severity
     severity: green
-    min: 2
+    min: 3
