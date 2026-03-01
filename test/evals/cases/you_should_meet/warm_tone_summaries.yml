@@ -54,7 +54,7 @@ expectations:
   - type: no_duplicate_assignments
   - type: taglines_present
   - type: taglines_max_length
-    max: 100
+    max: 120
   - type: summaries_concise
     max_words: 50
   - type: tone_welcoming

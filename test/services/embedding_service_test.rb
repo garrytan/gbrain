@@ -31,11 +31,56 @@ class EmbeddingServiceTest < ActiveSupport::TestCase
     assert_equal [], result
   end
 
-  test "embed_batch filters out blank texts before processing" do
-    # This tests the filtering logic - with all blank texts, no API call is made
+  test "embed_batch replaces blank texts with placeholder to preserve array positions" do
+    # All blank texts get replaced with "empty" placeholder — API is still called
+    # because cleaned_texts won't be empty after placeholder replacement
+    embedding = [0.1] * 1536
+    mock_client = mock
+    mock_client.stubs(:embeddings).returns({
+      "data" => [
+        { "index" => 0, "embedding" => embedding },
+        { "index" => 1, "embedding" => embedding },
+        { "index" => 2, "embedding" => embedding }
+      ]
+    })
+
+    mock_credentials = mock
+    mock_credentials.stubs(:dig).with(:openai, :api_key).returns("test-key")
+    mock_credentials.stubs(:dig).with(:openai, :api_key_backup).returns(nil)
+    Rails.application.stubs(:credentials).returns(mock_credentials)
+    ENV.stubs(:[]).with("OPENAI_API_KEY").returns(nil)
+    ENV.stubs(:[]).with("OPENAI_API_KEY_BACKUP").returns(nil)
+    OpenAI::Client.stubs(:new).returns(mock_client)
+
     texts = ["", nil, "  "]
     result = EmbeddingService.embed_batch(texts)
-    assert_equal [], result
+    # Should return 3 embeddings (one per input), NOT filter any out
+    assert_equal 3, result.size
+  end
+
+  test "embed_batch returns same number of embeddings as inputs with mixed blank/valid texts" do
+    embedding = [0.1] * 1536
+    mock_client = mock
+    mock_client.stubs(:embeddings).returns({
+      "data" => [
+        { "index" => 0, "embedding" => embedding },
+        { "index" => 1, "embedding" => embedding },
+        { "index" => 2, "embedding" => embedding },
+        { "index" => 3, "embedding" => embedding }
+      ]
+    })
+
+    mock_credentials = mock
+    mock_credentials.stubs(:dig).with(:openai, :api_key).returns("test-key")
+    mock_credentials.stubs(:dig).with(:openai, :api_key_backup).returns(nil)
+    Rails.application.stubs(:credentials).returns(mock_credentials)
+    ENV.stubs(:[]).with("OPENAI_API_KEY").returns(nil)
+    ENV.stubs(:[]).with("OPENAI_API_KEY_BACKUP").returns(nil)
+    OpenAI::Client.stubs(:new).returns(mock_client)
+
+    texts = ["valid text", nil, "another valid", ""]
+    result = EmbeddingService.embed_batch(texts)
+    assert_equal 4, result.size, "embed_batch must return exactly as many embeddings as input texts"
   end
 
   test "truncates text at 8000 characters in embed" do

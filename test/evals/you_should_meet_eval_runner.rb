@@ -2,12 +2,14 @@
 
 # Runs a single YouShouldMeet eval case.
 #
-# Phase 1: Clustering — are the right people grouped together?
-# Phase 2: Summaries — are taglines and intros warm, concise, and well-toned?
-#          (only when test case sets test_summaries: true)
+# Phase 1a: Theme definition — does the LLM define meaningful, distinct group themes?
+# Phase 1b: Embed + assign — are attendees assigned to the right themes by embedding similarity?
+# Phase 2:  Summaries — are taglines and intros warm, concise, and well-toned?
+#           (only when test case sets test_summaries: true)
 class YouShouldMeetEvalRunner
   include UserProfileFormatter
   include YsmPrompts
+  include YsmGroupBalancer
 
   EvalResult = Struct.new(:name, :description, :passed, :failures, :groups, :member_profiles, :duration, keyword_init: true)
 
@@ -28,84 +30,143 @@ class YouShouldMeetEvalRunner
 
     # Build compact profiles from YAML attendees
     attendees = @test_case["attendees"] || []
-    profiles_text = attendees.each_with_index.map do |a, i|
-      lines = []
-      lines << "#{a['name']} (ID:#{i + 1})"
-      lines << "  Location: #{[a['city'], a['state']].compact.join(', ')}"
-      lines << "  Summary: #{a['admin_summary']}" if a["admin_summary"].present?
-      lines << "  Issues: #{a['civic_issues_selected'].join(', ')}" if a["civic_issues_selected"].present?
-      lines.join("\n")
-    end.join("\n\n")
+    profiles_text = build_attendee_profiles_text(attendees)
 
-    # ── Phase 1: Clustering ──
+    # ── Phase 1a: Define Themes (LLM) ──
     group_size = @test_case["group_size"] || 8
-    prompt = build_clustering_prompt(profiles_text, attendees.size, group_size: group_size)
+    prompt = build_theme_prompt(profiles_text, attendees.size, group_size: group_size)
 
     response = @llm.chat(
       messages: [{ role: :user, content: prompt }],
-      system: clustering_system_prompt(group_size: group_size),
-      tools: [YouShouldMeetService::CLUSTER_TOOL],
-      tool_choice: { type: "tool", name: "cluster_attendees" },
-      max_tokens: 16384
+      system: theme_system_prompt(group_size: group_size),
+      tools: [YouShouldMeetService::THEME_TOOL],
+      tool_choice: { type: "tool", name: "define_groups" },
+      max_tokens: 8192
     )
 
     tool_use = response[:tool_use]&.first
     unless tool_use
-      return EvalResult.new(
-        name: @test_case["name"],
-        description: @test_case["description"],
-        passed: false,
-        failures: [{ type: :no_tool_use, error: "LLM returned no tool_use" }],
-        groups: nil,
-        member_profiles: nil,
-        duration: (Time.current - start).round(2)
-      )
+      return error_result("LLM returned no tool_use", :no_tool_use, start)
     end
 
     input = tool_use[:input]
     groups = input.is_a?(Hash) ? input["groups"] || input[:groups] : nil
 
     unless groups
-      return EvalResult.new(
-        name: @test_case["name"],
-        description: @test_case["description"],
-        passed: false,
-        failures: [{ type: :no_groups, error: "Tool use returned no groups" }],
-        groups: nil,
-        member_profiles: nil,
-        duration: (Time.current - start).round(2)
-      )
+      return error_result("Tool use returned no groups", :no_groups, start)
     end
 
-    # Log groups
     if ENV["EVAL_VERBOSE"] == "1"
-      puts "  Groups returned: #{groups.size}"
+      puts "  Phase 1a — Themes defined: #{groups.size}"
       groups.each do |g|
-        puts "    #{g['name']}: #{(g['user_ids'] || []).size} members — #{g['connection_theme']}"
+        puts "    #{g['name']}: #{g['connection_theme']}"
+        puts "      Match description: #{g['description_for_matching']&.truncate(120)}"
+      end
+    end
+
+    # ── Phase 1b: Embed + Assign ──
+    profile_texts = attendees.each_with_index.map { |a, i| build_single_profile_text(a, i) }
+    theme_texts = groups.map { |g| g["description_for_matching"] || "" }
+
+    attendee_embeddings = EmbeddingService.embed_batch(profile_texts)
+    theme_embeddings = EmbeddingService.embed_batch(theme_texts)
+
+    unless attendee_embeddings&.size == attendees.size
+      return error_result("Profile embedding failed (#{attendee_embeddings&.size || 'nil'} for #{attendees.size})", :embedding_error, start)
+    end
+    unless theme_embeddings&.size == groups.size
+      return error_result("Theme embedding failed (#{theme_embeddings&.size || 'nil'} for #{groups.size})", :embedding_error, start)
+    end
+
+    # Assign each attendee to nearest theme group
+    groups_data = assign_attendees(groups, attendee_embeddings, theme_embeddings, group_size)
+
+    if ENV["EVAL_VERBOSE"] == "1"
+      puts "  Phase 1b — Assignments:"
+      groups_data.each do |g|
+        ids = g["user_ids"] || []
+        names = ids.map { |id| attendees[id - 1]["name"] }.join(", ")
+        puts "    #{g['name']}: #{ids.size} members — #{names}"
       end
     end
 
     # ── Phase 2: Summaries (optional) ──
     member_profiles = nil
     if @test_case["test_summaries"]
-      member_profiles = run_phase2(groups.first, attendees, failures)
+      member_profiles = run_phase2(groups_data.first, attendees, failures)
     end
 
     # ── Evaluate expectations ──
-    evaluate_expectations(failures, groups, member_profiles, attendees)
+    evaluate_expectations(failures, groups_data, member_profiles, attendees)
 
     EvalResult.new(
       name: @test_case["name"],
       description: @test_case["description"],
       passed: failures.empty?,
       failures: failures,
-      groups: groups,
+      groups: groups_data,
       member_profiles: member_profiles,
       duration: (Time.current - start).round(2)
     )
   end
 
   private
+
+  def build_attendee_profiles_text(attendees)
+    attendees.each_with_index.map do |a, i|
+      build_single_profile_text(a, i)
+    end.join("\n\n")
+  end
+
+  def build_single_profile_text(attendee, index)
+    lines = []
+    lines << "#{attendee['name']} (ID:#{index + 1})"
+    lines << "  Location: #{[attendee['city'], attendee['state']].compact.join(', ')}"
+    lines << "  Summary: #{attendee['admin_summary']}" if attendee["admin_summary"].present?
+    lines << "  Issues: #{attendee['civic_issues_selected'].join(', ')}" if attendee["civic_issues_selected"].present?
+    lines.join("\n")
+  end
+
+  def error_result(error_msg, error_type, start)
+    EvalResult.new(
+      name: @test_case["name"],
+      description: @test_case["description"],
+      passed: false,
+      failures: [{ type: error_type, error: error_msg }],
+      groups: nil,
+      member_profiles: nil,
+      duration: (Time.current - start).round(2)
+    )
+  end
+
+  # ── Embedding assignment + balancing ──
+
+  def assign_attendees(groups, attendee_embeddings, theme_embeddings, group_size)
+    # Build groups_data with user_ids (1-indexed to match YAML)
+    groups_data = groups.map { |g| g.dup.merge("user_ids" => []) }
+
+    # Assign each attendee to nearest theme
+    assignments = attendee_embeddings.each_with_index.map do |emb, i|
+      distances = theme_embeddings.map { |te| cosine_distance(emb, te) }
+      best_idx = distances.each_with_index.min_by(&:first).last
+      { user_id: i + 1, group_idx: best_idx, distances: distances }
+    end
+
+    assignments.each { |a| groups_data[a[:group_idx]]["user_ids"] << a[:user_id] }
+
+    # Balance groups: absorb stragglers, split oversized, drop empties
+    min_size = [group_size - 2, 2].max
+    max_size = group_size + 4
+    split_and_absorb!(assignments, groups_data, min_size: min_size, max_size: max_size, target_size: group_size, absorb_threshold: 3)
+
+    groups_data
+  end
+
+  def balance_log(msg)
+    puts "  #{msg}" if ENV["EVAL_VERBOSE"] == "1"
+  end
+
+  # ── Phase 2: Summaries ──
 
   def run_phase2(group, attendees, failures)
     return nil unless group
@@ -119,15 +180,10 @@ class YouShouldMeetEvalRunner
       return nil
     end
 
-    # Build full profiles from YAML (mirrors format_profile_full but from YAML data)
+    # Build full profiles from YAML
     profiles_text = group_attendees.each_with_index.map do |a, _i|
       original_idx = attendees.index(a)
-      lines = []
-      lines << "#{a['name']} (ID:#{original_idx + 1})"
-      lines << "  Location: #{[a['city'], a['state']].compact.join(', ')}"
-      lines << "  Summary: #{a['admin_summary']}" if a["admin_summary"].present?
-      lines << "  Issues: #{a['civic_issues_selected'].join(', ')}" if a["civic_issues_selected"].present?
-      lines.join("\n")
+      build_single_profile_text(a, original_idx)
     end.join("\n\n")
 
     group_data = {
@@ -209,18 +265,6 @@ class YouShouldMeetEvalRunner
         generic_names = groups.select { |g| g["name"].to_s.match?(/^(Group \d+|Team \d+|Cluster \d+)$/i) }
         if generic_names.any?
           failures << { type: :group_names_descriptive, error: "Generic group names: #{generic_names.map { |g| g['name'] }.join(', ')}" }
-        end
-
-      when "talking_points_specific"
-        groups.each do |g|
-          points = g["talking_points"] || []
-          if points.empty?
-            failures << { type: :talking_points_specific, error: "Group '#{g['name']}' has no talking points" }
-          end
-          generic_points = points.select { |p| p.to_s.length < 20 }
-          if generic_points.any?
-            failures << { type: :talking_points_specific, error: "Group '#{g['name']}' has overly short talking points: #{generic_points.inspect}" }
-          end
         end
 
       when "themes_not_generic"

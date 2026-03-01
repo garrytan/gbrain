@@ -23,12 +23,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Admin Login History tab** — new tab on admin user show page with paginated IP/location/browser history, clickable IPs for filtering
 - **User agent parser helper** — lightweight `parse_user_agent` for browser/OS display in admin views
 - **Backfill rake task** — `geoip:backfill_login_events` creates LoginEvents from existing sessions and user `last_sign_in_ip` records
+- `users.profile_embedding` vector(1536) column with HNSW index for cosine similarity — persisted during YSM generation for future use (friend connections, semantic search)
+- `has_neighbors :profile_embedding` on User model
+- `large_event_50.yml` eval case — 50 diverse Bay Area attendees testing embedding pipeline at moderate scale
 
 ### Changed
 - **Captain prompt routing hardened** — 3 layers of reinforcement (CRITICAL routing block, ALWAYS/NEVER tool docs, explicit prohibition in web search section) to force `search_news_articles` for NYT/WaPo/SF Standard instead of `search_web`
 - **`bin/dev` syncs CONDUCTOR_PORT to .env** — prevents stale PORT in .env from causing banner/Puma port mismatch when Conductor reassigns ports
 - **Admin map "logins" mode** now queries `LoginEvent` instead of ephemeral `Session` records, providing durable location data
 - **GeoIP download** now follows HTTP redirects (MaxMind CDN uses 302 redirects)
+- **YSM embedding pipeline** — Replaced LLM-based ID-assignment clustering with hybrid embedding pipeline for reliable grouping at scale (252+ attendees). LLM now defines themes only (no user_ids); OpenAI embeddings assign attendees to nearest theme via cosine similarity with automatic rebalancing.
+- **New 3-phase pipeline**: Phase 1a (LLM defines group themes via THEME_TOOL) → Phase 1b (embed profiles + assign algorithmically + rebalance) → Phase 2 (per-group summaries with talking points)
+- **Theme distinctness validation** — Embedding-based pairwise cosine check merges overlapping themes automatically (max 3 retries)
+- **Talking points** moved from clustering phase to summary phase (SUMMARY_TOOL) for better per-group context
+
+### Removed
+- Old LLM clustering code: `validate_and_repair`, `repair_clustering`, `CLUSTER_TOOL`, `build_clustering_prompt`, `clustering_system_prompt`, and ~200 lines of repair loop logic
 
 ## [1.10.16.0] - 2026-02-28
 

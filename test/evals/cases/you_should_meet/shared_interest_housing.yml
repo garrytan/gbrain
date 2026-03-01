@@ -76,4 +76,3 @@ expectations:
   - type: no_duplicate_assignments
   - type: themes_not_generic
     forbidden_themes: ["Housing group", "housing enthusiasts", "people who like housing"]
-  - type: talking_points_specific

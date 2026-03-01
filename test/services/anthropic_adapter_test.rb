@@ -653,7 +653,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     assert_equal "tool_use", result[0][:type]
     assert_equal "toolu_123", result[0][:id]
     assert_equal "search", result[0][:name]
-    assert_equal({ query: "test" }, result[0][:input])
+    assert_equal({ "query" => "test" }, result[0][:input])
   end
 
   test "extract_raw_blocks handles mixed response with thinking, text, and tool_use" do

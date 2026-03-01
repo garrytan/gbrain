@@ -105,4 +105,3 @@ expectations:
   - type: all_attendees_assigned
   - type: no_duplicate_assignments
   - type: group_names_descriptive
-  - type: talking_points_specific

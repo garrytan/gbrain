@@ -5,6 +5,7 @@ class User < ApplicationRecord
 
   has_secure_password validations: false
   has_one_attached :avatar
+  has_neighbors :profile_embedding
   validates :avatar, content_type: %w[image/png image/jpeg image/gif image/webp]
 
   has_many :sessions, dependent: :destroy

@@ -10,8 +10,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
   end
 
   test "generate! creates groups and emails for confirmed attendees" do
-    stub_clustering_response
-    stub_summary_response
+    stub_new_pipeline
 
     service = YouShouldMeetService.new(event: @event)
     service.generate!
@@ -31,8 +30,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
     # Create existing group
     old_group = @event.event_meeting_groups.create!(name: "Old Group", member_profiles: [])
 
-    stub_clustering_response
-    stub_summary_response
+    stub_new_pipeline
 
     service = YouShouldMeetService.new(event: @event)
     service.generate!
@@ -102,144 +100,33 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
     assert_equal "Existing Group", old_group.reload.name
   end
 
-  test "generate! removes hallucinated user_ids via validation" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-
-    # Initial clustering has a hallucinated ID
-    clustering_response = {
-      tool_use: [{
-        name: "cluster_attendees",
-        input: {
-          "groups" => [{
-            "name" => "Test Group",
-            "connection_theme" => "Testing",
-            "talking_points" => ["Talk about tests"],
-            "user_ids" => [admin.id, verified.id, 999999]
-          }]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    # Repair returns clean clustering
-    repaired_response = {
-      tool_use: [{
-        name: "cluster_attendees",
-        input: {
-          "groups" => [{
-            "name" => "Test Group",
-            "connection_theme" => "Testing",
-            "talking_points" => ["Talk about tests"],
-            "user_ids" => [admin.id, verified.id]
-          }]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    summary_response = {
-      tool_use: [{
-        name: "write_introductions",
-        input: {
-          "member_profiles" => [
-            { "user_id" => admin.id, "name" => admin.name, "tagline" => "Great at admin things", "summary" => "Great admin" },
-            { "user_id" => verified.id, "name" => verified.name, "tagline" => "Verified and ready", "summary" => "Great member" }
-          ]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(clustering_response)
-      .then.returns(repaired_response)
-      .then.returns(summary_response)
-
-    service = YouShouldMeetService.new(event: @event)
-    service.generate!
-
-    # Should create emails only for valid user_ids
-    emails = @event.event_meeting_emails.reload
-    email_user_ids = emails.map(&:user_id)
-    assert_includes email_user_ids, admin.id
-    assert_includes email_user_ids, verified.id
-    assert_not_includes email_user_ids, 999999
-  end
-
-  test "generate! deduplicates users assigned to multiple groups" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-
-    # LLM returns admin in both groups (duplicate)
-    # Validation detects duplicates → repair returns nil → programmatic fix deduplicates
-    clustering_response = {
-      tool_use: [{
-        name: "cluster_attendees",
-        input: {
-          "groups" => [
-            { "name" => "Group A", "connection_theme" => "A", "talking_points" => ["T1"], "user_ids" => [admin.id, verified.id] },
-            { "name" => "Group B", "connection_theme" => "B", "talking_points" => ["T2"], "user_ids" => [admin.id] }
-          ]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    # Repair returns nil → falls through to programmatic fix
-    nil_repair = { content: "Can't fix", tool_use: nil, stop_reason: "end_turn" }
-
-    summary_a = { tool_use: [{ name: "write_introductions", input: { "member_profiles" => [
-      { "user_id" => admin.id, "name" => admin.name, "tagline" => "Tag A1", "summary" => "S1" },
-      { "user_id" => verified.id, "name" => verified.name, "tagline" => "Tag A2", "summary" => "S2" }
-    ] } }], stop_reason: "tool_use" }
-
-    # clustering → repair (nil) → programmatic fix → summary for surviving group
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(clustering_response)
-      .then.returns(nil_repair)
-      .then.returns(summary_a)
-
-    service = YouShouldMeetService.new(event: @event)
-    service.generate!
-
-    # Programmatic fix deduplicates (first-group-wins) and removes empty Group B
-    groups = @event.event_meeting_groups.reload.order(:position)
-    all_user_ids = groups.flat_map { |g| (g.member_profiles || []).map { |mp| (mp["user_id"] || mp[:user_id]).to_i } }
-    assert_equal all_user_ids.size, all_user_ids.uniq.size, "No user should appear in multiple groups"
-
-    # Group B should be removed (empty after dedup)
-    assert_nil groups.find { |g| g.name == "Group B" }, "Empty Group B should be removed by programmatic fix"
-    assert_includes all_user_ids, admin.id
-    assert_includes all_user_ids, verified.id
-  end
-
   test "generate! uses fallback profiles when summary phase fails" do
     admin = users(:admin_user)
     verified = users(:verified_user)
 
-    clustering_response = {
+    theme_response = {
       tool_use: [{
-        name: "cluster_attendees",
+        name: "define_groups",
         input: {
           "groups" => [{
             "name" => "Test Group",
             "connection_theme" => "Testing",
-            "talking_points" => ["Topic"],
-            "user_ids" => [admin.id, verified.id]
+            "description_for_matching" => "People who test things."
           }]
         }
       }],
       stop_reason: "tool_use"
     }
 
-    failed_summary = {
-      content: "Error",
-      tool_use: nil,
-      stop_reason: "end_turn"
-    }
+    embedding = Array.new(1536) { 0.5 }
+    EmbeddingService.stubs(:embed_batch).returns([embedding])   # themes
+      .then.returns([embedding, embedding])                      # profiles
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(clustering_response).then.returns(failed_summary)
+    failed_summary = { content: "Error", tool_use: nil, stop_reason: "end_turn" }
+
+    AnthropicAdapter.any_instance.stubs(:chat)
+      .returns(theme_response)
+      .then.returns(failed_summary)
 
     service = YouShouldMeetService.new(event: @event)
     service.generate!
@@ -252,391 +139,895 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
     assert profiles.any? { |p| p["summary"].blank? }
   end
 
-  # ── Validation tests ──
-
-  test "validate_clustering detects missing attendees" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    groups_data = [{ "name" => "G1", "user_ids" => [admin.id] }]
-
-    service = YouShouldMeetService.new(event: @event)
-    result = service.send(:validate_clustering, groups_data, attendee_ids)
-
-    assert_not result[:valid]
-    assert_includes result[:errors][:missing], verified.id
-  end
-
-  test "validate_clustering detects duplicates" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    groups_data = [
-      { "name" => "G1", "user_ids" => [admin.id, verified.id] },
-      { "name" => "G2", "user_ids" => [admin.id] }
-    ]
-
-    service = YouShouldMeetService.new(event: @event)
-    result = service.send(:validate_clustering, groups_data, attendee_ids)
-
-    assert_not result[:valid]
-    assert_includes result[:errors][:duplicates], admin.id
-  end
-
-  test "validate_clustering detects hallucinated IDs" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    groups_data = [{ "name" => "G1", "user_ids" => [admin.id, verified.id, 999999] }]
-
-    service = YouShouldMeetService.new(event: @event)
-    result = service.send(:validate_clustering, groups_data, attendee_ids)
-
-    assert_not result[:valid]
-    assert_includes result[:errors][:hallucinated], 999999
-  end
-
-  test "validate_clustering detects undersized groups" do
-    # Default group_size=8, min=max(8-2,2)=6. Group of 5 is undersized.
-    attendee_ids = Set.new
-    user_ids = []
-    5.times do |i|
-      u = User.create!(email_address: "under#{i}@example.com", name: "Under #{i}")
-      attendee_ids.add(u.id)
-      user_ids << u.id
-    end
-    groups_data = [{ "name" => "Tiny", "user_ids" => user_ids }]
-
-    service = YouShouldMeetService.new(event: @event)
-    result = service.send(:validate_clustering, groups_data, attendee_ids)
-
-    assert_not result[:valid]
-    assert result[:errors][:undersized].any? { |g| g[:name] == "Tiny" }
-  end
-
-  test "validate_clustering detects oversized groups" do
-    # Default group_size=8, max=8+4=12. Group of 13 is oversized.
-    attendee_ids = Set.new
-    user_ids = []
-    13.times do |i|
-      u = User.create!(email_address: "oversized#{i}@example.com", name: "User #{i}")
-      attendee_ids.add(u.id)
-      user_ids << u.id
-    end
-    groups_data = [{ "name" => "Huge", "user_ids" => user_ids }]
-
-    service = YouShouldMeetService.new(event: @event)
-    result = service.send(:validate_clustering, groups_data, attendee_ids)
-
-    assert_not result[:valid]
-    assert result[:errors][:oversized].any? { |g| g[:name] == "Huge" }
-  end
-
-  test "validate_clustering returns valid for clean clustering" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    # Default group_size=8, min=6. Need 6+ members for a valid group.
-    extra_users = 4.times.map { |i| User.create!(email_address: "clean#{i}@example.com", name: "Clean #{i}") }
-    extra_users.each { |u| attendee_ids.add(u.id) }
-    all_ids = [admin.id, verified.id] + extra_users.map(&:id)
-    groups_data = [{ "name" => "G1", "user_ids" => all_ids }]
-
-    service = YouShouldMeetService.new(event: @event)
-    result = service.send(:validate_clustering, groups_data, attendee_ids)
-
-    assert result[:valid]
-    assert_empty result[:errors]
-  end
-
-  # ── Programmatic fix tests ──
-
-  test "apply_programmatic_fixes strips hallucinated IDs" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    groups_data = [{ "name" => "G1", "user_ids" => [admin.id, verified.id, 999999] }]
-
-    service = YouShouldMeetService.new(event: @event)
-    fixed = service.send(:apply_programmatic_fixes, groups_data, attendee_ids)
-
-    assert_equal [admin.id, verified.id], fixed[0]["user_ids"]
-  end
-
-  test "apply_programmatic_fixes deduplicates keeping first occurrence" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    groups_data = [
-      { "name" => "G1", "user_ids" => [admin.id, verified.id] },
-      { "name" => "G2", "user_ids" => [admin.id] }
-    ]
-
-    service = YouShouldMeetService.new(event: @event)
-    fixed = service.send(:apply_programmatic_fixes, groups_data, attendee_ids)
-
-    all_ids = fixed.flat_map { |gd| gd["user_ids"] }
-    assert_equal all_ids.size, all_ids.uniq.size
-    assert_includes fixed[0]["user_ids"], admin.id
-  end
-
-  test "apply_programmatic_fixes distributes missing attendees" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    groups_data = [{ "name" => "G1", "user_ids" => [admin.id] }]
-
-    service = YouShouldMeetService.new(event: @event)
-    fixed = service.send(:apply_programmatic_fixes, groups_data, attendee_ids)
-
-    all_ids = fixed.flat_map { |gd| gd["user_ids"] }
-    assert_includes all_ids, admin.id
-    assert_includes all_ids, verified.id
-  end
-
-  test "apply_programmatic_fixes removes empty groups" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-    attendee_ids = Set.new([admin.id, verified.id])
-    groups_data = [
-      { "name" => "Real", "user_ids" => [admin.id, verified.id] },
-      { "name" => "Ghost", "user_ids" => [999999] }
-    ]
-
-    service = YouShouldMeetService.new(event: @event)
-    fixed = service.send(:apply_programmatic_fixes, groups_data, attendee_ids)
-
-    assert_equal 1, fixed.size
-    assert_equal "Real", fixed[0]["name"]
-  end
-
-  # ── Repair loop integration tests ──
-
-  test "generate! applies programmatic fixes after max repair attempts" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-
-    # All clustering calls return hallucinated IDs — repair never fixes it
-    bad_clustering = {
-      tool_use: [{
-        name: "cluster_attendees",
-        input: {
-          "groups" => [{
-            "name" => "Test Group",
-            "connection_theme" => "Testing",
-            "talking_points" => ["Topic"],
-            "user_ids" => [admin.id, verified.id, 999999]
-          }]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    summary_response = stub_summary_for(admin, verified)
-
-    # 3 clustering calls (initial + 2 repairs), then summary
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(bad_clustering)
-      .then.returns(bad_clustering)
-      .then.returns(bad_clustering)
-      .then.returns(summary_response)
-
-    service = YouShouldMeetService.new(event: @event)
-    service.generate!
-
-    @event.reload
-    assert_equal "ready", @event.you_should_meet_status
-
-    # Programmatic fix should have removed 999999
-    emails = @event.event_meeting_emails.reload
-    assert_not emails.map(&:user_id).include?(999999)
-    assert_includes emails.map(&:user_id), admin.id
-  end
-
-  test "generate! falls back to programmatic fixes when repair returns nil" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-
-    bad_clustering = {
-      tool_use: [{
-        name: "cluster_attendees",
-        input: {
-          "groups" => [{
-            "name" => "Test Group",
-            "connection_theme" => "Testing",
-            "talking_points" => ["Topic"],
-            "user_ids" => [admin.id, verified.id, 999999]
-          }]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    # Repair returns nil (no tool_use)
-    nil_repair = {
-      content: "I can't fix this",
-      tool_use: nil,
-      stop_reason: "end_turn"
-    }
-
-    summary_response = stub_summary_for(admin, verified)
-
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(bad_clustering)
-      .then.returns(nil_repair)
-      .then.returns(summary_response)
-
-    service = YouShouldMeetService.new(event: @event)
-    service.generate!
-
-    @event.reload
-    assert_equal "ready", @event.you_should_meet_status
-    assert_not @event.event_meeting_emails.map(&:user_id).include?(999999)
-    assert_includes @event.event_meeting_emails.map(&:user_id), admin.id
-  end
-
-  test "generate! sets status to validating during repair" do
-    admin = users(:admin_user)
-    verified = users(:verified_user)
-
-    # First clustering has hallucinated ID
-    bad_clustering = {
-      tool_use: [{
-        name: "cluster_attendees",
-        input: {
-          "groups" => [{
-            "name" => "Test Group",
-            "connection_theme" => "Testing",
-            "talking_points" => ["Topic"],
-            "user_ids" => [admin.id, verified.id, 999999]
-          }]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    # Repair fixes it
-    good_clustering = {
-      tool_use: [{
-        name: "cluster_attendees",
-        input: {
-          "groups" => [{
-            "name" => "Test Group",
-            "connection_theme" => "Testing",
-            "talking_points" => ["Topic"],
-            "user_ids" => [admin.id, verified.id]
-          }]
-        }
-      }],
-      stop_reason: "tool_use"
-    }
-
-    summary_response = stub_summary_for(admin, verified)
-
-    statuses_seen = []
-    # Capture status transitions
-    @event.define_singleton_method(:update!) do |attrs|
-      statuses_seen << attrs[:you_should_meet_status] if attrs[:you_should_meet_status]
-      super(attrs)
-    end
-
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(bad_clustering)
-      .then.returns(good_clustering)
-      .then.returns(summary_response)
-
-    service = YouShouldMeetService.new(event: @event)
-    service.generate!
-
-    assert_includes statuses_seen, "validating"
-    assert_equal "ready", @event.reload.you_should_meet_status
-  end
-
   # ── Group size + custom instructions tests ──
 
-  test "generate! with custom group_size passes size to prompt" do
+  test "generate! with custom group_size passes size to theme prompt" do
     @event.update!(ysm_group_size: 6)
-    stub_clustering_response
-    stub_summary_response
 
-    service = YouShouldMeetService.new(event: @event)
+    theme_response = {
+      tool_use: [{
+        name: "define_groups",
+        input: {
+          "groups" => [{
+            "name" => "Test",
+            "connection_theme" => "Testing",
+            "description_for_matching" => "Testers who test."
+          }]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
 
-    # Verify the prompt includes the custom group size
+    embedding = Array.new(1536) { 0.5 }
+    EmbeddingService.stubs(:embed_batch).returns([embedding])
+      .then.returns([embedding, embedding])
+
     prompt_captured = nil
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.stubs(:chat).with { |**kwargs|
       prompt_captured ||= kwargs[:messages]&.first&.dig(:content)
       true
-    }.returns(
-      {
-        tool_use: [{
-          name: "cluster_attendees",
-          input: {
-            "groups" => [{
-              "name" => "Test",
-              "connection_theme" => "Testing",
-              "talking_points" => ["Topic"],
-              "user_ids" => [users(:admin_user).id, users(:verified_user).id]
-            }]
-          }
-        }],
-        stop_reason: "tool_use"
-      }
-    ).then.returns(stub_summary_for(users(:admin_user), users(:verified_user)))
+    }.returns(theme_response)
+      .then.returns(stub_summary_for(users(:admin_user), users(:verified_user)))
 
+    service = YouShouldMeetService.new(event: @event)
     service.generate!
 
-    assert_match(/target 6/, prompt_captured, "Prompt should reference target group size of 6")
+    assert_match(/~6 people/, prompt_captured, "Theme prompt should reference target group size of 6")
   end
 
-  test "generate! with custom_instructions includes them in prompt" do
+  test "generate! with custom_instructions includes them in theme prompt" do
     @event.update!(ysm_custom_instructions: "Put Alice and Bob in different groups")
-    stub_clustering_response
-    stub_summary_response
 
-    service = YouShouldMeetService.new(event: @event)
+    theme_response = {
+      tool_use: [{
+        name: "define_groups",
+        input: {
+          "groups" => [{
+            "name" => "Test",
+            "connection_theme" => "Testing",
+            "description_for_matching" => "Testers who test."
+          }]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+
+    embedding = Array.new(1536) { 0.5 }
+    EmbeddingService.stubs(:embed_batch).returns([embedding])
+      .then.returns([embedding, embedding])
 
     prompt_captured = nil
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.stubs(:chat).with { |**kwargs|
       prompt_captured ||= kwargs[:messages]&.first&.dig(:content)
       true
-    }.returns(
-      {
-        tool_use: [{
-          name: "cluster_attendees",
-          input: {
-            "groups" => [{
-              "name" => "Test",
-              "connection_theme" => "Testing",
-              "talking_points" => ["Topic"],
-              "user_ids" => [users(:admin_user).id, users(:verified_user).id]
-            }]
-          }
-        }],
-        stop_reason: "tool_use"
-      }
-    ).then.returns(stub_summary_for(users(:admin_user), users(:verified_user)))
+    }.returns(theme_response)
+      .then.returns(stub_summary_for(users(:admin_user), users(:verified_user)))
 
+    service = YouShouldMeetService.new(event: @event)
     service.generate!
 
-    assert_match(/Put Alice and Bob in different groups/, prompt_captured, "Prompt should include custom instructions")
+    assert_match(/Put Alice and Bob in different groups/, prompt_captured, "Theme prompt should include custom instructions")
   end
 
-  test "validate_clustering uses dynamic bounds from group_size" do
-    @event.update!(ysm_group_size: 6)
+  # ── embed_and_assign tests ──
+
+  test "embed_and_assign assigns attendees to nearest group and persists embeddings" do
+    admin = users(:admin_user)
+    verified = users(:verified_user)
+    attendees = [admin, verified]
+
+    groups = [
+      { "name" => "Housing", "connection_theme" => "Housing", "description_for_matching" => "Housing advocates" },
+      { "name" => "Tech", "connection_theme" => "Technology", "description_for_matching" => "Tech builders" }
+    ]
+
+    # admin closer to group 0 (housing), verified closer to group 1 (tech)
+    admin_embedding = Array.new(1536) { |i| i.even? ? 0.9 : 0.1 }
+    verified_embedding = Array.new(1536) { |i| i.even? ? 0.1 : 0.9 }
+    theme_housing = Array.new(1536) { |i| i.even? ? 0.8 : 0.2 }
+    theme_tech = Array.new(1536) { |i| i.even? ? 0.2 : 0.8 }
+
+    EmbeddingService.stubs(:embed_batch).returns([admin_embedding, verified_embedding])
+
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = service.send(:embed_and_assign, attendees, groups, [theme_housing, theme_tech])
+
+    # With only 2 attendees, groups with ≤ absorb_threshold members get merged.
+    # Both users should be assigned somewhere (no data loss).
+    all_user_ids = groups_data.flat_map { |gd| gd["user_ids"] }
+    assert_includes all_user_ids, admin.id, "Admin should be assigned"
+    assert_includes all_user_ids, verified.id, "Verified should be assigned"
+    assert groups_data.none? { |gd| gd["user_ids"].empty? }, "No empty groups"
+
+    # Embeddings should be persisted
+    admin.reload
+    verified.reload
+    assert_not_nil admin.profile_embedding, "Admin's profile_embedding should be persisted"
+    assert_not_nil verified.profile_embedding, "Verified's profile_embedding should be persisted"
+  end
+
+  test "embed_and_assign raises when embed_batch returns nil" do
+    admin = users(:admin_user)
+    attendees = [admin]
+    groups = [{ "name" => "G1", "connection_theme" => "Theme", "description_for_matching" => "Description" }]
+
+    EmbeddingService.stubs(:embed_batch).returns(nil)
+
+    service = YouShouldMeetService.new(event: @event)
+    assert_raises(RuntimeError, /embed_batch returned/) do
+      service.send(:embed_and_assign, attendees, groups, [Array.new(1536) { 0.5 }])
+    end
+  end
+
+  test "embed_and_assign raises when embed_batch returns wrong count for attendees" do
+    admin = users(:admin_user)
+    verified = users(:verified_user)
+    attendees = [admin, verified]
+    groups = [{ "name" => "G1", "connection_theme" => "Theme", "description_for_matching" => "Description" }]
+
+    # Return 1 embedding for 2 attendees — the exact production bug
+    EmbeddingService.stubs(:embed_batch).returns([Array.new(1536) { 0.5 }])
+
+    service = YouShouldMeetService.new(event: @event)
+    error = assert_raises(RuntimeError) do
+      service.send(:embed_and_assign, attendees, groups, [Array.new(1536) { 0.5 }])
+    end
+    assert_match(/1.*embeddings for 2 attendees/, error.message)
+  end
+
+  test "embed_and_assign raises when theme embedding count mismatches groups" do
+    admin = users(:admin_user)
+    attendees = [admin]
+    groups = [
+      { "name" => "G1", "connection_theme" => "T1", "description_for_matching" => "Desc 1" },
+      { "name" => "G2", "connection_theme" => "T2", "description_for_matching" => "Desc 2" }
+    ]
+
+    profile_emb = Array.new(1536) { 0.5 }
+    theme_emb = Array.new(1536) { 0.5 }
+
+    # Return correct count for profiles, but wrong count for themes
+    EmbeddingService.stubs(:embed_batch)
+      .returns([profile_emb])   # 1 profile embedding (correct for 1 attendee)
+      .then.returns([theme_emb]) # 1 theme embedding (wrong — should be 2 for 2 groups)
+
+    service = YouShouldMeetService.new(event: @event)
+    error = assert_raises(RuntimeError) do
+      # Pass nil for theme_embeddings to force recomputation
+      service.send(:embed_and_assign, attendees, groups, nil)
+    end
+    assert_match(/1.*theme embeddings for 2 groups/, error.message)
+  end
+
+  test "embed_and_assign uses blank guard for empty profiles" do
+    admin = users(:admin_user)
+    attendees = [admin]
+    groups = [{ "name" => "G1", "connection_theme" => "Theme", "description_for_matching" => "Description" }]
+
+    theme_emb = Array.new(1536) { 0.5 }
+    profile_emb = Array.new(1536) { 0.5 }
+
+    # Verify that blank profiles get a fallback text (check that embed_batch is called with non-blank text)
+    captured_texts = nil
+    EmbeddingService.stubs(:embed_batch).with { |texts|
+      captured_texts = texts
+      true
+    }.returns([profile_emb])
+
+    service = YouShouldMeetService.new(event: @event)
+    service.send(:embed_and_assign, attendees, groups, [theme_emb])
+
+    assert captured_texts.all?(&:present?), "All profile texts should be non-blank"
+  end
+
+  test "embed_and_assign drops empty groups from output" do
+    admin = users(:admin_user)
+    verified = users(:verified_user)
+    attendees = [admin, verified]
+
+    # Two groups but both attendees will match group 0, leaving group 1 empty
+    groups = [
+      { "name" => "Housing", "connection_theme" => "Housing", "description_for_matching" => "Housing advocates" },
+      { "name" => "Unmatched", "connection_theme" => "Other", "description_for_matching" => "Something nobody matches" }
+    ]
+
+    embedding = Array.new(1536) { 0.5 }
+    far_embedding = Array.new(1536) { |i| i.even? ? -0.9 : 0.9 }
+
+    EmbeddingService.stubs(:embed_batch).returns([embedding, embedding])
+
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = service.send(:embed_and_assign, attendees, groups, [embedding, far_embedding])
+
+    # Empty group should be dropped
+    assert groups_data.none? { |gd| gd["user_ids"].empty? }, "No empty groups should remain"
+    assert groups_data.all? { |gd| gd["user_ids"].size > 0 }
+  end
+
+  test "embed_and_assign recomputes theme embeddings when not provided" do
+    admin = users(:admin_user)
+    attendees = [admin]
+    groups = [{ "name" => "G1", "connection_theme" => "Theme", "description_for_matching" => "Housing advocates" }]
+
+    embedding = Array.new(1536) { 0.5 }
+
+    call_count = 0
+    EmbeddingService.stubs(:embed_batch).with { call_count += 1; true }.returns([embedding])
+
+    service = YouShouldMeetService.new(event: @event)
+    # Pass nil theme_embeddings — should compute fresh
+    service.send(:embed_and_assign, attendees, groups, nil)
+
+    assert_equal 2, call_count, "Should call embed_batch twice: once for profiles, once for themes"
+  end
+
+  # ── define_themes tests ──
+
+  test "define_themes returns groups and theme_embeddings on success" do
+    theme_response = {
+      tool_use: [{
+        name: "define_groups",
+        input: {
+          "groups" => [
+            { "name" => "Housing Builders", "connection_theme" => "Housing reform", "description_for_matching" => "People building affordable housing tools and advocating for zoning reform in San Francisco." },
+            { "name" => "Education Reformers", "connection_theme" => "Education", "description_for_matching" => "Educators and parents focused on bilingual education, STEM programs, and school safety." }
+          ]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+
+    embedding_a = Array.new(1536) { |i| i.even? ? 0.5 : -0.5 }
+    embedding_b = Array.new(1536) { |i| i.even? ? -0.5 : 0.5 }
+
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(theme_response)
+    EmbeddingService.stubs(:embed_batch).returns([embedding_a, embedding_b])
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:define_themes, User.where(id: [users(:admin_user).id, users(:verified_user).id]))
+
+    assert_not_nil result
+    assert_equal 2, result[:groups].size
+    assert_equal "Housing Builders", result[:groups][0]["name"]
+    assert_equal 2, result[:theme_embeddings].size
+  end
+
+  test "define_themes returns nil when LLM returns no tool_use" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Error", tool_use: nil, stop_reason: "end_turn" })
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:define_themes, User.where(id: [users(:admin_user).id]))
+
+    assert_nil result
+  end
+
+  test "define_themes uses fallback after all validation attempts fail" do
+    always_similar_response = {
+      tool_use: [{
+        name: "define_groups",
+        input: {
+          "groups" => [
+            { "name" => "Housing A", "connection_theme" => "Housing", "description_for_matching" => "Housing advocates building affordable homes." },
+            { "name" => "Housing B", "connection_theme" => "Housing", "description_for_matching" => "Housing advocates building affordable homes." }
+          ]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+
+    # Identical embeddings = distance 0 (always too similar)
+    identical = Array.new(1536) { 0.5 }
+
+    AnthropicAdapter.any_instance.unstub(:chat)
+    # Returns similar themes every time (MAX_THEME_VALIDATION_ATTEMPTS + 1 fallback call)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(always_similar_response)
+    EmbeddingService.stubs(:embed_batch).returns([identical, identical])
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:define_themes, User.where(id: [users(:admin_user).id, users(:verified_user).id]))
+
+    # Should still return groups (use-anyway path), not nil
+    assert_not_nil result, "define_themes should use fallback when all validation attempts fail"
+    assert_equal 2, result[:groups].size
+    assert_equal "Housing A", result[:groups][0]["name"]
+    assert_not_nil result[:theme_embeddings]
+  end
+
+  test "define_themes retries when themes are too similar" do
+    similar_themes = {
+      tool_use: [{
+        name: "define_groups",
+        input: {
+          "groups" => [
+            { "name" => "Housing A", "connection_theme" => "Housing", "description_for_matching" => "Housing advocates in SF building affordable homes." },
+            { "name" => "Housing B", "connection_theme" => "Housing", "description_for_matching" => "Housing advocates in SF building affordable homes." }
+          ]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+
+    distinct_themes = {
+      tool_use: [{
+        name: "define_groups",
+        input: {
+          "groups" => [
+            { "name" => "Housing Builders", "connection_theme" => "Housing", "description_for_matching" => "People who build affordable housing and advocate zoning reform." },
+            { "name" => "Tech for Civic Good", "connection_theme" => "Technology", "description_for_matching" => "Engineers and entrepreneurs applying technology to civic problems." }
+          ]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+
+    # Identical embeddings = distance 0 (too similar)
+    identical_embedding = Array.new(1536) { 0.5 }
+    # Distinct embeddings
+    embedding_a = Array.new(1536) { |i| i.even? ? 0.5 : -0.5 }
+    embedding_b = Array.new(1536) { |i| i.even? ? -0.5 : 0.5 }
+
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.stubs(:chat)
+      .returns(similar_themes)
+      .then.returns(distinct_themes)
+
+    call_count = 0
+    EmbeddingService.stubs(:embed_batch).with { call_count += 1; true }
+      .returns([identical_embedding, identical_embedding])
+      .then.returns([embedding_a, embedding_b])
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:define_themes, User.where(id: [users(:admin_user).id, users(:verified_user).id]))
+
+    assert_not_nil result
+    assert_equal "Housing Builders", result[:groups][0]["name"]
+    assert call_count >= 2, "Should have called embed_batch at least twice (validation retried)"
+  end
+
+  # ── validate_theme_distinctness tests ──
+
+  test "validate_theme_distinctness returns valid for distinct themes" do
+    groups = [
+      { "name" => "A", "description_for_matching" => "Housing" },
+      { "name" => "B", "description_for_matching" => "Education" }
+    ]
+    embedding_a = Array.new(1536) { |i| i.even? ? 0.5 : -0.5 }
+    embedding_b = Array.new(1536) { |i| i.even? ? -0.5 : 0.5 }
+    EmbeddingService.stubs(:embed_batch).returns([embedding_a, embedding_b])
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:validate_theme_distinctness, groups)
+
+    assert result[:valid]
+    assert_equal 2, result[:theme_embeddings].size
+  end
+
+  test "validate_theme_distinctness returns invalid for similar themes" do
+    groups = [
+      { "name" => "A", "description_for_matching" => "Housing" },
+      { "name" => "B", "description_for_matching" => "Housing" }
+    ]
+    identical = Array.new(1536) { 0.5 }
+    EmbeddingService.stubs(:embed_batch).returns([identical, identical])
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:validate_theme_distinctness, groups)
+
+    assert_not result[:valid]
+    assert_match(/too similar/, result[:feedback])
+  end
+
+  test "validate_theme_distinctness passes when embeddings fail" do
+    groups = [{ "name" => "A", "description_for_matching" => "Housing" }]
+    EmbeddingService.stubs(:embed_batch).returns(nil)
+
+    service = YouShouldMeetService.new(event: @event)
+    result = service.send(:validate_theme_distinctness, groups)
+
+    assert result[:valid], "Should pass validation when embeddings are unavailable"
+  end
+
+  # ── cosine_distance tests ──
+
+  test "cosine_distance returns 0 for identical vectors" do
+    service = YouShouldMeetService.new(event: @event)
+    v = [1.0, 0.0, 0.0]
+    assert_in_delta 0.0, service.send(:cosine_distance, v, v), 0.0001
+  end
+
+  test "cosine_distance returns ~1 for orthogonal vectors" do
+    service = YouShouldMeetService.new(event: @event)
+    a = [1.0, 0.0, 0.0]
+    b = [0.0, 1.0, 0.0]
+    assert_in_delta 1.0, service.send(:cosine_distance, a, b), 0.0001
+  end
+
+  test "cosine_distance returns ~2 for opposite vectors" do
+    service = YouShouldMeetService.new(event: @event)
+    a = [1.0, 0.0]
+    b = [-1.0, 0.0]
+    assert_in_delta 2.0, service.send(:cosine_distance, a, b), 0.0001
+  end
+
+  test "cosine_distance returns 1.0 for zero vector" do
+    service = YouShouldMeetService.new(event: @event)
+    a = [1.0, 2.0]
+    b = [0.0, 0.0]
+    assert_in_delta 1.0, service.send(:cosine_distance, a, b), 0.0001
+  end
+
+  # ── split_and_absorb! tests ──
+
+  test "split_and_absorb! is no-op when groups are correctly sized" do
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "description_for_matching" => "D1", "user_ids" => [1, 2, 3, 4, 5] },
+      { "name" => "G2", "connection_theme" => "T2", "description_for_matching" => "D2", "user_ids" => [6, 7, 8, 9, 10] }
+    ]
+    assignments = (1..10).map { |i| { user_id: i, group_idx: i <= 5 ? 0 : 1, distances: [0.1, 0.5] } }
+
+    service.send(:split_and_absorb!, assignments, groups_data, min_size: 4, max_size: 8, target_size: 5, absorb_threshold: 3)
+    assert_equal 2, groups_data.size
+    assert_equal [1, 2, 3, 4, 5], groups_data[0]["user_ids"]
+    assert_equal [6, 7, 8, 9, 10], groups_data[1]["user_ids"]
+  end
+
+  # ── split_oversized! tests ──
+
+  test "split_oversized! splits large group into sub-groups" do
+    service = YouShouldMeetService.new(event: @event)
+    # 25 members in one group, max_size=12, target_size=8 → ceil(25/8) = 4 sub-groups
+    groups_data = [
+      { "name" => "Big Group", "connection_theme" => "Theme", "description_for_matching" => "Desc", "user_ids" => (1..25).to_a }
+    ]
+    assignments = (1..25).map { |i| { user_id: i, group_idx: 0, distances: [i * 0.01] } }
+
+    service.send(:split_oversized!, assignments, groups_data, target_size: 8, max_size: 12)
+
+    assert_equal 4, groups_data.size, "Should split into 4 sub-groups"
+    groups_data.each do |gd|
+      assert gd["user_ids"].size <= 12, "Sub-group '#{gd['name']}' has #{gd['user_ids'].size} members (max 12)"
+      assert gd["user_ids"].size >= 1, "Sub-group should have at least 1 member"
+    end
+    all_ids = groups_data.flat_map { |gd| gd["user_ids"] }.sort
+    assert_equal (1..25).to_a, all_ids, "All members should be assigned to exactly one sub-group"
+  end
+
+  test "split_oversized! names sub-groups with (N of M) pattern" do
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = [
+      { "name" => "Tech Founders", "connection_theme" => "Tech", "description_for_matching" => "Desc", "user_ids" => (1..20).to_a }
+    ]
+    assignments = (1..20).map { |i| { user_id: i, group_idx: 0, distances: [i * 0.01] } }
+
+    service.send(:split_oversized!, assignments, groups_data, target_size: 8, max_size: 10)
+
+    # ceil(20/8) = 3 sub-groups
+    assert_equal 3, groups_data.size
+    assert_equal "Tech Founders", groups_data[0]["name"]
+    assert_equal "Tech Founders (1 of 3)", groups_data[1]["name"]
+    assert_equal "Tech Founders (2 of 3)", groups_data[2]["name"]
+  end
+
+  test "split_oversized! inherits connection_theme and description_for_matching" do
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = [
+      { "name" => "Housing", "connection_theme" => "Housing reform", "description_for_matching" => "Housing advocates", "user_ids" => (1..16).to_a }
+    ]
+    assignments = (1..16).map { |i| { user_id: i, group_idx: 0, distances: [i * 0.01] } }
+
+    service.send(:split_oversized!, assignments, groups_data, target_size: 8, max_size: 10)
+
+    groups_data.each do |gd|
+      assert_equal "Housing reform", gd["connection_theme"]
+      assert_equal "Housing advocates", gd["description_for_matching"]
+    end
+  end
+
+  test "split_oversized! is no-op when all groups within max_size" do
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "description_for_matching" => "D1", "user_ids" => [1, 2, 3] },
+      { "name" => "G2", "connection_theme" => "T2", "description_for_matching" => "D2", "user_ids" => [4, 5, 6] }
+    ]
+    assignments = (1..6).map { |i| { user_id: i, group_idx: i <= 3 ? 0 : 1, distances: [0.1, 0.5] } }
+
+    service.send(:split_oversized!, assignments, groups_data, target_size: 8, max_size: 12)
+    assert_equal 2, groups_data.size
+  end
+
+  # ── absorb_stragglers! tests ──
+
+  test "absorb_stragglers! dissolves small groups into nearest fit" do
+    service = YouShouldMeetService.new(event: @event)
+    # G2 has 2 members (≤ absorb_threshold=3), G1 has room
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "user_ids" => [1, 2, 3, 4, 5] },
+      { "name" => "G2", "connection_theme" => "T2", "user_ids" => [6, 7] }
+    ]
+    assignments = [
+      { user_id: 1, group_idx: 0, distances: [0.1, 0.9] },
+      { user_id: 2, group_idx: 0, distances: [0.2, 0.8] },
+      { user_id: 3, group_idx: 0, distances: [0.15, 0.85] },
+      { user_id: 4, group_idx: 0, distances: [0.12, 0.88] },
+      { user_id: 5, group_idx: 0, distances: [0.18, 0.82] },
+      { user_id: 6, group_idx: 1, distances: [0.3, 0.1] },  # closer to G1 than G2... but G1 is index 0
+      { user_id: 7, group_idx: 1, distances: [0.4, 0.2] }
+    ]
+
+    service.send(:absorb_stragglers!, assignments, groups_data, absorb_threshold: 3, max_size: 12)
+
+    assert_equal 0, groups_data[1]["user_ids"].size, "Straggler group should be dissolved"
+    assert_equal 7, groups_data[0]["user_ids"].size, "All members should move to G1"
+    assert_includes groups_data[0]["user_ids"], 6
+    assert_includes groups_data[0]["user_ids"], 7
+  end
+
+  test "absorb_stragglers! skips groups above absorb_threshold" do
+    service = YouShouldMeetService.new(event: @event)
+    # G2 has 4 members, absorb_threshold=3 → should NOT be absorbed
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "user_ids" => [1, 2, 3, 4, 5] },
+      { "name" => "G2", "connection_theme" => "T2", "user_ids" => [6, 7, 8, 9] }
+    ]
+    assignments = (1..9).map { |i| { user_id: i, group_idx: i <= 5 ? 0 : 1, distances: [0.1, 0.5] } }
+
+    service.send(:absorb_stragglers!, assignments, groups_data, absorb_threshold: 3, max_size: 12)
+
+    assert_equal 4, groups_data[1]["user_ids"].size, "Group above threshold should be preserved"
+  end
+
+  test "absorb_stragglers! leaves straggler when no group has room" do
+    service = YouShouldMeetService.new(event: @event)
+    # G1 has 5 members (above absorb_threshold), G2 is a straggler with 1 member
+    # G1 is at max_size=5, so there's no room for user 6
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "user_ids" => [1, 2, 3, 4, 5] },
+      { "name" => "G2", "connection_theme" => "T2", "user_ids" => [6] }
+    ]
+    assignments = [
+      { user_id: 1, group_idx: 0, distances: [0.1, 0.9] },
+      { user_id: 2, group_idx: 0, distances: [0.2, 0.8] },
+      { user_id: 3, group_idx: 0, distances: [0.15, 0.85] },
+      { user_id: 4, group_idx: 0, distances: [0.12, 0.88] },
+      { user_id: 5, group_idx: 0, distances: [0.18, 0.82] },
+      { user_id: 6, group_idx: 1, distances: [0.5, 0.1] }
+    ]
+
+    # max_size=5 means G1 is full — straggler user 6 has nowhere to go
+    service.send(:absorb_stragglers!, assignments, groups_data, absorb_threshold: 3, max_size: 5)
+
+    assert_equal [6], groups_data[1]["user_ids"], "Straggler should be preserved when no room"
+    assert_equal 5, groups_data[0]["user_ids"].size, "Full group should not grow"
+  end
+
+  # ── split_and_absorb! interaction tests ──
+
+  test "split_and_absorb! handles absorption pushing group over max then split fixes it" do
+    service = YouShouldMeetService.new(event: @event)
+    # G1 has 11 members (under max_size=12), G2 has 2 (straggler)
+    # After absorb: G1 has 13 (over max). Split should fix it.
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "description_for_matching" => "D1", "user_ids" => (1..11).to_a },
+      { "name" => "G2", "connection_theme" => "T2", "description_for_matching" => "D2", "user_ids" => [12, 13] }
+    ]
+    # Stragglers closer to G1
+    assignments = (1..13).map do |i|
+      { user_id: i, group_idx: i <= 11 ? 0 : 1, distances: [i * 0.01, 0.9] }
+    end
+
+    service.send(:split_and_absorb!, assignments, groups_data, min_size: 6, max_size: 12, target_size: 8, absorb_threshold: 3)
+
+    # All groups should now be within bounds
+    groups_data.each do |gd|
+      next if gd["user_ids"].empty?
+      assert gd["user_ids"].size <= 12, "Group '#{gd['name']}' has #{gd['user_ids'].size} members (max 12)"
+    end
+    # All 13 members should be assigned
+    all_ids = groups_data.flat_map { |gd| gd["user_ids"] }.sort
+    assert_equal (1..13).to_a, all_ids
+  end
+
+  test "split_and_absorb! drops empty groups" do
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "description_for_matching" => "D1", "user_ids" => [1, 2, 3, 4, 5] },
+      { "name" => "Empty", "connection_theme" => "T2", "description_for_matching" => "D2", "user_ids" => [] }
+    ]
+    assignments = (1..5).map { |i| { user_id: i, group_idx: 0, distances: [0.1, 0.9] } }
+
+    service.send(:split_and_absorb!, assignments, groups_data, min_size: 4, max_size: 12, target_size: 8, absorb_threshold: 3)
+
+    assert_equal 1, groups_data.size, "Empty group should be dropped"
+    assert_equal "G1", groups_data[0]["name"]
+  end
+
+  test "split_and_absorb! production-scale skewed distribution" do
+    service = YouShouldMeetService.new(event: @event)
+    # Simulate production: 30 members, one group with 25 (the bug), two small groups
+    groups_data = [
+      { "name" => "Huge Group", "connection_theme" => "Tech", "description_for_matching" => "Tech founders", "user_ids" => (1..25).to_a },
+      { "name" => "Tiny Group", "connection_theme" => "Housing", "description_for_matching" => "Housing people", "user_ids" => [26, 27] },
+      { "name" => "Normal Group", "connection_theme" => "Education", "description_for_matching" => "Educators", "user_ids" => [28, 29, 30] }
+    ]
+    assignments = (1..30).map do |i|
+      gidx = i <= 25 ? 0 : (i <= 27 ? 1 : 2)
+      { user_id: i, group_idx: gidx, distances: [i * 0.01, 0.5, 0.5] }
+    end
+
+    service.send(:split_and_absorb!, assignments, groups_data, min_size: 6, max_size: 12, target_size: 8, absorb_threshold: 3)
+
+    # No group should exceed max_size
+    groups_data.each do |gd|
+      next if gd["user_ids"].empty?
+      assert gd["user_ids"].size <= 12, "Group '#{gd['name']}' has #{gd['user_ids'].size} members (max 12)"
+    end
+
+    # All 30 members should be assigned (no data loss)
+    all_ids = groups_data.flat_map { |gd| gd["user_ids"] }.sort
+    assert_equal (1..30).to_a, all_ids, "All members must be assigned"
+
+    # No empty groups should remain
+    assert groups_data.all? { |gd| gd["user_ids"].size > 0 }, "No empty groups should remain"
+  end
+
+  # ── move_member! tests ──
+
+  test "move_member! atomically updates both data structures" do
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = [
+      { "name" => "G1", "user_ids" => [1, 2, 3] },
+      { "name" => "G2", "user_ids" => [4, 5] }
+    ]
+    assignments = [
+      { user_id: 1, group_idx: 0, distances: [0.1, 0.5] },
+      { user_id: 2, group_idx: 0, distances: [0.2, 0.4] },
+      { user_id: 3, group_idx: 0, distances: [0.3, 0.3] },
+      { user_id: 4, group_idx: 1, distances: [0.5, 0.1] },
+      { user_id: 5, group_idx: 1, distances: [0.6, 0.2] }
+    ]
+
+    service.send(:move_member!, assignments, groups_data, 2, 0, 1)
+
+    assert_equal [1, 3], groups_data[0]["user_ids"]
+    assert_equal [4, 5, 2], groups_data[1]["user_ids"]
+    assert_equal 1, assignments.find { |a| a[:user_id] == 2 }[:group_idx]
+  end
+
+  test "move_member! guards against missing user_id in source" do
+    service = YouShouldMeetService.new(event: @event)
+    groups_data = [
+      { "name" => "G1", "user_ids" => [1, 2] },
+      { "name" => "G2", "user_ids" => [3] }
+    ]
+    assignments = [
+      { user_id: 1, group_idx: 0, distances: [0.1, 0.5] },
+      { user_id: 2, group_idx: 0, distances: [0.2, 0.4] },
+      { user_id: 3, group_idx: 1, distances: [0.5, 0.1] }
+    ]
+
+    # Try to move user 99 from G1 — doesn't exist, should be a no-op
+    service.send(:move_member!, assignments, groups_data, 99, 0, 1)
+
+    assert_equal [1, 2], groups_data[0]["user_ids"]
+    assert_equal [3], groups_data[1]["user_ids"]
+  end
+
+  test "summarize_single_group returns member_profiles key for empty user_ids" do
+    gd = { "name" => "Empty Group", "connection_theme" => "Test", "user_ids" => [] }
+    attendees_by_id = { users(:admin_user).id => users(:admin_user) }
+
+    service = YouShouldMeetService.new(event: @event)
+    service.instance_variable_set(:@phase2_warnings, Concurrent::Array.new)
+    result = service.send(:summarize_single_group, gd, attendees_by_id)
+
+    assert_equal "Empty Group", result["name"]
+    assert_equal [], result["member_profiles"]
+    assert_equal [], result["talking_points"]
+  end
+
+  test "summarize_single_group returns member_profiles key for unknown user_ids" do
+    gd = { "name" => "Ghost Group", "connection_theme" => "Test", "user_ids" => [999999] }
+    attendees_by_id = { users(:admin_user).id => users(:admin_user) }
+
+    service = YouShouldMeetService.new(event: @event)
+    service.instance_variable_set(:@phase2_warnings, Concurrent::Array.new)
+    result = service.send(:summarize_single_group, gd, attendees_by_id)
+
+    assert_equal "Ghost Group", result["name"]
+    assert_equal [], result["member_profiles"]
+    assert_equal [], result["talking_points"]
+    assert service.instance_variable_get(:@phase2_warnings).any? { |w| w.include?("Ghost Group") }
+  end
+
+  test "absorb_stragglers! does not absorb into empty groups" do
+    service = YouShouldMeetService.new(event: @event)
+    # G1 has 5 members (above threshold), G2 is empty, G3 is a straggler (2 members)
+    # G3 members are closest to G2 by theme distance, but G2 is empty — should go to G1
+    groups_data = [
+      { "name" => "G1", "connection_theme" => "T1", "user_ids" => [1, 2, 3, 4, 5] },
+      { "name" => "G2-Empty", "connection_theme" => "T2", "user_ids" => [] },
+      { "name" => "G3-Straggler", "connection_theme" => "T3", "user_ids" => [6, 7] }
+    ]
+    assignments = [
+      { user_id: 1, group_idx: 0, distances: [0.1, 0.9, 0.9] },
+      { user_id: 2, group_idx: 0, distances: [0.2, 0.8, 0.8] },
+      { user_id: 3, group_idx: 0, distances: [0.15, 0.85, 0.85] },
+      { user_id: 4, group_idx: 0, distances: [0.12, 0.88, 0.88] },
+      { user_id: 5, group_idx: 0, distances: [0.18, 0.82, 0.82] },
+      # Straggler members: closest to G2 (0.05), then G1 (0.3)
+      { user_id: 6, group_idx: 2, distances: [0.3, 0.05, 0.1] },
+      { user_id: 7, group_idx: 2, distances: [0.4, 0.06, 0.2] }
+    ]
+
+    service.send(:absorb_stragglers!, assignments, groups_data, absorb_threshold: 3, max_size: 12)
+
+    assert_equal [], groups_data[1]["user_ids"], "Empty group should not receive stragglers"
+    assert_includes groups_data[0]["user_ids"], 6, "Straggler should go to nearest non-empty group"
+    assert_includes groups_data[0]["user_ids"], 7, "Straggler should go to nearest non-empty group"
+  end
+
+  test "absorb_stragglers! preserves straggler when only empty groups have room" do
+    service = YouShouldMeetService.new(event: @event)
+    # G1 at max_size (12), G2 empty, G3 is a straggler (2 members)
+    # G3 can't go to G1 (full) or G2 (empty) — should stay intact
+    groups_data = [
+      { "name" => "G1-Full", "connection_theme" => "T1", "user_ids" => (1..12).to_a },
+      { "name" => "G2-Empty", "connection_theme" => "T2", "user_ids" => [] },
+      { "name" => "G3-Straggler", "connection_theme" => "T3", "user_ids" => [13, 14] }
+    ]
+    assignments = (1..12).map { |id| { user_id: id, group_idx: 0, distances: [0.1, 0.5, 0.9] } }
+    assignments += [
+      { user_id: 13, group_idx: 2, distances: [0.3, 0.05, 0.1] },
+      { user_id: 14, group_idx: 2, distances: [0.4, 0.06, 0.2] }
+    ]
+
+    service.send(:absorb_stragglers!, assignments, groups_data, absorb_threshold: 3, max_size: 12)
+
+    assert_equal [13, 14], groups_data[2]["user_ids"], "Straggler should be preserved when no eligible target exists"
+    assert_equal [], groups_data[1]["user_ids"], "Empty group should remain empty"
+  end
+
+  test "summarize_single_group uses fallback when LLM returns empty member_profiles" do
+    admin = users(:admin_user)
+    gd = { "name" => "Test Group", "connection_theme" => "Testing", "user_ids" => [admin.id] }
+    attendees_by_id = { admin.id => admin }
+
+    # LLM returns valid tool_use but with empty member_profiles array
+    empty_response = {
+      tool_use: [{
+        name: "write_introductions",
+        input: {
+          "talking_points" => ["Point 1"],
+          "member_profiles" => []
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(empty_response)
+
+    service = YouShouldMeetService.new(event: @event)
+    service.instance_variable_set(:@phase2_warnings, Concurrent::Array.new)
+    result = service.send(:summarize_single_group, gd, attendees_by_id)
+
+    # Should use fallback profiles, not empty array
+    assert result["member_profiles"].any?, "Should use fallback profiles when LLM returns empty"
+    assert_equal admin.id, result["member_profiles"].first["user_id"]
+    assert_equal admin.name, result["member_profiles"].first["name"]
+  end
+
+  test "Phase 2 thread rescue produces fallback profiles and warning" do
+    admin = users(:admin_user)
+    groups_data = [
+      { "name" => "Good Group", "connection_theme" => "T1", "user_ids" => [admin.id] },
+      { "name" => "Bad Group", "connection_theme" => "T2", "user_ids" => [admin.id] }
+    ]
+    attendees = [admin]
+
+    service = YouShouldMeetService.new(event: @event)
+    service.instance_variable_set(:@phase2_warnings, Concurrent::Array.new)
+
+    # Make summarize_single_group raise for the second group only
+    call_count = 0
+    service.define_singleton_method(:summarize_single_group) do |gd, attendees_by_id|
+      call_count += 1
+      if gd["name"] == "Bad Group"
+        raise "Simulated LLM failure"
+      else
+        gd.merge("member_profiles" => [{ "user_id" => admin.id, "name" => admin.name, "tagline" => "Test", "summary" => "Test" }],
+                 "talking_points" => ["Point"])
+      end
+    end
+
+    results = service.send(:summarize_groups, groups_data, attendees)
+
+    # Good group should have normal profiles
+    assert_equal "Good Group", results[0]["name"]
+    assert results[0]["member_profiles"].any?
+
+    # Bad group should have fallback profiles (from rescue)
+    assert_equal "Bad Group", results[1]["name"]
+    assert results[1]["member_profiles"].any?, "Rescued group should have fallback profiles"
+    assert_equal admin.id, results[1]["member_profiles"].first["user_id"]
+
+    # Warning should be recorded
+    warnings = service.instance_variable_get(:@phase2_warnings)
+    assert warnings.any? { |w| w.include?("Bad Group") && w.include?("Simulated LLM failure") }
+  end
+
+  test "generate_summaries_with_llm returns talking_points and member_profiles" do
+    admin = users(:admin_user)
+    verified = users(:verified_user)
+
+    response = {
+      tool_use: [{
+        name: "write_introductions",
+        input: {
+          "talking_points" => ["How do your housing approaches compare?", "What's worked in your district?"],
+          "member_profiles" => [
+            { "user_id" => admin.id, "name" => admin.name, "tagline" => "Tag", "summary" => "Sum" },
+            { "user_id" => verified.id, "name" => verified.name, "tagline" => "Tag2", "summary" => "Sum2" }
+          ]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
+
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(response)
+
+    service = YouShouldMeetService.new(event: @event)
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    result = service.send(:generate_summaries_with_llm, llm, "profiles", { "name" => "G1", "connection_theme" => "Test" })
+
+    assert_not_nil result
+    assert_equal 2, result[:member_profiles].size
+    assert_equal 2, result[:talking_points].size
+    assert_equal "How do your housing approaches compare?", result[:talking_points][0]
+  end
+
+  test "parse_array handles normal arrays, JSON strings, and corrupted data" do
     service = YouShouldMeetService.new(event: @event)
 
-    # With group_size=6: min=4, max=10
-    # A group of 3 members should be undersized with group_size=6
-    ids = []
-    3.times { |i| ids << User.create!(email_address: "dyn#{i}@example.com", name: "Dyn #{i}").id }
-    attendee_ids = Set.new(ids)
-    groups_data = [{ "name" => "Small", "user_ids" => ids }]
+    # Normal array passes through
+    assert_equal [1, 2], service.send(:parse_array, [1, 2])
 
-    result = service.send(:validate_clustering, groups_data, attendee_ids)
-    assert_not result[:valid]
-    assert result[:errors][:undersized].any? { |g| g[:name] == "Small" }
+    # JSON string gets parsed
+    assert_equal [{ "a" => 1 }], service.send(:parse_array, '[{"a": 1}]')
+
+    # Blank/nil returns empty
+    assert_equal [], service.send(:parse_array, nil)
+    assert_equal [], service.send(:parse_array, "")
+
+    # Corrupted JSON returns empty
+    assert_equal [], service.send(:parse_array, '[{"a": ')
+  end
+
+  test "persist_groups! handles string member_profiles from LLM" do
+    admin = users(:admin_user)
+    attendees = [admin]
+
+    # Simulate LLM returning member_profiles as a JSON string instead of Array
+    mp_string = JSON.generate([{ "user_id" => admin.id, "name" => admin.name, "tagline" => "Tag", "summary" => "Sum" }])
+    groups_data = [{
+      "name" => "String Test",
+      "connection_theme" => "Testing",
+      "talking_points" => ["Point 1"],
+      "member_profiles" => mp_string,
+      "user_ids" => [admin.id]
+    }]
+
+    service = YouShouldMeetService.new(event: @event)
+    # Should not raise — parse_array handles the string
+    service.send(:persist_groups!, groups_data, attendees)
+
+    group = @event.event_meeting_groups.find_by(name: "String Test")
+    assert_not_nil group
+    assert_equal 1, group.member_profiles.size
+    assert_equal admin.id, group.member_profiles.first["user_id"]
+    assert_equal 1, @event.event_meeting_emails.where(event_meeting_group: group).count
   end
 
   test "mp_user_id handles string and symbol keys" do
@@ -649,30 +1040,34 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
 
   private
 
-  def stub_clustering_response
+  def stub_new_pipeline
     admin = users(:admin_user)
     verified = users(:verified_user)
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
-      {
-        tool_use: [{
-          name: "cluster_attendees",
-          input: {
-            "groups" => [{
-              "name" => "The Civic Activists",
-              "connection_theme" => "Both care about housing and civic engagement in SF",
-              "talking_points" => ["Housing policy", "Community organizing"],
-              "user_ids" => [admin.id, verified.id]
-            }]
-          }
-        }],
-        stop_reason: "tool_use"
-      }
-    ).then.returns(stub_summary_for(admin, verified))
-  end
+    # Phase 1a: theme definition (LLM call)
+    theme_response = {
+      tool_use: [{
+        name: "define_groups",
+        input: {
+          "groups" => [{
+            "name" => "The Civic Activists",
+            "connection_theme" => "Both care about housing and civic engagement in SF",
+            "description_for_matching" => "Civic activists focused on housing policy and community organizing in the Bay Area."
+          }]
+        }
+      }],
+      stop_reason: "tool_use"
+    }
 
-  def stub_summary_response
-    # Already handled by stub_clustering_response chaining
+    # Phase 1b: embeddings (theme validation + profile assignment)
+    embedding = Array.new(1536) { 0.5 }
+    EmbeddingService.stubs(:embed_batch).returns([embedding])   # themes (1 group)
+      .then.returns([embedding, embedding])                      # profiles (2 attendees)
+
+    # LLM calls: theme definition → summary
+    AnthropicAdapter.any_instance.stubs(:chat)
+      .returns(theme_response)
+      .then.returns(stub_summary_for(admin, verified))
   end
 
   def stub_summary_for(admin, verified)
@@ -680,6 +1075,10 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
       tool_use: [{
         name: "write_introductions",
         input: {
+          "talking_points" => [
+            "#{admin.name} and #{verified.name} both work on housing — compare notes on what's worked in your districts",
+            "What's the single biggest barrier to building more housing in the Bay Area right now?"
+          ],
           "member_profiles" => [
             { "user_id" => admin.id, "name" => admin.name, "tagline" => "Built the platform 50K Bay Area civic activists use daily", "summary" => "A civic leader from SF." },
             { "user_id" => verified.id, "name" => verified.name, "tagline" => "The coalition builder who got three rival groups to co-sign", "summary" => "A housing advocate." }

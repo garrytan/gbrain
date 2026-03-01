@@ -12,7 +12,7 @@ require_relative "you_should_meet_eval_runner"
 class YouShouldMeetEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 16).to_i, threshold: 0)
 
   unless ENV["PROMPT_EVAL"] == "1"
     test "you_should_meet eval tests skipped without PROMPT_EVAL=1" do
@@ -56,10 +56,10 @@ class YouShouldMeetEvalTest < ActiveSupport::TestCase
       puts "[YOU SHOULD MEET EVAL] #{test_case['name']}"
       puts "=" * 70
       puts "  Attendees: #{(test_case['attendees'] || []).length}"
-      phases = test_case["test_summaries"] ? "clustering + summaries" : "clustering only"
-      llm_calls = test_case["test_summaries"] ? "2 (Phase 1 + Phase 2)" : "1 (Phase 1 only)"
+      phases = test_case["test_summaries"] ? "themes + embed + summaries" : "themes + embed"
+      llm_calls = test_case["test_summaries"] ? "2 LLM + 2 embed" : "1 LLM + 2 embed"
       puts "  Phases: #{phases}"
-      puts "  LLM Calls: #{llm_calls}"
+      puts "  API Calls: #{llm_calls}"
 
       start_time = Time.current
       result = YouShouldMeetEvalRunner.new(test_case).run

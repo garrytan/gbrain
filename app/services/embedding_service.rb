@@ -31,9 +31,8 @@ class EmbeddingService
     def embed_batch(texts)
       return [] if texts.blank?
 
-      # Filter and truncate
-      cleaned_texts = texts.map { |t| t.to_s.truncate(8000) }.reject(&:blank?)
-      return [] if cleaned_texts.empty?
+      # Truncate but preserve blank positions (replace with placeholder to keep indices aligned)
+      cleaned_texts = texts.map { |t| s = t.to_s.truncate(8000); s.blank? ? "empty" : s }
 
       # Try primary key first, then backup
       result = with_retry_and_fallback("embed_batch") do |client|

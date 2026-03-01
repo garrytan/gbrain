@@ -3631,7 +3631,8 @@ CREATE TABLE public.users (
     registration_ip character varying,
     last_sign_in_ip character varying,
     sign_in_count integer DEFAULT 0 NOT NULL,
-    last_sign_in_at timestamp(6) without time zone
+    last_sign_in_at timestamp(6) without time zone,
+    profile_embedding public.vector(1536)
 );
 
 
@@ -7470,6 +7471,13 @@ CREATE INDEX index_users_on_primary_district_type_and_primary_district_code ON p
 
 
 --
+-- Name: index_users_on_profile_embedding; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_users_on_profile_embedding ON public.users USING hnsw (profile_embedding public.vector_cosine_ops);
+
+
+--
 -- Name: index_users_on_provider_and_uid; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8838,6 +8846,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260301140756'),
+('20260301060054'),
 ('20260301043008'),
 ('20260228183429'),
 ('20260228173303'),

@@ -1,0 +1,318 @@
+name: large_event_50
+description: >
+  50 attendees across the Bay Area with diverse civic interests.
+  Tests the embedding pipeline at moderate scale: theme definition,
+  embedding assignment, and rebalancing. Verifies all attendees assigned,
+  no duplicates, and reasonable group sizes.
+
+attendees:
+  - name: "Aisha Rahman"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Housing policy analyst at SPUR. Tracks every zoning bill in CA and briefs city supervisors."
+    civic_issues_selected: ["Housing", "Government Reform"]
+
+  - name: "Brian Kowalski"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Union electrician organizing green building trades. 20 years in IBEW Local 595."
+    civic_issues_selected: ["Labor", "Climate"]
+
+  - name: "Carmen Delgado"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "Immigration attorney running free clinics for TPS holders in East San Jose."
+    civic_issues_selected: ["Immigration", "Social Justice"]
+
+  - name: "Derek Washington"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Ex-SFPD officer now training community ambassadors for violence interruption."
+    civic_issues_selected: ["Public Safety", "Community"]
+
+  - name: "Emily Nakamura"
+    city: "Mountain View"
+    state: "CA"
+    admin_summary: "Google product manager building open civic data APIs on nights and weekends."
+    civic_issues_selected: ["Technology", "Government Reform"]
+
+  - name: "Frank Jimenez"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Restaurant owner in the Excelsior. Chairs the Small Business Commission."
+    civic_issues_selected: ["Small Business", "Public Safety"]
+
+  - name: "Grace Hwang"
+    city: "Palo Alto"
+    state: "CA"
+    admin_summary: "Stanford education researcher studying charter school outcomes in low-income districts."
+    civic_issues_selected: ["Education", "Youth"]
+
+  - name: "Hassan Ali"
+    city: "Fremont"
+    state: "CA"
+    admin_summary: "Mosque leader organizing interfaith climate action with churches and temples."
+    civic_issues_selected: ["Climate", "Community"]
+
+  - name: "Iris Petrov"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "UC Berkeley postdoc modeling wildfire risk for East Bay neighborhoods."
+    civic_issues_selected: ["Climate", "Public Safety"]
+
+  - name: "James Mitchell"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Tenderloin SRO manager. Knows every resident by name and fights for building maintenance."
+    civic_issues_selected: ["Housing", "Homelessness"]
+
+  - name: "Keiko Tanaka"
+    city: "San Mateo"
+    state: "CA"
+    admin_summary: "Parent running a bilingual Japanese-English afterschool program for 200 kids."
+    civic_issues_selected: ["Education", "Youth"]
+
+  - name: "Liam O'Sullivan"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Transit planner at SFMTA. Designed the new bus rapid transit line on Geary."
+    civic_issues_selected: ["Transit", "Government Reform"]
+
+  - name: "Maria Flores"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "Community health worker connecting farmworker families to healthcare and schools."
+    civic_issues_selected: ["Public Health", "Immigration"]
+
+  - name: "Naveen Kapoor"
+    city: "Sunnyvale"
+    state: "CA"
+    admin_summary: "Startup founder building an app that helps renters document habitability violations."
+    civic_issues_selected: ["Housing", "Technology"]
+
+  - name: "Olivia Chen"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Oakland unified school board member pushing for restorative justice over suspensions."
+    civic_issues_selected: ["Education", "Criminal Justice"]
+
+  - name: "Patrick Brown"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Affordable housing developer. Built 500+ units across three SF neighborhoods."
+    civic_issues_selected: ["Housing", "Finance"]
+
+  - name: "Quinn Reyes"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "Food policy advocate fighting for universal school meals in Alameda County."
+    civic_issues_selected: ["Public Health", "Youth"]
+
+  - name: "Rachel Kim"
+    city: "Palo Alto"
+    state: "CA"
+    admin_summary: "VC partner at a climate tech fund. Deployed $200M into clean energy startups."
+    civic_issues_selected: ["Climate", "Finance"]
+
+  - name: "Samuel Torres"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Community paramedic responding to overdose calls. Advocates for supervised consumption."
+    civic_issues_selected: ["Drug Policy", "Public Health"]
+
+  - name: "Tanya Okafor"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Arts nonprofit director bringing murals and music programs to East Oakland schools."
+    civic_issues_selected: ["Youth", "Community"]
+
+  - name: "Uma Patel"
+    city: "Mountain View"
+    state: "CA"
+    admin_summary: "Engineer building AI tools for local government permit processing. Ex-USDS."
+    civic_issues_selected: ["Technology", "Government Reform"]
+
+  - name: "Victor Huang"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Chinatown community organizer fighting displacement and preserving cultural spaces."
+    civic_issues_selected: ["Housing", "Community"]
+
+  - name: "Wendy Park"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "High school principal in East San Jose. Runs weekend college prep for first-gen students."
+    civic_issues_selected: ["Education", "Youth"]
+
+  - name: "Xavier Lopez"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "DA's office prosecutor focusing on organized retail theft and fencing operations."
+    civic_issues_selected: ["Public Safety", "Criminal Justice"]
+
+  - name: "Yuki Sato"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "Environmental law professor. Argues CEQA cases and trains the next generation of advocates."
+    civic_issues_selected: ["Climate", "Government Reform"]
+
+  - name: "Zara Ahmed"
+    city: "Fremont"
+    state: "CA"
+    admin_summary: "Muslim women's leadership program founder. Trains women to run for local office."
+    civic_issues_selected: ["Community", "Government Reform"]
+
+  - name: "Alex Rivera"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Bike coalition leader. Campaigns for protected bike lanes and Vision Zero."
+    civic_issues_selected: ["Transit", "Public Safety"]
+
+  - name: "Beth Simmons"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Formerly incarcerated woman now running a job training program for women leaving prison."
+    civic_issues_selected: ["Criminal Justice", "Labor"]
+
+  - name: "Carlos Mendez"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "City councilmember representing District 5. Focus on downtown revitalization."
+    civic_issues_selected: ["Small Business", "Housing"]
+
+  - name: "Diana Zhao"
+    city: "San Mateo"
+    state: "CA"
+    admin_summary: "Healthcare startup CEO building telemedicine for rural CA clinics."
+    civic_issues_selected: ["Public Health", "Technology"]
+
+  - name: "Ethan Brooks"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Journalist covering SF politics for the Chronicle. Deep source network at City Hall."
+    civic_issues_selected: ["Government Reform", "Public Safety"]
+
+  - name: "Fatima Hassan"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Midwife running a birth center in East Oakland. Fights maternal mortality disparities."
+    civic_issues_selected: ["Public Health", "Social Justice"]
+
+  - name: "George Antonov"
+    city: "Palo Alto"
+    state: "CA"
+    admin_summary: "Retired tech executive mentoring founders building civic tech startups."
+    civic_issues_selected: ["Technology", "Small Business"]
+
+  - name: "Helen Wu"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Dim sum shop owner in Sunset. Organized merchants to fight commercial rent increases."
+    civic_issues_selected: ["Small Business", "Housing"]
+
+  - name: "Isaac Johnson"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "Youth basketball coach who turned his rec league into a voter registration machine."
+    civic_issues_selected: ["Youth", "Government Reform"]
+
+  - name: "Julia Santos"
+    city: "Mountain View"
+    state: "CA"
+    admin_summary: "Climate scientist at NASA Ames. Models sea level rise impact on Bay Area infrastructure."
+    civic_issues_selected: ["Climate", "Technology"]
+
+  - name: "Kevin Tran"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "Real estate agent who volunteers teaching financial literacy to immigrant families."
+    civic_issues_selected: ["Finance", "Immigration"]
+
+  - name: "Lena Morrison"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Public librarian creating tech access programs for seniors and non-English speakers."
+    civic_issues_selected: ["Technology", "Community"]
+
+  - name: "Marcus Green"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Urban farmer running a 2-acre community garden in West Oakland food desert."
+    civic_issues_selected: ["Public Health", "Community"]
+
+  - name: "Nina Volkov"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Immigration judge (retired). Now mediates asylum cases pro bono."
+    civic_issues_selected: ["Immigration", "Criminal Justice"]
+
+  - name: "Oscar Gutierrez"
+    city: "Sunnyvale"
+    state: "CA"
+    admin_summary: "Solar installer turned clean energy co-op organizer. 500 rooftops in South Bay."
+    civic_issues_selected: ["Climate", "Labor"]
+
+  - name: "Paula Singh"
+    city: "Berkeley"
+    state: "CA"
+    admin_summary: "Data journalist tracking police use-of-force data across Bay Area departments."
+    civic_issues_selected: ["Public Safety", "Criminal Justice"]
+
+  - name: "Ray Chen"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Architect designing modular micro-housing. Wants to cut construction costs by 50%."
+    civic_issues_selected: ["Housing", "Technology"]
+
+  - name: "Sara Williams"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "School nurse organizing mental health first aid training for teachers."
+    civic_issues_selected: ["Education", "Public Health"]
+
+  - name: "Tony Ferrara"
+    city: "San Jose"
+    state: "CA"
+    admin_summary: "Construction company owner. Builds affordable housing and hires from re-entry programs."
+    civic_issues_selected: ["Housing", "Labor"]
+
+  - name: "Ursula Beck"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Drug policy researcher at UCSF. Published the city's landmark overdose prevention study."
+    civic_issues_selected: ["Drug Policy", "Public Health"]
+
+  - name: "Vincent Lee"
+    city: "Palo Alto"
+    state: "CA"
+    admin_summary: "Angel investor backing ed-tech startups that serve Title I schools."
+    civic_issues_selected: ["Education", "Finance"]
+
+  - name: "Whitney Adams"
+    city: "Oakland"
+    state: "CA"
+    admin_summary: "Tenant organizer. Led the campaign for Oakland's just-cause eviction protections."
+    civic_issues_selected: ["Housing", "Social Justice"]
+
+  - name: "Xander Price"
+    city: "San Francisco"
+    state: "CA"
+    admin_summary: "Emergency manager at SF DEM. Runs earthquake preparedness drills citywide."
+    civic_issues_selected: ["Public Safety", "Community"]
+
+  - name: "Yolanda Cruz"
+    city: "Mountain View"
+    state: "CA"
+    admin_summary: "Former teacher now building an app that matches mentors with at-risk youth."
+    civic_issues_selected: ["Youth", "Technology"]
+
+expectations:
+  - type: group_count_range
+    min: 4
+    max: 8
+  - type: group_size_range
+    min: 4
+    max: 12
+  - type: all_attendees_assigned
+  - type: no_duplicate_assignments
+  - type: group_names_descriptive

@@ -274,9 +274,16 @@ class AnthropicAdapter
       {
         id: block.id,
         name: block.name,
-        input: block.input
+        input: normalize_input(block.input)
       }
     end
+  end
+
+  # Normalize SDK input to a plain Hash with string keys, matching streaming path (JSON.parse).
+  def normalize_input(input)
+    JSON.parse(input.to_json)
+  rescue StandardError
+    input.respond_to?(:deep_stringify_keys) ? input.deep_stringify_keys : input
   end
 
   # Serialize SDK response objects to API-compatible hashes.
@@ -291,7 +298,7 @@ class AnthropicAdapter
       when "text"
         { type: "text", text: block.text }
       when "tool_use"
-        { type: "tool_use", id: block.id, name: block.name, input: block.input }
+        { type: "tool_use", id: block.id, name: block.name, input: normalize_input(block.input) }
       end
     end.compact
   end
