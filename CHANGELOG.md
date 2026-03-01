@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.3.0] - 2026-03-01
+
+### Added
+- **Source finder eval suite** — new eval runner, Sonnet judge, Minitest harness, and 4 YAML cases (housing, mixed relevance, AI policy, noise-heavy) testing PostSourceFinderService clustering quality with canned articles and LLM-as-judge scoring
+- **Fact-check eval cases** — 2 new YAML cases (claim-dense extraction, structurally complex claims) stress-testing extraction completeness on dense and syntactically nested content
+
+### Changed
+- **EVALS.md** — added source_finder suite to eval suites table, PROMPT_SOURCE_FILES table, and run commands
+- **TODOS.md** — added BaseEvalRunner extraction as P2 deferred work
+
 ## [1.11.2.2] - 2026-03-01
 
 ### Fixed

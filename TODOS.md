@@ -69,6 +69,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **JS tests for UI loading state fixes** — Vitest/Stimulus tests for loading states in AdminBar.tsx, VideoThumbnailSelector.tsx, media_actions_controller.js, pin_button_controller.js.
 - [ ] **Story representative image selection evals** — Eval suite for representative thumbnail selection. YAML cases + Sonnet-as-judge.
 - [ ] **News Bias Eval Suite** — 8-12 YAML cases with known-bias articles and expected score ranges. **Depends on:** V1 live with data.
+- [ ] **Extract BaseEvalRunner from FactCheckEvalRunner + SourceFinderEvalRunner** — Both runners share ~60% identical code: YAML loading, cache key generation, expectation evaluation loop, judge invocation, verbose logging. Extract shared infra into `test/evals/base_eval_runner.rb`. Each suite overrides: `SUITE_NAME`, `PROMPT_SOURCE_FILES`, `run_service` (the actual LLM call), and expectation type handlers. **Context:** Decided during source finder eval review (plan decision 5B) to copy-then-extract. Both runners now exist and work — the patterns are clear for extraction. **Files:** `test/evals/base_eval_runner.rb` (new), refactor `fact_check_eval_runner.rb` + `source_finder_eval_runner.rb` to inherit. **Depends on:** Both eval suites stable in CI.
 
 ### Search v2
 - [ ] **ContentSources full-text search** — Extend SearchService to search articles, tweets, PDFs alongside Posts. Needs tsvector + GIN index on content_sources.

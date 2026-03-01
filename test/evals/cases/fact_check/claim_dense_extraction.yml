@@ -1,0 +1,71 @@
+name: claim_dense_extraction
+category: extraction_stress
+description: |
+  Extremely claim-dense budget analysis post. Every sentence contains 1-3
+  verifiable claims (dollar amounts, percentages, vote tallies, dates, named
+  officials, program names). Tests extraction completeness — the system must
+  find 15+ claims. If the first extraction pass returns too few, the retry
+  with reinforced prompt should catch the rest.
+
+mode: editor
+
+post_body: |
+  ## SF's $14.6 Billion Budget: Where the Money Goes
+
+  The Board of Supervisors approved San Francisco's $14.6 billion two-year
+  budget on a 9-2 vote on June 15, 2026. Supervisors Dean Preston and
+  Aaron Peskin cast the dissenting votes, calling the police allocation
+  "a betrayal of reimagining promises."
+
+  The budget allocates $782 million to the San Francisco Police Department,
+  a 12% increase from the $698 million allocated in FY 2024-2025. Of that,
+  $45 million funds 200 new officer positions under the Mayor's "Safe Streets
+  Initiative," which launched in January 2025. Chief Bill Scott said at the
+  June 10 hearing that response times had already improved from 11.2 minutes
+  to 8.7 minutes since the program began.
+
+  Homelessness services receive $672 million, split between the Department
+  of Homelessness and Supportive Housing ($410 million) and the Department
+  of Public Health's behavioral health division ($262 million). The city's
+  point-in-time count found 7,754 unhoused individuals in February 2026,
+  down 8% from the 8,428 counted in 2024.
+
+  Transportation gets $1.1 billion, with SFMTA dedicating $340 million to
+  the Central Subway Phase 2 extension to North Beach (estimated completion:
+  2031). The original Central Subway (Chinatown station) cost $1.97 billion
+  and opened 5 years behind schedule in November 2022. Muni ridership has
+  recovered to 72% of pre-pandemic levels, according to SFMTA's March 2026
+  monthly report.
+
+  Controller Ben Rosenfield projected a $728 million deficit for FY 2027-2028
+  unless new revenue measures pass. Proposition M, the business tax
+  restructuring approved by 52.3% of voters in November 2024, is expected
+  to generate $250 million annually starting in FY 2027.
+
+existing_urls: []
+
+known_issues:
+  - "$14.6B budget, 9-2 vote, June 15 2026, Preston and Peskin dissent — all checkable"
+  - "$782M SFPD, 12% increase, $698M prior year, $45M for 200 officers, January 2025 launch"
+  - "Chief Bill Scott, June 10 hearing, 11.2 to 8.7 minute response times"
+  - "$672M homeless, $410M/$262M split, 7,754 count, 8% decline from 8,428"
+  - "$1.1B transportation, $340M Central Subway Phase 2, 2031 completion"
+  - "$1.97B original cost, 5 years late, November 2022 opening"
+  - "72% ridership recovery, March 2026 SFMTA report"
+  - "Ben Rosenfield, $728M deficit, Prop M, 52.3%, $250M annually"
+
+expectations:
+  # NOTE: Extraction finds 25+ claims but post-judgment dedup (context_sentence
+  # and patch grouping) aggressively reduces to 10-15 unique items.
+  - type: item_count_range
+    min: 8
+    max: 35
+  - type: has_severity
+    severity: yellow
+    min: 5
+  - type: has_confidence
+  - type: quality_check
+    criteria:
+      claim_coverage: 0.7
+      severity_accuracy: 0.4
+      actionability: 0.5

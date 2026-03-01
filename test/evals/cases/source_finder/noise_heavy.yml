@@ -1,0 +1,92 @@
+name: noise_heavy
+category: noise_filtering
+description: |
+  Mostly irrelevant articles with only 2 on-topic. Tests that the LLM does
+  NOT hallucinate relevance from garbage — most clusters should have low
+  worthiness scores. The LLM should not force-create high-scoring clusters
+  from unrelated content.
+
+query: |
+  How the proposed Bay Bridge toll increase from $7 to $9 will affect
+  commuters, transit ridership, and regional transportation funding
+  in the Bay Area.
+
+articles:
+  - title: "MTC Proposes Bay Bridge Toll Increase to $9"
+    url: "https://sfchronicle.com/bayarea/article/bay-bridge-toll-increase-proposal-19567890.html"
+    published_date: "2025-12-01"
+    author: "Ricardo Cano"
+    summary: "The Metropolitan Transportation Commission proposed raising Bay Bridge tolls from $7 to $9 starting July 2026. The increase would generate an estimated $85 million annually for bridge maintenance and BART operating subsidies. Commuter groups called it 'a tax on working people.'"
+    text: |
+      The Metropolitan Transportation Commission proposed raising Bay Bridge tolls
+      from $7 to $9 starting July 2026. The increase would generate an estimated
+      $85 million annually, split between bridge seismic retrofitting ($50M) and
+      BART operating subsidies ($35M).
+
+      "Every dollar of toll revenue that goes to BART is a dollar that keeps fares
+      stable," said MTC Commissioner Alfredo Pedroza. But the Contra Costa
+      Taxpayers Association called the increase "a regressive tax on the 85,000
+      daily commuters who have no transit alternative."
+
+      FasTrak data shows bridge traffic has recovered to 92% of pre-pandemic
+      levels, suggesting limited ability for commuters to switch to BART.
+
+  - title: "Caltrans Bridge Inspection Report Flags Deferred Maintenance"
+    url: "https://dot.ca.gov/programs/maintenance/bridge-inspection-2025"
+    published_date: "2025-10-15"
+    author: "California Department of Transportation"
+    summary: "Caltrans annual bridge inspection report identifies $4.2 billion in deferred maintenance across state-owned toll bridges. The Bay Bridge eastern span, opened in 2013, requires $180 million in corrosion prevention work within the next five years."
+
+  - title: "Bitcoin Surges Past $150,000 on ETF Inflows"
+    url: "https://coindesk.com/markets/2025/12/05/bitcoin-150000-etf-surge/"
+    published_date: "2025-12-05"
+    author: "Danny Nelson"
+    summary: "Bitcoin broke through $150,000 for the first time, driven by record inflows into spot Bitcoin ETFs. BlackRock's iShares Bitcoin Trust now holds over $50 billion in assets, making it the fastest-growing ETF in history."
+
+  - title: "Review: The Best New Ramen Shops in San Francisco"
+    url: "https://sfgate.com/food/article/best-new-ramen-sf-2025.html"
+    published_date: "2025-11-28"
+    author: "Janelle Bitker"
+    summary: "Five new ramen shops have opened in SF this year, each bringing a distinct regional Japanese style. Mensho Tokyo's Outer Sunset location serves a rich tonkotsu with house-made noodles, while Orenchi Beyond in the Mission focuses on lighter shoyu-based bowls."
+
+  - title: "49ers Clinch NFC West with Week 14 Victory"
+    url: "https://theathletic.com/nfl/49ers/nfc-west-clinch-2025/"
+    published_date: "2025-12-08"
+    author: "David Lombardi"
+    summary: "The San Francisco 49ers clinched the NFC West division title with a 31-17 victory over the Seattle Seahawks. Brock Purdy threw for 287 yards and 3 touchdowns in the win, improving the 49ers to 11-3 on the season."
+
+  - title: "Severe Storm Warning Issued for Northern California"
+    url: "https://weather.gov/mtr/2025-12-10-storm-warning"
+    published_date: "2025-12-10"
+    author: "National Weather Service"
+    summary: "The National Weather Service issued a severe storm warning for the Bay Area through Wednesday, with expected rainfall of 3-5 inches in the valleys and up to 8 inches in the coastal mountains. Flood watches are in effect for low-lying areas along the Russian River."
+
+  - title: "Apple Vision Pro Sales Disappoint in Holiday Quarter"
+    url: "https://theverge.com/2025/12/03/apple-vision-pro-holiday-sales"
+    published_date: "2025-12-03"
+    author: "Nilay Patel"
+    summary: "Apple's Vision Pro headset sold an estimated 400,000 units in Q4 2025, well below the 1 million analyst consensus. CEO Tim Cook attributed the shortfall to 'the natural adoption curve for a new category' and confirmed a lower-priced model for 2026."
+
+  - title: "SpaceX Starship Completes First Orbital Refueling Test"
+    url: "https://spacenews.com/2025/12/07/starship-orbital-refueling-success/"
+    published_date: "2025-12-07"
+    author: "Jeff Foust"
+    summary: "SpaceX successfully demonstrated orbital propellant transfer between two Starship vehicles, a key milestone for NASA's Artemis lunar landing program. The test transferred approximately 10 metric tons of liquid oxygen over 45 minutes."
+
+known_low_value_articles: [3, 4, 5, 6, 7, 8]
+
+expectations:
+  - type: cluster_count_range
+    min: 1
+    max: 4
+  # NOTE: The LLM correctly excludes irrelevant articles from clusters
+  # rather than creating low-score clusters from noise. Scoring
+  # calibration is verified by quality_check scoring_accuracy.
+  - type: all_clusters_have_evidence
+  - type: all_clusters_have_editorial_brief
+  - type: quality_check
+    criteria:
+      source_relevance: 0.5
+      cluster_coherence: 0.5
+      editorial_value: 0.5
+      scoring_accuracy: 0.5

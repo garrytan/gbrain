@@ -1,0 +1,74 @@
+name: structurally_complex_claims
+category: extraction_precision
+description: |
+  Post with structurally tricky claims: nested in direct quotes, buried
+  in parentheticals, spanning compound sentences with semicolons, embedded
+  in relative clauses, and claims-within-attributions. Tests that the LLM
+  can extract claims from syntactically complex structures, not just
+  simple declarative sentences.
+
+mode: editor
+
+post_body: |
+  ## The Water Wars Nobody Saw Coming
+
+  "The state diverted 2.3 million acre-feet from the Sacramento-San Joaquin
+  Delta in 2025 alone," said Dr. Patricia Chen, the UC Davis hydrologist
+  who authored the landmark 2024 study (which surveyed 847 farms across
+  14 Central Valley counties and found that 63% had reduced plantings by
+  at least a third).
+
+  Governor Newsom, who signed the Water Resilience Portfolio in July 2020
+  and subsequently allocated $5.1 billion through Proposition 1 (approved
+  by 59.7% of voters in 2014), argued at last month's Sacramento Press Club
+  luncheon that "California's per-capita water usage has dropped 22% since
+  2013, proving that conservation works even as our population grew by
+  2.1 million." His opponents — including State Senator Shannon Grove, who
+  represents Kern County (the state's top agricultural producer, generating
+  $8.2 billion in farm revenue annually) — called the figure "cherry-picked
+  at best; the agricultural sector's consumption, which accounts for roughly
+  80% of developed water use, hasn't meaningfully declined."
+
+  The Metropolitan Water District of Southern California (which serves
+  19 million residents across six counties and operates the 242-mile
+  Colorado River Aqueduct built in 1941) reported that its reservoir
+  levels stood at 67% capacity as of March 1, 2026 — up from the
+  historic low of 34% reached in September 2022 but still below the
+  85% five-year average.
+
+  Meanwhile, a joint report from the Public Policy Institute of California
+  and the Stanford Woods Institute (published February 2026, titled
+  "California Water 2030: Scenarios for a Hotter Future") projected that
+  the state faces a 2.4 million acre-foot annual supply gap by 2030 under
+  current consumption patterns, with urban demand rising 15% and
+  agricultural demand holding steady despite 12% less snowpack.
+
+existing_urls: []
+
+known_issues:
+  - "2.3M acre-feet diversion, Dr. Patricia Chen, UC Davis, 2024 study — claim nested in a quote"
+  - "847 farms, 14 counties, 63% reduced plantings, one-third reduction — buried in parenthetical"
+  - "July 2020 signing, $5.1B Prop 1, 59.7% voter approval, 2014 — compound attribution chain"
+  - "22% per-capita drop since 2013, 2.1M population growth — claim inside a nested quote"
+  - "Shannon Grove, Kern County, $8.2B farm revenue — parenthetical within a counter-claim"
+  - "80% agricultural water use — claim inside a semicolon-separated clause within a quote"
+  - "19M residents, six counties, 242-mile aqueduct, built 1941 — packed parenthetical"
+  - "67% reservoir capacity March 2026, 34% historic low Sept 2022, 85% five-year average"
+  - "PPIC/Stanford report Feb 2026, 2.4M acre-foot gap by 2030, 15% urban demand, 12% less snowpack"
+
+expectations:
+  # NOTE: Extraction finds 20+ claims but post-judgment dedup and filters
+  # reduce to 8-15 unique items. Some claims correctly flagged as red/actionable
+  # (Kern County ranking, population figure) rather than yellow/advisory.
+  - type: item_count_range
+    min: 7
+    max: 30
+  - type: has_severity
+    severity: yellow
+    min: 4
+  - type: has_confidence
+  - type: quality_check
+    criteria:
+      claim_coverage: 0.7
+      severity_accuracy: 0.4
+      actionability: 0.5

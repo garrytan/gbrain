@@ -25,6 +25,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb 2>&1
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb 2>&1 | tee /tmp/affinity_eval.txt &
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -n /pro_tech/ 2>&1 | tee /tmp/affinity_eval.txt &
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/fact_check_eval_test.rb 2>&1 | tee /tmp/fact_check_eval.txt &
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/source_finder_eval_test.rb 2>&1 | tee /tmp/source_finder_eval.txt &
 ```
 
 **KEY:** Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.
@@ -44,6 +45,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/fact_check_eval_test.rb 2>&1 | te
 | Response email | `response_email_eval_test.rb` | `response_email_eval_runner.rb` | `response_email_judge.rb` | `cases/response_email/` |
 | Image concept | `image_concept_eval_test.rb` | `image_concept_eval_runner.rb` | `image_concept_judge.rb` | `cases/image_concept/` |
 | Fact check | `fact_check_eval_test.rb` | `fact_check_eval_runner.rb` | `fact_check_judge.rb` | `cases/fact_check/` |
+| Source finder | `source_finder_eval_test.rb` | `source_finder_eval_runner.rb` | `source_finder_judge.rb` | `cases/source_finder/` |
 
 ## Shared Infrastructure
 
@@ -184,6 +186,7 @@ All file lists verified by FileTracer manifests (`_traced_deps.json`). Run `bin/
 | ResponseEmail | `response_email` | 2 files (response_prompt_builder, garry_voice_concern) |
 | ImageConcept | `image_concept` | 3 files (image_concept_service, llm_response_parser, verbose_logging) |
 | FactCheck | `fact_check` | 2 files (fact_check_service, constants) |
+| SourceFinder | `source_finder` | 2 files (post_source_finder_service, cluster_briefing_tool) |
 
 ## Categories
 

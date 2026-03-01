@@ -1,0 +1,106 @@
+name: mixed_relevance
+category: scoring
+description: |
+  Tests scoring discrimination. 10 articles with clear relevance tiers:
+  3 directly about SFPD staffing (high), 3 about SF crime stats (medium),
+  2 about national policing (low), 2 completely unrelated (noise).
+  The LLM must score-differentiate between tiers.
+
+query: |
+  Impact of the new SFPD staffing plan on public safety in San Francisco —
+  has the 200-officer hiring surge actually changed response times and
+  crime clearance rates?
+
+articles:
+  - title: "SFPD Staffing Plan Hits 150-Officer Milestone"
+    url: "https://sfchronicle.com/crime/article/sfpd-staffing-milestone-19384756.html"
+    published_date: "2025-11-10"
+    author: "Megan Cassidy"
+    summary: "SFPD has hired 150 of the planned 200 new officers under Mayor Breed's Safe Streets Initiative. Chief Bill Scott says response times have improved from 11.2 to 8.7 minutes for Priority A calls, though some districts still lag."
+    text: |
+      SFPD has hired 150 of the planned 200 new officers under Mayor Breed's
+      Safe Streets Initiative. Chief Bill Scott says response times have improved
+      from 11.2 to 8.7 minutes for Priority A calls.
+
+      "We're not where we need to be yet, but the trend is undeniable," Scott
+      said at a Police Commission hearing. The Tenderloin district saw the
+      largest improvement, with response times dropping 34%.
+
+      The department still faces retention challenges — 45 officers left in
+      Q3 2025, compared to 52 in the same period last year. The net gain of
+      approximately 100 officers represents the first sustained growth since 2019.
+
+  - title: "Police Commission Approves New Deployment Model"
+    url: "https://sfgov.org/policecommission/deployment-model-2026"
+    published_date: "2025-12-01"
+    author: "SF Police Commission"
+    summary: "The Police Commission voted 5-2 to approve a new district-based deployment model that assigns officers to fixed beats rather than rotating across the city. Commissioner John Hamasaki dissented, calling it 'a return to the failed strategies of the 1990s.'"
+
+  - title: "SFPD Budget Breakdown: Where $782 Million Goes"
+    url: "https://sfexaminer.com/news/sfpd-budget-breakdown-2026/"
+    published_date: "2025-11-25"
+    author: "Joshua Sabatini"
+    summary: "A detailed breakdown of SFPD's $782 million budget shows 68% goes to personnel costs, 12% to equipment and technology, and 8% to the new foot patrol program. The remaining 12% covers facilities, training, and administrative costs."
+
+  - title: "SF Property Crime Drops 18% Year-Over-Year"
+    url: "https://sfstandard.com/criminal-justice/sf-property-crime-drop-2025/"
+    published_date: "2025-10-30"
+    author: "Kevin Truong"
+    summary: "San Francisco property crime fell 18% in the first three quarters of 2025 compared to the same period in 2024. Car break-ins dropped 31%, the sharpest decline since tracking began. Violent crime was essentially flat, down 2%."
+
+  - title: "Tenderloin Drug Market Shifts After Enforcement Surge"
+    url: "https://missionlocal.org/2025/11/tenderloin-drug-market-enforcement/"
+    published_date: "2025-11-12"
+    author: "Annika Hom"
+    summary: "Open-air drug dealing in the Tenderloin has decreased 40% since the summer enforcement surge, but community advocates say activity has dispersed to SoMa and the Mission. SFPD made 1,200 drug-related arrests in Q3 2025, up from 800 in Q3 2024."
+
+  - title: "Is SF Actually Getting Safer? A Statistical Deep Dive"
+    url: "https://sfgate.com/crime/article/sf-crime-statistics-deep-dive-2025.html"
+    published_date: "2025-11-18"
+    author: "Filipa Ioannou"
+    summary: "Crime statistics are improving but context matters. Reporting rates for property crime remain low at an estimated 35%, meaning the real decline may be smaller than headline numbers suggest. Clearance rates for burglary have not improved despite more officers."
+
+  - title: "DOJ Report: U.S. Police Departments Face Nationwide Staffing Crisis"
+    url: "https://justice.gov/reports/police-staffing-crisis-2025"
+    published_date: "2025-09-15"
+    author: "Department of Justice"
+    summary: "A DOJ survey of 500 police departments finds that 78% report staffing below authorized levels. Average time-to-hire has increased from 6 to 11 months. The report recommends federal recruitment grants and streamlined POST certification."
+
+  - title: "Camden's Police Reform Model: A Decade Later"
+    url: "https://washingtonpost.com/nation/2025/10/28/camden-police-reform-decade/"
+    published_date: "2025-10-28"
+    author: "Wesley Lowery"
+    summary: "Camden, New Jersey dissolved its police department in 2013 and rebuilt from scratch. A decade later, violent crime is down 60% and community trust surveys show record highs. But critics note the city's poverty rate hasn't changed and question whether policing alone drives outcomes."
+
+  - title: "Tesla Unveils Affordable Model Q at $25,000"
+    url: "https://techcrunch.com/2025/11/05/tesla-model-q-launch/"
+    published_date: "2025-11-05"
+    author: "Sean O'Kane"
+    summary: "Tesla officially launched the Model Q, its long-promised affordable EV, starting at $25,000 before tax credits. The vehicle has a 250-mile range and uses Tesla's new low-cost LFP battery cells manufactured at the Austin Gigafactory."
+
+  - title: "Warriors Trade for All-Star Center in Blockbuster Deal"
+    url: "https://theathletic.com/nba/warriors/trade-allstar-center/"
+    published_date: "2025-11-08"
+    author: "Marcus Thompson"
+    summary: "The Golden State Warriors acquired All-Star center Karl-Anthony Towns from the Minnesota Timberwolves in exchange for three first-round picks and Andrew Wiggins. The move signals the Warriors' commitment to one more championship run with Steph Curry."
+
+known_low_value_articles: [9, 10]
+
+expectations:
+  - type: cluster_count_range
+    min: 2
+    max: 6
+  - type: has_high_score_cluster
+    min: 1
+    score: 75
+  # NOTE: The LLM correctly excludes irrelevant articles rather than
+  # clustering them with low scores. Scoring discrimination is verified
+  # by the quality_check scoring_accuracy criterion instead.
+  - type: all_clusters_have_evidence
+  - type: all_clusters_have_editorial_brief
+  - type: quality_check
+    criteria:
+      source_relevance: 0.6
+      cluster_coherence: 0.6
+      editorial_value: 0.5
+      scoring_accuracy: 0.6

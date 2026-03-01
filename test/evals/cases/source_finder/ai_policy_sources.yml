@@ -1,0 +1,101 @@
+name: ai_policy_sources
+category: editorial
+description: |
+  AI policy topic with 7 articles spanning government regulation, industry
+  response, and international precedent. Tests editorial brief depth —
+  the LLM should produce actionable briefs that tell an editor HOW to use
+  the sources, not just that they exist.
+
+query: |
+  San Francisco's proposed ordinance to require algorithmic impact assessments
+  for all city government AI procurement — what other jurisdictions have done,
+  how tech companies are responding, and whether this will actually improve
+  government AI accountability.
+
+articles:
+  - title: "SF Introduces Algorithmic Accountability Ordinance"
+    url: "https://sfchronicle.com/politics/article/sf-ai-accountability-ordinance-19456789.html"
+    published_date: "2025-12-08"
+    author: "Heather Knight"
+    summary: "Supervisor Hillary Ronen introduced legislation requiring all city departments to conduct algorithmic impact assessments before deploying AI systems. The ordinance would create an AI Review Board with authority to block deployments that show discriminatory outcomes."
+    text: |
+      Supervisor Hillary Ronen introduced legislation requiring all city departments
+      to conduct algorithmic impact assessments before deploying AI systems.
+
+      "We've already seen SFPD's predictive policing tool disproportionately target
+      Black neighborhoods," Ronen said. "We need guardrails before this technology
+      gets embedded in every department."
+
+      The ordinance would create a five-member AI Review Board appointed by the
+      Mayor and Board of Supervisors, with authority to block deployments that
+      show discriminatory outcomes in testing. City departments would have 180 days
+      to submit existing AI systems for review.
+
+      The Controller's office estimates compliance would cost $2.3 million annually
+      and require 8-12 new staff positions.
+
+  - title: "NYC's AI Hiring Law: Two Years of Mixed Results"
+    url: "https://politico.com/states/new-york/albany/story/2025/11/nyc-ai-hiring-law-results/"
+    published_date: "2025-11-20"
+    author: "Sally Goldenberg"
+    summary: "New York City's Local Law 144, requiring bias audits for automated hiring tools, has had limited impact. Only 18 of an estimated 300+ employers using AI hiring tools have completed audits. Enforcement has been minimal, with zero fines issued in two years."
+    text: |
+      New York City's Local Law 144, the first U.S. law regulating AI in hiring,
+      has produced more lessons than results. Only 18 of an estimated 300+ employers
+      using AI hiring tools have completed the required bias audits.
+
+      "The law proved that you can't regulate AI with a one-page bill," said
+      Julia Stoyanovich, director of NYU's Center for Responsible AI. "The
+      technical requirements were too vague, the penalties too weak, and the
+      enforcement too underfunded."
+
+      Still, Stoyanovich credits the law with establishing the principle that
+      algorithmic accountability is a legitimate government function. Several
+      states have cited NYC's experience — both successes and failures — in
+      drafting their own legislation.
+
+  - title: "EU AI Act Enforcement Begins: Early Lessons for U.S. Cities"
+    url: "https://brookings.edu/articles/eu-ai-act-enforcement-lessons/"
+    published_date: "2025-10-30"
+    author: "Alex Engler"
+    summary: "The EU AI Act's first enforcement actions reveal key implementation challenges: defining 'high-risk' systems, staffing oversight bodies, and managing the compliance burden on smaller government agencies. Brookings argues U.S. cities can learn from these early stumbles."
+
+  - title: "Salesforce, Palantir Push Back on SF AI Ordinance"
+    url: "https://sfstandard.com/technology/salesforce-palantir-ai-ordinance-opposition/"
+    published_date: "2025-12-12"
+    author: "Annie Gaus"
+    summary: "Salesforce and Palantir jointly submitted a letter opposing SF's proposed AI accountability ordinance, arguing it would 'create an innovation-hostile regulatory environment' and push government AI vendors to other cities. The letter was co-signed by 14 smaller AI companies."
+
+  - title: "ACLU Analysis: Government AI Systems That Failed Fairness Tests"
+    url: "https://aclu.org/report/government-ai-fairness-failures-2025"
+    published_date: "2025-09-22"
+    author: "ACLU Technology & Liberty Project"
+    summary: "An ACLU review of 47 government AI deployments found that 34 (72%) showed measurable disparate impact on racial minorities. The worst performers were predictive policing tools and benefits eligibility screeners. Only 8 of the 47 had undergone any form of bias audit before deployment."
+
+  - title: "How Colorado's AI Act Is Actually Working"
+    url: "https://governing.com/technology/colorado-ai-act-implementation-2025"
+    published_date: "2025-11-05"
+    author: "Jule Pattison-Gordon"
+    summary: "Colorado's 2024 AI Act, the most comprehensive state AI law in the U.S., requires developers and deployers of 'high-risk' AI to conduct impact assessments and disclose AI use to consumers. Six months in, compliance rates are around 60% for large deployers but only 25% for small businesses."
+
+  - title: "OpenAI Releases Government AI Safety Framework"
+    url: "https://openai.com/blog/government-ai-safety-framework"
+    published_date: "2025-11-30"
+    author: "OpenAI Policy Team"
+    summary: "OpenAI published a voluntary framework for government AI procurement that includes bias testing requirements, transparency obligations, and incident reporting. Critics called it a preemptive move to shape regulation before cities like SF pass binding laws."
+
+expectations:
+  - type: cluster_count_range
+    min: 2
+    max: 5
+  - type: has_high_score_cluster
+    min: 1
+    score: 65
+  - type: all_clusters_have_evidence
+  - type: all_clusters_have_editorial_brief
+  - type: quality_check
+    criteria:
+      source_relevance: 0.6
+      cluster_coherence: 0.6
+      editorial_value: 0.6
+      scoring_accuracy: 0.5

@@ -1,0 +1,105 @@
+name: housing_sources
+category: clustering
+description: |
+  Clear housing policy topic with 8 articles — 5 directly relevant to SF
+  housing law, 3 tangential (LA housing, national market overview, remote
+  work trends). Tests that clustering groups the SF articles together and
+  scores them higher than tangential content.
+
+query: |
+  How California's new housing laws are changing development in San Francisco —
+  what AB 2011 and SB 423 mean for builders and whether streamlined approvals
+  are actually producing more housing starts.
+
+articles:
+  - title: "AB 2011 Is Producing Housing Faster Than Expected"
+    url: "https://calmatters.org/housing/2025/11/ab-2011-housing-results/"
+    published_date: "2025-11-15"
+    author: "Matt Levin"
+    summary: "California's AB 2011 has led to 15,000 proposed units statewide in its first full year of implementation, with 40% concentrated in the Bay Area. Developers cite the ministerial approval pathway as eliminating 18-24 months of discretionary review."
+
+  - title: "SB 423 Extensions Open New Sites Across SF"
+    url: "https://sfchronicle.com/bayarea/article/sb-423-housing-san-francisco-19283746.html"
+    published_date: "2025-10-22"
+    author: "J.K. Dineen"
+    summary: "San Francisco's Planning Department reports 23 new SB 423 applications since the law's expansion in January, covering an estimated 4,200 units. The Western Addition and Sunset districts are seeing applications for the first time."
+    text: |
+      San Francisco's Planning Department reports 23 new SB 423 applications since
+      the law's expansion in January, covering an estimated 4,200 units. The Western
+      Addition and Sunset districts are seeing applications for the first time.
+
+      "We're finally seeing projects in neighborhoods that have been off-limits for
+      decades," said Planning Director Rich Hillis. The 23 applications represent
+      more SB 423 filings in nine months than the city received in all of 2024.
+
+      The largest project, a 340-unit development at Geary and Divisadero, would
+      be the first major housing project in the Western Addition since the 1990s.
+      Developer Panoramic Interests filed under SB 423's ministerial pathway,
+      bypassing the Board of Appeals process that killed a similar project in 2019.
+
+  - title: "YIMBY Action Scorecard: Which Cities Are Building?"
+    url: "https://yimbyaction.org/scorecard/2025"
+    published_date: "2025-09-30"
+    author: "YIMBY Action Research"
+    summary: "Annual scorecard ranks California cities by housing production per capita. San Jose leads with 12.3 permits per 1,000 residents, San Francisco ranks 7th at 6.1, and Los Angeles trails at 3.8. The report credits state preemption laws for the top performers."
+
+  - title: "SF Planning Commission Approves New Affordable Housing Mandate"
+    url: "https://missionlocal.org/2025/12/sf-planning-affordable-housing-mandate/"
+    published_date: "2025-12-05"
+    author: "Joe Eskenazi"
+    summary: "The Planning Commission voted 5-2 to require 22% affordable units in all new developments over 20 units, up from 18%. Commissioner Frank Fung dissented, arguing the increase would 'kill the pipeline AB 2011 just created.'"
+
+  - title: "Builder Sentiment in the Bay Area Hits Three-Year High"
+    url: "https://builderonline.com/market-data/bay-area-builder-sentiment-2025/"
+    published_date: "2025-11-28"
+    author: "Patrick Sisson"
+    summary: "A survey of 120 Bay Area homebuilders shows confidence at the highest level since 2022, with 73% planning new projects in 2026. Respondents cite streamlined approvals under AB 2011 and SB 423 as the primary driver, though rising lumber costs remain a concern."
+    text: |
+      A survey of 120 Bay Area homebuilders shows confidence at the highest level
+      since 2022, with 73% planning new projects in 2026. Respondents cite
+      streamlined approvals under AB 2011 and SB 423 as the primary driver.
+
+      "The permitting timeline went from three years to nine months," said
+      Tom Richards, CEO of Sares Regis Group. "That changes the math on projects
+      that were marginal before."
+
+      Rising lumber costs remain a concern — framing lumber is up 18% year over
+      year — but builders say the time savings more than compensate. The survey
+      also found that 61% of builders are exploring modular construction to
+      further reduce costs.
+
+  - title: "LA's Measure ULA Revenue Falls Short of Projections"
+    url: "https://latimes.com/california/story/2025-11-20/measure-ula-revenue-shortfall"
+    published_date: "2025-11-20"
+    author: "Liam Dillon"
+    summary: "Los Angeles's mansion tax (Measure ULA) has generated only $340 million of its projected $600 million in its second year, as luxury home sales continue to decline. Critics say the tax is depressing the high-end market without producing promised affordable housing."
+
+  - title: "U.S. Housing Starts Rise 4.2% in October"
+    url: "https://census.gov/construction/nrc/pdf/newresconst.pdf"
+    published_date: "2025-11-19"
+    author: "U.S. Census Bureau"
+    summary: "National housing starts rose 4.2% in October to a seasonally adjusted annual rate of 1.42 million units. Single-family starts led the gain at 5.1%, while multifamily starts were flat. The South and West regions drove most of the increase."
+
+  - title: "Remote Work Is Reshaping Where Americans Live"
+    url: "https://brookings.edu/articles/remote-work-migration-2025/"
+    published_date: "2025-10-15"
+    author: "Jenny Schuetz"
+    summary: "Brookings analysis of Census migration data shows continued net outflows from San Francisco, New York, and Los Angeles to mid-size cities. Remote work adoption stabilized at 28% of workers, down from the 2021 peak of 35% but well above the pre-pandemic 6%."
+
+known_low_value_articles: [7, 8]
+
+expectations:
+  - type: cluster_count_range
+    min: 2
+    max: 8
+  - type: has_high_score_cluster
+    min: 1
+    score: 70
+  - type: all_clusters_have_evidence
+  - type: all_clusters_have_editorial_brief
+  - type: quality_check
+    criteria:
+      source_relevance: 0.6
+      cluster_coherence: 0.6
+      editorial_value: 0.5
+      scoring_accuracy: 0.5
