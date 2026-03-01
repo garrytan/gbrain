@@ -263,6 +263,13 @@ default: &default
     blocked_domains:
       - medium.com
 
+  # ===========================================================================
+  # READ DOCUMENT - Image/PDF OCR in chat
+  # ===========================================================================
+  # Used by: ChatTools::ReadDocumentTool
+  read_document:
+    chat_rate_limit_per_hour: 5
+
   post_generation:
     word_threshold_for_summary: 10000
     summarization_token_threshold: 2000

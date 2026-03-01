@@ -1,5 +1,7 @@
 module ChatTools
   class WebSearchTool < BaseTool
+    include RateLimiter
+
     def self.name
       "search_web"
     end
@@ -42,20 +44,8 @@ module ChatTools
 
       return "Please provide a search query." if query.blank?
 
-      # Rate limit per user per hour (atomic increment, fallback for stores without increment)
-      rate_limit_key = "web_search_rate/user/#{@user.id}/#{Time.current.strftime('%Y%m%d%H')}"
       max_per_hour = AppConstants.web_search[:chat_rate_limit_per_hour] || 10
-      current_count = Rails.cache.increment(rate_limit_key, 1, expires_in: 1.hour)
-      # Some cache stores return nil on first increment — initialize to 1
-      unless current_count
-        Rails.cache.write(rate_limit_key, 1, expires_in: 1.hour)
-        current_count = 1
-      end
-
-      if current_count > max_per_hour
-        return "Web search rate limit reached (#{max_per_hour} per hour). " \
-               "Try search_knowledge or browse_news instead."
-      end
+      check_rate_limit!("web_search", max_per_hour: max_per_hour)
 
       # Map recency to start_date
       start_date = case recency
@@ -72,6 +62,9 @@ module ChatTools
       end
 
       format_results(result[:results], query)
+    rescue RateLimiter::LimitExceeded => e
+      "Web search rate limit reached (#{e.max_per_hour} per hour). " \
+      "Try search_knowledge or browse_news instead."
     rescue WebSearchService::Error => e
       Rails.logger.warn("WebSearchTool error: #{e.message}")
       "Web search temporarily unavailable. Try search_knowledge or browse_news instead."

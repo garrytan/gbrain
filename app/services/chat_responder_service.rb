@@ -47,6 +47,8 @@ class ChatResponderService
     # Fact-check tools (FactCheckTool gates admin in call(); AnalyzeArticleTool is all users)
     (ChatTools::FactCheckTool if AppConstants.fact_check&.dig(:enabled)),
     (ChatTools::AnalyzeArticleTool if AppConstants.fact_check&.dig(:enabled)),
+    # Document reading (image OCR + PDF extraction)
+    ChatTools::ReadDocumentTool,
   ].compact.freeze
 
   ADMIN_TOOLS = [

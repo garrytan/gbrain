@@ -115,6 +115,11 @@ module AppConstants
     CONFIG[:fact_check]
   end
 
+  # Read document (image/PDF OCR in chat)
+  def self.read_document
+    CONFIG[:read_document]
+  end
+
   # LLM channel config
   def self.channels
     CONFIG[:channels] || {}

@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.18.0] - 2026-03-01
+
+### Added
+- **`read_document` chat tool** — agent can now download images and PDFs from URLs, run OCR, and return extracted text. Images use Claude Vision (`MediaTextExtractor`), PDFs use Mistral OCR (`MistralOcrService`). Includes SSRF protection, 20MB download cap, and 5/hr rate limit
+- **`RateLimiter` shared concern** — extracted cache-increment rate-limit pattern into reusable concern used by `ReadDocumentTool`, `WebSearchTool`, and `AnalyzeArticleTool`
+
+### Changed
+- **`WebSearchTool` and `AnalyzeArticleTool`** refactored to use shared `RateLimiter` concern instead of inline cache logic
+
 ## [1.10.17.0] - 2026-03-01
 
 ### Added

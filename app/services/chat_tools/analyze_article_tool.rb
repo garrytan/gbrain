@@ -7,6 +7,8 @@
 #
 module ChatTools
   class AnalyzeArticleTool < BaseTool
+    include RateLimiter
+
     def self.name
       "analyze_article"
     end
@@ -39,18 +41,8 @@ module ChatTools
       focus = input["focus"] || input[:focus]
       return "Please provide an article URL to analyze." if url.blank?
 
-      # Rate limit
-      rate_limit_key = "analyze_article_rate/user/#{user.id}/#{Time.current.strftime('%Y%m%d%H')}"
       max_per_hour = AppConstants.fact_check&.dig(:chat_rate_limit_per_hour) || 5
-      current_count = Rails.cache.increment(rate_limit_key, 1, expires_in: 1.hour)
-      unless current_count
-        Rails.cache.write(rate_limit_key, 1, expires_in: 1.hour)
-        current_count = 1
-      end
-
-      if current_count > max_per_hour
-        return "Article analysis rate limit reached (#{max_per_hour} per hour). Try again later."
-      end
+      check_rate_limit!("analyze_article", max_per_hour: max_per_hour)
 
       # Fetch article content
       body = fetch_article_body(url)
@@ -69,6 +61,8 @@ module ChatTools
       ).check
 
       format_analysis(result, url, focus)
+    rescue RateLimiter::LimitExceeded => e
+      "Article analysis rate limit reached (#{e.max_per_hour} per hour). Try again later."
     rescue => e
       Rails.logger.warn("AnalyzeArticleTool error: #{e.class}: #{e.message}")
       "Article analysis temporarily unavailable. Try again in a moment."
