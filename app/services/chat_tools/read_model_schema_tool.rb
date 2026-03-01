@@ -36,6 +36,7 @@ module ChatTools
       end
     rescue => e
       Rails.logger.error("[ADMIN_SCHEMA] user=#{user.id} error=#{e.class}: #{e.message}")
+      Sentry.capture_exception(e, level: :warning, extra: { tool: "read_model_schema", user_id: user.id }) if defined?(Sentry)
       "Error reading schema: #{e.message}"
     end
 

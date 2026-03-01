@@ -41,6 +41,7 @@ module ChatTools
       end
     rescue => e
       Rails.logger.error("[ADMIN_LOOKUP] user=#{user.id} error=#{e.class}: #{e.message}")
+      Sentry.capture_exception(e, level: :warning, extra: { tool: "lookup_user", user_id: user.id }) if defined?(Sentry)
       "Error looking up user: #{e.message}"
     end
 
@@ -75,7 +76,8 @@ module ChatTools
       output << "- **Created:** #{u.created_at&.strftime('%Y-%m-%d')}\n"
 
       if u.applicant_screening
-        output << "- **Screening score:** #{u.applicant_screening.overall_score}\n"
+        output << "- **Screening score:** #{u.applicant_screening.affinity_score}\n"
+        output << "- **Screening status:** #{u.applicant_screening.screening_status}\n"
       end
 
       output << "- **City:** #{u.city}\n" if u.city.present?

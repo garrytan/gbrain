@@ -43,6 +43,7 @@ module ChatTools
       send("stats_#{category}", cutoff, period_days)
     rescue => e
       Rails.logger.error("[ADMIN_STATS] user=#{user.id} error=#{e.class}: #{e.message}")
+      Sentry.capture_exception(e, level: :warning, extra: { tool: "admin_stats", user_id: user.id }) if defined?(Sentry)
       "Error fetching stats: #{e.message}"
     end
 

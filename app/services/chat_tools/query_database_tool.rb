@@ -109,6 +109,7 @@ module ChatTools
       format_as_markdown_table(columns, rows, elapsed_ms)
     rescue => e
       Rails.logger.error("[ADMIN_SQL] user=#{user.id} error=#{e.class}: #{e.message}")
+      Sentry.capture_exception(e, level: :warning, extra: { tool: "query_database", user_id: user.id }) if defined?(Sentry)
       "Error executing query: #{e.message}"
     end
 
