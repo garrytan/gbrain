@@ -7,15 +7,44 @@ class Admin::DashboardController < Admin::BaseController
     @published_posts = Post.published.count
     @recent_users = User.includes(:membership).order(created_at: :desc).limit(5)
 
-    # Onboarding funnel (reads from denormalized daily snapshots)
+    # Onboarding funnel
+    # Visitors from denormalized snapshots (PostHog is slow); everything else live.
+    #
+    #   [Visitors] → [Signups] → [Address] → [Civic] → [Essays] → [Submitted]
+    #    snapshot     ←────────── live cohort queries ──────────────→
+    #
     @days = parse_days
-    totals = FunnelSnapshot.totals_for(@days)
-    @visitors = totals[:visitors]
-    @signups = totals[:signups]
-    @applications = totals[:applications]
+    current = funnel_for_range((@days - 1).days.ago.beginning_of_day..Time.current.end_of_day)
 
-    @visitor_to_signup_rate = @visitors && @visitors > 0 ? (@signups.to_f / @visitors * 100).round(1) : nil
-    @signup_to_application_rate = @signups > 0 ? (@applications.to_f / @signups * 100).round(1) : nil
+    @visitors      = current[:visitors]
+    @signups       = current[:signups]
+    @app_address   = current[:app_address]
+    @app_civic     = current[:app_civic]
+    @app_essays    = current[:app_essays]
+    @app_submitted = current[:app_submitted]
+
+    @visitor_to_signup_rate  = current[:rates][:visitor_to_signup]
+    @signup_to_address_rate  = current[:rates][:signup_to_address]
+    @address_to_civic_rate   = current[:rates][:address_to_civic]
+    @civic_to_essays_rate    = current[:rates][:civic_to_essays]
+    @essays_to_submitted_rate = current[:rates][:essays_to_submitted]
+
+    # Weekly trends: always 7-day windows regardless of selected period.
+    # Windows are non-overlapping: current = days 0-6, week1 = days 7-13, week2 = days 14-20, etc.
+    trend_days = 7
+    current_week = funnel_for_range(6.days.ago.beginning_of_day..Time.current.end_of_day)
+    @current_week_rates = current_week[:rates]
+    @current_range_label = 6.days.ago.to_date.strftime("%-m/%-d") + " - " + Date.current.strftime("%-m/%-d")
+
+    @weekly_trends = (1..4).map do |i|
+      range_start = (trend_days * (i + 1) - 1).days.ago.beginning_of_day
+      range_end = (trend_days * i).days.ago.end_of_day
+      week = funnel_for_range(range_start..range_end)
+      {
+        label: range_start.to_date.strftime("%-m/%-d") + " - " + range_end.to_date.strftime("%-m/%-d"),
+        rates: week[:rates]
+      }
+    end
   end
 
   private
@@ -23,5 +52,36 @@ class Admin::DashboardController < Admin::BaseController
   def parse_days
     days = params[:days].to_i
     [1, 7, 30, 90].include?(days) ? days : 30
+  end
+
+  def funnel_for_range(range)
+    visitors = FunnelSnapshot.visitors_for(range.begin.to_date..range.end.to_date)
+
+    signups = User.real.where(created_at: range).count
+    app_address, app_civic, app_essays, app_submitted = Membership.joins(:user).merge(User.real).where(created_at: range).pick(
+      Arel.sql("COUNT(CASE WHEN location IS NOT NULL AND location != '' THEN 1 END)"),
+      Arel.sql("COUNT(CASE WHEN current_step >= 2 OR applied_at IS NOT NULL THEN 1 END)"),
+      Arel.sql("COUNT(CASE WHEN current_step >= 3 OR applied_at IS NOT NULL THEN 1 END)"),
+      Arel.sql("COUNT(CASE WHEN applied_at IS NOT NULL THEN 1 END)")
+    )
+
+    {
+      visitors: visitors, signups: signups,
+      app_address: app_address, app_civic: app_civic,
+      app_essays: app_essays, app_submitted: app_submitted,
+      rates: {
+        visitor_to_signup: visitors && visitors > 0 ? smart_round(signups.to_f / visitors * 100) : nil,
+        signup_to_address: signups > 0 ? smart_round(app_address.to_f / signups * 100) : 0.0,
+        address_to_civic: app_address > 0 ? smart_round(app_civic.to_f / app_address * 100) : 0.0,
+        civic_to_essays: app_civic > 0 ? smart_round(app_essays.to_f / app_civic * 100) : 0.0,
+        essays_to_submitted: app_essays > 0 ? smart_round(app_submitted.to_f / app_essays * 100) : 0.0
+      }
+    }
+  end
+
+  # Round to 1 decimal, but use 2 decimals if it would show 0.0 for a non-zero value
+  def smart_round(value)
+    rounded = value.round(1)
+    rounded == 0.0 && value != 0 ? value.round(2) : rounded
   end
 end

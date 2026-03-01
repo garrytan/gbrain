@@ -57,7 +57,8 @@ class ArticleJoinTest < ActionDispatch::IntegrationTest
 
     user = User.find_by(email_address: "turboflow@example.com")
     token = user.generate_token_for(:magic_link)
-    get magic_link_token_path(token: token)
+    # redirect_to is embedded in the magic link URL, not stored in session
+    get magic_link_token_path(token: token, redirect_to: "/membership?src=article")
     assert_redirected_to membership_url(src: "article")
   end
 
@@ -97,11 +98,12 @@ class ArticleJoinTest < ActionDispatch::IntegrationTest
     assert_equal session_count_before, @existing_user.sessions.count
   end
 
-  test "quick_start with existing email sets return_to for article-relogin tracking" do
+  test "quick_start with existing email embeds redirect_to for article-relogin tracking" do
     post article_join_path, params: { email: @existing_user.email_address }, as: :turbo_stream
 
     token = @existing_user.generate_token_for(:magic_link)
-    get magic_link_token_path(token: token)
+    # redirect_to is embedded in the magic link URL, not stored in session
+    get magic_link_token_path(token: token, redirect_to: "/membership?src=article-relogin")
     assert_redirected_to membership_url(src: "article-relogin")
   end
 

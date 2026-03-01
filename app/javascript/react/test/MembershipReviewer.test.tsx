@@ -2,6 +2,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 
+// Mock apiFetch at the module level — vi.stubGlobal('fetch') doesn't reliably
+// propagate to imported ESM modules in vitest's jsdom sandbox.
+// Delegates to globalThis.fetch so all existing vi.stubGlobal('fetch', ...) patterns work.
+vi.mock('../shared/helpers', async () => {
+  const actual = await vi.importActual<typeof import('../shared/helpers')>('../shared/helpers');
+  return {
+    ...actual,
+    apiFetch: (url: string, _csrfToken: string, options: RequestInit = {}) =>
+      globalThis.fetch(url, {
+        ...options,
+        headers: { 'Content-Type': 'application/json', ...options.headers },
+      }),
+  };
+});
+
 import { MembershipReviewer } from '../MembershipReviewer';
 import type { MembershipReviewerProps, MembershipData } from '../MembershipReviewer';
 

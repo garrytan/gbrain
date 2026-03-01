@@ -1,9 +1,138 @@
 #!/bin/bash
 set -e
 
+# Jamie's Conductor workspace setup — self-contained, always restores prod.
+# Usage:
+#   bin/jamie-setup-workspace              # Auto-detect name from pwd
+#   bin/jamie-setup-workspace my-name      # Explicit name
+
+WORKSPACE_NAME="${1:-$(basename $(pwd))}"
+
+# ─── Step 1: Merge latest main ───────────────────────────────
 echo "▶ Pulling latest origin/main..."
 git fetch origin main
 git merge origin/main --no-edit
 echo ""
 
-exec bin/setup-workspace "$@"
+# ─── Step 2: Credential keys ─────────────────────────────────
+echo "▶ Copying credential keys"
+
+find_credential() {
+  local keyfile="$1"
+  local dir="$(pwd)"
+  while [ "$dir" != "$HOME" ] && [ "$dir" != "/" ]; do
+    dir="$(dirname "$dir")"
+    if [ -f "$dir/config/credentials/$keyfile" ]; then
+      echo "$dir/config/credentials/$keyfile"
+      return 0
+    fi
+  done
+  return 1
+}
+
+for keyfile in development.key production.key; do
+  if [ ! -f "config/credentials/$keyfile" ]; then
+    CANONICAL_CREDS="$HOME/git/garryslist/config/credentials"
+    if [ -f "$CANONICAL_CREDS/$keyfile" ]; then
+      cp "$CANONICAL_CREDS/$keyfile" config/credentials/
+      echo "  Copied $keyfile from $CANONICAL_CREDS"
+    else
+      found=$(find_credential "$keyfile")
+      if [ -n "$found" ]; then
+        cp "$found" config/credentials/
+        echo "  Copied $keyfile from $(dirname $(dirname "$found"))"
+      else
+        echo "  WARNING: No $keyfile found."
+      fi
+    fi
+  else
+    echo "  $keyfile already exists"
+  fi
+done
+
+if [ ! -e config/credentials/test.key ] && [ -f config/credentials/development.key ]; then
+  cd config/credentials && ln -sf development.key test.key && cd ../..
+  echo "  Created test.key symlink -> development.key"
+fi
+
+if [ ! -e config/credentials/staging.key ] && [ -f config/credentials/production.key ]; then
+  cd config/credentials && ln -sf production.key staging.key && cd ../..
+  echo "  Created staging.key symlink -> production.key"
+fi
+echo ""
+
+# ─── Step 3: .env with INSTANCE + PORT ───────────────────────
+echo "▶ Setting INSTANCE=$WORKSPACE_NAME"
+
+if [ -f .env ]; then
+  if grep -q "^INSTANCE=" .env; then
+    sed -i '' "s/^INSTANCE=.*/INSTANCE=$WORKSPACE_NAME/" .env
+    echo "  Updated INSTANCE in .env"
+  else
+    echo "INSTANCE=$WORKSPACE_NAME" >> .env
+    echo "  Added INSTANCE to .env"
+  fi
+else
+  echo "INSTANCE=$WORKSPACE_NAME" > .env
+  echo "  Created .env with INSTANCE=$WORKSPACE_NAME"
+fi
+
+export INSTANCE=$WORKSPACE_NAME
+
+if [ -n "$CONDUCTOR_PORT" ]; then
+  if grep -q "^PORT=" .env; then
+    sed -i '' "s/^PORT=.*/PORT=$CONDUCTOR_PORT/" .env
+    echo "  Updated PORT=$CONDUCTOR_PORT in .env"
+  else
+    echo "PORT=$CONDUCTOR_PORT" >> .env
+    echo "  Added PORT=$CONDUCTOR_PORT to .env"
+  fi
+fi
+echo ""
+
+# ─── Step 4: Git hooks ───────────────────────────────────────
+echo "▶ Configuring git hooks"
+git config core.hooksPath .githooks
+echo "  Set core.hooksPath to .githooks"
+echo ""
+
+# ─── Step 5: npm install ─────────────────────────────────────
+echo "▶ Installing node dependencies"
+npm install --silent
+echo ""
+
+# ─── Step 6: Create databases ────────────────────────────────
+echo "▶ Creating databases"
+createdb "garryslist_development_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_development_$WORKSPACE_NAME" || echo "  garryslist_development_$WORKSPACE_NAME already exists"
+createdb "garryslist_development_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_development_${WORKSPACE_NAME}_queue" || echo "  Queue database already exists"
+createdb "garryslist_test_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_test_$WORKSPACE_NAME" || echo "  Test database already exists"
+createdb "garryslist_test_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_test_${WORKSPACE_NAME}_queue" || echo "  Test queue database already exists"
+echo ""
+
+# ─── Step 7: Run migrations (schema on empty DB) ─────────────
+echo "▶ Running migrations"
+bin/rails db:migrate
+echo ""
+
+# ─── Step 8: Setup test lanes ────────────────────────────────
+echo "▶ Setting up test lanes"
+bin/setup-test-lanes
+echo ""
+
+# ─── Step 9: Restore prod backup ─────────────────────────────
+echo "▶ Restoring latest production backup..."
+CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
+echo ""
+
+# ─── Step 10: Re-migrate (bring restored DB to branch HEAD) ──
+echo "▶ Running migrations (bring restored DB to current branch)..."
+bin/rails db:migrate
+echo ""
+
+# ─── Done ─────────────────────────────────────────────────────
+echo "═══════════════════════════════════════════════"
+echo "✓ Workspace '$WORKSPACE_NAME' ready!"
+echo ""
+echo "  INSTANCE:  $WORKSPACE_NAME"
+echo "  Database:  garryslist_development_$WORKSPACE_NAME"
+echo "═══════════════════════════════════════════════"

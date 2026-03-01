@@ -72,33 +72,65 @@
       <% end %>
     </div>
 
+    <%
+      rate_keys = [:visitor_to_signup, :signup_to_address, :address_to_civic, :civic_to_essays, :essays_to_submitted]
+      stages = [
+        { label: "Website Visitors", value: @visitors ? number_with_delimiter(@visitors) : "N/A", rate: nil, key: "visitors" },
+        { label: "Accounts Created", value: number_with_delimiter(@signups), rate: @visitor_to_signup_rate, key: "signups" },
+        { label: "Address Submitted",  value: number_with_delimiter(@app_address), rate: @signup_to_address_rate, key: "address" },
+        { label: "Issues Submitted",  value: number_with_delimiter(@app_civic), rate: @address_to_civic_rate, key: "civic" },
+        { label: "Essays Submitted",  value: number_with_delimiter(@app_essays), rate: @civic_to_essays_rate, key: "essays" },
+        { label: "App Submitted",     value: number_with_delimiter(@app_submitted), rate: @essays_to_submitted_rate, key: "submitted" },
+      ]
+    %>
     <div class="flex flex-col md:flex-row items-stretch md:items-center gap-3 md:gap-0">
-      <div class="stat-card flex-1 text-center">
-        <div class="stat-label">Website Visitors</div>
-        <div class="stat-value"><%= @visitors ? number_with_delimiter(@visitors) : "N/A" %></div>
-      </div>
-
-      <div class="flex flex-col items-center justify-center px-3 py-1">
-        <span class="hidden md:inline text-light text-lg">&rarr;</span>
-        <span class="md:hidden text-light text-lg">&darr;</span>
-        <span class="text-xs text-muted"><%= @visitor_to_signup_rate ? "#{@visitor_to_signup_rate}%" : "&mdash;".html_safe %></span>
-      </div>
-
-      <div class="stat-card flex-1 text-center">
-        <div class="stat-label">Accounts Created</div>
-        <div class="stat-value"><%= number_with_delimiter(@signups) %></div>
-      </div>
-
-      <div class="flex flex-col items-center justify-center px-3 py-1">
-        <span class="hidden md:inline text-light text-lg">&rarr;</span>
-        <span class="md:hidden text-light text-lg">&darr;</span>
-        <span class="text-xs text-muted"><%= @signup_to_application_rate ? "#{@signup_to_application_rate}%" : "&mdash;".html_safe %></span>
-      </div>
-
-      <div class="stat-card flex-1 text-center">
-        <div class="stat-label">Applications Submitted</div>
-        <div class="stat-value"><%= number_with_delimiter(@applications) %></div>
-      </div>
+      <% stages.each_with_index do |stage, i| %>
+        <% if i > 0 %>
+          <div class="flex flex-col items-center justify-center px-3 py-1" data-funnel-arrow>
+            <span class="hidden md:inline text-light text-lg">&rarr;</span>
+            <span class="md:hidden text-light text-lg">&darr;</span>
+            <span class="text-xs text-muted"><%= stage[:rate] ? "#{stage[:rate]}%" : "&mdash;".html_safe %></span>
+          </div>
+        <% end %>
+        <div class="stat-card flex-1 text-center" data-funnel-stage="<%= stage[:key] %>">
+          <div class="stat-label"><%= stage[:label] %></div>
+          <div class="stat-value"><%= stage[:value] %></div>
+        </div>
+      <% end %>
     </div>
+
+    <%# Weekly trends — uses same flex layout so rates align under arrows %>
+    <%
+      all_rows = [{ label: @current_range_label, rates: @current_week_rates, bold: true }] +
+        @weekly_trends.map { |w| { label: w[:label], rates: w[:rates], bold: false } }
+    %>
+    <details class="mt-2" data-weekly-trends>
+      <summary class="action-btn" style="font-size: 11px; list-style: none; cursor: pointer;">
+        Weekly trends
+      </summary>
+
+      <div class="mt-2">
+        <% all_rows.each do |row| %>
+          <div style="border-top: 1px solid var(--fog-dark); <%= row[:bold] ? 'font-weight: 600;' : '' %> font-size: 13px; display: flex; align-items: center;" data-trend-row>
+            <%# Date label in first card position %>
+            <div class="flex-1 text-center" style="padding: 6px 4px; color: <%= row[:bold] ? 'var(--earth-dark)' : 'var(--hills)' %>; white-space: nowrap; font-size: 12px;">
+              <%= row[:label] %>
+            </div>
+            <% rate_keys.each do |key| %>
+              <% rate = row[:rates][key] %>
+              <div style="padding: 6px 3px; text-align: center; min-width: 70px; color: <%= row[:bold] ? 'var(--earth-dark)' : 'var(--earth-mid)' %>;">
+                <% if rate %>
+                  <%= rate %>%
+                <% else %>
+                  &mdash;
+                <% end %>
+              </div>
+              <%# Empty spacer in card position %>
+              <div class="flex-1"></div>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    </details>
   </div>
 </div>

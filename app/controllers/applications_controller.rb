@@ -60,7 +60,7 @@ class ApplicationsController < ApplicationController
     if existing_user
       # Send magic link to resume — don't reveal account exists
       token = existing_user.generate_token_for(:magic_link)
-      MagicLinkMailer.login_link(existing_user, token).deliver_later
+      MagicLinkMailer.login_link(existing_user, token, redirect_to: "/membership").deliver_later
       # Update name if blank
       existing_user.update(name: name) if existing_user.name.blank?
     else
@@ -71,7 +71,7 @@ class ApplicationsController < ApplicationController
         # Create draft membership
         user.create_membership!(status: "draft")
         token = user.generate_token_for(:magic_link)
-        MagicLinkMailer.login_link(user, token).deliver_later
+        MagicLinkMailer.login_link(user, token, redirect_to: "/membership").deliver_later
       else
         @user = user
         render :new, status: :unprocessable_entity
@@ -79,7 +79,6 @@ class ApplicationsController < ApplicationController
       end
     end
 
-    session[:return_to_after_authenticating] = membership_url
     redirect_to magic_link_sent_path
   end
 
@@ -89,8 +88,7 @@ class ApplicationsController < ApplicationController
     save_referral_for_existing_user(user)
 
     token = user.generate_token_for(:magic_link)
-    MagicLinkMailer.login_link(user, token).deliver_later
-    session[:return_to_after_authenticating] = membership_url(src: "article-relogin")
+    MagicLinkMailer.login_link(user, token, redirect_to: "/membership?src=article-relogin").deliver_later
 
     respond_to do |format|
       format.turbo_stream { render :quick_start_existing }
@@ -104,8 +102,7 @@ class ApplicationsController < ApplicationController
       user.update!(signup_metadata: build_signup_metadata(source: "article", extra: { source_url: source_url }.compact))
       user.create_membership!(status: "draft", referral_source: build_referral_source(source_url))
       token = user.generate_token_for(:magic_link)
-      MagicLinkMailer.login_link(user, token).deliver_later
-      session[:return_to_after_authenticating] = membership_url(src: "article")
+      MagicLinkMailer.login_link(user, token, redirect_to: "/membership?src=article").deliver_later
 
       respond_to do |format|
         format.turbo_stream { render :quick_start_new }

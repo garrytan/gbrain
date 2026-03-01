@@ -20,8 +20,9 @@ class ArticleJoinFlowTest < ActionDispatch::IntegrationTest
     assert_redirected_to magic_link_sent_path
 
     # Click magic link → lands on membership with benefits
+    # redirect_to is embedded in the magic link URL, not stored in session
     token = user.generate_token_for(:magic_link)
-    get magic_link_token_path(token: token)
+    get magic_link_token_path(token: token, redirect_to: "/membership?src=article")
     assert_redirected_to membership_url(src: "article")
     follow_redirect!
     assert_response :success
@@ -46,8 +47,9 @@ class ArticleJoinFlowTest < ActionDispatch::IntegrationTest
 
     assert_redirected_to magic_link_sent_path
 
+    # redirect_to is embedded in the magic link URL, not stored in session
     token = user.generate_token_for(:magic_link)
-    get magic_link_token_path(token: token)
+    get magic_link_token_path(token: token, redirect_to: "/membership?src=article-relogin")
 
     assert_redirected_to membership_url(src: "article-relogin")
     follow_redirect!
@@ -68,8 +70,9 @@ class ArticleJoinFlowTest < ActionDispatch::IntegrationTest
     assert_redirected_to magic_link_sent_path
 
     # After clicking magic link, lands on membership with application form
+    # redirect_to is embedded in the magic link URL, not stored in session
     token = user.generate_token_for(:magic_link)
-    get magic_link_token_path(token: token)
+    get magic_link_token_path(token: token, redirect_to: "/membership?src=article")
     assert_redirected_to membership_url(src: "article")
     follow_redirect!
     assert_response :success

@@ -32,4 +32,16 @@ class MagicLinkMailerTest < ActionMailer::TestCase
     email = MagicLinkMailer.login_link(@user, @token)
     assert email.from.present?
   end
+
+  test "login_link includes redirect_to param in URL when provided" do
+    email = MagicLinkMailer.login_link(@user, @token, redirect_to: "/membership")
+    body = email.html_part&.body&.to_s || email.body.encoded
+    assert_includes body, "redirect_to=%2Fmembership"
+  end
+
+  test "login_link does not include redirect_to param when not provided" do
+    email = MagicLinkMailer.login_link(@user, @token)
+    body = email.html_part&.body&.to_s || email.body.encoded
+    assert_no_match(/redirect_to/, body)
+  end
 end

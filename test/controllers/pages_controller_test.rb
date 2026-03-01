@@ -661,6 +661,16 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Email Popup
+  # ─────────────────────────────────────────────────────────
+
+  test "email popup has bottom padding for in app browser clearance" do
+    get root_path
+    assert_response :success
+    assert_select "#email-popup div.pb-10", minimum: 1
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Security Headers
   # ─────────────────────────────────────────────────────────
 

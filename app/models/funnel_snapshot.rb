@@ -11,21 +11,34 @@ class FunnelSnapshot < ApplicationRecord
   # for_range(1) = today only, for_range(7) = last 7 calendar days, etc.
   scope :for_range, ->(days) { where(date: (days - 1).days.ago.to_date..Date.current) }
 
-  # Returns { visitors:, signups:, applications: } summed over the date range.
-  # Single query using BOOL_OR to detect nil visitors.
-  # Empty table returns { visitors: nil, signups: 0, applications: 0 }.
-  def self.totals_for(days)
-    row = for_range(days).pick(
-      Arel.sql("SUM(signups)"),
-      Arel.sql("SUM(applications)"),
+  # Summed visitor count for a Date range. Returns nil if no snapshots exist
+  # or if any day in the range has a nil visitor count (conservative: partial
+  # data → show N/A rather than an undercount).
+  def self.visitors_for(date_range)
+    row = where(date: date_range).pick(
       Arel.sql("SUM(visitors)"),
       Arel.sql("BOOL_OR(visitors IS NULL)"),
       Arel.sql("COUNT(*)")
     )
+    return nil unless row&.last&.positive?
+    sum_visitors, has_nil, _count = row
+    has_nil ? nil : sum_visitors
+  end
+
+  # Returns { visitors:, signups:, applications: } summed over the date range.
+  # Single query for signups/applications; delegates visitor count to visitors_for.
+  # Empty table returns { visitors: nil, signups: 0, applications: 0 }.
+  def self.totals_for(days)
+    date_range = (days - 1).days.ago.to_date..Date.current
+    row = for_range(days).pick(
+      Arel.sql("SUM(signups)"),
+      Arel.sql("SUM(applications)"),
+      Arel.sql("COUNT(*)")
+    )
     return { visitors: nil, signups: 0, applications: 0 } unless row&.last&.positive?
-    sum_signups, sum_apps, sum_visitors, has_nil, _count = row
+    sum_signups, sum_apps, _count = row
     {
-      visitors: has_nil ? nil : sum_visitors,
+      visitors: visitors_for(date_range),
       signups: sum_signups || 0,
       applications: sum_apps || 0
     }

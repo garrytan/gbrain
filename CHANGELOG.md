@@ -26,10 +26,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Admin rating chiclet (star badge) in admin views: memberships index, inbox, user emails, context panel sidebars
 - CSS hover tooltip on rating input replacing native browser title attribute
 - 4 engagement tier eval cases testing tone modulation and leakage prevention across response email, digest email, and chat surfaces
+- `docs/human/SIGNUP_FLOWS.md` documenting all account creation entry points and redirect behavior
 
 ### Changed
 - Positive engagement directive strengthened with specific bullet-pointed instructions (reference profile details, always ask follow-up questions, depth over brevity) and moved to position 2 in system prompts (after identity, before structure rules) so it takes effect before the LLM absorbs formatting constraints
 - Team Notes widget moved above Memories in admin user show sidebar
+- **Admin onboarding funnel** — expanded from 3 stages to 6 (visitors, accounts, address, issues, essays, submitted) with live cohort queries and stage-to-stage conversion rates.
+- **Weekly trends** — toggleable 4-week trend table below funnel showing conversion rates for each 7-day window. Always uses 7-day periods regardless of selected funnel timeframe.
+- **Smart rounding** — rates that would round to 0.0% now show 2 decimal places (e.g., 0.02%) so small conversion rates aren't hidden.
+- Renamed funnel labels for clarity: "Civic Issues" → "Issues Entered", "Past Essays" → "Entered Essays".
+
+### Fixed
+- Magic link redirects now survive cross-browser scenarios (e.g. Twitter in-app browser → email opens in Safari) by embedding `redirect_to` directly in the magic link URL instead of relying on session state
+- Article-join magic links preserve `?src=article` / `?src=article-relogin` params so the membership page shows the "why join" benefits pitch
+- Email signup popup bottom text no longer obscured by X's in-app browser URL pill on iPhone — added extra bottom padding on mobile (`pb-10`) that clears the floating chrome overlay
 
 ## [1.10.12.0] - 2026-02-28
 

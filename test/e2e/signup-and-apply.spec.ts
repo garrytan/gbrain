@@ -98,8 +98,8 @@ test.describe('Magic link authentication', () => {
     const { token } = await tokenResponse.json();
     expect(token).toBeTruthy();
 
-    // Step 3: Visit the magic link URL
-    await page.goto(`/auth/magic_link/${token}`);
+    // Step 3: Visit the magic link URL (redirect_to is embedded in the link by the mailer)
+    await page.goto(`/auth/magic_link/${token}?redirect_to=${encodeURIComponent('/membership?src=article')}`);
 
     // Should be authenticated and redirected to /membership
     await page.waitForURL((url) => url.pathname.includes('/membership'), { timeout: 10000 });
@@ -127,7 +127,8 @@ test.describe('Full application process', () => {
 
     const tokenResponse = await request.get('/test/magic_link_token', { params: { email } });
     const { token } = await tokenResponse.json();
-    await page.goto(`/auth/magic_link/${token}`);
+    // redirect_to is embedded in the magic link URL by the mailer
+    await page.goto(`/auth/magic_link/${token}?redirect_to=${encodeURIComponent('/membership?src=article')}`);
     await page.waitForURL((url) => url.pathname.includes('/membership'), { timeout: 10000 });
 
     // ── Step 0: Name + Location + TOS ──

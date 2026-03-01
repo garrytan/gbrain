@@ -323,6 +323,18 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to root_url
   end
 
+  test "redirect_to absolute external URL rejected" do
+    token = @user_with_password.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token, redirect_to: "https://evil.com")
+    assert_redirected_to root_url
+  end
+
+  test "redirect_to javascript protocol rejected" do
+    token = @user_with_password.generate_token_for(:magic_link)
+    get magic_link_token_path(token: token, redirect_to: "javascript:alert(1)")
+    assert_redirected_to root_url
+  end
+
   test "redirect_to works with magic_link token too" do
     token = @user_with_password.generate_token_for(:magic_link)
     get magic_link_token_path(token: token, redirect_to: "/account")

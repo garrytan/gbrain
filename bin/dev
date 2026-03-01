@@ -42,4 +42,72 @@ export PORT="${CONDUCTOR_PORT:-${PORT:-3000}}"
 export RUBY_DEBUG_OPEN="true"
 export RUBY_DEBUG_LAZY="true"
 
+# ─── Big port banner ─────────────────────────────────────────
+# 7-row ASCII digits, each exactly 8 chars wide
+d0_0="████████"; d0_1="██    ██"; d0_2="██    ██"; d0_3="██    ██"; d0_4="██    ██"; d0_5="██    ██"; d0_6="████████"
+d1_0="      ██"; d1_1="    ████"; d1_2="      ██"; d1_3="      ██"; d1_4="      ██"; d1_5="      ██"; d1_6="    ████"
+d2_0="████████"; d2_1="      ██"; d2_2="      ██"; d2_3="████████"; d2_4="██      "; d2_5="██      "; d2_6="████████"
+d3_0="████████"; d3_1="      ██"; d3_2="      ██"; d3_3="████████"; d3_4="      ██"; d3_5="      ██"; d3_6="████████"
+d4_0="██    ██"; d4_1="██    ██"; d4_2="██    ██"; d4_3="████████"; d4_4="      ██"; d4_5="      ██"; d4_6="      ██"
+d5_0="████████"; d5_1="██      "; d5_2="██      "; d5_3="████████"; d5_4="      ██"; d5_5="██    ██"; d5_6="████████"
+d6_0="████████"; d6_1="██      "; d6_2="██      "; d6_3="████████"; d6_4="██    ██"; d6_5="██    ██"; d6_6="████████"
+d7_0="████████"; d7_1="      ██"; d7_2="      ██"; d7_3="      ██"; d7_4="      ██"; d7_5="      ██"; d7_6="      ██"
+d8_0="████████"; d8_1="██    ██"; d8_2="██    ██"; d8_3="████████"; d8_4="██    ██"; d8_5="██    ██"; d8_6="████████"
+d9_0="████████"; d9_1="██    ██"; d9_2="██    ██"; d9_3="████████"; d9_4="      ██"; d9_5="      ██"; d9_6="████████"
+
+get_digit_row() {
+  eval "echo \"\$d${1}_${2}\""
+}
+
+port_str="$PORT"
+cols=$(tput cols 2>/dev/null || echo 80)
+num_digits=${#port_str}
+content_width=$(( num_digits * 8 + (num_digits - 1) * 2 ))
+box_inner=$(( content_width + 8 ))
+
+pad=$(( (cols - box_inner - 2) / 2 ))
+[ "$pad" -lt 0 ] && pad=0
+indent=$(printf '%*s' "$pad" '')
+
+border=""
+i=0
+while [ "$i" -lt "$box_inner" ]; do
+  border="${border}═"
+  i=$((i + 1))
+done
+
+echo ""
+echo "${indent}╔${border}╗"
+echo "${indent}║$(printf '%*s' "$box_inner" '')║"
+
+row=0
+while [ "$row" -lt 7 ]; do
+  line="    "
+  pos=0
+  while [ "$pos" -lt "$num_digits" ]; do
+    digit=$(echo "$port_str" | cut -c$((pos + 1)))
+    chunk=$(get_digit_row "$digit" "$row")
+    if [ "$pos" -gt 0 ]; then
+      line="${line}  "
+    fi
+    line="${line}${chunk}"
+    pos=$((pos + 1))
+  done
+  line_len=${#line}
+  right_pad=$(( box_inner - line_len ))
+  echo "${indent}║${line}$(printf '%*s' "$right_pad" '')║"
+  row=$((row + 1))
+done
+
+echo "${indent}║$(printf '%*s' "$box_inner" '')║"
+
+url="http://localhost:${PORT}"
+url_len=${#url}
+url_left=$(( (box_inner - url_len) / 2 ))
+url_right=$(( box_inner - url_len - url_left ))
+echo "${indent}║$(printf '%*s' "$url_left" '')${url}$(printf '%*s' "$url_right" '')║"
+
+echo "${indent}║$(printf '%*s' "$box_inner" '')║"
+echo "${indent}╚${border}╝"
+echo ""
 exec foreman start -f Procfile.dev "$@"

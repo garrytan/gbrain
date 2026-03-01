@@ -89,7 +89,8 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
     user = User.find_by(email_address: "magicflow@example.com")
     token = user.generate_token_for(:magic_link)
 
-    get magic_link_token_path(token: token)
+    # redirect_to is embedded in the magic link URL, not stored in session
+    get magic_link_token_path(token: token, redirect_to: "/membership")
     assert_redirected_to membership_url
   end
 
@@ -99,8 +100,30 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
 
     token = @user_with_password.generate_token_for(:magic_link)
 
-    get magic_link_token_path(token: token)
+    get magic_link_token_path(token: token, redirect_to: "/membership")
     assert_redirected_to membership_url
+  end
+
+  test "apply flow magic link email contains redirect_to param" do
+    perform_enqueued_jobs do
+      post apply_path, params: { name: "Email Test", email_address: "emailtest@example.com", accept_tos: "1" }
+    end
+
+    email = ActionMailer::Base.deliveries.last
+    body = email.body.encoded
+    assert_match(/redirect_to=%2Fmembership/, body,
+      "Magic link URL should include redirect_to=/membership")
+  end
+
+  test "existing user apply flow magic link email contains redirect_to param" do
+    perform_enqueued_jobs do
+      post apply_path, params: { name: "Whatever", email_address: @user_with_password.email_address, accept_tos: "1" }
+    end
+
+    email = ActionMailer::Base.deliveries.last
+    body = email.body.encoded
+    assert_match(/redirect_to=%2Fmembership/, body,
+      "Magic link URL should include redirect_to=/membership")
   end
 
   test "create updates name for existing user with blank name" do
