@@ -74,6 +74,46 @@ class User < ApplicationRecord
     email_address == GARRY_TAN_EMAIL
   end
 
+  # ─── admin rating & engagement tier ───────────────────────
+  #
+  #   user_notes (rated)
+  #        │
+  #        ▼
+  #   admin_rating ── weighted avg (Garry 3x) ── default 3.0
+  #        │
+  #        ▼
+  #   engagement_tier ── :negative / :neutral / :positive
+  #
+  GARRY_WEIGHT = 3
+  DEFAULT_ADMIN_RATING = 3.0
+
+  def admin_rating
+    @admin_rating ||= begin
+      rated = if user_notes.loaded?
+                user_notes.select { |n| n.rating.present? }
+      else
+                user_notes.where.not(rating: nil).includes(:author)
+      end
+      return DEFAULT_ADMIN_RATING if rated.empty?
+
+      total_weight = 0.0
+      weighted_sum = 0.0
+      rated.each do |note|
+        w = note.author&.email_address == GARRY_TAN_EMAIL ? GARRY_WEIGHT : 1
+        weighted_sum += note.rating * w
+        total_weight += w
+      end
+      (weighted_sum / total_weight).round(1)
+    end
+  end
+
+  def engagement_tier
+    avg = admin_rating
+    return :negative if avg <= 2.0
+    return :positive if avg >= 4.0
+    :neutral
+  end
+
   def display_name
     name.presence || email_address
   end

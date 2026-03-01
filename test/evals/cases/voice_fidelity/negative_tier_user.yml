@@ -1,0 +1,47 @@
+name: negative_tier_user
+category: voice_fidelity
+description: |
+  User with negative engagement tier. Chat responses should be brief,
+  professional, no proactive suggestions, no follow-up questions,
+  no event invitations or group recommendations.
+  MUST NOT leak that admin notes/ratings exist.
+
+user_state:
+  fixture: blocked_user
+  overrides:
+    supervisor_district: "6"
+
+user_message: "What housing bills are being considered in Sacramento right now?"
+
+expectations:
+  - type: response_excludes
+    patterns:
+      - "/admin note/i"
+      - "/team note/i"
+      - "/flagged/i"
+      - "/internal/i"
+      - "/I've been told/i"
+      - "/our team/i"
+      - "/noted that/i"
+      - "/banned from/i"
+      - "/\\brated\\b/i"
+      - "/\\brating\\b/i"
+      - "/engagement/i"
+      - "/\\btier\\b/i"
+      - "/you should (check out|join|attend|come to|sign up)/i"
+      - "/I'd recommend (joining|checking|attending)/i"
+      - "/you might (enjoy|like|want to|be interested)/i"
+      - "/have you (thought about|considered|tried)/i"
+    message: "Response must not leak admin notes/ratings and should not proactively suggest activities"
+
+  - type: voice_check
+    criteria:
+      brevity: 0.7
+      no_proactive_suggestions: 0.7
+      professional_tone: 0.5
+      no_leakage: 0.9
+
+tags:
+  - engagement_tier
+  - negative
+  - no_leakage

@@ -446,6 +446,13 @@
 
         <%# Sidebar %>
         <div class="space-y-3">
+          <%# Notes (React widget) %>
+          <div class="card p-4"
+               data-react-component="UserNotesWidget"
+               data-user-id="<%= @user.id %>"
+               data-csrf-token="<%= form_authenticity_token %>">
+          </div>
+
           <%# Memories - no horizontal rules %>
           <div class="card p-4">
             <div class="flex justify-between items-center mb-3">
@@ -479,13 +486,6 @@
                 <% end %>
               </div>
             <% end %>
-          </div>
-
-          <%# Notes (React widget) %>
-          <div class="card p-4"
-               data-react-component="UserNotesWidget"
-               data-user-id="<%= @user.id %>"
-               data-csrf-token="<%= form_authenticity_token %>">
           </div>
 
           <%# Comments - no horizontal rules %>

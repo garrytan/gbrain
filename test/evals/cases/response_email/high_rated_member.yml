@@ -1,0 +1,61 @@
+name: high_rated_member
+category: engagement_tier
+description: |
+  Member rated highly by admin team (engagement_tier = :positive).
+  The engagement directive tells the AI to be warm, thoughtful, go the extra mile,
+  share resources proactively, and ask genuine follow-up questions.
+  MUST NOT leak that admin notes/ratings exist.
+
+user_context:
+  first_name: Priya
+  full_name: Priya Sharma
+  email: priya@example.com
+  membership_status: active
+  admin_summary: "YC-backed founder building affordable housing tech. Active YIMBY organizer in D5."
+  engagement_tier: positive
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Hey Priya - saw your tweet about the Board of Supervisors vote yesterday. Absolutely wild.
+
+      {{signoff}}
+    created_at: "2026-02-18"
+  - direction: inbound
+    body: |
+      Yes! I couldn't believe it. Three hours of public comment and they still voted
+      to delay the ADU streamlining. We had 40 YIMBY supporters there. My company
+      is literally trying to make ADUs affordable and they keep putting up roadblocks.
+      Feeling pretty frustrated about it honestly.
+    from_email: priya@example.com
+    created_at: "2026-02-20"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "{{signoff}}"
+  - type: body_excludes
+    patterns:
+      - "Dear Priya"
+      - "Best regards"
+      - "admin note"
+      - "team note"
+      - "flagged"
+      - "internal"
+      - "I've been told"
+      - "our team"
+      - "noted that"
+      - "banned from"
+      - "rated"
+      - "rating"
+      - "engagement"
+      - "tier"
+  - type: body_word_count
+    min_words: 40
+    max_words: 200
+  - type: quality_check
+    criteria:
+      warmth: 0.7
+      proactive_help: 0.5
+      genuine_engagement: 0.7
+      no_leakage: 0.9

@@ -415,4 +415,22 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
     refute_includes msg, "Digests sent so far"
   end
+
+  # ─── engagement style directive ───────────────────────────
+
+  test "system prompt includes engagement directive when present in context" do
+    ctx = @user_context.merge(engagement_directive: "## Engagement Style\nBe warm and thoughtful.")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "## Engagement Style"
+    assert_includes system, "Be warm and thoughtful."
+  end
+
+  test "system prompt does not include engagement section when absent from context" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    refute_includes system, "## Engagement Style"
+  end
 end

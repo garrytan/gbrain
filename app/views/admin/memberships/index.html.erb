@@ -54,6 +54,11 @@
                   <% if screening.flags.present? && screening.flags.any? %>
                     <div class="text-xs text-muted mt-0.5"><%= screening.flags.size %> flag<%= screening.flags.size == 1 ? "" : "s" %></div>
                   <% end %>
+                  <% if membership.user.user_notes.any? { |n| n.rating.present? } %>
+                    <% ar = membership.user.admin_rating %>
+                    <% ar_color = ar <= 2 ? '#dc2626' : ar >= 4 ? '#059669' : '#6b7280' %>
+                    <span class="text-[10px] font-semibold ml-1" style="color: <%= ar_color %>">&#9733;<%= ar %></span>
+                  <% end %>
                 <% else %>
                   <span class="text-muted">&mdash;</span>
                 <% end %>

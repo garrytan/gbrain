@@ -138,6 +138,98 @@ class UserTest < ActiveSupport::TestCase
     assert_respond_to user, :digest_emails
   end
 
+  # ─── admin_rating & engagement_tier ────────────────────────
+
+  test "admin_rating returns 3.0 default when no rated notes" do
+    user = users(:regular_user)
+    # regular_user has notes but none with ratings in base fixtures
+    user.user_notes.update_all(rating: nil)
+    assert_equal 3.0, user.admin_rating
+  end
+
+  test "admin_rating returns single rating when only one rated note" do
+    user = users(:one)
+    UserNote.create!(user: user, author: users(:admin_user), body: "Test", rating: 2)
+    assert_equal 2.0, user.admin_rating
+  end
+
+  test "admin_rating weights Garry 3x" do
+    user = User.create!(email_address: "rating-test@example.com", password: "password12345", name: "Rating Test")
+    # Garry rates 1 (weight 3), admin rates 5 (weight 1)
+    # Weighted avg = (1*3 + 5*1) / (3+1) = 8/4 = 2.0
+    UserNote.create!(user: user, author: users(:garry_tan), body: "Bad", rating: 1)
+    UserNote.create!(user: user, author: users(:admin_user), body: "Good", rating: 5)
+    assert_equal 2.0, user.admin_rating
+  end
+
+  test "admin_rating Garry hold requires 3 admins to override" do
+    user = User.create!(email_address: "rating-override@example.com", password: "password12345", name: "Override Test")
+    # Garry rates 1 (weight 3)
+    UserNote.create!(user: user, author: users(:garry_tan), body: "Bad", rating: 1)
+
+    # Two admins rate 5 → (3 + 10) / 5 = 2.6 → still negative
+    admin1 = User.create!(email_address: "admin1-rating@example.com", password: "password12345", name: "Admin 1", admin: true)
+    admin2 = User.create!(email_address: "admin2-rating@example.com", password: "password12345", name: "Admin 2", admin: true)
+    UserNote.create!(user: user, author: admin1, body: "Good", rating: 5)
+    UserNote.create!(user: user, author: admin2, body: "Good", rating: 5)
+    assert_equal 2.6, user.reload.instance_variable_set(:@admin_rating, nil) || user.admin_rating
+    # Reset memoization
+    user.instance_variable_set(:@admin_rating, nil)
+    assert_equal 2.6, user.admin_rating
+
+    # Three admins rate 5 → (3 + 15) / 6 = 3.0 → neutral
+    admin3 = User.create!(email_address: "admin3-rating@example.com", password: "password12345", name: "Admin 3", admin: true)
+    UserNote.create!(user: user, author: admin3, body: "Good", rating: 5)
+    user.instance_variable_set(:@admin_rating, nil)
+    assert_equal 3.0, user.admin_rating
+  end
+
+  test "admin_rating ignores unrated notes" do
+    user = User.create!(email_address: "unrated-mix@example.com", password: "password12345", name: "Mix Test")
+    UserNote.create!(user: user, author: users(:admin_user), body: "Just a note")
+    UserNote.create!(user: user, author: users(:admin_user), body: "Rated note", rating: 4)
+    assert_equal 4.0, user.admin_rating
+  end
+
+  test "admin_rating handles nil author gracefully" do
+    user = User.create!(email_address: "nil-author@example.com", password: "password12345", name: "Nil Author Test")
+    note = UserNote.create!(user: user, author: users(:admin_user), body: "Note", rating: 3)
+    # Simulate deleted author
+    note.update_column(:author_id, nil)
+    user.instance_variable_set(:@admin_rating, nil)
+    assert_equal 3.0, user.admin_rating
+  end
+
+  test "admin_rating is memoized" do
+    user = users(:blocked_user)
+    first_call = user.admin_rating
+    second_call = user.admin_rating
+    assert_equal first_call, second_call
+  end
+
+  test "engagement_tier returns negative when avg <= 2.0" do
+    user = users(:blocked_user) # has Garry rating of 1 from fixtures
+    assert_equal :negative, user.engagement_tier
+  end
+
+  test "engagement_tier returns positive when avg >= 4.0" do
+    user = users(:verified_user) # has admin rating of 5 from fixtures
+    assert_equal :positive, user.engagement_tier
+  end
+
+  test "engagement_tier returns neutral for default (no rated notes)" do
+    user = users(:one) # no notes at all
+    assert_equal :neutral, user.engagement_tier
+  end
+
+  test "engagement_tier returns neutral at boundary 2.1" do
+    user = User.create!(email_address: "boundary-test@example.com", password: "password12345", name: "Boundary")
+    # Create notes to get avg of ~2.5
+    UserNote.create!(user: user, author: users(:admin_user), body: "Low", rating: 2)
+    UserNote.create!(user: user, author: users(:admin_user), body: "Mid", rating: 3)
+    assert_equal :neutral, user.engagement_tier
+  end
+
   # ─── digest_auth token ──────────────────────────────────────
 
   test "generates digest_auth token" do

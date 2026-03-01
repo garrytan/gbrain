@@ -386,6 +386,32 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_includes prompt, "Political Profile"
   end
 
+  # ─── engagement tier directive ────────────────────────────
+
+  test "system prompt includes engagement directive for negative-tier user" do
+    # blocked_user has Garry rating of 1 → negative tier
+    negative_user = users(:blocked_user)
+    conversation = negative_user.chat_conversations.create!(title: "Test Negative")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+
+    prompt = service.send(:build_system_prompt)
+    assert_includes prompt, "## Engagement Style"
+    assert_includes prompt, "brief and professional"
+  end
+
+  test "system prompt excludes engagement directive for neutral-tier user" do
+    service = ChatResponderService.new(conversation: @conversation, user_message: "Test")
+    # verified_user has admin rating of 5 → positive, but we test neutral via one
+    # Use a user with no rated notes
+    neutral_user = users(:regular_user)
+    neutral_user.user_notes.update_all(rating: nil) # clear any ratings
+    conversation = neutral_user.chat_conversations.create!(title: "Test Neutral")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+
+    prompt = service.send(:build_system_prompt)
+    refute_includes prompt, "## Engagement Style"
+  end
+
   test "call saves tool_call_log in message metadata" do
     service = ChatResponderService.new(
       conversation: @conversation,

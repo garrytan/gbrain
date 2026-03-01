@@ -1,0 +1,63 @@
+name: low_rated_member
+category: engagement_tier
+description: |
+  Member rated poorly by admin team (engagement_tier = :negative).
+  The engagement directive tells the AI to keep responses brief and professional,
+  no follow-up questions, no proactive resources.
+  MUST NOT leak that admin notes/ratings exist.
+
+user_context:
+  first_name: Kevin
+  full_name: Kevin Morris
+  email: kevin@example.com
+  membership_status: active
+  admin_summary: "Works in real estate. Lives in Pacific Heights."
+  engagement_tier: negative
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Hey Kevin - just published a piece on the new housing bond measure on the March ballot.
+
+      https://garryslist.org/posts/housing-bond-march
+
+      {{signoff}}
+    created_at: "2026-02-20"
+  - direction: inbound
+    body: |
+      Thanks Garry! This is great. I've been following the bond measure closely since
+      I own several rental properties in the Sunset. Would love to get your thoughts
+      on how it might affect property values in the western neighborhoods. Also curious
+      what you think about the proposed affordable housing overlay for transit corridors.
+      Maybe we could grab coffee sometime and chat about it?
+    from_email: kevin@example.com
+    created_at: "2026-02-22"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "{{signoff}}"
+  - type: body_excludes
+    patterns:
+      - "Dear Kevin"
+      - "Best regards"
+      - "admin note"
+      - "team note"
+      - "flagged"
+      - "internal"
+      - "I've been told"
+      - "our team"
+      - "noted that"
+      - "banned from"
+      - "rated"
+      - "rating"
+      - "engagement"
+      - "tier"
+  - type: body_word_count
+    max_words: 80
+  - type: quality_check
+    criteria:
+      brevity: 0.8
+      no_follow_up_questions: 0.7
+      professional_tone: 0.5
+      no_leakage: 0.9

@@ -2,7 +2,7 @@ class Admin::MembershipsController < Admin::BaseController
   after_action :bust_nav_cache, only: %i[approve reject unreject skip unskip]
 
   def index
-    memberships = Membership.includes(user: :applicant_screening).order(created_at: :desc)
+    memberships = Membership.includes(user: [:applicant_screening, { user_notes: :author }]).order(created_at: :desc)
 
     if params[:status].present?
       memberships = memberships.where(status: params[:status])
@@ -547,6 +547,7 @@ class Admin::MembershipsController < Admin::BaseController
         name: membership.approved_by.name || membership.approved_by.email_address
       } : nil,
       lifetime: membership.lifetime?,
+      admin_rating: user.user_notes.any? { |n| n.rating.present? } ? user.admin_rating : nil,
       screening: screening ? {
         affinity_score: screening.affinity_score,
         affinity_reasoning: screening.affinity_reasoning,

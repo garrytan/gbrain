@@ -17,7 +17,8 @@ class ResponseEmailEvalRunner
 
   PROMPT_SOURCE_FILES = [
     "app/services/response_prompt_builder.rb",
-    "app/services/concerns/garry_voice_concern.rb"
+    "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/engagement_tier_concern.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
@@ -250,12 +251,13 @@ class ResponseEmailEvalRunner
 
   # Ephemeral User that quacks like the real model
   class EphemeralUser
-    attr_accessor :name, :email, :membership
+    attr_accessor :name, :email, :membership, :engagement_tier
 
-    def initialize(name:, email:, membership:)
+    def initialize(name:, email:, membership:, engagement_tier: :neutral)
       @name = name
       @email = email
       @membership = membership
+      @engagement_tier = engagement_tier
     end
 
     def generate_token_for(_purpose)
@@ -388,10 +390,12 @@ class ResponseEmailEvalRunner
   def build_ephemeral_user
     ctx = @test_case["user_context"] || {}
     membership = EphemeralMembership.new(status: ctx["membership_status"] || "active")
+    tier = ctx["engagement_tier"] ? ctx["engagement_tier"].to_sym : :neutral
     EphemeralUser.new(
       name: ctx["full_name"] || ctx["first_name"] || "Test User",
       email: ctx["email"] || "test@example.com",
-      membership: membership
+      membership: membership,
+      engagement_tier: tier
     )
   end
 

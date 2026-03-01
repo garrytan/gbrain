@@ -87,6 +87,7 @@ class Admin::UserEmailsController < Admin::BaseController
       personal_references: @digest_email.personal_references,
       membership_status: @digest_email.membership_status,
       affinity_score: screening&.affinity_score,
+      admin_rating: user.admin_rating != User::DEFAULT_ADMIN_RATING ? user.admin_rating : nil,
       admin_summary: screening&.admin_summary,
       social_connections: user.social_connections.map { |sc|
         { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified_at.present? }

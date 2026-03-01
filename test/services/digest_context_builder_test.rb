@@ -346,4 +346,33 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert_not_nil result, "Should not filter posts from non-sent emails"
     assert_equal 1, result[:posts].size
   end
+
+  # ─── engagement tier ──────────────────────────────────────
+
+  test "returns nil for negative-tier user" do
+    user = users(:blocked_user) # Garry rated 1 in fixtures → negative tier
+    result = DigestContextBuilder.build(user, @post_catalog)
+    assert_nil result, "Negative-tier users should be skipped by eligible?"
+  end
+
+  test "returns result for positive-tier user" do
+    # verified_user has admin rating of 5 → positive tier
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_not_nil result, "Positive-tier users should be eligible"
+  end
+
+  test "includes engagement_directive in user context for positive user" do
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    ctx = result[:user_context]
+    assert_not_nil ctx[:engagement_directive]
+    assert_includes ctx[:engagement_directive], "valued community member"
+  end
+
+  test "does not include engagement_directive for neutral user" do
+    # one has no rated notes → default 3.0 → neutral
+    user = users(:one)
+    result = DigestContextBuilder.build(user, @post_catalog)
+    assert_not_nil result
+    assert_nil result[:user_context][:engagement_directive]
+  end
 end
