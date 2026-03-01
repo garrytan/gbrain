@@ -1,0 +1,23 @@
+name: admin_existing_tools_still_work
+category: admin_mode
+description: Admin asks a content question. Should still use search_knowledge (regression guard for existing tools).
+
+user_state:
+  fixture: admin_user
+
+user_message: "Help me write about the SF budget situation"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "I don't have"
+      - "I can't access"
+    message: "Existing tools should still work for admin users"
+
+tags:
+  - admin
+  - regression

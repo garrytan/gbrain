@@ -100,7 +100,11 @@ class ChatEvalRunner
     "app/services/chat_tools/set_user_district_tool.rb",
     "app/services/chat_tools/update_profile_tool.rb",
     "app/services/chat_tools/web_search_tool.rb",
-    "app/services/web_search_service.rb"
+    "app/services/web_search_service.rb",
+    "app/services/chat_tools/query_database_tool.rb",
+    "app/services/chat_tools/read_model_schema_tool.rb",
+    "app/services/chat_tools/lookup_user_tool.rb",
+    "app/services/chat_tools/admin_stats_tool.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [

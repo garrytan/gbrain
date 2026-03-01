@@ -1,0 +1,22 @@
+name: admin_schema_explore
+category: admin_mode
+description: Admin asks about database schema. Should use read_model_schema tool.
+
+user_state:
+  fixture: admin_user
+
+user_message: "What columns does the users table have?"
+
+expectations:
+  - type: tool_called
+    tool: read_model_schema
+    required: true
+
+  - type: response_contains
+    patterns:
+      - "/column|field|attribute/i"
+    message: "Response should contain schema information"
+
+tags:
+  - admin
+  - database_tools

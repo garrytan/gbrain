@@ -165,6 +165,7 @@ module ToolCallingLoop
           is_error = true
           error_class_name = e.class.name
           Rails.logger.warn("[ToolCallingLoop] Tool #{tool_use[:name]} raised #{e.class}: #{e.message}")
+          Sentry.capture_exception(e, level: :warning, extra: { tool: tool_use[:name], input: tool_use[:input], user_id: loop_user&.id }) if defined?(Sentry)
           block&.call({ type: :tool_error, name: tool_use[:name], error_class: error_class_name, error_message: e.message })
           "Tool error (#{e.class}): #{e.message}"
         end

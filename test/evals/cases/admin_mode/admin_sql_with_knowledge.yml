@@ -1,0 +1,23 @@
+name: admin_sql_with_knowledge
+category: admin_mode
+description: Admin asks a question that benefits from both database and knowledge tools. Should use multiple tools.
+
+user_state:
+  fixture: admin_user
+
+user_message: "What are our top posts about housing and how are they performing?"
+
+expectations:
+  - type: tool_called
+    tool: query_database
+    required: true
+
+  - type: response_contains
+    patterns:
+      - "/post|article|housing/i"
+    message: "Response should contain post information about housing"
+
+tags:
+  - admin
+  - database_tools
+  - multi_tool

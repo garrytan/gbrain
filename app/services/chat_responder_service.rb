@@ -1,3 +1,26 @@
+# Orchestrates chat responses: builds context, dispatches to tools, saves messages.
+#
+# ─── Admin Data Flow ────────────────────────────────────────────
+#
+#   Browser (ChatApp.tsx)
+#   │ POST /stream { content, model, thinking_mode }
+#   ▼
+#   MessagesController#stream
+#   │ admin? → pass model/thinking params
+#   │ admin? → emit token_usage SSE after done
+#   ▼
+#   ChatResponderService
+#   ├─ tool_classes → TOOLS + ADMIN_TOOLS (admin && !blocked)
+#   ├─ build_llm_client → model_override (admin) or default
+#   ├─ loop_thinking_config → thinking_mode override (admin)
+#   └─ run_tool_loop → ToolCallingLoop (see concern diagram)
+#       │
+#       ├──► query_database ──► pg_query → transaction { SET LOCAL → exec }
+#       ├──► read_model_schema ► AR reflection + file read
+#       ├──► lookup_user ──────► find_by / ILIKE search
+#       ├──► admin_stats ──────► pre-built scoped queries
+#       └──► (22 existing tools)
+#
 class ChatResponderService
   include ToolCallingLoop
   include EngagementTierConcern
@@ -26,15 +49,24 @@ class ChatResponderService
     (ChatTools::AnalyzeArticleTool if AppConstants.fact_check&.dig(:enabled)),
   ].compact.freeze
 
+  ADMIN_TOOLS = [
+    ChatTools::QueryDatabaseTool,
+    ChatTools::ReadModelSchemaTool,
+    ChatTools::LookupUserTool,
+    ChatTools::AdminStatsTool,
+  ].freeze
+
   MAX_TOOL_ITERATIONS = 5
   MAX_TOOL_ITERATIONS_ADMIN = 10
 
-  def initialize(conversation:, user_message:, skip_user_message: false)
+  def initialize(conversation:, user_message:, skip_user_message: false, model_override: nil, thinking_mode: nil)
     @conversation = conversation
     @user = conversation.user
     @user_message = user_message
     @skip_user_message = skip_user_message
-    @llm = LlmClient.new(adapter: AnthropicAdapter.for_channel(:chat))
+    @model_override = model_override
+    @thinking_mode = thinking_mode
+    @llm = build_llm_client
     @context_builder = ChatContextBuilder.new(user: @user, conversation: @conversation)
     @tool_call_log = []
     @max_tokens = 16_000  # Generous ceiling for long policy/candidate comparisons (thinking tokens have their own budget)
@@ -103,6 +135,20 @@ class ChatResponderService
   end
 
   private
+
+  def build_llm_client
+    model = if @user.admin? && @model_override.present?
+      case @model_override
+      when "opus" then AnthropicAdapter::MODEL_OPUS
+      when "sonnet" then AnthropicAdapter::MODEL_SONNET
+      when "haiku" then AnthropicAdapter::MODEL_HAIKU
+      else AnthropicAdapter.for_channel(:chat).model
+      end
+    else
+      AnthropicAdapter.for_channel(:chat).model
+    end
+    LlmClient.new(adapter: AnthropicAdapter.new(model: model))
+  end
 
   def generate_onboarding_greeting
     greeting_instruction = @context_builder.build_greeting_instruction
@@ -203,7 +249,11 @@ class ChatResponderService
   # ─── ToolCallingLoop interface ───
 
   def tool_classes
-    TOOLS
+    if @user.admin? && !@user.blocked?
+      TOOLS + ADMIN_TOOLS
+    else
+      TOOLS
+    end
   end
 
   def loop_system_prompt
@@ -227,7 +277,15 @@ class ChatResponderService
   end
 
   def loop_thinking_config
-    { type: "adaptive" }
+    if @user.admin? && @thinking_mode.present?
+      case @thinking_mode
+      when "extended" then { type: "enabled", budget_tokens: 10_000 }
+      when "none" then nil
+      else { type: "adaptive" }
+      end
+    else
+      { type: "adaptive" }
+    end
   end
 
   def loop_output_config

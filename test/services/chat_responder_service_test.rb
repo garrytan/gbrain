@@ -412,6 +412,103 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     refute_includes prompt, "## Engagement Style"
   end
 
+  # ─── Admin tools wiring ───
+
+  test "admin tool_classes includes ADMIN_TOOLS" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+
+    tools = service.send(:tool_classes)
+    assert_includes tools, ChatTools::QueryDatabaseTool
+    assert_includes tools, ChatTools::ReadModelSchemaTool
+    assert_includes tools, ChatTools::LookupUserTool
+    assert_includes tools, ChatTools::AdminStatsTool
+  end
+
+  test "non-admin tool_classes excludes ADMIN_TOOLS" do
+    service = ChatResponderService.new(conversation: @conversation, user_message: "Test")
+
+    tools = service.send(:tool_classes)
+    refute_includes tools, ChatTools::QueryDatabaseTool
+    refute_includes tools, ChatTools::ReadModelSchemaTool
+  end
+
+  test "blocked admin tool_classes excludes ADMIN_TOOLS" do
+    admin = users(:admin_user)
+    admin.update!(blocked_at: Time.current)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+
+    tools = service.send(:tool_classes)
+    refute_includes tools, ChatTools::QueryDatabaseTool
+    refute_includes tools, ChatTools::ReadModelSchemaTool
+  ensure
+    admin.update!(blocked_at: nil)
+  end
+
+  # ─── Model override ───
+
+  test "admin with model_override opus uses MODEL_OPUS" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(
+      conversation: conversation, user_message: "Test", model_override: "opus"
+    )
+
+    llm = service.instance_variable_get(:@llm)
+    adapter = llm.instance_variable_get(:@adapter)
+    assert_equal AnthropicAdapter::MODEL_OPUS, adapter.model
+  end
+
+  test "admin with model_override haiku uses MODEL_HAIKU" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(
+      conversation: conversation, user_message: "Test", model_override: "haiku"
+    )
+
+    llm = service.instance_variable_get(:@llm)
+    adapter = llm.instance_variable_get(:@adapter)
+    assert_equal AnthropicAdapter::MODEL_HAIKU, adapter.model
+  end
+
+  test "non-admin model_override param ignored" do
+    service = ChatResponderService.new(
+      conversation: @conversation, user_message: "Test", model_override: "opus"
+    )
+
+    llm = service.instance_variable_get(:@llm)
+    adapter = llm.instance_variable_get(:@adapter)
+    # Should use default channel model, not opus
+    refute_equal AnthropicAdapter::MODEL_OPUS, adapter.model
+  end
+
+  # ─── Thinking mode override ───
+
+  test "admin with thinking_mode extended overrides config" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(
+      conversation: conversation, user_message: "Test", thinking_mode: "extended"
+    )
+
+    config = service.send(:loop_thinking_config)
+    assert_equal "enabled", config[:type]
+    assert_equal 10_000, config[:budget_tokens]
+  end
+
+  test "admin with thinking_mode none disables thinking" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Admin Test")
+    service = ChatResponderService.new(
+      conversation: conversation, user_message: "Test", thinking_mode: "none"
+    )
+
+    config = service.send(:loop_thinking_config)
+    assert_nil config
+  end
+
   test "call saves tool_call_log in message metadata" do
     service = ChatResponderService.new(
       conversation: @conversation,
