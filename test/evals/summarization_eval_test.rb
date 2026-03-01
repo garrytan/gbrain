@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "support/eval_cache"
 
 # SummarizationEvalTest tests the ContentSummarizer's verbatim tag generation
 # Gated by PROMPT_EVAL=1 environment variable to avoid accidental API costs
@@ -26,6 +27,7 @@ class SummarizationEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
     end
 
     teardown do

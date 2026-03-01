@@ -494,7 +494,7 @@ class PostGenerationEvalRunner
 
     cache_data = extract_post_data(post)
     if @cache_enabled
-      EvalCache.write(cache_suite, cache_key, cache_data)
+      EvalCache.write(cache_suite, cache_key, cache_data, case_name: @test_case["name"])
       traced = FileTracer.trace(%w[PostGenerationService PostResearchService PostPromptBuilder])
       FileTracer.write_manifest(cache_suite, traced)
       FileTracer.check_coverage(cache_suite, PROMPT_SOURCE_FILES, traced)

@@ -33,33 +33,116 @@ namespace :eval do
       end
     end
 
-    desc "Show eval cache stats per suite (file count, disk usage)"
+    desc "Show eval cache stats per suite (file count, disk usage, date range)"
     task stats: :environment do
       require_relative "../../test/evals/support/eval_cache"
 
       suites = {}
       Dir.glob(EvalCache.cache_dir.join("**/*.json")).each do |file|
+        next if File.basename(file).start_with?("_")
+
         suite = Pathname.new(file).relative_path_from(EvalCache.cache_dir).to_s.split("/").first
-        suites[suite] ||= { count: 0, bytes: 0 }
+        suites[suite] ||= { count: 0, bytes: 0, oldest: nil, newest: nil }
         suites[suite][:count] += 1
         suites[suite][:bytes] += File.size(file)
+
+        # Parse _cached_at for date range
+        cached_at = begin
+          parsed = JSON.parse(File.read(file))
+          parsed["_cached_at"]
+        rescue JSON::ParserError
+          nil
+        end
+
+        if cached_at
+          suites[suite][:oldest] = cached_at if suites[suite][:oldest].nil? || cached_at < suites[suite][:oldest]
+          suites[suite][:newest] = cached_at if suites[suite][:newest].nil? || cached_at > suites[suite][:newest]
+        end
       end
 
       puts "═══ Eval Cache Stats ═══"
       puts "  Cache dir: #{EvalCache.cache_dir}"
       puts ""
-      puts "  #{"Suite".ljust(25)} #{"Files".rjust(6)}  #{"Size".rjust(10)}"
-      puts "  #{"-" * 45}"
+      puts "  #{"Suite".ljust(25)} #{"Files".rjust(6)}  #{"Size".rjust(10)}  #{"Oldest".ljust(22)} #{"Newest".ljust(22)}"
+      puts "  #{"-" * 90}"
 
       suites.sort_by { |name, _| name }.each do |name, info|
         size = format_bytes(info[:bytes])
-        puts "  #{name.ljust(25)} #{info[:count].to_s.rjust(6)}  #{size.rjust(10)}"
+        oldest = info[:oldest] || "-"
+        newest = info[:newest] || "-"
+        puts "  #{name.ljust(25)} #{info[:count].to_s.rjust(6)}  #{size.rjust(10)}  #{oldest.ljust(22)} #{newest.ljust(22)}"
       end
 
       total_files = suites.values.sum { |i| i[:count] }
       total_bytes = suites.values.sum { |i| i[:bytes] }
-      puts "  #{"-" * 45}"
+      puts "  #{"-" * 90}"
       puts "  #{"TOTAL".ljust(25)} #{total_files.to_s.rjust(6)}  #{format_bytes(total_bytes).rjust(10)}"
+    end
+
+    desc "Clear eval cache entries (all, by suite, or by case name)"
+    task clear: :environment do
+      require_relative "../../test/evals/support/eval_cache"
+
+      suite = ENV["SUITE"]
+      case_name = ENV["CASE"]
+
+      if suite.nil? && case_name.nil?
+        # Clear all
+        EvalCache.clear_all!
+        puts "[EVAL CACHE] Cleared all cached results from #{EvalCache.cache_dir}"
+      elsif suite && case_name.nil?
+        # Clear entire suite
+        suite_path = EvalCache.suite_dir(suite)
+        unless Dir.exist?(suite_path)
+          puts "[EVAL CACHE] Suite '#{suite}' not found at #{suite_path}"
+          exit 0
+        end
+
+        count = 0
+        Dir.glob(suite_path.join("*.json")).each do |f|
+          next if File.basename(f).start_with?("_")
+          File.delete(f)
+          count += 1
+        rescue Errno::ENOENT
+          # Already deleted
+        end
+        puts "[EVAL CACHE] Cleared #{count} entries from suite '#{suite}'"
+      elsif suite && case_name
+        # Clear specific case within suite
+        suite_path = EvalCache.suite_dir(suite)
+        unless Dir.exist?(suite_path)
+          puts "[EVAL CACHE] Suite '#{suite}' not found at #{suite_path}"
+          exit 0
+        end
+
+        count = 0
+        Dir.glob(suite_path.join("*.json")).each do |f|
+          next if File.basename(f).start_with?("_")
+
+          parsed = JSON.parse(File.read(f))
+          if parsed["_case_name"] == case_name
+            File.delete(f)
+            count += 1
+            puts "  Deleted: #{File.basename(f)} (#{case_name})"
+          end
+        rescue JSON::ParserError
+          # Skip corrupt files
+        rescue Errno::ENOENT
+          # Already deleted
+        end
+
+        if count == 0
+          puts "[EVAL CACHE] No entries found for case '#{case_name}' in suite '#{suite}'"
+          puts "  (Entries written before case_name tracking won't have _case_name metadata)"
+        else
+          puts "[EVAL CACHE] Cleared #{count} entries for case '#{case_name}' in suite '#{suite}'"
+        end
+      else
+        puts "Usage:"
+        puts "  bin/rails eval:cache:clear                          # Clear all"
+        puts "  bin/rails eval:cache:clear SUITE=chat               # Clear one suite"
+        puts "  bin/rails eval:cache:clear SUITE=chat CASE=my_case  # Clear specific case"
+      end
     end
 
     desc "Compare traced file dependencies against PROMPT_SOURCE_FILES per runner"

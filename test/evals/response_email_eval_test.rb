@@ -27,6 +27,7 @@ class ResponseEmailEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
       AnthropicAdapter.any_instance.unstub(:chat)
     end

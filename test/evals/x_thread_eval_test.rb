@@ -18,6 +18,7 @@ class XThreadEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
       AnthropicAdapter.any_instance.unstub(:chat)
       # Unstub Grok for real search (if EVAL_GROK=1, otherwise leave stubbed)

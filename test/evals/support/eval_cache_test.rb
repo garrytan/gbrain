@@ -210,7 +210,16 @@ class EvalCacheTest < ActiveSupport::TestCase
     assert_equal EvalCache::CACHE_VERSION, raw[:_cache_version]
     assert raw[:_cached_at].present?, "_cached_at should be set"
     assert_equal @test_suite, raw[:_suite]
+    assert_nil raw[:_case_name], "_case_name should be nil when not provided"
     assert_equal({ hello: "world" }, raw[:data])
+  end
+
+  test "write stores case_name in envelope when provided" do
+    EvalCache.write(@test_suite, "case_name_test", { ok: true }, case_name: "my_test_case")
+
+    raw = JSON.parse(File.read(@test_dir.join("case_name_test.json")), symbolize_names: true)
+    assert_equal "my_test_case", raw[:_case_name]
+    assert_equal({ ok: true }, raw[:data])
   end
 
   # ─── Judge cache tests ───────────────────────────────────

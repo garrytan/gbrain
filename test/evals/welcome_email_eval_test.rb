@@ -24,6 +24,7 @@ class WelcomeEmailEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
       AnthropicAdapter.any_instance.unstub(:chat)
     end
 

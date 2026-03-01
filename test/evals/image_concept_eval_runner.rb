@@ -179,7 +179,7 @@ class ImageConceptEvalRunner
     end
 
     if @cache_enabled
-      EvalCache.write(SUITE_NAME, cache_key, concepts)
+      EvalCache.write(SUITE_NAME, cache_key, concepts, case_name: @test_case["name"])
       traced = FileTracer.trace(%w[ImageConceptService])
       FileTracer.write_manifest(SUITE_NAME, traced)
       FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)

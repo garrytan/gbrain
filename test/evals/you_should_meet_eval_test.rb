@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "you_should_meet_eval_runner"
+require_relative "support/eval_cache"
 
 # YouShouldMeetEvalTest tests the clustering quality of YouShouldMeetService
 # Gated by PROMPT_EVAL=1 environment variable to avoid accidental API costs
@@ -24,6 +25,7 @@ class YouShouldMeetEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
     end
 
     teardown do

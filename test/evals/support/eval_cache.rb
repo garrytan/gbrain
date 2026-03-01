@@ -6,12 +6,13 @@
 #                      CACHE ENTRY FORMAT
 #                      ══════════════════
 #   {key}.json
-#   ┌─────────────────────────┐
-#   │ _cache_version: 1       │  ← bump CACHE_VERSION to invalidate all
-#   │ _cached_at: "ISO8601"   │
-#   │ _suite: "post_gen"      │
-#   │ data: { ... }           │  ← service output (runner-specific)
-#   └─────────────────────────┘
+#   ┌──────────────────────────────┐
+#   │ _cache_version: 1            │  ← bump CACHE_VERSION to invalidate all
+#   │ _cached_at: "ISO8601"        │
+#   │ _suite: "post_gen"           │
+#   │ _case_name: "my_test_case"   │  ← optional, for targeted cache clearing
+#   │ data: { ... }                │  ← service output (runner-specific)
+#   └──────────────────────────────┘
 #
 #   Atomic writes: .{key}.tmp.{pid} → File.rename → {key}.json
 #   Validation: optional block on read rejects garbage data
@@ -32,6 +33,17 @@ module EvalCache
 
   def judge_cache_enabled?
     ENV["EVAL_JUDGE_CACHE"] != "0"
+  end
+
+  # Print eval config state once at the start of a run.
+  # Called from each eval test's setup via @@config_printed ||= pattern.
+  def print_config_banner
+    puts ""
+    puts "[EVAL CONFIG] Cache: #{enabled? ? 'ON' : 'OFF'} | " \
+         "Judge cache: #{judge_cache_enabled? ? 'ON' : 'OFF'} | " \
+         "Clear: #{ENV['EVAL_CACHE_CLEAR'] == '1' ? 'ON' : 'OFF'} | " \
+         "Verbose: #{ENV['EVAL_VERBOSE'] == '1' ? 'ON' : 'OFF'}"
+    puts ""
   end
 
   def cache_dir
@@ -100,8 +112,9 @@ module EvalCache
   # Uses tmp file + File.rename for atomicity (same-filesystem guarantee).
   #
   #   EvalCache.write("x_threads", key, { tweets: [...] })
+  #   EvalCache.write("chat", key, data, case_name: "must_cite_sources")
   #
-  def write(suite, key, data)
+  def write(suite, key, data, case_name: nil)
     return unless enabled?
 
     dir = suite_dir(suite)
@@ -114,6 +127,7 @@ module EvalCache
       _cache_version: CACHE_VERSION,
       _cached_at: Time.now.iso8601,
       _suite: suite.to_s,
+      _case_name: case_name,
       data: data
     }
 

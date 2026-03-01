@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "media_selection_eval_runner"
+require_relative "support/eval_cache"
 
 # MediaSelectionEvalTest runs LLM-based evaluations of image selection
 # Run with: PROMPT_EVAL=1 bin/rails test test/evals/media_selection_eval_test.rb
@@ -11,6 +12,7 @@ class MediaSelectionEvalTest < ActiveSupport::TestCase
 
   def setup
     skip "PROMPT_EVAL not set" unless ENV["PROMPT_EVAL"]
+    @@config_printed ||= (EvalCache.print_config_banner; true)
     @verbose = ENV["EVAL_VERBOSE"].present?
   end
 

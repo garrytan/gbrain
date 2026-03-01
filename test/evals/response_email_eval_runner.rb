@@ -154,7 +154,7 @@ class ResponseEmailEvalRunner
     result = call_llm(prompt)
 
     if @cache_enabled
-      EvalCache.write(SUITE_NAME, cache_key, result)
+      EvalCache.write(SUITE_NAME, cache_key, result, case_name: @test_case["name"])
       traced = FileTracer.trace(%w[ResponsePromptBuilder])
       FileTracer.write_manifest(SUITE_NAME, traced)
       FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)

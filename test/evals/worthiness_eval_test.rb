@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "worthiness_eval_runner"
+require_relative "support/eval_cache"
 
 # WorthinessEvalTest tests the PostWorthinessEvaluator's decision-making
 # Gated by PROMPT_EVAL=1 environment variable to avoid accidental API costs
@@ -24,6 +25,7 @@ class WorthinessEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
     end
 
     # Dynamically define tests from YAML files

@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "commentary_eval_runner"
+require_relative "support/eval_cache"
 
 # CommentaryEvalTest tests the ArticleCommentaryAnalyzer against real articles
 # from the dev database using real Haiku+Sonnet LLM calls.
@@ -24,6 +25,7 @@ class CommentaryEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
 
       # Unstub for real LLM calls
       AnthropicAdapter.any_instance.unstub(:chat)

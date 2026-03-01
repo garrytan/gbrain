@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require_relative "support/eval_cache"
 
 # EVAL TEST - Makes real LLM API calls
 # Run with: PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/content_summarizer_eval_test.rb
@@ -13,6 +14,7 @@ class ContentSummarizerEvalTest < ActiveSupport::TestCase
 
   def setup
     skip "Set PROMPT_EVAL=1 to run eval tests (uses real API, costs money)" unless ENV["PROMPT_EVAL"]
+    @@config_printed ||= (EvalCache.print_config_banner; true)
     @content_source = content_sources(:long_article)
   end
 

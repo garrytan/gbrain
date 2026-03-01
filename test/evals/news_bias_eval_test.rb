@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "news_bias_eval_runner"
+require_relative "support/eval_cache"
 
 # NewsBiasEvalTest tests the ArticleBiasAnalyzer against real articles
 # from the dev database using real Haiku+Sonnet LLM calls.
@@ -24,6 +25,7 @@ class NewsBiasEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
 
       # Unstub for real LLM calls
       AnthropicAdapter.any_instance.unstub(:chat)

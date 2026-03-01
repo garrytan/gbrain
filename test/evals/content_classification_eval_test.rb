@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "content_classification_eval_runner"
+require_relative "support/eval_cache"
 
 # ContentClassificationEvalTest tests the ArticleContentClassifier against
 # real ContentSource records in the dev database.
@@ -24,6 +25,7 @@ class ContentClassificationEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
 
       # Unstub AnthropicAdapter for real LLM calls
       AnthropicAdapter.any_instance.unstub(:chat)

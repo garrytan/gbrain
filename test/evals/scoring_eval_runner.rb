@@ -136,7 +136,7 @@ class ScoringEvalRunner
     result = agent.send(:call_llm_for_score, context)
 
     if @cache_enabled
-      EvalCache.write(SUITE_NAME, cache_key, result)
+      EvalCache.write(SUITE_NAME, cache_key, result, case_name: @test_case["name"])
       traced = FileTracer.trace(%w[AffinityScoreAgent])
       FileTracer.write_manifest(SUITE_NAME, traced)
       FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)

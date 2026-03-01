@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "comment_moderation_eval_runner"
+require_relative "support/eval_cache"
 
 # CommentModerationEvalTest tests the CommentModerationService scoring accuracy
 # Gated by PROMPT_EVAL=1 to avoid accidental API costs
@@ -22,6 +23,7 @@ class CommentModerationEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
     end
 
     cases_path = Rails.root.join("test/evals/cases/comment_moderation")

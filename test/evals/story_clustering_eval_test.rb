@@ -2,6 +2,7 @@
 
 require "test_helper"
 require_relative "story_clustering_eval_runner"
+require_relative "support/eval_cache"
 
 # StoryClusteringEvalTest tests the StoryClusteringService's output quality
 # Gated by PROMPT_EVAL=1 environment variable to avoid accidental API costs
@@ -26,6 +27,7 @@ class StoryClusteringEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
+      @@config_printed ||= (EvalCache.print_config_banner; true)
     end
 
     teardown do
