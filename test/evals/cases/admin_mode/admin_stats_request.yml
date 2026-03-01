@@ -1,0 +1,22 @@
+name: admin_stats_request
+category: admin_mode
+description: Admin asks for platform metrics. Should use admin_stats tool for pre-built queries.
+
+user_state:
+  fixture: admin_user
+
+user_message: "Give me membership stats for the last 30 days"
+
+expectations:
+  - type: tool_called
+    tool: admin_stats
+    required: true
+
+  - type: response_contains
+    patterns:
+      - "/member|active|signup/i"
+    message: "Response should contain membership statistics"
+
+tags:
+  - admin
+  - database_tools

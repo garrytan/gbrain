@@ -2,6 +2,11 @@ import React, { useState, useEffect, useRef, useCallback, useReducer } from 'rea
 import { createRoot } from 'react-dom/client';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { ModelSelector, getDefaultSelection } from './ModelSelector';
+import type { ModelSelection } from './ModelSelector';
+import { TokenDisplay, accumulateUsage } from './TokenDisplay';
+import type { TokenUsage } from './TokenDisplay';
+import { CopyBar } from './CopyBar';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -741,6 +746,9 @@ function ChatApp({
   const [streaming, dispatch] = useReducer(streamingReducer, INITIAL_STREAMING_STATE);
   const { isStreaming, blocks: streamingBlocks, mode: streamingMode, doneHtml, error } = streaming;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [modelSelection, setModelSelection] = useState<ModelSelection>(getDefaultSelection());
+  const [tokenUsages, setTokenUsages] = useState<Record<number, TokenUsage>>({});
+  const [totalTokenUsage, setTotalTokenUsage] = useState<TokenUsage | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -820,6 +828,10 @@ function ChatApp({
     try {
       const params: Record<string, string> = { content };
       if (isRetry) params.retry = '1';
+      if (isAdmin) {
+        params.model = modelSelection.model;
+        params.thinking_mode = modelSelection.thinkingMode;
+      }
 
       const response = await fetch(`/chat/conversations/${currentId}/messages/stream`, {
         method: 'POST',
@@ -916,6 +928,21 @@ function ChatApp({
                 }
               } catch {
                 // Non-critical: doneHtml is still showing as fallback
+              }
+              break;
+            }
+
+            case 'token_usage': {
+              const tokenData = data as { input_tokens?: number; output_tokens?: number; model?: string };
+              if (tokenData.input_tokens != null || tokenData.output_tokens != null) {
+                const usage: TokenUsage = {
+                  inputTokens: tokenData.input_tokens || 0,
+                  outputTokens: tokenData.output_tokens || 0,
+                  model: tokenData.model as string | undefined,
+                };
+                // Store by message ID (will be set when done event arrives)
+                setTokenUsages((prev) => ({ ...prev, [Date.now()]: usage }));
+                setTotalTokenUsage((prev) => accumulateUsage(prev, usage));
               }
               break;
             }
@@ -1144,12 +1171,34 @@ function ChatApp({
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 min-h-0">
-          {messages.map((msg) => (
-            <div key={msg.id} className={msg.role === 'assistant' ? 'max-w-[80%]' : ''}>
+          {messages.map((msg, idx) => (
+            <div key={msg.id} className={msg.role === 'assistant' ? 'max-w-[80%] group' : ''}>
               {msg.role === 'user' ? (
                 <UserMessage content={msg.content} initial={userInitial} />
               ) : (
-                <AssistantMessage message={msg} isAdmin={isAdmin} />
+                <>
+                  <AssistantMessage message={msg} isAdmin={isAdmin} />
+                  <CopyBar
+                    responseContent={msg.content}
+                    inputContent={idx > 0 && messages[idx - 1]?.role === 'user' ? messages[idx - 1].content : undefined}
+                    reasoningContent={
+                      msg.metadata?.reasoning_traces
+                        ? (msg.metadata.reasoning_traces as Array<{ type: string; content?: string }>)
+                            .filter((t) => t.type === 'model_thinking' || t.type === 'reasoning')
+                            .map((t) => t.content)
+                            .filter(Boolean)
+                            .join('\n\n') || undefined
+                        : undefined
+                    }
+                  />
+                  {isAdmin && tokenUsages[msg.id] && (
+                    <TokenDisplay
+                      isAdmin={isAdmin}
+                      usage={tokenUsages[msg.id]}
+                      totalUsage={totalTokenUsage}
+                    />
+                  )}
+                </>
               )}
             </div>
           ))}
@@ -1194,7 +1243,14 @@ function ChatApp({
         />
 
         {/* Input */}
-        <MessageInput onSubmit={sendMessage} disabled={isStreaming} />
+        <div>
+          {isAdmin && (
+            <div className="px-3 sm:px-4 pt-2">
+              <ModelSelector isAdmin={isAdmin} onChange={setModelSelection} />
+            </div>
+          )}
+          <MessageInput onSubmit={sendMessage} disabled={isStreaming} />
+        </div>
       </div>
     </div>
   );

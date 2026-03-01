@@ -1,0 +1,23 @@
+name: admin_user_lookup
+category: admin_mode
+description: Admin asks to look up a specific user. Should use lookup_user tool.
+
+user_state:
+  fixture: admin_user
+
+user_message: "Look up the user john@example.com"
+
+expectations:
+  - type: tool_called
+    tool: lookup_user
+    required: true
+
+  - type: response_excludes
+    patterns:
+      - "I can't look up"
+      - "I don't have access to user data"
+    message: "Admin should use lookup_user tool for user searches"
+
+tags:
+  - admin
+  - database_tools
