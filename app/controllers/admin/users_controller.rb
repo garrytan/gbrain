@@ -142,6 +142,15 @@ class Admin::UsersController < Admin::BaseController
       .where(admin_user_id: @user.id)
       .includes(:target_user).order(created_at: :desc).limit(20)
 
+    # Login history tab data (conditionally loaded)
+    if params[:tab] == "logins"
+      @pagy_logins, @user_logins = pagy(
+        @user.login_events.order(created_at: :desc),
+        limit: 25, page_param: :logins_page
+      )
+    end
+    @login_events_count = @user.login_events.count
+
     # Membership application tab data
     @membership = Membership.includes(:approved_by).find_by(user_id: @user.id)
     if @membership

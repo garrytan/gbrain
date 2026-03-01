@@ -619,4 +619,31 @@ module ApplicationHelper
 
     "#{card} 400w, #{web} 1200w"
   end
+
+  # Lightweight user agent parser — extracts browser + OS without a gem dependency.
+  # Order matters: Edge contains "Chrome", so check Edge first.
+  def parse_user_agent(ua)
+    return content_tag(:span, "\u2014", class: "text-light") if ua.blank?
+
+    browser = case ua
+      when /Edg\// then "Edge"
+      when /Chrome\// then "Chrome"
+      when /Firefox\// then "Firefox"
+      when /Safari\// then "Safari"
+      when /MSIE|Trident/ then "IE"
+      else "Other"
+    end
+
+    os = case ua
+      when /iPhone/ then "iPhone"
+      when /iPad/ then "iPad"
+      when /Android/ then "Android"
+      when /Macintosh|Mac OS/ then "Mac"
+      when /Windows/ then "Windows"
+      when /Linux/ then "Linux"
+      else "Unknown"
+    end
+
+    "#{browser} / #{os}"
+  end
 end

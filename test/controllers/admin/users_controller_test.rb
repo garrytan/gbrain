@@ -151,6 +151,39 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
+  # Login History tab
+  # ─────────────────────────────────────────────────
+
+  test "show renders login history tab with events" do
+    user = users(:regular_user)
+    LoginEvent.create!(
+      user: user,
+      ip_address: "203.0.113.42",
+      latitude: 37.7749,
+      longitude: -122.4194,
+      city: "San Francisco",
+      country: "US",
+      user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+    )
+
+    get admin_user_path(user, tab: "logins")
+    assert_response :success
+    assert_match "203.0.113.42", response.body
+    assert_match "San Francisco", response.body
+    assert_match "Chrome / Mac", response.body
+    assert_match "Login History", response.body
+  end
+
+  test "login history tab shows empty state" do
+    user = users(:regular_user)
+    user.login_events.destroy_all
+
+    get admin_user_path(user, tab: "logins")
+    assert_response :success
+    assert_match "No login events recorded", response.body
+  end
+
+  # ─────────────────────────────────────────────────
   # Block / Unblock
   # ─────────────────────────────────────────────────
 

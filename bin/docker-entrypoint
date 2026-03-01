@@ -3,4 +3,12 @@
 # db:prepare runs in the Fly.io release command (fly.toml) before
 # this container starts, so no need to repeat it here.
 
+# Download MaxMind GeoIP database if not already present.
+# Each Fly.io container is ephemeral, so this runs on every deploy.
+# The download is ~70MB and takes a few seconds.
+if [ ! -f db/data/GeoLite2-City.mmdb ]; then
+  echo "[docker-entrypoint] Downloading GeoIP database..."
+  bin/rails geoip:download || echo "[docker-entrypoint] GeoIP download failed (non-fatal)"
+fi
+
 exec "${@}"

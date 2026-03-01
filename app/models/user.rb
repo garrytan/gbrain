@@ -8,6 +8,7 @@ class User < ApplicationRecord
   validates :avatar, content_type: %w[image/png image/jpeg image/gif image/webp]
 
   has_many :sessions, dependent: :destroy
+  has_many :login_events, dependent: :destroy
   has_many :posts, foreign_key: :author_id, dependent: :destroy
   has_many :comments, dependent: :destroy
   has_many :comment_subscriptions, dependent: :destroy

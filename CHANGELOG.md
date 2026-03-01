@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.17.0] - 2026-03-01
+
+### Added
+- **Durable login event log** — `LoginEvent` model records every login with IP, GeoIP location (city/country), and user agent. Survives session deletion (logout, password reset, user block)
+- **Admin Login History tab** — new tab on admin user show page with paginated IP/location/browser history, clickable IPs for filtering
+- **User agent parser helper** — lightweight `parse_user_agent` for browser/OS display in admin views
+- **Backfill rake task** — `geoip:backfill_login_events` creates LoginEvents from existing sessions and user `last_sign_in_ip` records
+
+### Changed
+- **Admin map "logins" mode** now queries `LoginEvent` instead of ephemeral `Session` records, providing durable location data
+- **GeoIP download** now follows HTTP redirects (MaxMind CDN uses 302 redirects)
+
 ## [1.10.16.0] - 2026-02-28
 
 ### Added

@@ -2104,6 +2104,42 @@ ALTER SEQUENCE public.jurisdictions_id_seq OWNED BY public.jurisdictions.id;
 
 
 --
+-- Name: login_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.login_events (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    ip_address character varying,
+    latitude numeric(10,7),
+    longitude numeric(10,7),
+    city character varying,
+    country character varying,
+    user_agent character varying,
+    created_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: login_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.login_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: login_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.login_events_id_seq OWNED BY public.login_events.id;
+
+
+--
 -- Name: memberships; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4136,6 +4172,13 @@ ALTER TABLE ONLY public.jurisdictions ALTER COLUMN id SET DEFAULT nextval('publi
 
 
 --
+-- Name: login_events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.login_events ALTER COLUMN id SET DEFAULT nextval('public.login_events_id_seq'::regclass);
+
+
+--
 -- Name: memberships id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4812,6 +4855,14 @@ ALTER TABLE ONLY public.ingest_logs
 
 ALTER TABLE ONLY public.jurisdictions
     ADD CONSTRAINT jurisdictions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: login_events login_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.login_events
+    ADD CONSTRAINT login_events_pkey PRIMARY KEY (id);
 
 
 --
@@ -6380,6 +6431,27 @@ CREATE UNIQUE INDEX index_jurisdictions_on_code ON public.jurisdictions USING bt
 --
 
 CREATE INDEX index_jurisdictions_on_parent_id ON public.jurisdictions USING btree (parent_id);
+
+
+--
+-- Name: index_login_events_on_ip_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_login_events_on_ip_address ON public.login_events USING btree (ip_address);
+
+
+--
+-- Name: index_login_events_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_login_events_on_user_id ON public.login_events USING btree (user_id);
+
+
+--
+-- Name: index_login_events_on_user_id_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_login_events_on_user_id_and_created_at ON public.login_events USING btree (user_id, created_at);
 
 
 --
@@ -8287,6 +8359,14 @@ ALTER TABLE ONLY public.active_storage_variant_records
 
 
 --
+-- Name: login_events fk_rails_9b3abaedfe; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.login_events
+    ADD CONSTRAINT fk_rails_9b3abaedfe FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: user_notes fk_rails_9bcd528c60; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8757,6 +8837,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260301140756'),
 ('20260301043008'),
 ('20260228183429'),
 ('20260228173303'),

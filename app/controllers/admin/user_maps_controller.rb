@@ -6,14 +6,14 @@ class Admin::UserMapsController < Admin::BaseController
   def data
     case params[:mode]
     when "logins"
-      sessions = Session.where.not(login_latitude: nil)
-      points = sessions.pluck(:login_latitude, :login_longitude)
+      events = LoginEvent.where.not(latitude: nil)
+      points = events.pluck(:latitude, :longitude)
         .map { |lat, lng| { lat: lat.to_f, lng: lng.to_f } }
       breakdown = {
-        by_city: sessions.where.not(login_city: nil).group(:login_city).order(count_all: :desc).count,
-        by_country: sessions.where.not(login_country: nil).group(:login_country).order(count_all: :desc).count,
-        total: Session.count,
-        with_location: sessions.count
+        by_city: events.where.not(city: nil).group(:city).order(count_all: :desc).count,
+        by_country: events.where.not(country: nil).group(:country).order(count_all: :desc).count,
+        total: LoginEvent.count,
+        with_location: events.count
       }
     else # "users"
       users = User.not_blocked.where.not(latitude: nil)

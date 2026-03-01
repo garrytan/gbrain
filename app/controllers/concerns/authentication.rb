@@ -77,6 +77,11 @@ module Authentication
       session.delete(:return_to_after_authenticating) || root_url
     end
 
+    # Login flow:
+    #   Session.create!          → ephemeral auth token (deleted on logout)
+    #   user.update_columns      → IP tracking (last_sign_in_ip, sign_in_count)
+    #   GeoipService.lookup      → session gets lat/lng/city/country
+    #   LoginEvent.create!       → durable IP log (never deleted)
     def start_new_session_for(user)
       ip = real_client_ip
       user.sessions.create!(user_agent: request.user_agent, ip_address: ip).tap do |new_session|
@@ -104,6 +109,21 @@ module Authentication
             login_city: geo[:city],
             login_country: geo[:country]
           )
+        end
+
+        # Durable login log — survives session deletion (logout, password reset, block)
+        begin
+          LoginEvent.create!(
+            user: user,
+            ip_address: ip,
+            latitude: geo&.dig(:latitude),
+            longitude: geo&.dig(:longitude),
+            city: geo&.dig(:city),
+            country: geo&.dig(:country),
+            user_agent: request.user_agent
+          )
+        rescue => e
+          Rails.logger.error("[LoginEvent] Failed to log login for user #{user.id}: #{e.message}")
         end
       end
     end
