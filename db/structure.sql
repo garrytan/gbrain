@@ -3395,7 +3395,8 @@ CREATE TABLE public.user_notes (
     author_id bigint,
     body text NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    rating integer
 );
 
 
@@ -8755,6 +8756,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260228183429'),
+('20260228173303'),
 ('20260228061001'),
 ('20260228060639'),
 ('20260228010931'),
