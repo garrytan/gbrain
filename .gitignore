@@ -66,6 +66,9 @@ log/parallel_io/
 # Eval serialized post artifacts (uploaded to S3, regenerated per eval run)
 /test/evals/serialized_posts/
 
+# MaxMind GeoIP database (downloaded via rake geoip:download)
+/db/data/GeoLite2-City.mmdb
+
 # Playwright E2E test artifacts
 /tmp/playwright-results/
 /tmp/playwright-report/

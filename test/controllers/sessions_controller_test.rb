@@ -72,6 +72,84 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     assert_empty cookies[CookieNames.session]
   end
 
+  # ─── IP Tracking ────────────────────────────────────
+
+  test "login updates last_sign_in_ip and sign_in_count" do
+    user = users(:regular_user)
+    assert_equal 0, user.sign_in_count
+
+    GeoipService.stubs(:lookup).returns(nil)
+
+    post session_path, params: { email_address: user.email_address, password: "password" }
+
+    user.reload
+    assert user.last_sign_in_ip.present?, "last_sign_in_ip should be set after login"
+    assert_equal 1, user.sign_in_count
+    assert user.last_sign_in_at.present?
+  end
+
+  test "login increments sign_in_count on subsequent logins" do
+    user = users(:regular_user)
+    user.update_columns(sign_in_count: 5)
+
+    GeoipService.stubs(:lookup).returns(nil)
+
+    post session_path, params: { email_address: user.email_address, password: "password" }
+
+    assert_equal 6, user.reload.sign_in_count
+  end
+
+  test "login sets registration_ip as fallback if not already set" do
+    user = users(:regular_user)
+    assert_nil user.registration_ip
+
+    GeoipService.stubs(:lookup).returns(nil)
+
+    post session_path, params: { email_address: user.email_address, password: "password" }
+
+    assert user.reload.registration_ip.present?, "registration_ip should be set as fallback on login"
+  end
+
+  test "login does not overwrite existing registration_ip" do
+    user = users(:regular_user)
+    user.update_columns(registration_ip: "1.2.3.4")
+
+    GeoipService.stubs(:lookup).returns(nil)
+
+    post session_path, params: { email_address: user.email_address, password: "password" }
+
+    assert_equal "1.2.3.4", user.reload.registration_ip
+  end
+
+  test "login resolves GeoIP and stores on session" do
+    user = users(:regular_user)
+    GeoipService.stubs(:lookup).returns({
+      latitude: 37.7749,
+      longitude: -122.4194,
+      city: "San Francisco",
+      country: "US"
+    })
+
+    post session_path, params: { email_address: user.email_address, password: "password" }
+
+    session = user.sessions.order(created_at: :desc).first
+    assert_equal "San Francisco", session.login_city
+    assert_equal "US", session.login_country
+    assert_in_delta 37.7749, session.login_latitude.to_f, 0.001
+    assert_in_delta(-122.4194, session.login_longitude.to_f, 0.001)
+  end
+
+  test "login works even when GeoIP returns nil" do
+    user = users(:regular_user)
+    GeoipService.stubs(:lookup).returns(nil)
+
+    post session_path, params: { email_address: user.email_address, password: "password" }
+
+    assert_redirected_to root_path
+    session = user.sessions.order(created_at: :desc).first
+    assert_nil session.login_city
+  end
+
   test "destroy deletes ALL sessions for user (sign out everywhere)" do
     user = users(:regular_user)
     # Create 3 sessions to simulate multiple devices

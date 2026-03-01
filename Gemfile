@@ -104,6 +104,7 @@ gem "csv"
 gem "aws-sdk-s3"
 gem "stripe"
 gem "resend"
+gem "maxminddb"               # GeoIP lookup (MaxMind GeoLite2-City)
 
 # Error tracking + structured logging (git master for :logger patch + Rails log subscribers)
 gem "sentry-ruby", github: "getsentry/sentry-ruby", glob: "sentry-ruby/**/*.gemspec"

@@ -1,0 +1,88 @@
+class Admin::UserMapsController < Admin::BaseController
+  def show
+  end
+
+  # GET /admin/user_map/data?mode=users|logins
+  def data
+    case params[:mode]
+    when "logins"
+      sessions = Session.where.not(login_latitude: nil)
+      points = sessions.pluck(:login_latitude, :login_longitude)
+        .map { |lat, lng| { lat: lat.to_f, lng: lng.to_f } }
+      breakdown = {
+        by_city: sessions.where.not(login_city: nil).group(:login_city).order(count_all: :desc).count,
+        by_country: sessions.where.not(login_country: nil).group(:login_country).order(count_all: :desc).count,
+        total: Session.count,
+        with_location: sessions.count
+      }
+    else # "users"
+      users = User.not_blocked.where.not(latitude: nil)
+      points = users.pluck(:latitude, :longitude)
+        .map { |lat, lng| { lat: lat.to_f, lng: lng.to_f } }
+      breakdown = {
+        by_city: users.where.not(city: nil).group(:city).order(count_all: :desc).count,
+        by_county: users.where.not(county: nil).group(:county).order(count_all: :desc).count,
+        by_state: users.where.not(state: nil).group(:state).order(count_all: :desc).count,
+        by_country: users.where.not(country: nil).group(:country).order(count_all: :desc).count,
+        total: User.not_blocked.count,
+        with_location: users.count
+      }
+    end
+
+    render json: { points: points, breakdown: breakdown }
+  end
+
+  # GET /admin/user_map/summary (Turbo Frame)
+  def summary
+    context = build_summary_context
+    return render partial: "summary", locals: { summary: nil } if context.blank?
+
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
+    response = llm.chat(
+      messages: [{ role: :user, content: "Summarize this community geographic data:\n\n#{context}" }],
+      system: "You are a community analyst for Garry's List, a civic engagement platform in the Bay Area. " \
+              "Summarize the geographic distribution of the community in 3-4 sentences. Highlight where the community " \
+              "is concentrated, note any surprising geographic reach, and frame it in terms useful for civic engagement " \
+              "(e.g., which supervisor districts, counties, or regions are well-represented). Be concise and data-driven. " \
+              "Do NOT include any title or header — start directly with the content.",
+      max_tokens: 300
+    )
+
+    render partial: "summary", locals: { summary: response[:content] }
+  rescue => e
+    Rails.logger.error("[UserMap] Summary generation failed: #{e.message}")
+    render partial: "summary", locals: { summary: nil }
+  end
+
+  private
+
+  def build_summary_context
+    users = User.not_blocked.where.not(latitude: nil)
+    return nil if users.count == 0
+
+    parts = []
+    parts << "Total non-blocked users: #{User.not_blocked.count}"
+    parts << "Users with location: #{users.count}"
+
+    by_city = users.where.not(city: nil).group(:city).order(count_all: :desc).limit(10).count
+    parts << "Top cities: #{by_city.map { |c, n| "#{c} (#{n})" }.join(', ')}" if by_city.any?
+
+    by_county = users.where.not(county: nil).group(:county).order(count_all: :desc).limit(10).count
+    parts << "Top counties: #{by_county.map { |c, n| "#{c} (#{n})" }.join(', ')}" if by_county.any?
+
+    by_state = users.where.not(state: nil).group(:state).order(count_all: :desc).limit(10).count
+    parts << "Top states: #{by_state.map { |s, n| "#{s} (#{n})" }.join(', ')}" if by_state.any?
+
+    by_country = users.where.not(country: nil).group(:country).order(count_all: :desc).limit(5).count
+    parts << "Countries: #{by_country.map { |c, n| "#{c} (#{n})" }.join(', ')}" if by_country.any?
+
+    # SF supervisor district breakdown
+    sf_users = users.where.not(supervisor_district: nil)
+    if sf_users.any?
+      by_district = sf_users.group(:supervisor_district).order(count_all: :desc).count
+      parts << "SF Supervisor Districts: #{by_district.map { |d, n| "D#{d} (#{n})" }.join(', ')}"
+    end
+
+    parts.join("\n")
+  end
+end

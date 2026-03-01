@@ -1,0 +1,8 @@
+<%= turbo_frame_tag "user_map_summary" do %>
+  <% if summary.present? %>
+    <div class="card p-4">
+      <h2 class="text-sm font-semibold mb-2">Community Overview</h2>
+      <p style="font-size: 13px; line-height: 1.6; color: var(--earth-mid);"><%= summary %></p>
+    </div>
+  <% end %>
+<% end %>
