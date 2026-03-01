@@ -25,6 +25,8 @@ fixtures_to_load = %w[
   digest_runs
   user_replies
   user_emails
+  chat_conversations
+  chat_messages
 ]
 
 fixtures_to_load.select! { |f| File.exist?(fixture_path.join("#{f}.yml")) }
@@ -34,7 +36,7 @@ conn = ActiveRecord::Base.connection
 
 # Tables that accumulate data between E2E runs but don't have fixture files.
 # Without explicit truncation, stale rows from crashed/previous runs cause flaky tests.
-extra_tables_to_truncate = %w[comments admin_audit_events]
+extra_tables_to_truncate = %w[comments admin_audit_events chat_conversations chat_messages]
 
 conn.disable_referential_integrity do
   (fixtures_to_load + extra_tables_to_truncate).each do |table|

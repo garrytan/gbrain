@@ -37,6 +37,15 @@ done
 # Use Conductor's assigned port, fall back to 3000
 export PORT="${CONDUCTOR_PORT:-${PORT:-3000}}"
 
+# Sync PORT to .env so Foreman/Puma, mailer URLs, and session cookies all agree.
+# bin/setup-workspace writes PORT at setup time, but CONDUCTOR_PORT can change
+# if the workspace is reassigned. This keeps .env current on every boot.
+if [ -f .env ] && grep -q "^PORT=" .env; then
+  sed -i '' "s/^PORT=.*/PORT=$PORT/" .env
+else
+  echo "PORT=$PORT" >> .env
+fi
+
 # Let the debug gem allow remote connections,
 # but avoid loading until `debugger` is called
 export RUBY_DEBUG_OPEN="true"

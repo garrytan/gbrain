@@ -7,12 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.10.17.0] - 2026-03-01
 
 ### Added
+- **Chat hash navigation** — `#conv-{id}` deep links for chat conversations, matching existing pattern in inbox digest/membership reviewer
+- **Chat E2E tests** — 9 Playwright tests covering authorization, admin CRUD, member flow, and message input
+- **Chat E2E fixtures** — pre-existing conversation and messages for verified_user in test fixtures
 - **Durable login event log** — `LoginEvent` model records every login with IP, GeoIP location (city/country), and user agent. Survives session deletion (logout, password reset, user block)
 - **Admin Login History tab** — new tab on admin user show page with paginated IP/location/browser history, clickable IPs for filtering
 - **User agent parser helper** — lightweight `parse_user_agent` for browser/OS display in admin views
 - **Backfill rake task** — `geoip:backfill_login_events` creates LoginEvents from existing sessions and user `last_sign_in_ip` records
 
 ### Changed
+- **Captain prompt routing hardened** — 3 layers of reinforcement (CRITICAL routing block, ALWAYS/NEVER tool docs, explicit prohibition in web search section) to force `search_news_articles` for NYT/WaPo/SF Standard instead of `search_web`
+- **`bin/dev` syncs CONDUCTOR_PORT to .env** — prevents stale PORT in .env from causing banner/Puma port mismatch when Conductor reassigns ports
 - **Admin map "logins" mode** now queries `LoginEvent` instead of ephemeral `Session` records, providing durable location data
 - **GeoIP download** now follows HTTP redirects (MaxMind CDN uses 302 redirects)
 

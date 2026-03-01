@@ -53,3 +53,16 @@ analytics_assistant_no_metadata:
   role: assistant
   content: Welcome! How can I help you today?
   created_at: <%= 5.days.ago %>
+
+# E2E test fixtures — verified_user's pre-existing conversation
+e2e_user_msg:
+  chat_conversation: e2e_verified
+  role: user
+  content: What is the housing situation in San Francisco?
+  created_at: <%= 1.day.ago %>
+
+e2e_assistant_msg:
+  chat_conversation: e2e_verified
+  role: assistant
+  content: San Francisco faces a significant housing shortage. The city added roughly 150,000 jobs in the 2010s but only about 30,000 new housing units, creating intense demand pressure that drives up rents and home prices.
+  created_at: <%= 1.day.ago + 1.minute %>

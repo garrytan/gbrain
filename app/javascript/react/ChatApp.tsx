@@ -7,6 +7,7 @@ import type { ModelSelection } from './ModelSelector';
 import { TokenDisplay, accumulateUsage } from './TokenDisplay';
 import type { TokenUsage } from './TokenDisplay';
 import { CopyBar } from './CopyBar';
+import { useHashSelection } from './shared/useHashSelection';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -1005,6 +1006,9 @@ function ChatApp({
     }
     setSidebarOpen(false);
   }, [currentId]);
+
+  // ─── Hash navigation (#conv-{id}) ─────────────────────────────
+  useHashSelection('conv', currentId, (id) => selectConversation(id));
 
   // ─── Create new conversation ────────────────────────────────
 

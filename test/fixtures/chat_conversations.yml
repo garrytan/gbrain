@@ -24,3 +24,11 @@ analytics_long:
   message_count: 15
   created_at: <%= 5.days.ago %>
   updated_at: <%= 5.minutes.ago %>
+
+# E2E test fixture — verified_user has a pre-existing conversation
+e2e_verified:
+  user: verified_user
+  title: Housing policy discussion
+  message_count: 2
+  created_at: <%= 1.day.ago %>
+  updated_at: <%= 1.hour.ago %>
