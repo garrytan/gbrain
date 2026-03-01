@@ -26,6 +26,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ### Security
 - [ ] **Social auth OAuth state parameters (X, LinkedIn)** — Add CSRF state parameter validation to X and LinkedIn OAuth flows in `social_auth_controller.rb`. Same fix as Google OAuth (SecureRandom.hex(32) + secure_compare).
+- [ ] **IPQualityScore IP reputation at signup** — Call IPQS API on registration to detect VPN/proxy/TOR/datacenter/bot IPs. Store fraud_score + flags in `signup_metadata`. Flag suspicious signups for admin review. Catches bot farms and residential proxy abuse that IP matching alone misses. Free tier = 1K lookups/mo, $99/mo for 5K. **API docs:** https://www.ipqualityscore.com/documentation/proxy-detection-api/overview **Files:** New `IpReputationService`, call from `ApplicationController#build_signup_metadata` or async via job. Store in `signup_metadata[:ip_reputation]`. **Depends on:** IPQS account + API key.
 
 ## P2: Important but Can Wait
 
@@ -143,7 +144,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Google OAuth setup** — Add production keys, test flow end-to-end.
 - [ ] **Soft delete infrastructure** — Add `deleted_at` to user-owned tables. Required for account deletion.
 - [ ] **Delete account feature** — Depends on soft delete.
-- [ ] **Spam protection** — Honeypot or Cloudflare Turnstile.
+- [ ] **Spam protection** — Honeypot or Cloudflare Turnstile. Consider layering with IPQS IP reputation (see P1 Security).
 - [ ] **Save Opus reasoning traces** — Capture extended thinking during post generation.
 
 ### Developer Experience

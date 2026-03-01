@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.10.16.0] - 2026-02-28
+
+### Added
+- **IPv6-aware IP neighborhood matching** — `User.sharing_ip_neighborhood` scope matches on /48 prefix for IPv6 (same ISP customer = same household) and exact match for IPv4, replacing exact-match-only IP detection in admin user detail and IP filter
+- **Fly.io trusted proxies** — added `fdaa::/16` (internal WireGuard mesh) to `config.action_dispatch.trusted_proxies` so `request.remote_ip` correctly strips internal hops from `X-Forwarded-For`
+- **Warning log when Fly-Client-IP header missing** — `real_client_ip` now logs `[IP]` warning in production when falling back to `request.remote_ip`, surfacing proxy IP recording issues immediately
+- **IPQS IP reputation TODO** — added P1 Security item for IPQualityScore integration at signup to detect VPN/proxy/TOR/datacenter/bot IPs
+
+### Fixed
+- **Registration IP recording wrong Fly.io proxy IP** — 510 users had the Fly edge proxy IP `66.241.124.62` recorded instead of their real client IP; defense-in-depth fixes prevent recurrence
+
 ## [1.10.15.0] - 2026-02-28
 
 ### Added

@@ -31,6 +31,10 @@ Rails.application.configure do
   # Assume all access to the app is happening through a SSL-terminating reverse proxy.
   config.assume_ssl = true
 
+  # Fly.io internal WireGuard mesh (fdaa::/16) — so request.remote_ip
+  # correctly strips internal hops when parsing X-Forwarded-For
+  config.action_dispatch.trusted_proxies = ActionDispatch::RemoteIp::TRUSTED_PROXIES + [IPAddr.new("fdaa::/16")]
+
   # Force all access to the app over SSL, use Strict-Transport-Security, and use secure cookies.
   config.force_ssl = true
 

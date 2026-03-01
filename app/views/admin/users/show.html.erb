@@ -145,7 +145,7 @@
                   <span class="row-label">Registration IP</span>
                   <span class="row-value font-mono text-xs">
                     <% if @user.registration_ip.present? %>
-                      <% ip_user_count = User.where(registration_ip: @user.registration_ip).or(User.where(last_sign_in_ip: @user.registration_ip)).distinct.count %>
+                      <% ip_user_count = User.sharing_ip_neighborhood(@user.registration_ip).distinct.count %>
                       <%= link_to @user.registration_ip, admin_users_path(ip: @user.registration_ip), style: "color: var(--bridge);" %>
                       <% if ip_user_count > 1 %>
                         <span class="badge badge-warning ml-1" title="<%= ip_user_count %> users share this IP"><%= ip_user_count %></span>

@@ -111,7 +111,13 @@ module Authentication
     # Real client IP, accounting for Fly.io proxy.
     # Matches Rack::Attack.real_ip in config/initializers/rack_attack.rb.
     def real_client_ip
-      request.get_header("HTTP_FLY_CLIENT_IP") || request.remote_ip
+      fly_ip = request.get_header("HTTP_FLY_CLIENT_IP")
+      if fly_ip
+        fly_ip
+      else
+        Rails.logger.warn("[IP] Fly-Client-IP header missing, falling back to request.remote_ip (#{request.remote_ip})") if Rails.env.production?
+        request.remote_ip
+      end
     end
 
     def terminate_session

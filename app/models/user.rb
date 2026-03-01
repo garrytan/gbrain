@@ -64,6 +64,21 @@ class User < ApplicationRecord
   scope :discovered, -> { where.not(discovered_via: nil) }
   scope :real, -> { where(discovered_via: nil) }
 
+  # Find users sharing the same IP neighborhood (exact for IPv4, /48 prefix for IPv6).
+  # IPv6 /48 = ISP customer assignment, so same /48 = same household.
+  scope :sharing_ip_neighborhood, ->(ip) {
+    return none if ip.blank?
+
+    if ip.include?(":")
+      # IPv6: match on /48 prefix (same ISP customer block)
+      where("registration_ip IS NOT NULL AND registration_ip::inet <<= set_masklen(?::inet, 48)::cidr", ip)
+        .or(where("last_sign_in_ip IS NOT NULL AND last_sign_in_ip::inet <<= set_masklen(?::inet, 48)::cidr", ip))
+    else
+      # IPv4: exact match
+      where(registration_ip: ip).or(where(last_sign_in_ip: ip))
+    end
+  }
+
   belongs_to :blocked_by, class_name: "User", optional: true
 
   def self.garry_tan

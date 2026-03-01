@@ -299,10 +299,11 @@ class Admin::UsersController < Admin::BaseController
       end
     end
 
-    # IP filter — find all users who registered or logged in from this IP
+    # IP filter — find all users from this IP neighborhood
+    # IPv6: /48 prefix match (same ISP customer = same household)
+    # IPv4: exact match
     if params[:ip].present?
-      ip_match = User.where(registration_ip: params[:ip]).or(User.where(last_sign_in_ip: params[:ip]))
-      users = users.where(id: ip_match)
+      users = users.where(id: User.sharing_ip_neighborhood(params[:ip]))
     end
 
     users

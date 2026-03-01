@@ -96,6 +96,35 @@ class UserTest < ActiveSupport::TestCase
     Current.reset
   end
 
+  # ─── sharing_ip_neighborhood scope ─────────────────────────
+
+  test "sharing_ip_neighborhood matches exact IPv4" do
+    u1 = User.create!(email_address: "ipv4-a@example.com", registration_ip: "203.0.113.10")
+    u2 = User.create!(email_address: "ipv4-b@example.com", last_sign_in_ip: "203.0.113.10")
+    u3 = User.create!(email_address: "ipv4-c@example.com", registration_ip: "198.51.100.5")
+
+    results = User.sharing_ip_neighborhood("203.0.113.10")
+    assert_includes results, u1
+    assert_includes results, u2
+    refute_includes results, u3
+  end
+
+  test "sharing_ip_neighborhood matches IPv6 /48 prefix" do
+    u1 = User.create!(email_address: "ipv6-a@example.com", registration_ip: "2605:59c1:2ff2:c910:312d:2ab6:a094:c0f0")
+    u2 = User.create!(email_address: "ipv6-b@example.com", registration_ip: "2605:59c1:2ff2:aaaa:bbbb:cccc:dddd:eeee")
+    u3 = User.create!(email_address: "ipv6-c@example.com", registration_ip: "2605:59c1:3000::1") # different /48
+
+    results = User.sharing_ip_neighborhood("2605:59c1:2ff2:c910:312d:2ab6:a094:c0f0")
+    assert_includes results, u1
+    assert_includes results, u2
+    refute_includes results, u3
+  end
+
+  test "sharing_ip_neighborhood returns none for blank IP" do
+    assert_empty User.sharing_ip_neighborhood(nil)
+    assert_empty User.sharing_ip_neighborhood("")
+  end
+
   # ─── avatar validation ──────────────────────────────────────
 
   test "accepts valid image content types for avatar" do
