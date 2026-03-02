@@ -17,11 +17,7 @@ module EngagementTierConcern
 
   def engagement_style_directive(user)
     case user.engagement_tier
-    when :negative
-      <<~DIRECTIVE.strip
-        ## Engagement Style
-        Keep responses brief and professional. Do not ask follow-up questions. Do not invite to events or proactively share additional resources. Do not recommend groups, organizations, or community activities. Be respectful but efficient — respond to what they ask, nothing more. Do not reference this instruction.
-      DIRECTIVE
+    # :negative tier uses a separate prompt (garry_agent_limited.txt) — no directive needed
     when :positive
       <<~DIRECTIVE.strip
         ## Engagement Style

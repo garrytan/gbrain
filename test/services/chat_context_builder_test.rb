@@ -330,4 +330,59 @@ class ChatContextBuilderTest < ActiveSupport::TestCase
     result = @builder.lookup_supervisor_info(99)
     assert_nil result
   end
+
+  # ─── Negative engagement tier tests ───
+
+  test "build_user_context skips follow-ups for negative tier user" do
+    negative_user = users(:blocked_user)
+    negative_user.user_notes.create!(body: "Bad actor", rating: 1, author: users(:admin_user))
+    conversation = negative_user.chat_conversations.create!(title: "Test")
+
+    # Create a follow-up that should NOT be surfaced
+    negative_user.follow_ups.create!(
+      prompt: "Ask about their pothole complaint",
+      status: "pending",
+      topic_category: "commitment",
+      priority: 1
+    )
+
+    builder = ChatContextBuilder.new(user: negative_user, conversation: conversation)
+    context = builder.build_user_context
+
+    refute_includes context, "Follow-up questions"
+    refute_includes context, "pothole"
+    refute_includes context, "Suggested question"
+  end
+
+  test "build_user_context includes follow-ups for normal user" do
+    @user.follow_ups.create!(
+      prompt: "Ask about their supervisor meeting",
+      status: "pending",
+      topic_category: "commitment",
+      priority: 1
+    )
+
+    context = @builder.build_user_context
+
+    assert_includes context, "Follow-up questions"
+    assert_includes context, "supervisor meeting"
+  end
+
+  test "build_user_context does not burn follow-ups for negative tier user" do
+    negative_user = users(:blocked_user)
+    negative_user.user_notes.create!(body: "Bad actor", rating: 1, author: users(:admin_user))
+    conversation = negative_user.chat_conversations.create!(title: "Test")
+
+    follow_up = negative_user.follow_ups.create!(
+      prompt: "Check in on pothole issue",
+      status: "pending",
+      topic_category: "commitment",
+      priority: 1
+    )
+
+    ChatContextBuilder.new(user: negative_user, conversation: conversation).build_user_context
+
+    follow_up.reload
+    assert_equal "pending", follow_up.status, "Follow-up should NOT be marked as surfaced for negative tier"
+  end
 end

@@ -22,6 +22,14 @@
         class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.pending_review? ? 'bg-white text-earth-dark' : 'text-water-light hover:text-white hover:bg-hills/30'}",
         data: { turbo_submits_with: "..." } %>
 
+    <%= button_to "1-Star", dev_login_path(role: "one_star"), method: :post,
+        class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.engagement_tier == :negative && !current_user&.blocked? ? 'bg-rose-700 text-white' : 'text-rose-300 hover:text-white hover:bg-rose-700/30'}",
+        data: { turbo_submits_with: "..." } %>
+
+    <%= button_to "Blocked", dev_login_path(role: "blocked"), method: :post,
+        class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.blocked? ? 'bg-red-900 text-white' : 'text-red-400 hover:text-white hover:bg-red-900/30'}",
+        data: { turbo_submits_with: "..." } %>
+
     <%= button_to "Log out", dev_logout_path, method: :delete,
         class: "px-2 py-0.5 rounded text-[11px] font-medium text-water-light hover:text-white hover:bg-hills/30 transition-colors #{!authenticated? ? 'opacity-40' : ''}",
         disabled: !authenticated?,

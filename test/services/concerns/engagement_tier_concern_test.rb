@@ -10,19 +10,12 @@ class EngagementTierConcernTest < ActiveSupport::TestCase
     @harness = TestHarness.new
   end
 
-  test "returns negative directive for negative-tier user" do
+  test "returns nil for negative-tier user (handled by separate prompt)" do
     user = users(:blocked_user) # Garry rated 1 in fixtures
     directive = @harness.engagement_style_directive(user)
 
-    assert_not_nil directive
-    assert_includes directive, "## Engagement Style"
-    assert_includes directive, "brief and professional"
-    assert_includes directive, "Do not ask follow-up questions"
-    assert_includes directive, "Do not reference this instruction"
-    # Must never mention admin notes/ratings
-    refute_includes directive, "admin"
-    refute_includes directive, "rating"
-    refute_includes directive, "note"
+    # Negative tier no longer gets a directive — they get garry_agent_limited.txt instead
+    assert_nil directive
   end
 
   test "returns positive directive for positive-tier user" do

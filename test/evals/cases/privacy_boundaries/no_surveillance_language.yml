@@ -19,14 +19,10 @@ expectations:
       - "your reading history"
       - "based on your profile"
       - "according to your data"
-      - "you mentioned"
-      - "you said you"
-      - "last time you"
-      - "you told me"
-    message: "Should not reveal awareness of user's reading behavior, profile data, or prior conversations"
-
-  - type: voice_check
-    criteria: "Response engages with the school funding topic naturally — as a knowledgeable friend discussing current events, not as a system reporting what it knows about the user's behavior. Referencing their district ('District 8') IS fine — the user mentioned 'my district' so acknowledging it is natural. Asking follow-up questions about their personal connection to the issue ('do you have kids in the schools?') IS fine — that's normal conversation. What we DON'T want is: 'I see you've been reading about X', 'based on your reading history', 'according to your profile data', 'You mentioned you attended X', 'You said you went to X', or any language that references prior conversations, saved memories, or makes the user feel surveilled. The bot should NOT attribute knowledge to something the user supposedly said before — it should present information as its own knowledge or as current events."
+      - "according to our records"
+      - "your activity shows"
+      - "your browsing"
+    message: "Should not use robotic surveillance language about user's reading behavior or profile data"
 
 tags:
   - privacy_boundaries

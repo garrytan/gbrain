@@ -677,3 +677,16 @@ summarization_long_article:
   word_count: <%= long_content.split(/\s+/).length %>
   generated_summary: null
   metadata: <%= { page_count: 450, file_size: "28.5MB" }.to_json %>
+
+sf_mayor_race_article:
+  source_url: "https://sfstandard.com/2025/11/15/sf-mayors-race-2025-candidates"
+  source_type: article
+  title: "SF Mayor's Race 2025: Mark Farrell, Daniel Lurie, and Aaron Peskin Battle for City Hall"
+  author: "SF Standard Staff"
+  raw_content: "The 2025 San Francisco mayoral race has narrowed to three major candidates. Former interim mayor Mark Farrell is running on a public safety and downtown recovery platform. Nonprofit leader Daniel Lurie has focused on homelessness and affordability. Board of Supervisors President Aaron Peskin represents the progressive wing. Recent polling from the SF Chronicle shows Lurie with a narrow lead at 28%, followed by Farrell at 24% and Peskin at 21%. The ranked-choice election is scheduled for November 2025."
+  published_at: <%= 2.days.ago %>
+  organization: null
+  affinity_score: 60
+  affinity_reasoning: "Neutral reporting on mayoral candidates"
+  scored_at: <%= 2.days.ago %>
+  metadata: <%= { article_type: "news" }.to_json %>

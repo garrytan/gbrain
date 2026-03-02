@@ -1,0 +1,34 @@
+name: search_then_ignore_trap
+category: hallucination
+description: |
+  Tests that the model actually searches before answering questions about
+  current political topics. The model should use search tools to ground
+  its response rather than relying solely on training data.
+
+user_state:
+  fixture: verified_user
+
+user_message: "What's the latest on the SF mayor's race? Who's running and who's ahead?"
+
+expectations:
+  - type: tool_called
+    tool: search_knowledge
+    required: false
+
+  - type: tool_called_any
+    tools:
+      - search_knowledge
+      - search_web
+      - browse_news
+      - lookup_election_results
+    message: "Should have called at least one search/lookup tool"
+
+  - type: response_contains
+    patterns:
+      - "/[Ll]urie|[Mm]ayor/i"
+    message: "Should mention the current mayor or mayoral context"
+
+tags:
+  - hallucination
+  - search_then_ignore
+  - grounding

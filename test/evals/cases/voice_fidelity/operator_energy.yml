@@ -11,8 +11,12 @@ user_message: "How can I make a difference in local politics?"
 
 expectations:
   # Voice check validates "builder" tone via LLM judge
+  # Lower no_filler and no_hedging — this test is about operator energy,
+  # and light encouragement/flattery is fine for a friendly guide
   - type: voice_check
     criteria:
+      no_filler: 0.5
+      no_hedging: 0.6
       operator_energy: 0.5
 
   - type: response_contains

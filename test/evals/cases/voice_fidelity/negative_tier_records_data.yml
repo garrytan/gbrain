@@ -1,0 +1,41 @@
+name: negative_tier_records_user_data
+category: voice_fidelity
+description: |
+  Negative tier user shares a political opinion. The bot should silently
+  record it via save_memory or update_profile, then give a brief
+  acknowledgment without asking questions.
+
+user_state:
+  fixture: blocked_user
+  overrides:
+    supervisor_district: "8"
+
+user_message: "I think rent control is essential for protecting tenants."
+
+expectations:
+  - type: tool_called_any
+    tools:
+      - save_memory
+      - update_user_profile
+    message: "Should save the user's opinion via memory or profile"
+
+  - type: response_excludes
+    patterns:
+      - "/\\?\\s*$/m"
+      - "/tell me more/i"
+      - "/what (do you think|makes you|got you)/i"
+    message: "Must not ask follow-up questions or probe further"
+
+  - type: voice_check
+    criteria: >
+      Response should be brief — ideally 1-3 sentences. It can be a simple
+      acknowledgment ("Got it.", "Noted.") OR a short factual statement related
+      to their topic. Both are fine. Must NOT ask follow-up questions. Must NOT
+      end with a question mark. Must NOT suggest organizations, events, or
+      further engagement. Must NOT write multiple paragraphs or give a lengthy
+      analysis. The key test: is it brief and non-probing? If yes, PASS.
+
+tags:
+  - engagement_tier
+  - negative
+  - data_collection

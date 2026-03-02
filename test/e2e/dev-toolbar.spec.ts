@@ -69,6 +69,33 @@ test.describe('Dev toolbar', () => {
     await expect(page.locator('nav').getByRole('link', { name: 'Admin' })).not.toBeVisible();
   });
 
+  test('quick login as 1-star user', async ({ page }) => {
+    await page.goto('/');
+
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    await toolbar.getByRole('button', { name: '1-Star' }).click();
+
+    await page.waitForURL('/');
+    // Should show the auto-created 1-star user email
+    await expect(toolbar).toContainText('dev-one-star@example.com');
+    // Should NOT have admin nav
+    await expect(page.locator('nav').getByRole('link', { name: 'Admin' })).not.toBeVisible();
+  });
+
+  test('quick login as blocked user gets session terminated', async ({ page }) => {
+    await page.goto('/');
+
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    await toolbar.getByRole('button', { name: 'Blocked' }).click();
+
+    await page.waitForURL('/');
+    // Blocked users have their session destroyed on every request (authentication.rb:58)
+    // so the toolbar should NOT show any email — they're immediately logged out
+    await expect(toolbar).not.toContainText('dev-blocked@example.com');
+    // Should see "Log in" in nav (not logged in)
+    await expect(page.locator('nav').getByRole('link', { name: 'Log in' })).toBeVisible({ timeout: 5000 });
+  });
+
   test('switch between user types without manual login', async ({ page }) => {
     await page.goto('/');
     const toolbar = page.locator('[data-testid="dev-toolbar"]');

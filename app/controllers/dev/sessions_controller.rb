@@ -16,6 +16,10 @@ class Dev::SessionsController < ApplicationController
     when "unapproved"
       User.joins(:membership)
           .where(memberships: { status: "applied" }).first || create_unapproved_user
+    when "one_star"
+      find_or_create_one_star_user
+    when "blocked"
+      find_or_create_blocked_user
     end
 
     unless user
@@ -34,6 +38,42 @@ class Dev::SessionsController < ApplicationController
   end
 
   private
+
+  def find_or_create_one_star_user
+    email = "dev-one-star@example.com"
+    user = User.find_by(email_address: email)
+    return user if user&.engagement_tier == :negative && user&.member?
+
+    user ||= User.create!(
+      email_address: email,
+      name: "Dev 1-Star User",
+      password: "password",
+      accepted_tos_at: Time.current
+    )
+    user.membership || user.create_membership!(status: "active", membership_type: "standard", activation_source: "dev_toolbar")
+    admin = User.find_by(email_address: "garry@garryslist.org")
+    user.user_notes.where(rating: 1).first_or_create!(
+      body: "Dev toolbar: 1-star test user for negative tier testing",
+      rating: 1,
+      author: admin || user
+    )
+    user
+  end
+
+  def find_or_create_blocked_user
+    email = "dev-blocked@example.com"
+    user = User.find_by(email_address: email)
+    return user if user&.blocked?
+
+    user ||= User.create!(
+      email_address: email,
+      name: "Dev Blocked User",
+      password: "password",
+      accepted_tos_at: Time.current
+    )
+    user.update!(blocked_at: Time.current) unless user.blocked?
+    user
+  end
 
   def create_unapproved_user
     user = User.create!(

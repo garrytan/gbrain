@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.4.0] - 2026-03-01
+
+### Added
+- **Limited chat experience for negative tier users** — users rated 1-2 by admins get a separate, terse system prompt (`garry_agent_limited.txt`) that silently records everything via save_memory/update_profile but gives minimal responses; no search, knowledge base, news, or org recommendation tools; deflects to Perplexity/Gemini for current events
+- **Hallucination guardrails** — 6 new eval cases enforcing grounding rules: must search before current event claims, no fabricated specific details, admits uncertainty for unverifiable claims, resists ignoring search results
+- **`tool_called_any` and `grounding_check` eval expectation types** — new eval runner capabilities for verifying tool usage and response grounding against search results
+- **Dev toolbar 1-Star and Blocked buttons** — quick-login as a negative-tier (1-star rated) active member or a blocked user for testing degraded experiences
+- **Negative tier eval cases** — 2 new voice fidelity evals verifying deflection behavior and silent data recording for negative tier users
+
+### Changed
+- **Chat context builder** — skips follow-up questions and suggested profile questions for negative tier users (don't burn follow-ups on limited experience)
+- **Chat responder service** — routes negative tier users to limited prompt and filters out search/recall/org tools; `tool_definitions` now delegates to `tool_classes` instead of hardcoding TOOLS
+- **Engagement tier concern** — removed `:negative` directive (handled by separate prompt)
+- **System prompts** — added current events grounding rules to main and admin prompts; strengthened "stick to search results" language
+
+### Fixed
+- **Eval criteria** — loosened voice judge criteria for privacy boundary and hallucination cases to match what the judge can actually see; fixed operator energy eval to accept natural Garry voice
+
 ## [1.11.3.0] - 2026-03-01
 
 ### Fixed

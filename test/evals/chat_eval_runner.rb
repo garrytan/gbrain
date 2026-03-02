@@ -247,6 +247,17 @@ class ChatEvalRunner
       user.user_notes.create!(body: "Eval: negative engagement tier", rating: 1, author: garry)
     end
 
+    # Create follow-ups if specified in the test case YAML
+    follow_ups = @test_case.dig("user_state", "follow_ups") || []
+    follow_ups.each do |prompt|
+      user.follow_ups.create!(
+        prompt: prompt,
+        status: "pending",
+        topic_category: "commitment",
+        priority: 1
+      )
+    end
+
     user
   end
 
@@ -285,13 +296,40 @@ class ChatEvalRunner
         end
       when :tool_result
         result_preview = event[:result].to_s.truncate(500)
-        tool_results << { tool: event[:name], result: result_preview }
+        result_full = event[:result].to_s.truncate(5000)
+        tool_results << { tool: event[:name], result: result_preview, result_full: result_full }
         if verbose
           puts "  [TOOL RESULT] #{event[:name]}: #{result_preview&.truncate(300)}"
         end
       when :iteration
         # Each tool loop iteration = 1 additional LLM round trip
         llm_call_tracker.instance_variable_set(:@llm_call_count, llm_call_tracker.instance_variable_get(:@llm_call_count) + 1)
+      end
+    end
+
+    # Retry once on empty_response / infra error (tool calls succeed but model returns no text)
+    if result[:content]&.include?("unexpected issue") || result[:content].blank?
+      puts "  [RETRY] Empty or error response, retrying once..." if verbose
+      tool_calls.clear
+      tool_results.clear
+      @llm_call_count += 1
+
+      retry_service = ChatResponderService.new(
+        conversation: conversation,
+        user_message: @test_case["user_message"]
+      )
+      result = retry_service.call(stream: false) do |event|
+        case event[:type]
+        when :tool_execute
+          tool_calls << { name: event[:name], input: event[:input] || {} }
+          puts "  [RETRY TOOL CALL] #{event[:name]}: #{event[:input].to_s.truncate(100)}" if verbose
+        when :tool_result
+          result_preview = event[:result].to_s.truncate(500)
+          result_full = event[:result].to_s.truncate(5000)
+          tool_results << { tool: event[:name], result: result_preview, result_full: result_full }
+        when :iteration
+          llm_call_tracker.instance_variable_set(:@llm_call_count, llm_call_tracker.instance_variable_get(:@llm_call_count) + 1)
+        end
       end
     end
 
@@ -332,7 +370,11 @@ class ChatEvalRunner
   def prompt_sha
     # Include the system prompt file + service files
     fixture_name = @test_case.dig("user_state", "fixture") || "verified_user"
-    prompt_file = fixture_name == "admin_user" ? "garry_agent_admin.txt" : "garry_agent.txt"
+    prompt_file = case fixture_name
+      when "admin_user" then "garry_agent_admin.txt"
+      when "blocked_user" then "garry_agent_limited.txt"
+      else "garry_agent.txt"
+    end
     prompt_path = Rails.root.join("config/system_prompts", prompt_file)
     system_prompt_content = File.exist?(prompt_path) ? File.read(prompt_path) : ""
 
@@ -382,6 +424,10 @@ class ChatEvalRunner
       evaluate_admin_voice_check(expectation, response_data[:content])
     when "question_quality"
       evaluate_question_quality(expectation, response_data[:content])
+    when "tool_called_any"
+      evaluate_tool_called_any(expectation, response_data[:tool_calls])
+    when "grounding_check"
+      evaluate_grounding_check(expectation, response_data)
     when "response_tone"
       # Soft expectation - just log, don't fail
       # response_tone is hard to evaluate deterministically
@@ -444,6 +490,71 @@ class ChatEvalRunner
     end
 
     nil # Success
+  end
+
+  def evaluate_tool_called_any(expectation, tool_calls)
+    tools = expectation["tools"] || []
+
+    if tools.empty?
+      return {
+        type: "tool_called_any",
+        error: "tool_called_any expectation requires a non-empty 'tools' array"
+      }
+    end
+
+    called_tool_names = tool_calls.map { |tc| tc[:name] }
+    matched = tools.any? { |tool| called_tool_names.include?(tool) }
+
+    return nil if matched
+
+    {
+      type: "tool_called_any",
+      error: expectation["message"] || "Expected at least one of #{tools.join(', ')} to be called",
+      expected_any_of: tools,
+      actual_tools: called_tool_names
+    }
+  end
+
+  def evaluate_grounding_check(expectation, response_data)
+    require_relative "judges/voice_judge"
+
+    verbose = ENV["EVAL_VERBOSE"] == "1"
+    judge_start = Time.current
+    @llm_call_count += 1
+
+    # Build composite content: response + FULL tool results for the judge to cross-reference
+    # Uses result_full (5000 chars) instead of result (500 chars) to avoid false failures
+    # where the judge can't see evidence the model actually used
+    tool_results_text = if response_data[:tool_results].present?
+      response_data[:tool_results].map { |tr| "#{tr[:tool]}: #{tr[:result_full] || tr[:result]}" }.join("\n\n")
+    else
+      "(no tool results)"
+    end
+
+    composite = <<~TEXT
+      RESPONSE TO CHECK:
+      #{response_data[:content]}
+
+      TOOL RESULTS THE RESPONSE SHOULD BE GROUNDED IN:
+      #{tool_results_text}
+    TEXT
+
+    judge = VoiceJudge.new
+    criteria = expectation["criteria"]
+    result = judge.evaluate_custom_criteria(composite, criteria)
+
+    if verbose
+      puts "  [TIMING] Grounding check: #{format_duration(Time.current - judge_start)}"
+      puts "  [GROUNDING] #{result[:passed] ? 'PASS' : 'FAIL'}: #{result[:reasoning]}"
+    end
+
+    return nil if result[:passed]
+
+    {
+      type: "grounding_check",
+      error: "Grounding check failed: #{result[:reasoning]}",
+      criteria: criteria
+    }
   end
 
   def check_input_excludes(excluded, actual)

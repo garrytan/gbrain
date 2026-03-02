@@ -388,15 +388,18 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
   # ─── engagement tier directive ────────────────────────────
 
-  test "system prompt includes engagement directive for negative-tier user" do
-    # blocked_user has Garry rating of 1 → negative tier
+  test "system prompt uses limited prompt for negative-tier user (no engagement directive)" do
+    # blocked_user has Garry rating of 1 → negative tier → separate limited prompt
     negative_user = users(:blocked_user)
     conversation = negative_user.chat_conversations.create!(title: "Test Negative")
     service = ChatResponderService.new(conversation: conversation, user_message: "Test")
 
     prompt = service.send(:build_system_prompt)
-    assert_includes prompt, "## Engagement Style"
-    assert_includes prompt, "brief and professional"
+    # Should NOT have the old engagement directive
+    refute_includes prompt, "## Engagement Style"
+    # Should have limited prompt content instead
+    assert_includes prompt, "Silently record everything"
+    assert_includes prompt, "Perplexity"
   end
 
   test "system prompt excludes engagement directive for neutral-tier user" do
@@ -544,5 +547,92 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     assert_equal 1, msg.metadata["tool_calls"].length
     assert_equal "search_knowledge", msg.metadata["tool_calls"].first["name"]
     assert msg.metadata["tool_calls"].first["duration_ms"] >= 0
+  end
+
+  # ─── Negative engagement tier tests ───
+
+  test "load_system_prompt returns limited prompt for negative tier user" do
+    negative_user = users(:blocked_user)
+    negative_user.user_notes.create!(body: "Bad actor", rating: 1, author: users(:admin_user))
+    conversation = negative_user.chat_conversations.create!(title: "Test")
+
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+    prompt = service.send(:load_system_prompt)
+
+    assert_includes prompt, "Garry's List civic assistant"
+    assert_includes prompt, "Perplexity"
+    assert_includes prompt, "Silently record everything"
+    refute_includes prompt, "Closing Formula"
+  end
+
+  test "load_system_prompt returns normal prompt for neutral tier user" do
+    service = ChatResponderService.new(conversation: @conversation, user_message: "Test")
+    prompt = service.send(:load_system_prompt)
+
+    refute_includes prompt, "Perplexity"
+    # Normal prompt has the full Garry voice
+    assert_includes prompt, "Garry Tan"
+  end
+
+  test "tool_classes excludes search and recall tools for negative tier" do
+    negative_user = users(:blocked_user)
+    negative_user.user_notes.create!(body: "Bad actor", rating: 1, author: users(:admin_user))
+    conversation = negative_user.chat_conversations.create!(title: "Test")
+
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+    tools = service.send(:tool_classes)
+
+    # Should NOT have search/knowledge/recall/org tools
+    refute_includes tools, ChatTools::SearchKnowledgeTool
+    refute_includes tools, ChatTools::RecallMemoriesTool
+    refute_includes tools, ChatTools::GetProfileContextTool
+    refute_includes tools, ChatTools::OrganizationRecommendationsTool
+    refute_includes tools, ChatTools::NewsExplorerTool
+
+    # SHOULD still have data collection + ballot tools
+    assert_includes tools, ChatTools::SaveMemoryTool
+    assert_includes tools, ChatTools::UpdateProfileTool
+    assert_includes tools, ChatTools::SetNameTool
+    assert_includes tools, ChatTools::CandidateLookupTool
+    assert_includes tools, ChatTools::MyBallotTool
+  end
+
+  test "tool_classes returns full tools for normal user" do
+    service = ChatResponderService.new(conversation: @conversation, user_message: "Test")
+    tools = service.send(:tool_classes)
+
+    assert_includes tools, ChatTools::SearchKnowledgeTool
+    assert_includes tools, ChatTools::RecallMemoriesTool
+    assert_includes tools, ChatTools::OrganizationRecommendationsTool
+  end
+
+  test "tool_definitions delegates to tool_classes not hardcoded TOOLS" do
+    negative_user = users(:blocked_user)
+    negative_user.user_notes.create!(body: "Bad actor", rating: 1, author: users(:admin_user))
+    conversation = negative_user.chat_conversations.create!(title: "Test")
+
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+    definitions = service.send(:tool_definitions)
+    tool_names = definitions.map { |d| d[:name] }
+
+    # tool_definitions should reflect filtered tool_classes, not full TOOLS
+    refute_includes tool_names, "search_knowledge"
+    refute_includes tool_names, "recall_memories"
+    assert_includes tool_names, "save_memory"
+  end
+
+  test "negative tier user gets no engagement directive" do
+    negative_user = users(:blocked_user)
+    negative_user.user_notes.create!(body: "Bad actor", rating: 1, author: users(:admin_user))
+    conversation = negative_user.chat_conversations.create!(title: "Test")
+
+    service = ChatResponderService.new(conversation: conversation, user_message: "Test")
+    prompt = service.send(:build_system_prompt)
+
+    # Should NOT have the old engagement directive
+    refute_includes prompt, "Engagement Style"
+    refute_includes prompt, "minimal engagement"
+    # Should have the limited prompt content
+    assert_includes prompt, "Perplexity"
   end
 end

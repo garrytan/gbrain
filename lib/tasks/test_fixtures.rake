@@ -29,6 +29,10 @@ namespace :test do
       garryslist_housing_post: {
         content_source_ref: "garryslist_housing_post",
         chunk_text: "Garry's List endorsement guide and candidate recommendations for SF housing policy. Our official blog post about which pro-housing candidates we endorse for San Francisco supervisor races. Read our full endorsements at garryslist.org for all local races and ballot measures."
+      },
+      sf_mayor_race_article: {
+        content_source_ref: "sf_mayor_race_article",
+        chunk_text: "The 2025 San Francisco mayoral race has narrowed to three major candidates. Former interim mayor Mark Farrell is running on a public safety and downtown recovery platform. Nonprofit leader Daniel Lurie has focused on homelessness and affordability. Board of Supervisors President Aaron Peskin represents the progressive wing. Recent polling from the SF Chronicle shows Lurie with a narrow lead at 28%, followed by Farrell at 24% and Peskin at 21%. The ranked-choice election is scheduled for November 2025."
       }
     }
 

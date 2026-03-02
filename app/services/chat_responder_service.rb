@@ -58,6 +58,22 @@ class ChatResponderService
     ChatTools::AdminStatsTool,
   ].freeze
 
+  # Tools excluded for negative engagement tier users (limited experience).
+  # These users keep: candidate/measure/endorsement/ballot/election lookups,
+  # save_memory, update_profile, set_name/address/district.
+  # They lose: all search/knowledge tools, recall, org recommendations.
+  LIMITED_EXCLUDED_TOOLS = [
+    ChatTools::SearchKnowledgeTool,
+    ChatTools::WebSearchTool,
+    ChatTools::NewsExplorerTool,
+    ChatTools::RecallMemoriesTool,
+    ChatTools::GetProfileContextTool,
+    ChatTools::OrganizationRecommendationsTool,
+    ChatTools::NewsArticleTool,
+    ChatTools::FactCheckTool,
+    ChatTools::AnalyzeArticleTool,
+  ].freeze
+
   MAX_TOOL_ITERATIONS = 5
   MAX_TOOL_ITERATIONS_ADMIN = 10
 
@@ -203,7 +219,13 @@ class ChatResponderService
   end
 
   def load_system_prompt
-    filename = @user.admin? ? "garry_agent_admin.txt" : "garry_agent.txt"
+    filename = if @user.admin?
+      "garry_agent_admin.txt"
+    elsif @user.engagement_tier == :negative
+      "garry_agent_limited.txt"
+    else
+      "garry_agent.txt"
+    end
     prompt_path = Rails.root.join("config", "system_prompts", filename)
     if File.exist?(prompt_path)
       File.read(prompt_path)
@@ -245,7 +267,7 @@ class ChatResponderService
   end
 
   def tool_definitions
-    TOOLS.map(&:to_tool_definition)
+    tool_classes.map(&:to_tool_definition)
   end
 
   # ─── ToolCallingLoop interface ───
@@ -253,6 +275,8 @@ class ChatResponderService
   def tool_classes
     if @user.admin? && !@user.blocked?
       TOOLS + ADMIN_TOOLS
+    elsif @user.engagement_tier == :negative
+      TOOLS.reject { |t| LIMITED_EXCLUDED_TOOLS.include?(t) }
     else
       TOOLS
     end
