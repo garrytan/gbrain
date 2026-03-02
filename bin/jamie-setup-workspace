@@ -96,12 +96,17 @@ git config core.hooksPath .githooks
 echo "  Set core.hooksPath to .githooks"
 echo ""
 
-# ─── Step 5: npm install ─────────────────────────────────────
+# ─── Step 5: Bundle install ───────────────────────────────────
+echo "▶ Installing Ruby dependencies"
+bundle install
+echo ""
+
+# ─── Step 6: npm install ─────────────────────────────────────
 echo "▶ Installing node dependencies"
 npm install --silent
 echo ""
 
-# ─── Step 6: Create databases ────────────────────────────────
+# ─── Step 7: Create databases ────────────────────────────────
 echo "▶ Creating databases"
 createdb "garryslist_development_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_development_$WORKSPACE_NAME" || echo "  garryslist_development_$WORKSPACE_NAME already exists"
 createdb "garryslist_development_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_development_${WORKSPACE_NAME}_queue" || echo "  Queue database already exists"
@@ -109,22 +114,22 @@ createdb "garryslist_test_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garrys
 createdb "garryslist_test_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_test_${WORKSPACE_NAME}_queue" || echo "  Test queue database already exists"
 echo ""
 
-# ─── Step 7: Run migrations (schema on empty DB) ─────────────
+# ─── Step 8: Run migrations (schema on empty DB) ─────────────
 echo "▶ Running migrations"
 bin/rails db:migrate
 echo ""
 
-# ─── Step 8: Setup test lanes ────────────────────────────────
+# ─── Step 9: Setup test lanes ────────────────────────────────
 echo "▶ Setting up test lanes"
 bin/setup-test-lanes
 echo ""
 
-# ─── Step 9: Restore prod backup ─────────────────────────────
+# ─── Step 10: Restore prod backup ─────────────────────────────
 echo "▶ Restoring latest production backup..."
 CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
 echo ""
 
-# ─── Step 10: Re-migrate (bring restored DB to branch HEAD) ──
+# ─── Step 11: Re-migrate (bring restored DB to branch HEAD) ──
 echo "▶ Running migrations (bring restored DB to current branch)..."
 bin/rails db:migrate
 echo ""
