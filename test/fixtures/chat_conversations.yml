@@ -32,3 +32,11 @@ e2e_verified:
   message_count: 2
   created_at: <%= 1.day.ago %>
   updated_at: <%= 1.hour.ago %>
+
+# E2E test fixture — link card rendering
+e2e_link_cards:
+  user: verified_user
+  title: Articles about housing
+  message_count: 2
+  created_at: <%= 2.days.ago %>
+  updated_at: <%= 2.days.ago %>

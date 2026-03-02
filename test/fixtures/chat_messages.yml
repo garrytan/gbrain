@@ -66,3 +66,21 @@ e2e_assistant_msg:
   role: assistant
   content: San Francisco faces a significant housing shortage. The city added roughly 150,000 jobs in the 2010s but only about 30,000 new housing units, creating intense demand pressure that drives up rents and home prices.
   created_at: <%= 1.day.ago + 1.minute %>
+
+# E2E test fixtures — link card rendering
+e2e_card_user_msg:
+  chat_conversation: e2e_link_cards
+  role: user
+  content: Show me some articles about housing policy
+  created_at: <%= 2.days.ago %>
+
+e2e_card_assistant_msg:
+  chat_conversation: e2e_link_cards
+  role: assistant
+  content: |
+    Here are some key articles on housing policy:
+
+    {{card:https://example.com/housing-crisis|The Bay Area Housing Crisis Explained}}
+
+    {{card:https://example.com/zoning-reform|Why Zoning Reform Matters for California}}
+  created_at: <%= 2.days.ago + 1.minute %>

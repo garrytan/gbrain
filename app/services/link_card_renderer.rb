@@ -5,8 +5,9 @@ class LinkCardRenderer
     # Render a link card for a URL
     # Looks up ContentSource for og:image metadata
     def render(url, title: nil)
-      # Try to find the ContentSource for this URL
-      source = ContentSource.find_by_url(url)
+      # Try to find the ContentSource for this URL (preload content_media to avoid N+1 in find_og_image)
+      canonical = ContentSource.canonicalize_url(url)
+      source = ContentSource.includes(:content_media).find_by(source_url: canonical)
 
       # Get og:image from ContentMedia or metadata
       og_image_url = find_og_image(source)

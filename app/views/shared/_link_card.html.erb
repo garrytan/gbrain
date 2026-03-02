@@ -1,18 +1,31 @@
-<%# Compact link card for chat embeds - horizontal layout %>
+<%# Compact link card for chat embeds %>
 <%# Accepts: url, title, domain, og_image_url %>
-<a href="<%= url %>" target="_blank" rel="noopener" class="flex max-w-[400px] my-2 bg-white border border-fog rounded-lg overflow-hidden hover:border-hills transition-colors no-underline">
+<%#
+  Layout (2 flex levels, safe onerror):
+  ┌─────────────────────────────────┐
+  │ <a class="flex max-w-sm">      │
+  │  ┌────┐ ┌──────────────────┐  │
+  │  │w-20│ │ flex-1 min-w-0   │  │
+  │  │<img│ │  icon + title    │  │
+  │  │ err│ │  domain          │  │
+  │  │=HID│ └──────────────────┘  │
+  │  │ E> │                       │
+  │  └────┘                       │
+  └─────────────────────────────────┘
+%>
+<a href="<%= url %>" target="_blank" rel="noopener" class="flex max-w-sm my-2 border border-fog/60 rounded-lg overflow-hidden hover:border-hills transition-colors no-underline">
   <% if og_image_url.present? %>
-    <div class="w-[142px] h-20 flex-shrink-0 overflow-hidden bg-fog">
-      <img src="<%= og_image_url %>" alt="" class="w-full h-full object-cover" loading="lazy" onerror="this.closest('.flex').classList.remove('flex'); this.parentElement.remove()">
+    <div class="w-20 flex-shrink-0 overflow-hidden bg-fog">
+      <img src="<%= og_image_url %>" alt="" class="w-full h-full object-cover" loading="lazy" onerror="this.parentElement.style.display='none'">
     </div>
   <% end %>
-  <div class="flex-1 px-3 py-2 flex flex-col justify-center">
-    <div class="text-[13px] font-medium text-earth-dark leading-snug flex items-start gap-1">
-      <svg class="w-3.5 h-3.5 text-hills flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
-      </svg>
-      <span class="line-clamp-2"><%= title %></span>
+  <div class="flex-1 min-w-0 flex items-start gap-2 px-3 py-2">
+    <svg class="w-4 h-4 text-hills flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+    </svg>
+    <div class="flex-1 min-w-0">
+      <div class="text-[13px] font-medium text-earth-dark leading-snug line-clamp-2"><%= title %></div>
+      <div class="text-[11px] text-hills mt-0.5"><%= domain %></div>
     </div>
-    <div class="text-[11px] text-hills mt-1 ml-[18px]"><%= domain %></div>
   </div>
 </a>

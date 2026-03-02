@@ -520,9 +520,9 @@ function renderMarkdown(text: string): string {
       case 'card': {
         const escaped = escapeHtml(embed.url);
         let domain = 'View link';
-        try { domain = new URL(embed.url).hostname; } catch { /* noop */ }
+        try { domain = new URL(embed.url).hostname.replace(/^www\./, ''); } catch { /* noop */ }
         const label = embed.caption || domain;
-        embedHtml = `<div class="my-2 p-3 rounded-lg border border-gray-200 bg-gray-50"><a href="${escaped}" target="_blank" rel="noopener" class="text-sm text-earth-dark hover:underline">${escapeHtml(label)} &rarr;</a></div>`;
+        embedHtml = `<a href="${escaped}" target="_blank" rel="noopener" class="flex items-start gap-2 max-w-sm my-2 px-3 py-2 rounded-lg border border-fog/60 hover:border-hills transition-colors no-underline"><svg class="w-4 h-4 text-hills flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg><div class="flex-1 min-w-0"><div class="text-[13px] font-medium text-earth-dark leading-snug truncate">${escapeHtml(label)}</div><div class="text-[11px] text-hills mt-0.5">${escapeHtml(domain)}</div></div></a>`;
         break;
       }
       case 'youtube': {

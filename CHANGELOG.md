@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.5.0] - 2026-03-01
+
+### Fixed
+- **Chat link card CSS** — redesign `_link_card.html.erb` to fix pathological layout: safe `onerror` (hides image container only, no longer destroys parent flex), standard Tailwind classes (`max-w-sm`, `w-20`) replacing fragile arbitrary values (`max-w-[400px]`, `w-[142px]`, `ml-[18px]`), `min-w-0` on flex text containers to prevent overflow
+- **Streaming card visual mismatch** — update client-side `{{card:URL}}` template in ChatApp.tsx to match server-rendered card style (link icon + title + domain), eliminating jarring flash when streaming completes
+- **Link card N+1 query** — preload `content_media` via `includes()` in `LinkCardRenderer` so `find_og_image` uses cached data instead of 3 separate queries per card
+
+### Added
+- **E2E test for link cards** — Playwright test verifying server-rendered cards display correct title, domain, and CSS structure
+
 ## [1.11.4.1] - 2026-03-01
 
 ### Fixed

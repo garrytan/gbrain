@@ -151,3 +151,33 @@ test.describe('Chat — member flow', () => {
     await expect(input).toHaveValue('Test message');
   });
 });
+
+test.describe('Chat — link card rendering', () => {
+  test('link cards render with title, domain, and proper structure', async ({ page }) => {
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto('/chat');
+    await waitForChat(page);
+
+    // Switch to the link cards conversation
+    await page.getByText('Articles about housing').first().click();
+    await page.waitForTimeout(500);
+
+    // Card links should be rendered (server-rendered via LinkCardRenderer)
+    const card1 = page.locator('a[href="https://example.com/housing-crisis"]');
+    const card2 = page.locator('a[href="https://example.com/zoning-reform"]');
+
+    await expect(card1).toBeVisible({ timeout: 5000 });
+    await expect(card2).toBeVisible({ timeout: 5000 });
+
+    // Cards should show titles from the {{card:URL|Title}} syntax
+    await expect(card1).toContainText('The Bay Area Housing Crisis Explained');
+    await expect(card2).toContainText('Why Zoning Reform Matters for California');
+
+    // Cards should show domain text
+    await expect(card1).toContainText('example.com');
+    await expect(card2).toContainText('example.com');
+
+    // Cards should have the compact card CSS class (max-w-sm)
+    await expect(card1).toHaveClass(/max-w-sm/);
+  });
+});
