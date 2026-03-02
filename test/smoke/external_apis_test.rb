@@ -590,6 +590,23 @@ class ExternalApisTest < ActiveSupport::TestCase
     puts "  [PASS] Exa empty query: #{result[:results].length} results (expected 0 or few)"
   end
 
+  # ============================================
+  # Grok / xAI x_search API
+  # ============================================
+
+  test "grok xai x_search returns results" do
+    skip "xAI API key not configured" unless Rails.application.credentials.dig(:xai, :api_key).present?
+
+    service = GrokSearchService.new
+    results = service.x_search(query: "San Francisco mayor 2026")
+
+    assert_kind_of Array, results
+    assert results.size > 0, "Expected at least 1 result from Grok x_search"
+    assert results.first.key?(:text) || results.first.key?("text"), "Result should have :text key"
+
+    puts "  [PASS] Grok x_search: #{results.size} results, search_count: #{service.search_count}"
+  end
+
   # RAG smoke tests moved to test/smoke/rag_test.rb
   # Each test creates its own data, embeds with real OpenAI, and verifies retrieval
 end

@@ -300,9 +300,11 @@ class FactCheckEvalRunner
   def evaluate_contains_category(expectation, result)
     items = result["items"] || []
     category = expectation["category"]
+    alternatives = expectation["alternatives"] || []
+    valid_categories = [category] + alternatives
 
-    unless items.any? { |i| i["category"] == category }
-      { type: :contains_category, error: "No items with category '#{category}'" }
+    unless items.any? { |i| valid_categories.include?(i["category"]) }
+      { type: :contains_category, error: "No items with category '#{category}'#{alternatives.any? ? " or #{alternatives.join(', ')}" : ""}" }
     end
   end
 

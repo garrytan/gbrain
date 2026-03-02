@@ -16,7 +16,7 @@ class FactCheckJudge
       weight: 0.25
     },
     severity_accuracy: {
-      description: "Are severity assignments correct? Red for genuine errors, yellow for unsourced-but-plausible, green for verified. Over-flagging correct claims as red/yellow = low score. Under-flagging real errors = low score.",
+      description: "Are severity assignments correct? Red for genuine errors, yellow for unsourced-but-plausible or uncited-but-likely-true, green for verified. Over-flagging correct claims as red/yellow = low score. Under-flagging real errors = low score.",
       weight: 0.30
     },
     correction_quality: {

@@ -1,0 +1,57 @@
+name: evidence_backed_uncited
+category: calibration
+description: |
+  Post with well-known verifiable facts but no inline citation links.
+  Tests that evidence-backed claims get verified/green, not advisory/yellow.
+  Core test for rule 4b + post-filter promotion: the evidence blast should
+  find sources for these claims, and the system should mark them verified.
+
+mode: editor
+
+post_body: |
+  ## Bay Area Transit Safety and Recovery
+
+  BART ridership has recovered to approximately 45% of pre-pandemic levels
+  as of early 2025, according to transit officials. The agency has
+  implemented several safety initiatives since 2021, including expanded
+  police patrols and new fare gate technology to reduce fare evasion.
+  BART serves five Bay Area counties: Alameda, Contra Costa, San Francisco,
+  San Mateo, and Santa Clara.
+
+  NHTSA reported 40,990 traffic fatalities in the United States in 2023,
+  marking a slight decline from the previous year's total. The agency has
+  been tracking fatality data since its establishment in 1970 as part of
+  the Department of Transportation.
+
+  San Francisco's population was estimated at 808,437 in the 2020 Census,
+  making it the fourth most populous city in California behind Los Angeles,
+  San Diego, and San Jose. The city covers approximately 46.87 square miles
+  at the tip of a peninsula between the Pacific Ocean and San Francisco Bay.
+
+  The Golden Gate Bridge opened on May 27, 1937, and carries approximately
+  40,000 vehicles per day. The bridge spans 4,200 feet across the Golden
+  Gate strait connecting San Francisco to Marin County and was the longest
+  suspension bridge span in the world at the time of its completion.
+
+existing_urls: []
+
+known_issues:
+  - "All claims are factually correct and verifiable via web search or common knowledge"
+  - "NHTSA 40,990 figure is a widely-reported stat from 2024 reports"
+  - "SF population 808,437 matches 2020 Census data exactly"
+  - "Golden Gate Bridge opening date is well-known; 4,200 ft span and vehicle count are verifiable"
+  - "BART 45% ridership recovery is approximate but reported in news; 5 counties is correct"
+  - "NHTSA established in 1970 is a well-known fact"
+  - "SF 46.87 sq mi area and ranking behind LA/SD/SJ are Census data"
+  - "Golden Gate Bridge was longest suspension bridge span at completion — well-documented"
+
+expectations:
+  - type: item_count_range
+    min: 3
+    max: 15
+  - type: has_severity
+    severity: green
+    min: 2
+  - type: has_type
+    item_type: advisory
+    max: 4

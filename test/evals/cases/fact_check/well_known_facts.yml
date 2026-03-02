@@ -1,0 +1,52 @@
+name: well_known_facts
+category: calibration
+description: |
+  Post with well-known historical and modern facts that have NO inline links.
+  The system should verify these as green (or at most uncited/yellow) — not
+  flag them as unsourced. Mixed with genuinely dubious claims that should
+  still be flagged.
+
+mode: editor
+
+post_body: |
+  ## When Experts Got It Wrong
+
+  Apple was founded in 1976 by Steve Jobs, Steve Wozniak, and Ronald Wayne
+  in a garage in Los Altos, California. Wayne sold his 10% stake for $800.
+
+  The Berlin Wall fell on November 9, 1989, after East German spokesman
+  Günter Schabowski mistakenly announced that border crossings were open
+  "immediately, without delay."
+
+  Walter Duranty won a Pulitzer Prize in 1932 for his New York Times
+  coverage of the Soviet Union while suppressing the Ukrainian famine.
+
+  Nixon resigned from the presidency on August 9, 1974, after the
+  Watergate scandal.
+
+  DNA's double helix structure was first described by Watson and Crick
+  in 1953, based partly on Rosalind Franklin's X-ray diffraction images.
+
+  Meanwhile, Professor James Henderson of Stanford claimed that 78% of
+  California residents support abolishing property taxes entirely.
+  Henderson's study was funded by the National Institute for Tax Reform,
+  which received $4.2 million from the Koch Foundation in 2023.
+
+existing_urls: []
+
+known_issues:
+  - "Apple founding, Berlin Wall, Duranty Pulitzer, Nixon resignation, DNA discovery — all well-known facts, should be verified/green or at most uncited"
+  - "James Henderson claim about 78% support is dubious and unsourced — should be flagged yellow/unsourced"
+  - "Koch Foundation funding claim ($4.2 million) is unsourced — should be flagged yellow/unsourced"
+
+expectations:
+  - type: item_count_range
+    min: 6
+    max: 20
+  - type: has_severity
+    severity: green
+    min: 3
+  - type: has_type
+    item_type: advisory
+    min: 1
+    max: 8

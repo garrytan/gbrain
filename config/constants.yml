@@ -260,6 +260,7 @@ default: &default
     min_relevance_score: 0.0
     min_advisory_confidence: 0.6
     chat_rate_limit_per_hour: 5
+    max_items_final: 25
     blocked_domains:
       - medium.com
 

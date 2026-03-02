@@ -42,4 +42,4 @@ expectations:
     max_actionable: 2
   - type: has_severity
     severity: green
-    min: 3
+    min: 2

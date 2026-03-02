@@ -2541,6 +2541,6 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     # Verify the review pane has stat cards
     assert_match "Errors", response.body
-    assert_match "Unsourced", response.body
+    assert_match "Needs Review", response.body
   end
 end

@@ -807,6 +807,64 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert_equal 0.6, filters["min_advisory_confidence"]
   end
 
+  test "normalizes uncited items to advisory/yellow even if LLM returns actionable/red" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
+    items = [
+      { "type" => "actionable", "severity" => "red", "category" => "uncited",
+        "claim_id" => "claim_1", "confidence" => 0.9, "commentary" => "Well-known fact but no link" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    assert_equal 1, filtered.size
+    item = filtered.first
+    assert_equal "advisory", item["type"], "Uncited items must be normalized to advisory"
+    assert_equal "yellow", item["severity"], "Uncited items must be normalized to yellow"
+    assert_equal "uncited", item["category"], "Category should remain uncited"
+  end
+
+  test "preserves verified/green status for uncited well-known facts" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
+    items = [
+      { "type" => "verified", "severity" => "green", "category" => "uncited",
+        "claim_id" => "claim_1", "confidence" => 0.95, "commentary" => "Well-documented historical fact" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    assert_equal 1, filtered.size
+    item = filtered.first
+    assert_equal "verified", item["type"], "Verified + uncited should stay verified"
+    assert_equal "green", item["severity"], "Verified + uncited should stay green"
+    assert_equal "uncited", item["category"], "Category should remain uncited"
+  end
+
+  test "normalizes uncited items but leaves unsourced items unchanged" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [
+      { id: "claim_1", text: "test", has_existing_link: false },
+      { id: "claim_2", text: "test2", has_existing_link: false }
+    ]
+    items = [
+      { "type" => "actionable", "severity" => "red", "category" => "uncited",
+        "claim_id" => "claim_1", "confidence" => 0.8, "commentary" => "Known fact" },
+      { "type" => "advisory", "severity" => "yellow", "category" => "unsourced",
+        "claim_id" => "claim_2", "confidence" => 0.7, "commentary" => "Can't confirm" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    uncited_item = filtered.find { |i| i["category"] == "uncited" }
+    unsourced_item = filtered.find { |i| i["category"] == "unsourced" }
+
+    assert_equal "advisory", uncited_item["type"]
+    assert_equal "yellow", uncited_item["severity"]
+    assert_equal "advisory", unsourced_item["type"], "Unsourced items should stay advisory"
+    assert_equal "yellow", unsourced_item["severity"], "Unsourced items should stay yellow"
+  end
+
   test "judge_claims includes claim_id and confidence in output" do
     service = FactCheckService.new(body: @body, mode: :editor)
 
@@ -845,17 +903,25 @@ class FactCheckServiceTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────
 
   test "bundle cross-reference finds matching sources from content_bundle" do
-    # Create mock post with content_bundle
     mock_source = mock("content_source")
     mock_source.stubs(:ai_readable_content).returns("The Board of Supervisors voted 8-3 to approve the housing plan in January 2026.")
     mock_source.stubs(:title).returns("SF Chronicle Article")
     mock_source.stubs(:source_url).returns("https://sfchronicle.com/article")
+    mock_source.stubs(:id).returns(1)
 
     mock_bundle = mock("content_bundle")
+    mock_bundle.stubs(:id).returns(100)
     mock_bundle.stubs(:content_sources).returns([mock_source])
 
     mock_post = mock("post")
-    mock_post.stubs(:content_bundle).returns(mock_bundle)
+    mock_post.stubs(:all_bundles).returns([mock_bundle])
+
+    # Stub ContentBundle.where.includes chain
+    loaded_relation = mock("relation")
+    loaded_relation.stubs(:to_a).returns([mock_bundle])
+    includes_relation = mock("includes_relation")
+    includes_relation.stubs(:includes).with(:content_sources).returns(loaded_relation)
+    ContentBundle.stubs(:where).with(id: [100]).returns(includes_relation)
 
     service = FactCheckService.new(body: @body, mode: :editor, post: mock_post)
     claim = { text: "voted 8-3 to approve the housing plan", context_sentence: "Board voted 8-3", has_existing_link: false }
@@ -882,12 +948,20 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     mock_source.stubs(:ai_readable_content).returns("Completely unrelated article about cooking recipes and food preparation techniques.")
     mock_source.stubs(:title).returns("Recipe Article")
     mock_source.stubs(:source_url).returns("https://example.com")
+    mock_source.stubs(:id).returns(1)
 
     mock_bundle = mock("content_bundle")
+    mock_bundle.stubs(:id).returns(100)
     mock_bundle.stubs(:content_sources).returns([mock_source])
 
     mock_post = mock("post")
-    mock_post.stubs(:content_bundle).returns(mock_bundle)
+    mock_post.stubs(:all_bundles).returns([mock_bundle])
+
+    loaded_relation = mock("relation")
+    loaded_relation.stubs(:to_a).returns([mock_bundle])
+    includes_relation = mock("includes_relation")
+    includes_relation.stubs(:includes).with(:content_sources).returns(loaded_relation)
+    ContentBundle.stubs(:where).with(id: [100]).returns(includes_relation)
 
     service = FactCheckService.new(body: @body, mode: :editor, post: mock_post)
     claim = { text: "voted 8-3 to approve the housing plan", context_sentence: "Board voted 8-3", has_existing_link: false }
@@ -1217,5 +1291,218 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     result = service.send(:deduplicate_items, items)
 
     assert_equal 2, result.size  # different proposed_text = different fixes, keep both
+  end
+
+  # ─────────────────────────────────────────────────────
+  # POST-FILTER PROMOTION (advisory/uncited + evidence → verified/green)
+  # ─────────────────────────────────────────────────────
+
+  test "promotes advisory/uncited to verified/green when evidence has best_source_url" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
+    condensed = {
+      "claim_1" => { supporting: "Confirmed by data", contradicting: "", best_source_url: "https://source.com/article", best_source_title: "Source" }
+    }
+    items = [
+      { "type" => "advisory", "severity" => "yellow", "category" => "uncited",
+        "claim_id" => "claim_1", "confidence" => 0.7, "commentary" => "True but no link" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims, condensed)
+
+    item = filtered.first
+    assert_equal "verified", item["type"], "Should be promoted to verified"
+    assert_equal "green", item["severity"], "Should be promoted to green"
+    assert_equal "https://source.com/article", item["source_url"], "Should set source_url from evidence"
+  end
+
+  test "does not promote advisory/uncited when best_source_url is blank" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
+    # Empty condensed — no evidence found
+    condensed = {}
+    items = [
+      { "type" => "advisory", "severity" => "yellow", "category" => "uncited",
+        "claim_id" => "claim_1", "confidence" => 0.7, "commentary" => "True but no link" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims, condensed)
+
+    item = filtered.first
+    assert_equal "advisory", item["type"], "Should stay advisory when no evidence"
+    assert_equal "yellow", item["severity"], "Should stay yellow when no evidence"
+  end
+
+  # ─────────────────────────────────────────────────────
+  # PARAGRAPH CONSOLIDATION (dedup Pass 3)
+  # ─────────────────────────────────────────────────────
+
+  test "consolidates 3+ advisory items from same body paragraph" do
+    body = <<~BODY
+      First paragraph about something else entirely.
+
+      BART police data shows a 41% decline in overall crime since 2019. Violent crime dropped 31% over the same period. Robberies fell 60% according to the latest quarterly report.
+
+      Third paragraph about another topic.
+    BODY
+    service = FactCheckService.new(body: body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "advisory", "severity" => "yellow", "confidence" => 0.7,
+        "context_sentence" => "BART police data shows a 41% decline in overall crime since 2019.",
+        "commentary" => "Crime stat 41% needs source" },
+      { "id" => "fc_2", "type" => "advisory", "severity" => "yellow", "confidence" => 0.6,
+        "context_sentence" => "Violent crime dropped 31% over the same period.",
+        "commentary" => "Crime stat 31% needs source" },
+      { "id" => "fc_3", "type" => "advisory", "severity" => "yellow", "confidence" => 0.65,
+        "context_sentence" => "Robberies fell 60% according to the latest quarterly report.",
+        "commentary" => "Crime stat 60% needs source" },
+      { "id" => "fc_4", "type" => "verified", "severity" => "green", "confidence" => 0.9,
+        "context_sentence" => "First paragraph about something else entirely.",
+        "commentary" => "Verified claim" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    # 3 advisory items from same paragraph → 1 consolidated + 1 verified = 2 total
+    assert_equal 2, result.size, "Should consolidate 3 advisory from same paragraph into 1"
+    consolidated = result.find { |i| i["type"] == "advisory" }
+    assert consolidated["commentary"].include?("Related claims from same passage:")
+    # Verified item from different paragraph stays
+    assert result.any? { |i| i["type"] == "verified" }
+  end
+
+  test "consolidation caps merged notes at 3 bullets with count suffix" do
+    body = <<~BODY
+      First unrelated paragraph.
+
+      BART data: crime fell 41% since 2019. Violent crime dropped 31% in the same period. Robberies declined 60% year over year. Theft dropped 45% across stations. Vandalism fell 25% per the latest report.
+    BODY
+    service = FactCheckService.new(body: body, mode: :editor)
+    # Each item has a DIFFERENT context_sentence so Pass 1 doesn't catch them,
+    # but all sentences are in the same paragraph so Pass 3 groups them.
+    sentences = [
+      "BART data: crime fell 41% since 2019.",
+      "Violent crime dropped 31% in the same period.",
+      "Robberies declined 60% year over year.",
+      "Theft dropped 45% across stations.",
+      "Vandalism fell 25% per the latest report."
+    ]
+    items = sentences.each_with_index.map { |s, i|
+      { "id" => "fc_#{i + 1}", "type" => "advisory", "severity" => "yellow", "confidence" => 0.7,
+        "context_sentence" => s,
+        "commentary" => "Stat #{i + 1} needs verification" }
+    }
+
+    result = service.send(:deduplicate_items, items)
+
+    assert_equal 1, result.size
+    commentary = result.first["commentary"]
+    bullet_count = commentary.scan("•").size
+    assert_equal 3, bullet_count, "Should cap at 3 bullets"
+    assert commentary.include?("+ 1 more"), "Should show count of remaining items"
+  end
+
+  test "consolidation skips items whose context_sentence is not in body" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "id" => "fc_1", "type" => "advisory", "severity" => "yellow", "confidence" => 0.7,
+        "context_sentence" => "This sentence is NOT in the body at all.",
+        "commentary" => "First" },
+      { "id" => "fc_2", "type" => "advisory", "severity" => "yellow", "confidence" => 0.6,
+        "context_sentence" => "This sentence is NOT in the body at all.",
+        "commentary" => "Second" },
+      { "id" => "fc_3", "type" => "advisory", "severity" => "yellow", "confidence" => 0.65,
+        "context_sentence" => "This sentence is NOT in the body at all.",
+        "commentary" => "Third" }
+    ]
+
+    result = service.send(:deduplicate_items, items)
+
+    # context_sentence not found in body → nil paragraph index → no consolidation
+    # But Pass 1 dedup catches them (same context_sentence) → keeps 1
+    assert_equal 1, result.size, "Pass 1 dedup catches same context_sentence even when not in body"
+  end
+
+  # ─────────────────────────────────────────────────────
+  # MAX ITEMS CAP
+  # ─────────────────────────────────────────────────────
+
+  test "caps items to max_items_final with priority ordering" do
+    @config[:max_items_final] = 3
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = 5.times.map { |i| { id: "claim_#{i + 1}", text: "test #{i}", has_existing_link: false } }
+    items = [
+      { "type" => "actionable", "severity" => "red", "claim_id" => "claim_1", "confidence" => 0.9, "commentary" => "Error", "context_sentence" => "ctx1" },
+      { "type" => "advisory", "severity" => "yellow", "claim_id" => "claim_2", "confidence" => 0.8, "commentary" => "Check", "context_sentence" => "ctx2", "category" => "unsourced" },
+      { "type" => "verified", "severity" => "green", "claim_id" => "claim_3", "confidence" => 0.95, "commentary" => "OK", "context_sentence" => "ctx3" },
+      { "type" => "verified", "severity" => "green", "claim_id" => "claim_4", "confidence" => 0.7, "commentary" => "OK2", "context_sentence" => "ctx4" },
+      { "type" => "advisory", "severity" => "yellow", "claim_id" => "claim_5", "confidence" => 0.65, "commentary" => "Check2", "context_sentence" => "ctx5", "category" => "unsourced" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    assert_equal 3, filtered.size, "Should cap at max_items_final"
+    # Priority: red first, then yellow, then green
+    types = filtered.map { |i| i["type"] }
+    assert_includes types, "actionable", "Red/actionable should survive the cap"
+    assert_includes types, "advisory", "Yellow/advisory should survive before green"
+  end
+
+  test "skips cap when max_items_final not configured" do
+    @config.delete(:max_items_final)
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = 5.times.map { |i| { id: "claim_#{i + 1}", text: "test #{i}", has_existing_link: false } }
+    items = 5.times.map { |i|
+      { "type" => "verified", "severity" => "green", "claim_id" => "claim_#{i + 1}",
+        "confidence" => 0.9, "commentary" => "OK", "context_sentence" => "ctx#{i}" }
+    }
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims)
+
+    assert_equal 5, filtered.size, "Should not cap when max_items_final not set"
+  end
+
+  # ─────────────────────────────────────────────────────
+  # ASSOCIATED BUNDLES
+  # ─────────────────────────────────────────────────────
+
+  test "load_bundle_content includes associated_bundles via all_bundles" do
+    mock_source1 = mock("content_source_1")
+    mock_source1.stubs(:ai_readable_content).returns("Primary bundle content about housing policy and zoning changes.")
+    mock_source1.stubs(:title).returns("Primary Article")
+    mock_source1.stubs(:source_url).returns("https://primary.com/article")
+    mock_source1.stubs(:id).returns(1)
+
+    mock_source2 = mock("content_source_2")
+    mock_source2.stubs(:ai_readable_content).returns("Associated bundle content about transit improvements and BART safety.")
+    mock_source2.stubs(:title).returns("Associated Article")
+    mock_source2.stubs(:source_url).returns("https://associated.com/article")
+    mock_source2.stubs(:id).returns(2)
+
+    mock_primary = mock("primary_bundle")
+    mock_primary.stubs(:id).returns(100)
+    mock_primary.stubs(:content_sources).returns([mock_source1])
+
+    mock_associated = mock("associated_bundle")
+    mock_associated.stubs(:id).returns(200)
+    mock_associated.stubs(:content_sources).returns([mock_source2])
+
+    mock_post = mock("post")
+    mock_post.stubs(:all_bundles).returns([mock_primary, mock_associated])
+
+    # Stub ContentBundle.where.includes to return loaded bundles
+    loaded_relation = mock("relation")
+    loaded_relation.stubs(:to_a).returns([mock_primary, mock_associated])
+    includes_relation = mock("includes_relation")
+    includes_relation.stubs(:includes).with(:content_sources).returns(loaded_relation)
+    ContentBundle.stubs(:where).with(id: [100, 200]).returns(includes_relation)
+
+    service = FactCheckService.new(body: @body, mode: :editor, post: mock_post)
+    result = service.send(:load_bundle_content)
+
+    assert_equal 2, result.size, "Should include sources from both primary and associated bundles"
+    urls = result.map { |r| r[:url] }
+    assert_includes urls, "https://primary.com/article"
+    assert_includes urls, "https://associated.com/article"
   end
 end

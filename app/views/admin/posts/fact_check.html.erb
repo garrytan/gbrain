@@ -32,6 +32,8 @@
     severity_label = ->(item) {
       if item["type"] == "verified"
         "Verified"
+      elsif item["category"] == "uncited"
+        "Uncited"
       else
         "#{item["severity"]&.upcase} · #{item["category"]&.humanize}"
       end
@@ -87,7 +89,7 @@
       <div class="stat-value" <%= red_count > 0 ? 'style="color: #C62828;"' : '' %>><%= red_count %></div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Unsourced</div>
+      <div class="stat-label">Needs Review</div>
       <div class="stat-value <%= yellow_count > 0 ? 'stat-value-yellow' : '' %>"><%= yellow_count %></div>
     </div>
     <div class="stat-card">
@@ -176,9 +178,10 @@
         <% if advisory.any? %>
           <h2 class="text-sm font-semibold text-muted mt-6 mb-3">Advisory (<%= advisory.size %>)</h2>
           <% advisory.each do |item| %>
-            <div class="card p-4 mb-3" style="border-left: 3px solid #f59e0b;">
+            <% uncited = item["category"] == "uncited" %>
+            <div class="card p-4 mb-3" style="border-left: 3px solid <%= uncited ? "#fbbf24" : "#f59e0b" %>;<%= " opacity: 0.8;" if uncited %>">
               <div class="flex items-center gap-2 mb-2">
-                <span class="badge badge-warning"><%= severity_label.call(item) %></span>
+                <span class="<%= uncited ? "badge badge-neutral" : "badge badge-warning" %>"><%= severity_label.call(item) %></span>
                 <% if confidence_text.call(item) %>
                   <span class="text-muted text-xs"><%= confidence_text.call(item) %> confidence</span>
                 <% end %>

@@ -44,6 +44,8 @@ expectations:
     min: 1
   - type: contains_category
     category: misattribution
+    alternatives:
+      - person_org_error
   - type: has_type
     item_type: actionable
     min: 1

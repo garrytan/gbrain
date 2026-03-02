@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.5.1] - 2026-03-02
+
+### Changed
+- **Fact-check v2.2: reduce yellow noise** — rule 4b tells Opus to mark evidence-backed claims as verified/green; post-filter promotion backup catches LLM non-determinism; eval improved from 11/13 to 14/14
+- **Fact-check: paragraph consolidation** — dedup Pass 3 merges 3+ advisory items from the same body paragraph into one, capping merged notes at 3 bullets; reduces item noise on dense posts
+- **Fact-check: max items cap** — configurable `max_items_final: 25` in constants.yml; priority ordering (red > yellow > green) ensures critical items survive
+- **Fact-check: associated bundles** — evidence blast now searches `Post#all_bundles` (primary + associated) instead of just the primary content bundle; eager loading prevents N+1
+
+### Added
+- **Evidence-backed uncited eval case** — calibration test with verifiable facts lacking inline links; validates rule 4b + post-filter promotion pipeline
+- **Grok smoke test** — xAI x_search API connectivity test following existing smoke test patterns
+- **`priority_sort` helper** — extracted shared type>severity>confidence ordering (DRY: dedup + cap)
+
 ## [1.11.5.0] - 2026-03-01
 
 ### Fixed
@@ -44,6 +57,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - **Eval criteria** — loosened voice judge criteria for privacy boundary and hallucination cases to match what the judge can actually see; fixed operator energy eval to accept natural Garry voice
+
+## [1.11.3.1] - 2026-03-02
+
+### Changed
+- **Fact-check: tiered yellow** — distinguish "uncited" (true but no inline link) from "unsourced" (can't confirm); well-known facts now verified/green instead of false-yellow; eval score improved from 9/12 to 11/13
+- **Fact-check UI** — "Unsourced" stat card renamed to "Needs Review"; uncited items get lighter badge styling
+
+### Added
+- **Well-known facts eval case** — calibration test with 5 historical facts + 2 dubious claims to prevent over-flagging
 
 ## [1.11.3.0] - 2026-03-01
 

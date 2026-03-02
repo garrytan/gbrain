@@ -17,7 +17,7 @@
 #   ├─ Exa search per claim (diag: raw/blocked/dedup/final logged)
 #   ├─ Captain search per claim (internal KB)
 #   ├─ Grok x_search (attribution + x.com-linked claims)
-#   ├─ Bundle cross-reference (local, no API — searches post's content bundle)
+#   ├─ Bundle cross-reference (local, no API — searches primary + associated bundles)
 #   ├─ Link validation:
 #   │    x.com/twitter.com → XPost.find_by (DB) → XPost.retrieve (API) → fail
 #   │    other URLs → LinkValidatorService HEAD check
@@ -37,8 +37,11 @@
 #   Post-judgment filters ─────────────────────────── instant
 #   ├─ Drop advisory items where claim has working link
 #   ├─ Drop advisory items with confidence < threshold
-#   └─ Auto-flag unsourced claims matching SPECIFICS_PATTERN
-#      (surfaces condensed evidence URLs when available)
+#   ├─ Normalize uncited items to advisory/yellow (unless verified)
+#   ├─ Promote advisory/uncited → verified/green when evidence has best_source_url
+#   ├─ Auto-flag unsourced claims matching SPECIFICS_PATTERN
+#   ├─ Dedup: context, patch, paragraph consolidation
+#   └─ Cap to max_items_final (priority: red > yellow > green)
 #        │
 #        ▼
 #   Position annotation ─────────────────────────── instant
@@ -458,8 +461,8 @@ class FactCheckService
           end
         end
 
-        # Bundle source cross-reference (local, no API)
-        if @post&.content_bundle.present?
+        # Bundle source cross-reference (local, no API — searches primary + associated bundles)
+        if @post&.all_bundles&.any?
           begin
             bundle_sources = search_bundle_sources(claim)
             sources.concat(bundle_sources)
@@ -701,11 +704,46 @@ class FactCheckService
       true
     end
 
+    # Normalize: uncited items must be advisory/yellow UNLESS already verified/green.
+    # verified + uncited = well-known fact with no inline link → stay green.
+    # actionable/red + uncited = LLM misuse → force advisory/yellow.
+    items.each do |item|
+      next unless item["category"] == "uncited"
+      next if item["type"] == "verified"
+      item["type"] = "advisory"
+      item["severity"] = "yellow"
+    end
+
+    # Promote: advisory/uncited with evidence → verified/green
+    # Safety net for when Opus ignores rule 4b and marks advisory despite evidence existing.
+    # Uses dual-key access (matches auto_flag_unsourced_specifics pattern).
+    promoted_count = 0
+    items.each do |item|
+      next unless item["type"] == "advisory" && item["category"] == "uncited"
+      ev = condensed[item["claim_id"].to_s] || condensed[item["claim_id"]] || {}
+      found_url = ev[:best_source_url].presence || ev["best_source_url"].presence
+      next unless found_url
+      item["type"] = "verified"
+      item["severity"] = "green"
+      item["source_url"] ||= found_url
+      promoted_count += 1
+      log "[FactCheckService] Promoted advisory/uncited → verified/green: #{item["claim_id"]} (evidence: #{found_url})"
+    end
+    @tool_log["promoted_count"] = promoted_count if promoted_count > 0
+
     # Auto-flag: catch unsourced specific claims that the LLM skipped
     items = auto_flag_unsourced_specifics(items, claims, condensed)
 
-    # Dedup: collapse items sharing the same context_sentence
+    # Dedup: collapse items sharing the same context_sentence, then consolidate same-paragraph advisories
     items = deduplicate_items(items)
+
+    # Cap: keep most important items if over limit
+    max_final = config[:max_items_final]
+    if max_final && items.size > max_final
+      pre_cap = items.size
+      items = priority_sort(items).first(max_final)
+      log "[FactCheckService] Capped items: #{pre_cap} → #{max_final}"
+    end
 
     filtered_count = original_count - items.size
     auto_flagged = @tool_log["auto_flagged"] || 0
@@ -779,17 +817,7 @@ class FactCheckService
   # ─────────────────────────────────────────────────────────────
 
   def deduplicate_items(items)
-    type_priority = { "actionable" => 0, "advisory" => 1, "verified" => 2 }
-    severity_priority = { "red" => 0, "yellow" => 1, "green" => 2 }
     dedup_count = 0
-
-    pick_keeper = ->(group) {
-      group.min_by { |i|
-        [type_priority[i["type"]] || 9,
-         severity_priority[i["severity"]] || 9,
-         -(i["confidence"].to_f)]
-      }
-    }
 
     # Pass 1: group by context_sentence
     groups = items.group_by { |i| i["context_sentence"].to_s.strip }
@@ -799,7 +827,7 @@ class FactCheckService
         pass1.concat(group)
         next
       end
-      keeper = pick_keeper.call(group)
+      keeper = priority_sort(group).first
       pass1 << keeper
       dedup_count += group.size - 1
       log "[FactCheckService] Deduped (context): kept #{keeper["id"]}, dropped #{(group - [keeper]).map { |i| i["id"] }.join(", ")}"
@@ -817,14 +845,42 @@ class FactCheckService
         pass2.concat(group)
         next
       end
-      keeper = pick_keeper.call(group)
+      keeper = priority_sort(group).first
       pass2 << keeper
       dedup_count += group.size - 1
       log "[FactCheckService] Deduped (patch): kept #{keeper["id"]}, dropped #{(group - [keeper]).map { |i| i["id"] }.join(", ")}"
     end
 
+    # Pass 3: consolidate advisory items from same body paragraph
+    paragraphs = @body.to_s.split(/\n\n+/)
+    find_para_idx = ->(ctx) {
+      return nil if ctx.blank?
+      search = ctx.strip.truncate(80, omission: "")
+      paragraphs.index { |p| p.include?(search) }
+    }
+
+    para_groups = pass2.group_by { |i|
+      next nil unless i["type"] == "advisory"
+      find_para_idx.call(i["context_sentence"])
+    }
+    pass3 = []
+    para_groups.each do |key, group|
+      if group.size <= 2 || key.nil?
+        pass3.concat(group)
+        next
+      end
+      keeper = priority_sort(group).first
+      others = group - [keeper]
+      notes = others.first(3).map { |i| "• #{i["commentary"].to_s.truncate(120)}" }
+      notes << "+ #{others.size - 3} more" if others.size > 3
+      keeper["commentary"] = "#{keeper["commentary"]}\n\nRelated claims from same passage:\n#{notes.join("\n")}"
+      pass3 << keeper
+      dedup_count += others.size
+      log "[FactCheckService] Consolidated (paragraph): kept #{keeper["id"]}, merged #{others.map { |i| i["id"] }.join(", ")}"
+    end
+
     @tool_log["deduped_count"] = dedup_count
-    pass2
+    pass3
   end
 
   # ─────────────────────────────────────────────────────────────
@@ -923,7 +979,9 @@ class FactCheckService
       For each claim below, extract the most relevant supporting and contradicting evidence from the provided sources.
       Be specific — quote exact numbers, dates, or statements from the sources.
       If no relevant evidence exists, say "No evidence found."
-      Pick the single best source URL for each claim.
+      Pick the single best source URL for each claim. Return the URL even when the evidence is
+      circumstantial or indirect (same topic, same people, same event). Only return empty when
+      NO search result is even tangentially relevant to this specific claim.
 
       #{claim_blocks}
     PROMPT
@@ -988,15 +1046,35 @@ class FactCheckService
       - advisory: Commentary only, no text replacement (e.g., "consider adding a source")
       - verified: Confirmed accurate by evidence
 
-      Categories: factual_error, libel_risk, broken_link, misattribution, unsourced, person_org_error
+      Categories: factual_error, libel_risk, broken_link, misattribution, unsourced, uncited, person_org_error
+      - "unsourced" = claim cannot be confirmed (evidence absent/inconclusive AND you don't know if it's true)
+      - "uncited" = claim is factually correct (you are confident) but the post lacks an inline citation link
 
       CALIBRATION RULES (follow these strictly):
       1. REPORT A VERDICT FOR EVERY CLAIM. Every claim_id must appear in your output with a type (actionable, advisory, or verified) and severity (red, yellow, green). Do not skip claims.
       2. Embedded tweets ({{tweet:URL}}) ARE primary sources. If a claim cites an embedded tweet, it IS sourced — mark as verified/green unless the claim misquotes the tweet.
       3. Claims with working markdown links are SOURCED. Default to verified/green unless evidence contradicts the linked source.
-      4. Widely-known, easily-verifiable facts (e.g., "Apple makes the iPhone", "San Francisco is in California") → verified/green even without evidence.
+      4. Widely-known, easily-verifiable facts → verified/green even without external evidence.
+         Examples: "Nixon resigned in 1974", "the Berlin Wall fell in 1989", "Walter Duranty won a
+         Pulitzer Prize for NYT coverage of the Soviet Union", "revolutionary courts executed hundreds
+         after the 1979 Iranian revolution", "US Ambassador Sullivan described Khomeini's potential
+         role as Gandhi-like." If you KNOW a fact is true from your training data and it is
+         uncontroversial among historians, mark it verified/green with commentary noting "widely
+         documented." Do NOT mark a well-known fact as advisory/yellow just because the post lacks
+         an inline link.
+      4b. EVIDENCE-BACKED CLAIMS → verified/green. When the evidence section for a claim
+         contains a best_source_url AND your own analysis confirms the claim is accurate,
+         mark as verified/green (with category "uncited" if no inline link exists). The
+         presence of supporting evidence from the search makes it verified — do not mark
+         as advisory/yellow just because the post itself lacks an inline citation link.
+         The evidence blast already found the source; note it in source_url for the editor.
       5. UNSOURCED SPECIFICS MUST BE FLAGGED. Any claim containing specific numbers, dollar amounts, percentages, dates, vote tallies, or named statistics that lacks an inline citation or supporting evidence → advisory/yellow with category "unsourced". The reader deserves to know which claims are unverified.
       6. When evidence is absent or inconclusive, the correct response is advisory/yellow — NOT to skip the claim. "No evidence found" means the claim is unsourced, which is itself worth flagging.
+      6b. UNCITED vs UNSOURCED distinction. When a claim is factually correct (you are confident
+         it is true) but the post does not include an inline citation link, use category "uncited"
+         (not "unsourced"). Reserve category "unsourced" for claims you genuinely cannot confirm —
+         where the evidence is absent or inconclusive AND you don't know from your own knowledge
+         whether it's true. "Uncited" = true but needs a link. "Unsourced" = can't tell if true.
       7. Reserve red/actionable for: (a) evidence CONTRADICTS the claim (wrong number, wrong date),
          (b) MISATTRIBUTION — quote or action attributed to the wrong person, (c) libel risk, (d) broken link.
          For red/actionable items, ALWAYS provide current_text (exact substring from the POST BODY section below)
@@ -1010,10 +1088,13 @@ class FactCheckService
          current_text/proposed_text. Do NOT hedge with advisory/yellow when you are confident about the error.
          Similarly, if a link is shown as BROKEN in the "Link check" field, flag it as red/actionable with
          category "broken_link".
+      10. SELF-CONSISTENCY CHECK. If your commentary says a claim is "well-documented", "widely cited",
+         "well-established", or "well-known", your verdict MUST be verified/green — not advisory/yellow.
+         Do not contradict your own analysis.
 
       Confidence scoring rubric (confidence = how sure you are about YOUR VERDICT, not the claim):
       - 0.9-1.0: Certain — evidence directly confirms or contradicts; or claim is obviously unsourced
-      - 0.7-0.8: High — strong evidence supports your verdict; or claim clearly lacks citation
+      - 0.7-0.8: High — strong evidence supports your verdict; or claim clearly lacks citation; or claim is true but uncited (you are confident in the fact, just noting the missing link)
       - 0.5-0.6: Moderate — some evidence but incomplete
       - 0.3-0.4: Low — genuinely unsure what verdict to assign
       IMPORTANT: When a claim has NO inline link and NO evidence was found, your verdict
@@ -1105,7 +1186,8 @@ class FactCheckService
                 confidence: { type: "number", description: "Confidence in this assessment (0.0-1.0)" },
                 type: { type: "string", enum: %w[actionable advisory verified], description: type_desc },
                 severity: { type: "string", enum: %w[red yellow green], description: severity_desc },
-                category: { type: "string", enum: %w[factual_error libel_risk broken_link misattribution unsourced person_org_error] },
+                # Keep in sync: judgment_prompt categories list + fact_check.html.erb rendering
+                category: { type: "string", enum: %w[factual_error libel_risk broken_link misattribution unsourced uncited person_org_error] },
                 commentary: { type: "string", description: "Explanation of the finding" },
                 current_text: { type: "string", description: "Exact substring from the post (for actionable items)" },
                 proposed_text: { type: "string", description: "Corrected text (for actionable items)" },
@@ -1119,6 +1201,21 @@ class FactCheckService
         },
         required: ["items"]
       }
+    }
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # PRIORITY SORT: shared ordering for dedup + cap
+  #   actionable > advisory > verified, red > yellow > green,
+  #   then highest confidence
+  # ─────────────────────────────────────────────────────────────
+
+  TYPE_PRIORITY = { "actionable" => 0, "advisory" => 1, "verified" => 2 }.freeze
+  SEVERITY_PRIORITY = { "red" => 0, "yellow" => 1, "green" => 2 }.freeze
+
+  def priority_sort(items)
+    items.sort_by { |i|
+      [TYPE_PRIORITY[i["type"]] || 9, SEVERITY_PRIORITY[i["severity"]] || 9, -(i["confidence"].to_f)]
     }
   end
 
@@ -1155,9 +1252,15 @@ class FactCheckService
 
   def load_bundle_content
     @bundle_content_cache ||= begin
-      return [] unless @post&.content_bundle
+      bundles = @post&.all_bundles || []
+      return [] if bundles.empty?
 
-      @post.content_bundle.content_sources.filter_map do |cs|
+      # Eager load to prevent N+1 (follows PostPromptBuilder pattern)
+      loaded = ContentBundle.where(id: bundles.map(&:id))
+                            .includes(:content_sources)
+                            .to_a
+
+      loaded.flat_map(&:content_sources).uniq.filter_map do |cs|
         content = cs.ai_readable_content
         next unless content.present? && content.length > 50
         { title: cs.title.presence || cs.source_url, url: cs.source_url, content: content }
