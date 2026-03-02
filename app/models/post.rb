@@ -148,6 +148,10 @@ class Post < ApplicationRecord
   before_destroy :cache_slug_for_rag_removal, prepend: true
   after_destroy_commit :remove_from_rag
 
+  # Sync linked article idea status when post generation completes or post is rejected
+  after_update_commit :sync_article_idea_status,
+    if: -> { !self.class.skip_callbacks_for_import && article_idea_id.present? && (saved_change_to_status? || saved_change_to_generation_status?) }
+
   def published?
     status == "published"
   end
@@ -499,6 +503,16 @@ class Post < ApplicationRecord
   end
 
   private
+
+  def sync_article_idea_status
+    return unless article_idea
+
+    if status == "rejected"
+      article_idea.update!(status: "skipped")
+    elsif generation_status == "generated" && article_idea.generating?
+      article_idea.update!(status: "generated")
+    end
+  end
 
   def should_sync_to_rag?
     return false if self.class.skip_callbacks_for_import

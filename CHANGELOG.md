@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.7.0] - 2026-03-02
+
+### Fixed
+- **Article ideas stuck in inbox after post generation/rejection** — added `after_update_commit` callback on Post to sync linked ArticleIdea status: transitions to "generated" when post generation completes, "skipped" when post is rejected
+- **Generating ideas no longer block inbox** — removed "generating" status from needs_review filter so ideas leave "To Review" immediately when generation starts (appear only in "All" while generating)
+- **Default generation tier was LFG instead of Quick** — InboxQueue React component defaulted to LFG mode; now defaults to Quick
+
 ## [1.11.6.0] - 2026-03-02
 
 ### Changed

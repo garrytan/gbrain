@@ -1124,6 +1124,22 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert sent.any?, "Should have generated (sent) article ideas in sent filter"
   end
 
+  test "idea with rejected post does not appear in needs_review inbox" do
+    idea = article_ideas(:generating_idea)
+    idea.post.update_columns(article_idea_id: idea.id) # link both sides
+    idea.post.reject!
+    idea.reload
+    assert_equal "skipped", idea.status
+
+    get admin_inbox_index_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    idea_items = data["items"].select { |i| i["type"] == "article_idea" }
+    idea_ids = idea_items.map { |i| i["id"] }
+    refute_includes idea_ids, "idea_#{idea.id}", "Rejected-post idea should not appear in needs_review"
+  end
+
   # ─── Non-admin rejected ─────────────────────────────────────
 
   test "non-admin cannot access article_idea_detail" do

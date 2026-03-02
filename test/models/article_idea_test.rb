@@ -124,17 +124,17 @@ class ArticleIdeaTest < ActiveSupport::TestCase
     assert_not_includes results, article_ideas(:skipped_idea)
   end
 
-  test "for_inbox excludes generated and skipped ideas" do
+  test "for_inbox excludes generating, generated, and skipped ideas" do
     results = ArticleIdea.for_inbox
 
-    # Should include pending, enriching, enriched, generating, failed
+    # Should include pending, enriching, enriched, failed
     assert_includes results, article_ideas(:pending_idea)
     assert_includes results, article_ideas(:enriching_idea)
     assert_includes results, article_ideas(:enriched_idea)
-    assert_includes results, article_ideas(:generating_idea)
     assert_includes results, article_ideas(:failed_idea)
 
-    # Should exclude generated and skipped
+    # Should exclude generating (post in progress), generated, and skipped
+    assert_not_includes results, article_ideas(:generating_idea)
     assert_not_includes results, article_ideas(:generated_idea)
     assert_not_includes results, article_ideas(:skipped_idea)
   end

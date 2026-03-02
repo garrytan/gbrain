@@ -254,7 +254,7 @@ class Admin::InboxController < Admin::BaseController
     when "sent"
       ArticleIdea.where(status: "generated")
     else # needs_review
-      ArticleIdea.where(status: %w[pending enriching enriched generating failed])
+      ArticleIdea.where(status: %w[pending enriching enriched failed])
     end
 
     if query.present?
@@ -312,7 +312,7 @@ class Admin::InboxController < Admin::BaseController
       case status
       when "skipped" then counts[:skipped] += count
       when "generated" then counts[:sent] += count
-      when "pending", "enriching", "enriched", "generating", "failed"
+      when "pending", "enriching", "enriched", "failed"
         counts[:needs_review] += count
       end
     end

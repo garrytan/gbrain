@@ -717,7 +717,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   const { splitPct, onMouseDown: onSplitterMouseDown } = useDraftSplitter(splitContainerRef);
 
   // ─── Article idea state ────────────────────────────────────
-  const [selectedTier, setSelectedTier] = useState<'quick' | 'lfg'>('lfg');
+  const [selectedTier, setSelectedTier] = useState<'quick' | 'lfg'>('quick');
   const isIdeaSelected = typeof selectedId === 'string' && selectedId.startsWith('idea_');
   const selectedIdeaNumericId = isIdeaSelected ? parseInt((selectedId as string).replace('idea_', ''), 10) : null;
 

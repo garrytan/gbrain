@@ -3,10 +3,11 @@
 # State machine (single status column):
 #
 #   pending ──→ enriching ──→ enriched ──→ generating ──→ generated
-#     │              │                         │
-#     │              ▼                         ▼
-#     │           failed                    failed
-#     │
+#     │              │                     │   │
+#     │              ▼                     │   ▼
+#     │           failed                   │ failed
+#     │                                    │
+#     │                                    └──→ skipped (post rejected)
 #     └──→ skipped (admin skip)
 #               │
 #               └──→ pending (admin unskip)
@@ -28,5 +29,5 @@ class ArticleIdea < ApplicationRecord
   }
 
   scope :needs_review, -> { where(status: "enriched").where(admin_read_at: nil) }
-  scope :for_inbox, -> { where.not(status: %w[generated skipped]) }
+  scope :for_inbox, -> { where.not(status: %w[generating generated skipped]) }
 end

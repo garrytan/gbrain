@@ -1580,4 +1580,67 @@ class PostTest < ActiveSupport::TestCase
     post.fact_check_reviewed_at = nil
     refute post.fact_check_reviewed?
   end
+
+  # ─── sync_article_idea_status callback ──────────────────────
+  #
+  # In production, PostCreationService links both sides:
+  #   Post.create!(article_idea: idea)       → sets post.article_idea_id
+  #   idea.update!(post: post, status: ...)  → sets idea.post_id
+  # Fixtures only set idea.post_id, so tests must link both sides explicitly.
+
+  test "rejecting post sets linked article idea to skipped" do
+    idea = article_ideas(:generating_idea)
+    post = idea.post
+    post.update_columns(article_idea_id: idea.id) # link both sides (fixture only sets idea→post)
+    assert_equal "generating", idea.status
+
+    post.reject!
+
+    idea.reload
+    assert_equal "skipped", idea.status
+  end
+
+  test "completing generation sets linked article idea to generated" do
+    idea = article_ideas(:generating_idea)
+    post = idea.post
+    post.update_columns(article_idea_id: idea.id, generation_status: "generating")
+    assert_equal "generating", idea.status
+
+    post.update!(generation_status: "generated")
+
+    idea.reload
+    assert_equal "generated", idea.status
+  end
+
+  test "generation complete does not overwrite already-skipped idea" do
+    idea = article_ideas(:generating_idea)
+    post = idea.post
+    post.update_columns(article_idea_id: idea.id, generation_status: "generating")
+    idea.update_columns(status: "skipped") # admin skipped while generating
+
+    post.update!(generation_status: "generated")
+
+    idea.reload
+    assert_equal "skipped", idea.status, "Should not overwrite admin's skip decision"
+  end
+
+  test "rejecting post without linked article idea is a no-op" do
+    post = posts(:draft_post)
+    assert_nil post.article_idea_id
+
+    assert_nothing_raised { post.reject! }
+    assert_equal "rejected", post.status
+  end
+
+  test "updating post title does not touch linked idea status" do
+    idea = article_ideas(:generating_idea)
+    post = idea.post
+    post.update_columns(article_idea_id: idea.id)
+    assert_equal "generating", idea.status
+
+    post.update!(title: "New title that should not affect idea")
+
+    idea.reload
+    assert_equal "generating", idea.status, "Title change should not trigger idea sync"
+  end
 end
