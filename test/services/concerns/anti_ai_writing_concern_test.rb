@@ -58,12 +58,9 @@ class AntiAiWritingConcernTest < ActiveSupport::TestCase
     refute_includes guide, "Voice Energy Exemption"
   end
 
-  test "dont_sound_like_ai_guide with community_defense includes Voice Energy Exemption" do
+  test "dont_sound_like_ai_guide with community_defense no longer includes Voice Energy Exemption" do
     guide = @writer.dont_sound_like_ai_guide(article_type: "community_defense")
-    assert_includes guide, "Voice Energy Exemption"
-    assert_includes guide, "manifesto closings"
-    assert_includes guide, "crescendo"
-    assert_includes guide, "personal experience"
+    refute_includes guide, "Voice Energy Exemption"
   end
 
   test "dont_sound_like_ai_guide with policy_argument does not include Voice Energy Exemption" do
@@ -74,5 +71,10 @@ class AntiAiWritingConcernTest < ActiveSupport::TestCase
   test "dont_sound_like_ai_guide with tech_showcase does not include Voice Energy Exemption" do
     guide = @writer.dont_sound_like_ai_guide(article_type: "tech_showcase")
     refute_includes guide, "Voice Energy Exemption"
+  end
+
+  test "dont_sound_like_ai_guide never uses the word ordinary" do
+    guide = @writer.dont_sound_like_ai_guide(article_type: "policy_argument")
+    refute_match(/\bordinary\b/i, guide, "Guide should not contain 'ordinary' — use 'clear' or 'direct' instead")
   end
 end

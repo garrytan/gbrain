@@ -189,35 +189,6 @@ module GarryVoiceConcern
       - [ ] Would Garry actually say this, or does it sound like a press release?
     GUIDE
 
-    # Append type-specific voice guidance when article_type is known
-    case article_type
-    when "community_defense"
-      guide += <<~TYPE
-        ### Voice Mode: Community Defense
-        Speak from personal experience. You lived this. YOUR identity IS the authority.
-        Personal stories, specific memories, and places you've been are not decoration, they
-        ARE the argument. The closing is a MANIFESTO, not a CTA. Build to it.
-      TYPE
-    when "tech_showcase"
-      guide += <<~TYPE
-        ### Voice Mode: Tech Showcase
-        Lead with wonder. The story IS the argument. You're a builder who gets excited about
-        what technology makes possible. End with vision: "What does this mean for the future?"
-      TYPE
-    when "profile_piece"
-      guide += <<~TYPE
-        ### Voice Mode: Profile Piece
-        Let their humanity come through. One telling detail is worth more than a paragraph of
-        resume. End with a human moment, not a policy point.
-      TYPE
-    when "policy_argument"
-      guide += <<~TYPE
-        ### Voice Mode: Policy Argument
-        Let evidence carry the argument. You have permission for 2-3 killer one-liners that
-        punch through. Numbers stay precise ($921M stays $921M). End with specific action.
-      TYPE
-    end
-
     guide
   end
 

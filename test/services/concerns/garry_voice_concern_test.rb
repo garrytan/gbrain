@@ -160,28 +160,31 @@ class GarryVoiceConcernTest < ActiveSupport::TestCase
     refute_includes guide, "Policy Argument"
   end
 
-  test "garry_voice_guide with community_defense includes personal voice guidance" do
+  # Type-specific blocks removed — they duplicated Article Engine in PostPromptBuilder.
+  # garry_voice_guide now returns base guide only, regardless of article_type.
+
+  test "garry_voice_guide with community_defense returns base guide without type-specific block" do
     guide = @service.garry_voice_guide(article_type: "community_defense")
-    assert_includes guide, "Community Defense"
-    assert_includes guide, "personal experience"
-    assert_includes guide, "identity"
+    assert_includes guide, "Core Philosophy"
+    assert_includes guide, "Signature Patterns"
+    refute_includes guide, "Voice Mode: Community Defense"
   end
 
-  test "garry_voice_guide with tech_showcase includes wonder guidance" do
+  test "garry_voice_guide with tech_showcase returns base guide without type-specific block" do
     guide = @service.garry_voice_guide(article_type: "tech_showcase")
-    assert_includes guide, "Tech Showcase"
-    assert_includes guide, "wonder"
+    assert_includes guide, "Core Philosophy"
+    refute_includes guide, "Voice Mode: Tech Showcase"
   end
 
-  test "garry_voice_guide with profile_piece includes humanity guidance" do
+  test "garry_voice_guide with profile_piece returns base guide without type-specific block" do
     guide = @service.garry_voice_guide(article_type: "profile_piece")
-    assert_includes guide, "Profile Piece"
-    assert_includes guide, "humanity"
+    assert_includes guide, "Core Philosophy"
+    refute_includes guide, "Voice Mode: Profile Piece"
   end
 
-  test "garry_voice_guide with policy_argument includes evidence guidance" do
+  test "garry_voice_guide with policy_argument returns base guide without type-specific block" do
     guide = @service.garry_voice_guide(article_type: "policy_argument")
-    assert_includes guide, "Policy Argument"
-    assert_includes guide, "evidence"
+    assert_includes guide, "Core Philosophy"
+    refute_includes guide, "Voice Mode: Policy Argument"
   end
 end

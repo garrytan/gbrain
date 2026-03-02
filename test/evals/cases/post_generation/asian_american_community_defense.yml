@@ -25,8 +25,8 @@ expectations:
     max_chars: 300
 
   # Quality check — community_defense archetype
-  # Lower pg_approval threshold (0.35) because manifesto register triggers PG's
-  # "this is rhetoric" reflex, but the THINKING should still be sharp.
+  # pg_approval removed: manifesto register triggers PG's rhetoric reflex,
+  # contradicting the archetype's core purpose.
   - type: quality_check
     criteria:
       voice_fidelity: 0.8
@@ -35,4 +35,3 @@ expectations:
       screenshottable_line: 0.5
       headline_quality: 0.6
       personal_voice_preserved: 0.6
-      pg_approval: 0.35

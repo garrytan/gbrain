@@ -73,6 +73,39 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_equal "Hook", result["hook"]
   end
 
+  test "normalize_outline extracts JSON from text-prefixed string" do
+    outline_hash = { "article_type" => "policy_argument", "hook" => "Great hook", "sections" => [] }
+    prefixed_string = "Here is the outline:\n#{JSON.generate(outline_hash)}"
+
+    result = @harness.send(:normalize_outline, prefixed_string)
+
+    assert_instance_of Hash, result
+    assert_equal "policy_argument", result["article_type"]
+    assert_equal "Great hook", result["hook"]
+  end
+
+  test "normalize_outline sends Sentry warning when outline is truly unparseable" do
+    sentry_mock = mock("Sentry")
+    sentry_mock.expects(:capture_message).with(
+      "Outline discarded: unparseable string",
+      has_entries(level: :warning)
+    ).once
+
+    # Temporarily replace Sentry constant
+    Object.const_set(:Sentry, sentry_mock) unless defined?(Sentry)
+    original_sentry = Sentry if defined?(Sentry) && Sentry != sentry_mock
+    Object.send(:remove_const, :Sentry) if original_sentry
+    Object.const_set(:Sentry, sentry_mock)
+
+    begin
+      result = @harness.send(:normalize_outline, "totally invalid not json at all")
+      assert_nil result
+    ensure
+      Object.send(:remove_const, :Sentry)
+      Object.const_set(:Sentry, original_sentry) if original_sentry
+    end
+  end
+
   # ─────────────────────────────────────────────────────────
   # build_research_context
   # ─────────────────────────────────────────────────────────

@@ -4,6 +4,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ## P0: Do Now
 
+### Post Generation
+- [ ] **Phase 1 outline missing ~32% of the time — no retry, no alerting** — `PostResearchService` marks `outline` as `required` in the `complete_research` tool schema, but the LLM omits it ~32% of the time (6/19 eval cases). When this happens: no outline → no featured image → no structural planning for Phase 2 → lower quality post. The pipeline silently degrades (`log_warn` at `post_generation_core.rb:126`, no Sentry, no retry). **Fix:** (1) Detect missing outline in `complete_research` response, (2) retry Phase 1 once with a nudge like "You MUST include the outline field", (3) add Sentry alerting when outline is still missing after retry so we can track the rate. **Root cause:** LLM compliance with `required` fields in large tool schemas is imperfect — the outline schema is deeply nested (~140 lines) and gets deprioritized when the research context is rich. **Files:** `app/services/post_research_service.rb` (retry logic around line 145-150), `app/services/concerns/post_generation_core.rb:126` (add Sentry). **Impact:** Silent quality degradation on ~1/3 of posts. Featured images missing. Phase 2 writing unstructured.
+
 ### X Thread Posting
 - [x] **Upload media integration test** — DONE (v1.7.0.0): Happy-path test with `fixture_file_upload` that creates ContentMedia.
 - [x] **Drag-to-reorder tweets** — DONE (v1.7.0.0): `@dnd-kit` + `MOVE_TWEET` reducer action + SortableTweetCard wrapper.
@@ -13,6 +16,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [x] **Tool failure resilience in ToolCallingLoop** — DONE: Added per-tool `rescue => e` in execute_tool_calls. On error, feeds error message back to LLM as `tool_result` with `is_error: true` so it can retry or pivot. Logs error in tool_call_log with error class. Emits `:tool_error` callback. All 4 consumers (ChatResponderService, ResponseGenerationService, XThreadDesignerService, ApplicantAffinityScorer) benefit automatically.
 
 ## P1: Should Do Soon
+
+### Post Generation
+- [ ] **Long tweet embed redesign** — Instead of embedding long tweets (>280 chars) as `{{tweet:URL}}` iframes (which hide content behind "Show more"), blockquote the relevant segment and link to the original tweet. This fixes the `no_embed_repetition` contradiction where the body must repeat hidden tweet content to surface it for readers. Needs new `{{blockquote:URL|text}}` template syntax in `PostContentRenderer`, update to `PostPromptBuilder` embed guidance, and updated `long_tweet_continuation` eval case. **Files:** `app/helpers/post_content_helper.rb` (template renderer), `app/services/post_prompt_builder.rb` (embed guidance), `test/evals/cases/post_generation/long_tweet_continuation.yml`. **Depends on:** v3 prompt changes shipped and eval baseline established.
 
 ### X Thread Posting
 - [ ] **Auto-thread on post publish** — When a Post is published, automatically generate an XThread and schedule it. Add callback/job in `Post#publish!` that creates XThread + `XThreadDesignJob`, auto-schedules after generation completes. Admin can still review/edit before scheduled time. **Depends on:** X Thread v1 proven reliable with manual posting first.

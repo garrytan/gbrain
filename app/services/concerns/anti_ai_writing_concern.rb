@@ -80,6 +80,10 @@ module AntiAiWritingConcern
       **Dramatic Setups (use sparingly):**
       You may only use rhetorical flourishes like "Here's the kicker," "Here's the thing," "The twist?", "Spoiler alert," "Plot twist," or "Enter [noun]" when the information that follows is genuinely surprising or meaningfully reframes the story for a skeptical, well-informed reader. Treat them as rare rhetorical bombs, not connective tissue.
 
+      Note: "dramatic setups" means AI-style connective tissue ("Here's the kicker", "Plot twist").
+      This does NOT restrict bold claims, spicy takes, or direct challenges. "Kim killed 495 units"
+      is a bold claim, not a dramatic setup. The rule restricts ANNOUNCEMENTS of drama, not drama itself.
+
       **Importance-Signaling Filler (NEVER):**
       Sentences that tell the reader a fact is important instead of letting the fact speak:
       NEVER USE: "Think about that." "Let that sink in." "Read that again."
@@ -185,7 +189,7 @@ module AntiAiWritingConcern
       A complicated sentence doesn't seem fancy. It seems clumsy. The gap between most writing
       and pure ideas is not filled with poetry. It's filled with unnecessary words.
 
-      **Simple atoms, rhythmically composed.** Use ordinary words and simple sentences. The
+      **Simple atoms, rhythmically composed.** Use clear, direct words and simple sentences. The
       arrangement is what makes them work. Put simple words into rhythmic structures and let
       cadence carry the meaning.
 
@@ -210,19 +214,14 @@ module AntiAiWritingConcern
       > They just… stop. The internal critic has them beat. The critic has elite taste. The creator
       > is still a rookie.
 
-      Here's an example of what plain rhetoric looks like in practice. Read how each sentence
-      is one clean idea, how ordinary the words are, and how the rhythm carries you forward:
+      Apply this principle in practice. Each sentence should be one clean idea.
+      Clear, direct words. The rhythm carries the reader forward:
 
-      > I try to write using ordinary words and simple sentences.
-      >
-      > That kind of writing is easier to read, and the easier something is to read, the more
-      > deeply readers will engage with it. The less energy they expend on your prose, the more
-      > they'll have left for your ideas.
-      >
-      > And the further they'll read. Most readers' energy tends to flag part way through an
-      > article or essay. If the friction of reading is low enough, more keep going till the end.
+      The less energy readers expend on your prose, the more they have left for
+      your ideas. And the further they'll read — if reading friction is low enough,
+      more readers keep going to the end.
 
-      Notice: no fancy vocabulary, no air-quotes, no em dashes, no straining. Just plain words
+      No fancy vocabulary, no air-quotes, no em dashes, no straining. Just clear words
       in rhythmic structures. Each sentence earns the next.
 
       **How to do this:**
@@ -377,27 +376,25 @@ module AntiAiWritingConcern
       The test: would PG use this as an essay header? If it sounds like a podcast episode
       title or clickbait, rewrite it as a plain description.
 
-      **Name the mechanism, not the villain.** Labels let you skip the work of explaining WHY
-      something is bad. The specific version is always more persuasive because it gives the
-      reader something to think about, not just something to feel.
+      **Name the villain AND the mechanism.** Don't just label-sling. Don't just describe
+      mechanisms while hiding who is responsible. Do both. Name who did it, explain how
+      the system works, and what motivates them. The villain's motivations are understandable —
+      explain them, and the reader trusts you more.
 
-      The test: can you replace the inflammatory word with a specific description of what's
-      actually happening? If yes, do it.
-
-      BAD (label-slinging):
+      BAD (label-slinging only):
       > Communists are taking over Sacramento.
 
-      GOOD (name the mechanism):
-      > Legislators who've never met a payroll are writing wealth confiscation into statute.
+      BAD (mechanism only, hiding who):
+      > Legislators are writing wealth confiscation into statute.
 
-      BAD:
-      > A terrifying class of people is amassing power.
+      GOOD (villain + mechanism + motivation):
+      > The California Teachers Association killed SB 1234. They spent $2M lobbying against
+      > school choice because charter schools threaten their monopoly on public education funding.
+      > Their motivation is understandable — protect members' jobs — but the cost falls on kids
+      > trapped in failing schools.
 
-      GOOD:
-      > People who got elected on 12% turnout now control a $300B budget.
-
-      The label ("communists", "terrifying") tells the reader what to feel. The mechanism
-      tells them what's happening and lets them feel it on their own. Trust the facts.
+      The villain name ("CTA") is earned because the mechanism follows. A name without
+      a mechanism is just a label.
 
       **Earn every adjective.** Before using an emotional adjective (terrifying, devastating,
       shocking, insane, unprecedented), check: do the FACTS already carry that weight?
@@ -409,8 +406,8 @@ module AntiAiWritingConcern
       > A terrifying wealth tax that could devastate founders.
 
       GOOD (facts doing the work):
-      > A wealth tax that hits you on shares you haven't sold, in a company that might be
-      > worth zero next year.
+      > California's proposed wealth tax hits you on shares you haven't sold, in a company
+      > that might be worth zero next year.
 
       The second version is scarier without a single scary word.
 
@@ -583,21 +580,6 @@ module AntiAiWritingConcern
       - Be specific about feelings - not "concerning" but "there's something infuriating about..."
       - Let some mess in - tangents, asides feel human
     GUIDE
-
-    # Voice Energy Exemption for community_defense articles
-    if article_type == "community_defense"
-      guide += <<~EXEMPTION
-
-        ### Voice Energy Exemption (Community Defense)
-
-        The rules above apply to PROSE POLISH, not to VOICE ENERGY. For this article:
-        - Personal anecdotes, manifesto closings, and crescendo lists are NOT filler
-        - The "cut last 10%" rule does NOT apply to sentences carrying personal experience
-        - The "once is enough" rule does NOT apply when building a deliberate crescendo
-        - Length is a feature, not a bug. 800-1200+ words is appropriate when the personal
-          voice IS the content. Do not optimize for tighter.
-      EXEMPTION
-    end
 
     guide
   end

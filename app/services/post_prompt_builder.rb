@@ -138,7 +138,7 @@ class PostPromptBuilder
 
       ### Title & Subtitle
 
-      1. **Title**: Provocative, attention-grabbing. 5-10 words max. Think tabloid energy but smart.
+      1. **Title**: Provocative, attention-grabbing. 5-10 words ideal, 12 words HARD MAX. Think tabloid energy but smart.
          Headlines should contain a specific number or proper noun. Create conflict. Be clickable
          outside your audience (someone who doesn't follow Bay Area politics should still want to read it).
          - BAD: "SF Supervisors Consider New Tax Policy" (boring, no conflict)
@@ -150,7 +150,7 @@ class PostPromptBuilder
          - BAD: "New taxes being considered by city officials"
          - GOOD: "They promised relief. Now they're breaking the deal while downtown dies."
 
-      3. **TLDR**: 1-2 sentences. Direct, specific, punchy.
+      3. **TLDR**: 1-2 sentences, max 300 characters. Direct, specific, punchy.
          - If longer than 20 words, use **bold** on the single most important phrase (5-10 words)
          - Example: "The UC Regents have finally admitted what parents knew all along: **the SAT ban was a mistake**."
 
@@ -1501,6 +1501,11 @@ class PostPromptBuilder
         protected from the "cut last 10%" rule. When your identity and your community are the
         subject, length is a feature. 800-1200+ words is appropriate.
 
+        **Exemptions for community defense:**
+        - The "once is enough" rule does NOT apply when building a deliberate crescendo
+        - Personal anecdotes, manifesto closings, and crescendo lists are NOT filler
+        - Personal experience sentences are exempt from the "cut last 10%" rule
+
         For the headline: center community strength, not the opponent's language.
       TYPE
     when "tech_showcase"
@@ -1557,6 +1562,15 @@ class PostPromptBuilder
         of taking a position. End with a statement.
       TYPE
     end
+
+    voice += <<~BRIDGE
+
+      **PLAIN RHETORIC + STRONG VOICE (complementary, not contradictory):**
+      Plain rhetoric = HOW you write: clear words, short sentences, rhythmic structures.
+      Voice fidelity = WHAT energy you bring: bold claims, no hedging, name names.
+      A strong opinion in clear words hits harder than a strong opinion in fancy words.
+      "Succeed here, and they will come for you" is both clear AND forceful.
+    BRIDGE
 
     # Screenshottable lines (for all types)
     screenshottable = @outline&.dig(:screenshottable_lines)

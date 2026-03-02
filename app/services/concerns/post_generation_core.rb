@@ -354,7 +354,39 @@ module PostGenerationCore
         next
       end
     end
+
+    # LLM sometimes prefixes JSON with text like "Here is the outline:\n{...}"
+    # Find the first { and try parsing from there
+    brace_idx = str.index("{")
+    if brace_idx && brace_idx > 0
+      candidate = str[brace_idx..]
+      begin
+        result = JSON.parse(candidate)
+        log_warn "Outline string had text prefix, extracted JSON starting at position #{brace_idx}"
+        return result
+      rescue JSON::ParserError
+        # Progressive trim trailing characters (same pattern as trailing-brace fix)
+        trimmed_candidate = candidate.rstrip
+        3.times do
+          break unless trimmed_candidate.end_with?("}")
+          trimmed_candidate = trimmed_candidate[0..-2].rstrip
+          begin
+            result = JSON.parse(trimmed_candidate)
+            log_warn "Outline string had text prefix + trailing braces, fixed by extraction + trimming"
+            return result
+          rescue JSON::ParserError
+            next
+          end
+        end
+      end
+    end
+
     log_warn "Outline was a non-JSON string, discarding (#{str.length} chars, starts: #{str[0..80]})"
+    Sentry.capture_message(
+      "Outline discarded: unparseable string",
+      level: :warning,
+      extra: { length: str.length, preview: str[0..200] }
+    ) if defined?(Sentry)
     nil
   end
 
@@ -673,9 +705,9 @@ module PostGenerationCore
       input_schema: {
         type: "object",
         properties: {
-          title: { type: "string", description: "Incendiary, punchy headline, 5-10 words. Make it provocative and attention-grabbing." },
+          title: { type: "string", description: "Incendiary, punchy headline, 5-10 words. Make it provocative and attention-grabbing. HARD LIMIT: 12 words max, aim for 5-10." },
           subtitle: { type: "string", description: "Provocative deck/subtitle, 100-150 characters. Should hook readers and add urgency." },
-          tldr: { type: "string", description: "1-2 sentence summary that captures the key point. Be direct and specific." },
+          tldr: { type: "string", description: "1-2 sentence summary that captures the key point, max 300 characters. Be direct and specific.", maxLength: 300 },
           body: { type: "string", description: "Full markdown body with inline links, tweet embeds ({{tweet:URL}} or {{tweet:URL|compact}}), inline media embeds ({{media:ID}}), and formatting. NEVER embed the featured_media_id from the outline in the body - it already appears as the hero image. Use the tweet_embeds plan from the outline for embed modes." },
           call_to_action: {
             type: "object",

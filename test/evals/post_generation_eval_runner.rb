@@ -148,7 +148,6 @@ class PostGenerationEvalRunner
     "app/services/content_bundle_formatter.rb",
     "app/services/concerns/anti_ai_writing_concern.rb",
     "app/services/concerns/garry_voice_concern.rb",
-    "app/services/concerns/post_generation_prompt_guides.rb",
     "app/services/concerns/token_budget_enforcement.rb",
     "app/services/concerns/article_content_cleaner.rb",
     "app/services/concerns/post_generation_core.rb",

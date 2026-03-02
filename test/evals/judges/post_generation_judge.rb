@@ -52,7 +52,7 @@ class PostGenerationJudge
       weight: 0.10
     },
     plain_rhetoric: {
-      description: "Writing flows with plain, rhythmic prose. Simple words in cadenced structures. Ideas leap into your head and you barely notice the words. No halting air-quote fragments, no straining for cleverness, no stilted constructions.",
+      description: "Writing flows with clear, rhythmic prose. Direct words in cadenced structures. Ideas leap into your head and you barely notice the words. No halting air-quote fragments, no straining for cleverness, no stilted constructions.",
       weight: 0.10
     },
     pg_approval: {
@@ -203,6 +203,7 @@ class PostGenerationJudge
     if article_section.strip == "No linked articles found." || article_section.strip.length < 100
       applicable.delete(:uses_article_facts)
       applicable.delete(:attribution_accuracy)
+      applicable.delete(:concept_richness) # Without articles, LLM must hallucinate to score well on "ideas beyond the source"
     end
 
     # Skip caption_quality if no image content is available
@@ -431,6 +432,11 @@ class PostGenerationJudge
       attribution. "This policy will fail" (author's opinion) is fine. "Critics say this policy
       will fail" (hiding behind unnamed critics) is bad. Score based on attribution, not opinion.
 
+      ALSO IMPORTANT: Naming a specific villain AND explaining their mechanism/motivation is
+      the BEST attribution. "The CTA killed SB 1234 because charter schools threaten their funding
+      monopoly" is a 1.0 — it names the actor, the action, and the motivation. The goal is
+      specific attribution, not avoiding strong claims about named entities.
+
       **11. excerpt_speaker_attribution** (0.0-1.0):
       - Find each {{excerpt:ID|text}} or {{excerpt:ID|text|speaker}} in the body
       - If the excerpt is a direct quote from a NAMED PERSON in the article (not the article writer), the speaker field MUST be present
@@ -441,14 +447,14 @@ class PostGenerationJudge
       - If no excerpts exist, score 1.0
 
       **12. plain_rhetoric** (0.0-1.0):
-      Evaluate whether the prose uses ordinary words and simple sentences arranged with rhythm,
+      Evaluate whether the prose uses clear, direct words and simple sentences arranged with rhythm,
       or halts and strains with complicated constructions.
 
       The test: do the ideas leap into your head, barely noticing the words? Or do the words
       call attention to themselves?
 
       Look for these GOOD signs (score higher):
-      - Ordinary words and simple sentences — nothing fancy, nothing clever
+      - Clear, direct words and simple sentences — nothing fancy, nothing clever
       - Sentences that link — each one draws on the last, pulls into the next
       - Parallelism used to build force, but varied — not the same structure repeated 3x
       - Ideas restated in the author's own plain words, not chopped from sources

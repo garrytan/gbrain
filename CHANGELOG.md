@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.4.1] - 2026-03-01
+
+### Fixed
+- **Post gen prompt cleanup** — fix 5 eval failures (outline JSON parsing with text prefix, TLDR 300-char and title 12-word limits in prompt + tool schema) and 6 eval contradictions (excise "ordinary" from plain rhetoric, update villain/mechanism to "name both", remove pg_approval for community_defense, skip concept_richness for tweet-only, raise excerpt_speaker_attribution threshold)
+
+### Changed
+- **Prompt deduplication** — remove 4 duplicate type-specific voice blocks from `garry_voice_guide` (canonical versions stay in Article Engine), consolidate community_defense exemptions into single location, add plain rhetoric + strong voice bridge paragraph
+- **Anti-AI writing** — reframe PG quote section as direct instruction, add dramatic setup clarification, update "Earn every adjective" example to name actor
+
+### Removed
+- **Dead code** — delete unused `PostGenerationPromptGuides` concern (never included anywhere)
+- **Voice Energy Exemption** — removed from anti-AI concern (ported to Article Engine block)
+
 ## [1.11.4.0] - 2026-03-01
 
 ### Added
