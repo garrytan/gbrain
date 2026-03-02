@@ -1,0 +1,139 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Chunking Quality Eval — runs search queries through the full RAG pipeline
+# and outputs raw chunk data for manual quality assessment.
+#
+# Usage:
+#   bin/rails runner bin/dev_evals/chunking_quality
+#   bin/rails runner bin/dev_evals/chunking_quality -- --limit 10
+#   bin/rails runner bin/dev_evals/chunking_quality -- --query "specific query here"
+#   bin/rails runner bin/dev_evals/chunking_quality -- --no-rerank --no-expand
+#
+# Scoring rubric (1-10 per dimension):
+#   Content Quality    — is the chunk clean prose? (10=clean, 1=garbled)
+#   Semantic Complete  — does the chunk contain a complete thought? (10=natural boundaries, 1=random slice)
+#   Retrieval Relevance — did we get what we searched for? (10=all relevant, 1=no relevant results)
+#   Deduplication      — are results diverse? (10=all unique, 1=all duplicates)
+
+require "optparse"
+
+DEFAULT_QUERIES = [
+  "fentanyl overdose deaths San Francisco",
+  "algebra removed from middle schools San Francisco",
+  "Jo Boaler research math education",
+  "pro-housing candidates endorsements San Francisco",
+  "anti-housing NIMBY supervisors San Francisco",
+  "Garry Tan tweets public safety crime",
+  "BART Transbay Tube fire",
+  "San Francisco budget per capita spending",
+  "district attorney fentanyl prosecution rates",
+  "San Francisco commission reform"
+].freeze
+
+options = { limit: 5, expand: true, rerank: true, queries: nil }
+
+# ARGV is passed through by `rails runner` after the `--` separator
+OptionParser.new do |opts|
+  opts.banner = "Usage: bin/rails runner bin/dev_evals/chunking_quality [-- OPTIONS]"
+  opts.on("--limit N", Integer, "Results per query (default: 5)") { |n| options[:limit] = n }
+  opts.on("--query QUERY", "Run a single query instead of the default set") { |q| options[:queries] = [q] }
+  opts.on("--no-expand", "Disable multi-query expansion") { options[:expand] = false }
+  opts.on("--no-rerank", "Disable LLM reranking") { options[:rerank] = false }
+end.parse!(ARGV)
+
+queries = options[:queries] || DEFAULT_QUERIES
+limit = options[:limit]
+use_expand = options[:expand] && AppConstants.rag_multi_query_enabled
+use_rerank = options[:rerank] && AppConstants.rag_reranking_enabled
+
+# --- Header ---
+puts "=" * 80
+puts "CHUNKING QUALITY EVAL"
+puts "=" * 80
+puts "Date:            #{Time.current.strftime('%Y-%m-%d %H:%M:%S %Z')}"
+puts "Total chunks:    #{ContentChunk.count}"
+puts "Content sources: #{ContentSource.count}"
+puts "Multi-query:     #{use_expand ? 'ON' : 'OFF'}"
+puts "Reranking:       #{use_rerank ? 'ON' : 'OFF'}"
+puts "Results/query:   #{limit}"
+puts "Queries:         #{queries.size}"
+puts "=" * 80
+puts
+
+# --- Run queries ---
+queries.each_with_index do |query, qi|
+  puts "=" * 80
+  puts "QUERY #{qi + 1}/#{queries.size}: \"#{query}\""
+  puts "=" * 80
+  puts
+
+  begin
+    # Search through the configured pipeline
+    chunks = if use_expand
+      ContentChunk.expanded_hybrid_search(query, limit: limit)
+    else
+      embedding = EmbeddingService.embed(query)
+      ContentChunk.hybrid_search(query, embedding: embedding, limit: limit)
+    end
+
+    # Apply reranking if enabled
+    if use_rerank && chunks.size > 1
+      chunks = ChunkRerankingService.rerank(query, chunks)
+    end
+
+    if chunks.empty?
+      puts "  ** NO RESULTS **"
+      puts
+      next
+    end
+
+    chunks.each_with_index do |chunk, ci|
+      source = chunk.content_source
+      puts "-" * 60
+      puts "  RESULT #{ci + 1}/#{chunks.size}"
+      puts "  Source Type:     #{source&.source_type}"
+      puts "  Title:           #{source&.title}"
+      puts "  Author:          #{source&.author}"
+      puts "  Publication:     #{source&.publication&.name}"
+      puts "  URL:             #{source&.source_url}"
+      puts "  Published:       #{source&.published_at&.strftime('%Y-%m-%d')}"
+      puts "  Chunk Position:  #{chunk.chunk_position}"
+      puts "  Token Count:     #{chunk.token_count}"
+      puts "  Chunk ID:        #{chunk.id}"
+      puts
+
+      puts "  --- CHUNK TEXT ---"
+      chunk.chunk_text.to_s.each_line do |line|
+        puts "  | #{line.rstrip}"
+      end
+      puts "  --- END ---"
+      puts
+    end
+
+    # Per-query summary
+    source_types = chunks.map { |c| c.content_source&.source_type }.compact
+    unique_sources = chunks.map { |c| c.content_source_id }.uniq.size
+    unique_urls = chunks.filter_map { |c| c.content_source&.source_url }.uniq.size
+    avg_tokens = (chunks.sum { |c| c.token_count.to_i } / chunks.size.to_f).round(1)
+    min_tokens = chunks.map { |c| c.token_count.to_i }.min
+    max_tokens = chunks.map { |c| c.token_count.to_i }.max
+
+    puts "  QUERY SUMMARY:"
+    puts "  Results:         #{chunks.size}"
+    puts "  Unique sources:  #{unique_sources}"
+    puts "  Unique URLs:     #{unique_urls}"
+    puts "  Source types:    #{source_types.tally.map { |k, v| "#{k}(#{v})" }.join(', ')}"
+    puts "  Token range:     #{min_tokens}-#{max_tokens} (avg #{avg_tokens})"
+    puts
+
+  rescue => e
+    puts "  ** ERROR: #{e.class}: #{e.message} **"
+    puts "  #{e.backtrace.first(3).join("\n  ")}"
+    puts
+  end
+end
+
+puts "=" * 80
+puts "EVAL COMPLETE — #{queries.size} queries, #{limit} results each"
+puts "=" * 80

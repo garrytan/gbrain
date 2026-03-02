@@ -189,4 +189,28 @@ class ContentIngestionServiceTest < ActiveSupport::TestCase
     result = ContentIngestionService.new(source).ingest
     assert_not result, "Should return false with no content"
   end
+
+  test "ingest filters out tiny chunks below MIN_CHUNK_TOKENS" do
+    # Create content that will produce both normal and tiny chunks
+    # A short fragment followed by substantial content
+    tiny_text = "PLATFORM 2"
+    normal_text = "This is a substantial paragraph about housing policy reform in San Francisco. " * 20
+    content = "#{tiny_text}\n\n#{normal_text}"
+
+    source = ContentSource.create!(
+      source_url: "https://x.com/test/tiny-filter-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: content,
+      garrylist_worthy: true
+    )
+
+    ContentIngestionService.new(source).ingest
+
+    # No chunk should contain only the tiny text
+    source.content_chunks.each do |chunk|
+      token_estimate = (chunk.chunk_text.length / 4.0).ceil
+      assert token_estimate >= ContentChunk::MIN_CHUNK_TOKENS,
+        "Chunk '#{chunk.chunk_text.truncate(50)}' has #{token_estimate} tokens, below MIN_CHUNK_TOKENS (#{ContentChunk::MIN_CHUNK_TOKENS})"
+    end
+  end
 end

@@ -850,6 +850,29 @@ bin/rails 'rag:search[query]'          # Test search
 1. Syncs all published Posts to RAG (creates ContentSources for them)
 2. Generates embeddings for any ContentSource missing chunks
 
+**Re-index all content with new chunking (RECHUNK=1):**
+
+After deploying chunking algorithm changes (TextChunker, SemanticTextChunker, LlmTextChunker), re-index all content so existing chunks use the new algorithm:
+
+```bash
+# Production (via fly ssh — runs in background)
+fly ssh console -C "nohup RECHUNK=1 bin/rails rag:sync > /tmp/rechunk.log 2>&1 &" --app garryslist
+
+# Staging
+fly ssh console -C "nohup RECHUNK=1 bin/rails rag:sync > /tmp/rechunk.log 2>&1 &" --app garryslist-staging
+
+# Local
+RECHUNK=1 bin/rails rag:sync
+```
+
+What RECHUNK=1 does:
+1. Deletes all chunks from worthy non-blog ContentSources (fast SQL DELETE)
+2. Resets `content_hash` on blog post ContentSources (forces re-sync)
+3. Deletes all media chunks
+4. Steps 2-4 of `rag:sync` then re-create chunks with the new algorithm
+
+Jobs trickle through the `:low` queue via SolidQueue (~1-4 hours for full re-index, ~$0.50-$2.00 in embedding costs). The app serves requests normally during re-indexing.
+
 ### User Memories
 
 Extract UserMemory records from membership application essays. Memories give the chat system context about who users are, what they care about, and what motivates them civically.

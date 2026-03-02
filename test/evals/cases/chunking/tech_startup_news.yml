@@ -1,0 +1,38 @@
+name: tech_startup_news
+category: multi_topic
+description: >
+  Tech industry news article covering a product launch, competitive landscape,
+  and investor reaction. Three distinct topics with different vocabularies
+  that should be separated by a topic-aware chunker.
+
+strategies:
+  - recursive
+  - semantic
+
+chunk_size: 80
+chunk_overlap: 0
+
+topic_hints:
+  - "product launch and technical features"
+  - "competitive landscape and market positioning"
+  - "funding round and investor perspective"
+
+text: |
+  Vercel announced the general availability of its new edge computing platform, v0 Enterprise, at a packed developer conference in San Francisco on Wednesday. The platform allows developers to deploy full-stack applications to 300 edge locations worldwide with sub-50-millisecond response times. Key features include built-in AI inference at the edge, automatic database replication across regions, and a new visual development environment that generates React components from natural language descriptions. CEO Guillermo Rauch demonstrated the platform by building a complete e-commerce storefront in under four minutes during his keynote.
+
+  The launch puts Vercel in direct competition with Cloudflare Workers and AWS Lambda@Edge, both of which have been expanding their edge computing capabilities over the past year. Cloudflare responded within hours, publishing a blog post highlighting that its Workers platform already serves over 10 million developers and processes 57 billion requests daily. Industry analyst Benedict Evans noted that the edge computing market is expected to reach $61 billion by 2028, making it one of the fastest-growing segments in cloud infrastructure. Unlike its competitors, Vercel's approach tightly integrates with the Next.js framework, which now powers over 900,000 active websites according to BuiltWith data.
+
+  The announcement came alongside news of a $250 million Series E round led by Accel, valuing the company at $3.25 billion. Existing investors GV, Bedrock Capital, and Geodesic Capital also participated. Accel partner Daniel Levine said the investment reflects confidence in Vercel's ability to capture a significant share of the enterprise market, where adoption of edge-first architectures is still in early stages. The new capital will fund expansion of Vercel's sales team from 45 to 200 by end of year, as well as the opening of engineering offices in London and Singapore. Rauch told reporters the company expects to reach $200 million in annual recurring revenue by the fourth quarter.
+
+expectations:
+  - type: chunk_count_range
+    min: 3
+    max: 15
+  - type: lossless
+  - type: word_bound
+    max_words: 80
+  - type: quality_check
+    criteria:
+      topic_coherence: 0.5
+      boundary_quality: 0.5
+      context_completeness: 0.4

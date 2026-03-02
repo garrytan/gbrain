@@ -76,7 +76,17 @@ module ChatTools
       # Build source_scope from filters
       source_scope = build_source_scope(source_type, channel_name)
 
-      chunks = ContentChunk.hybrid_search(query, limit: limit, source_scope: source_scope, user: user)
+      # Use expanded search (multi-query) when enabled, otherwise standard hybrid
+      chunks = if AppConstants.rag_multi_query_enabled
+        ContentChunk.expanded_hybrid_search(query, limit: limit, source_scope: source_scope, user: user)
+      else
+        ContentChunk.hybrid_search(query, limit: limit, source_scope: source_scope, user: user)
+      end
+
+      # LLM reranking when enabled
+      if AppConstants.rag_reranking_enabled && chunks.size > 1
+        chunks = ChunkRerankingService.rerank(query, chunks)
+      end
 
       if chunks.empty?
         return "No relevant content found in the knowledge base for: \"#{query}\""

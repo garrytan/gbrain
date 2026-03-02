@@ -119,6 +119,28 @@ class ContentMediaIndexerTest < ActiveSupport::TestCase
     assert results[:by_type]["pdf_chart"] >= 1
   end
 
+  test "index_one filters out tiny chunks below MIN_CHUNK_TOKENS" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/indexer-test/#{SecureRandom.hex(8)}",
+      source_type: :tweet,
+      raw_content: "Tweet content",
+      garrylist_worthy: true
+    )
+
+    # OCR text that's too short to be useful
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: :photo,
+      position: 0,
+      original_url: "https://example.com/indexer-test-tiny-#{SecureRandom.hex(8)}.jpg",
+      extracted_text: "PLATFORM 2",
+      processing_status: :complete
+    )
+
+    @indexer.index_one(media)
+    assert media.content_chunks.empty?, "Tiny OCR text should be filtered out"
+  end
+
   test "index_all skips media from non-worthy sources" do
     source = ContentSource.create!(
       source_url: "https://x.com/indexer-test/#{SecureRandom.hex(8)}",

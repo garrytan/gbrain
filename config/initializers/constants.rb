@@ -44,6 +44,14 @@ module AppConstants
     rag[:distance_threshold]
   end
 
+  def self.rag_multi_query_enabled
+    rag[:multi_query_enabled] != false
+  end
+
+  def self.rag_reranking_enabled
+    rag[:reranking_enabled] != false
+  end
+
   # RAG discovery
   def self.rag_discovery
     CONFIG[:rag_discovery]

@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.7.1] - 2026-03-02
+
+### Added
+- **Min chunk token filter** — `ContentChunk::MIN_CHUNK_TOKENS = 15` filters garbage OCR fragments (<15 tokens like "PLATFORM 2") from all 3 ingestion paths; prevents tiny chunks from wasting retrieval slots
+- **Publication-level dedup** — `ContentChunk.dedup_by_publication` caps results at 2 per publication to prevent source monoculture (e.g. 3/5 results all from GrowSF voter guides)
+- **Transcript sentence repair** — `add_sentence_boundaries` inserts periods at lowercase→uppercase transitions in unpunctuated YouTube auto-captions; only fires when period ratio < 2%
+
+### Changed
+- **Cosine dedup in hybrid_search** — `cosine_dedup` + `enforce_type_diversity` + `dedup_by_publication` now apply in `hybrid_search` (not just `expanded_hybrid_search`), fixing dedup gaps when multi-query is disabled
+- **Lower cosine dedup threshold** — retrieval-time dedup threshold lowered from 0.90 to 0.85 to catch near-duplicate chart images that slipped through
+- **Chart-aware OCR prompt** — `VISION_PROMPT` now instructs Claude Vision to skip axis scales, grid lines, and decorative numbers for charts/graphs, extracting only meaningful data
+
 ## [1.11.7.0] - 2026-03-02
 
 ### Fixed
@@ -16,10 +28,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **JSON parsing: replace fragile cascade with `extract_json_object`** — consolidated 5-stage special-case JSON extraction in `parse_outline_string` into a single robust method on `LlmResponseParser`; two-pass strategy (direct parse, then delimiter-to-end with progressive trimming) handles markdown fences, text prefixes, and trailing delimiters
 - **Eval: use `grounding_check` instead of hardcoded `response_contains`** — `search_then_ignore_trap` eval now uses the existing LLM-as-judge `grounding_check` type to verify responses are grounded in search results, replacing brittle regex pattern matching
+- **Content cleaning for RAG** — `ai_readable_content` now routes articles through `ArticleContentCleanerService`, PDFs through `clean_pdf_content` (strips page numbers, separators), YouTube through `clean_transcript` (strips timestamps, annotations)
+- **Embed-time contextual headers** — `ContentIngestionService`, `BlogPostRagService`, and `ContentMediaIndexer` all prepend `chunk_header` to chunk text before embedding (not stored in DB)
+- **Index-time dedup** — `ContentIngestionService` now deduplicates near-identical chunks at index time (0.95 cosine threshold) before storage
+- **SearchKnowledgeTool wiring** — uses `expanded_hybrid_search` when multi-query enabled, applies `ChunkRerankingService` when reranking enabled
 
 ### Added
 - **`extract_json_object` method** — reusable JSON extraction for LLM responses with surrounding text, supports both objects and arrays, with 13 unit tests
 - **`convert_markdown_links` test coverage** — 8 unit tests for XSS safety (javascript:/data: URL rejection, HTML escaping) on the markdown-to-anchor conversion added in PR #288
+- **Contextual chunk headers** — `ContentSource#chunk_header` prepends source metadata (type, title, author, publication, date) to chunk text at embed time for better retrieval precision; stored without header in `chunk_text` to avoid display clutter
+- **QueryExpansionService** — generates 2-3 alternative query phrasings via Haiku for multi-query RAG; catches terminology mismatches (e.g. "fentanyl problem" vs "opioid crisis"); graceful fallback to single query on failure
+- **ChunkRerankingService** — LLM-judged relevance scoring (0-10) via Haiku to reorder chunks after vector search; falls back to original order on failure
+- **Multi-query expanded search** — `ContentChunk.expanded_hybrid_search` generates alternative queries, searches each independently, RRF-merges results; includes cosine dedup (0.90 threshold) and source type diversity enforcement (60% max per type)
+- **RAG feature flags** — `rag.multi_query_enabled` and `rag.reranking_enabled` in `constants.yml` for toggling without code changes
 
 ## [1.11.5.1] - 2026-03-02
 

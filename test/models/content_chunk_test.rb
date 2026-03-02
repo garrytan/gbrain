@@ -659,4 +659,340 @@ class ContentChunkTest < ActiveSupport::TestCase
       ContentChunk.hybrid_search("housing", limit: 5, user: user)
     end
   end
+
+  # ─────────────────────────────────────────────────────────
+  # cosine_dedup
+  # ─────────────────────────────────────────────────────────
+
+  test "cosine_dedup removes near-duplicate chunks" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-dedup-cos-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+
+    # Create chunks with identical embeddings (cosine similarity = 1.0)
+    chunk1 = source.content_chunks.create!(
+      chunk_text: "chunk-test-dedup-original",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+    chunk2 = source.content_chunks.create!(
+      chunk_text: "chunk-test-dedup-duplicate",
+      chunk_position: 1,
+      embedding: make_embedding(1.0),  # Identical embedding
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    result = ContentChunk.cosine_dedup([chunk1, chunk2])
+
+    assert_equal 1, result.length, "Should keep only one of two identical chunks"
+    assert_equal chunk1, result.first, "Should keep the first chunk"
+  end
+
+  test "cosine_dedup keeps different chunks" do
+    source1 = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-dedup-diff1-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    source2 = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-dedup-diff2-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+
+    chunk1 = source1.content_chunks.create!(
+      chunk_text: "chunk-test-different-1",
+      chunk_position: 0,
+      embedding: make_embedding(1.0, 0.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+    chunk2 = source2.content_chunks.create!(
+      chunk_text: "chunk-test-different-2",
+      chunk_position: 0,
+      embedding: make_embedding(0.0, 1.0),  # Orthogonal embedding
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    result = ContentChunk.cosine_dedup([chunk1, chunk2])
+
+    assert_equal 2, result.length, "Should keep both different chunks"
+  end
+
+  test "cosine_dedup handles single chunk" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-dedup-single-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    chunk = source.content_chunks.create!(
+      chunk_text: "chunk-test-single",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    result = ContentChunk.cosine_dedup([chunk])
+    assert_equal [chunk], result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # enforce_type_diversity
+  # ─────────────────────────────────────────────────────────
+
+  test "enforce_type_diversity limits single type to 60%" do
+    chunks = []
+
+    # Create 10 chunks: 8 articles, 2 tweets
+    8.times do |i|
+      s = ContentSource.create!(
+        source_url: "https://example.com/chunk-test-div-art-#{i}-#{SecureRandom.hex(4)}",
+        source_type: :article,
+        garrylist_worthy: true,
+        raw_content: "Article #{i}"
+      )
+      chunks << s.content_chunks.create!(
+        chunk_text: "chunk-test-diversity-article-#{i}",
+        chunk_position: 0,
+        embedding: make_embedding(0.9 + i * 0.01),
+        token_count: 10,
+        embedded_at: Time.current
+      )
+    end
+
+    2.times do |i|
+      s = ContentSource.create!(
+        source_url: "https://example.com/chunk-test-div-tw-#{i}-#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        garrylist_worthy: true,
+        raw_content: "Tweet #{i}"
+      )
+      chunks << s.content_chunks.create!(
+        chunk_text: "chunk-test-diversity-tweet-#{i}",
+        chunk_position: 0,
+        embedding: make_embedding(0.8 + i * 0.01),
+        token_count: 10,
+        embedded_at: Time.current
+      )
+    end
+
+    result = ContentChunk.enforce_type_diversity(chunks)
+    article_count = result.count { |c| c.content_source.source_type == "article" }
+
+    max_allowed = (chunks.size * 0.6).ceil
+    assert article_count <= max_allowed,
+      "Articles (#{article_count}) should not exceed 60% cap (#{max_allowed})"
+  end
+
+  test "enforce_type_diversity preserves order" do
+    s1 = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-div-order-1-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    s2 = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-div-order-2-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+
+    chunk1 = s1.content_chunks.create!(chunk_text: "chunk-test-div-first", chunk_position: 0,
+      embedding: make_embedding(1.0), token_count: 10, embedded_at: Time.current)
+    chunk2 = s2.content_chunks.create!(chunk_text: "chunk-test-div-second", chunk_position: 0,
+      embedding: make_embedding(0.9), token_count: 10, embedded_at: Time.current)
+
+    result = ContentChunk.enforce_type_diversity([chunk1, chunk2])
+
+    assert_equal chunk1, result.first
+    assert_equal chunk2, result.second
+  end
+
+  test "enforce_type_diversity handles small input" do
+    s = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-div-small-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    chunk = s.content_chunks.create!(chunk_text: "chunk-test-div-only-one", chunk_position: 0,
+      embedding: make_embedding(1.0), token_count: 10, embedded_at: Time.current)
+
+    result = ContentChunk.enforce_type_diversity([chunk])
+    assert_equal [chunk], result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # expanded_hybrid_search
+  # ─────────────────────────────────────────────────────────
+
+  test "expanded_hybrid_search calls QueryExpansionService" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-expand-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy",
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-expanded",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Verify QueryExpansionService is called
+    QueryExpansionService.expects(:expand).with("housing").returns(["housing"])
+    EmbeddingService.unstub(:embed_batch)
+    EmbeddingService.stubs(:embed_batch).returns([make_embedding(1.0)])
+
+    results = ContentChunk.expanded_hybrid_search("housing", limit: 5)
+    assert results.any?, "Should return results"
+  end
+
+  test "expanded_hybrid_search returns results from multiple queries" do
+    # Create two sources: one matches "housing", one matches "transit"
+    s1 = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-multi-q1-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy reform",
+      garrylist_worthy: true,
+      raw_content: "Housing content"
+    )
+    s1.content_chunks.create!(
+      chunk_text: "chunk-test-multi-housing",
+      chunk_position: 0,
+      embedding: make_embedding(1.0, 0.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    s2 = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-multi-q2-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Transit policy reform",
+      garrylist_worthy: true,
+      raw_content: "Transit content"
+    )
+    s2.content_chunks.create!(
+      chunk_text: "chunk-test-multi-transit",
+      chunk_position: 0,
+      embedding: make_embedding(0.0, 1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Expansion returns two queries with different embeddings
+    QueryExpansionService.stubs(:expand).returns(["housing policy", "transit policy"])
+    EmbeddingService.unstub(:embed_batch)
+    EmbeddingService.stubs(:embed_batch).with(["housing policy", "transit policy"])
+      .returns([make_embedding(1.0, 0.0), make_embedding(0.0, 1.0)])
+
+    results = ContentChunk.expanded_hybrid_search("housing policy", limit: 10)
+    texts = results.map(&:chunk_text)
+
+    assert_includes texts, "chunk-test-multi-housing"
+    assert_includes texts, "chunk-test-multi-transit"
+  end
+
+  test "expanded_hybrid_search falls back gracefully on expansion failure" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/chunk-test-fallback-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Housing policy",
+      garrylist_worthy: true,
+      raw_content: "Content"
+    )
+    source.content_chunks.create!(
+      chunk_text: "chunk-test-fallback-expand",
+      chunk_position: 0,
+      embedding: make_embedding(1.0),
+      token_count: 10,
+      embedded_at: Time.current
+    )
+
+    # Expansion fails but returns [query] as fallback
+    QueryExpansionService.stubs(:expand).returns(["housing"])
+    EmbeddingService.unstub(:embed_batch)
+    EmbeddingService.stubs(:embed_batch).returns([make_embedding(1.0)])
+
+    results = ContentChunk.expanded_hybrid_search("housing", limit: 5)
+    assert results.any?, "Should still return results on expansion fallback"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # dedup_by_publication
+  # ─────────────────────────────────────────────────────────
+
+  test "dedup_by_publication caps results per publication" do
+    pub = Publication.create!(
+      name: "Test Pub #{SecureRandom.hex(4)}",
+      slug: "test-pub-#{SecureRandom.hex(4)}",
+      root_url: "https://example.com/test-pub",
+      source_type: "news",
+      outlet_mode: "news"
+    )
+
+    chunks = 3.times.map do |i|
+      s = ContentSource.create!(
+        source_url: "https://example.com/chunk-test-pub-#{i}-#{SecureRandom.hex(4)}",
+        source_type: :article,
+        garrylist_worthy: true,
+        raw_content: "Content #{i}",
+        publication: pub
+      )
+      s.content_chunks.create!(
+        chunk_text: "chunk-test-pub-#{i}",
+        chunk_position: 0,
+        embedding: make_embedding(0.9 + i * 0.01),
+        token_count: 10,
+        embedded_at: Time.current
+      )
+    end
+
+    result = ContentChunk.dedup_by_publication(chunks)
+    assert_equal 2, result.length, "Should cap at MAX_PER_PUBLICATION (2)"
+  end
+
+  test "dedup_by_publication passes through chunks without publication" do
+    chunks = 3.times.map do |i|
+      s = ContentSource.create!(
+        source_url: "https://example.com/chunk-test-nopub-#{i}-#{SecureRandom.hex(4)}",
+        source_type: :tweet,
+        garrylist_worthy: true,
+        raw_content: "Content #{i}"
+      )
+      s.content_chunks.create!(
+        chunk_text: "chunk-test-nopub-#{i}",
+        chunk_position: 0,
+        embedding: make_embedding(0.9 + i * 0.01),
+        token_count: 10,
+        embedded_at: Time.current
+      )
+    end
+
+    result = ContentChunk.dedup_by_publication(chunks)
+    assert_equal 3, result.length, "Chunks without publication should all pass through"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # MIN_CHUNK_TOKENS constant
+  # ─────────────────────────────────────────────────────────
+
+  test "MIN_CHUNK_TOKENS is defined" do
+    assert_equal 15, ContentChunk::MIN_CHUNK_TOKENS
+  end
 end

@@ -309,11 +309,13 @@ module PostGenerationCore
       log_info "Trimmed #{items_to_delete.length} rag_discovered items (kept #{max_items})"
     end
 
-    # Summarize long sources (articles, YouTube transcripts, PDFs — not tweets)
+    # Re-chunk and summarize long sources (articles, YouTube transcripts, PDFs — not tweets)
     rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).includes(:content_source)
     rag_items.each do |item|
       source = item.content_source
-      source.summarize_if_needed! unless source.source_type == "tweet"
+      next if source.source_type == "tweet"
+      LlmTextChunker.rechunk!(source)
+      source.summarize_if_needed!
     rescue => e
       log_warn "Failed to summarize rag_discovered source #{source.id}: #{e.message}"
     end

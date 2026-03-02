@@ -35,6 +35,10 @@ default: &default
   # chunk_overlap: Words shared between adjacent chunks. Prevents cutting off
   #                important context at chunk boundaries. 50 words = ~17% overlap.
   #
+  # strategy: recursive (TextChunker) for all content.
+  #   Articles/PDFs/YouTube get semantic chunking (SemanticTextChunker)
+  #   via dispatch in ContentIngestionService.
+  #   Re-index with: RECHUNK=1 bin/rails rag:sync
   chunking:
     chunk_size: 300
     chunk_overlap: 50
@@ -211,6 +215,8 @@ default: &default
 
   rag:
     distance_threshold: 1.0
+    multi_query_enabled: true
+    reranking_enabled: true
 
   rag_discovery:
     max_sources_per_bundle: 5

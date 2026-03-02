@@ -143,11 +143,10 @@ class BlogPostRagServiceTest < ActiveSupport::TestCase
     assert_equal 0, results[:failed]
   end
 
-  test "chunks text correctly" do
-    service = BlogPostRagService.new(@post)
+  test "chunks text correctly via TextChunker" do
     long_content = ("word " * 500).strip
 
-    chunks = service.send(:chunk_text, long_content)
+    chunks = TextChunker.chunk(long_content)
 
     assert chunks.length > 1, "Should create multiple chunks for long content"
     chunks.each do |chunk|

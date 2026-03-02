@@ -43,12 +43,15 @@ class ContentMediaIndexer
 
     # Chunk text
     chunks = ContentChunk.chunk_text(media.extracted_text)
+    chunks.reject! { |text| (text.length / 4.0).ceil < ContentChunk::MIN_CHUNK_TOKENS }
     return if chunks.empty?
 
-    # Batch embed
-    embeddings = EmbeddingService.embed_batch(chunks)
+    # Embed with contextual header from parent source
+    header = media.content_source&.chunk_header
+    texts_for_embedding = chunks.map { |text| header.present? ? "#{header}\n\n#{text}" : text }
+    embeddings = EmbeddingService.embed_batch(texts_for_embedding)
 
-    # Create chunks
+    # Create chunks (store original text, not header-prepended)
     chunks.each_with_index do |text, i|
       media.content_chunks.create!(
         content_source_id: media.content_source_id,

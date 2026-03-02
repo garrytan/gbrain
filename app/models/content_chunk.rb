@@ -9,19 +9,13 @@ class ContentChunk < ApplicationRecord
   scope :ordered, -> { order(:chunk_position) }
 
   INTEREST_BOOST = 0.003
+  MIN_CHUNK_TOKENS = 15
 
   # Split text into overlapping chunks for RAG embedding.
+  # Delegates to TextChunker for recursive delimiter-aware splitting.
   # Shared by ContentIngestionService, ContentMediaIndexer, and BlogPostRagService.
   def self.chunk_text(text)
-    words = text.split
-    chunks = []
-    start_idx = 0
-    while start_idx < words.length
-      end_idx = [start_idx + AppConstants.chunk_size, words.length].min
-      chunks << words[start_idx...end_idx].join(" ")
-      start_idx += (AppConstants.chunk_size - AppConstants.chunk_overlap)
-    end
-    chunks
+    TextChunker.chunk(text)
   end
 
   # Search for similar chunks using vector similarity.
@@ -84,6 +78,7 @@ class ContentChunk < ApplicationRecord
 
     results = filter_published_blog_posts(results)
     results = dedup_by_source(results)
+    results = dedup_by_publication(results)
 
     return results.first(limit) unless weight_by_affinity
 
@@ -156,10 +151,95 @@ class ContentChunk < ApplicationRecord
     # Personalization boost via user interest embeddings
     apply_interest_boost(rrf_scores, user) if user
 
-    rrf_scores
+    merged = rrf_scores
       .sort_by { |_, score| -score }
-      .first(limit)
+      .first(limit * 2)
       .map(&:first)
+
+    merged = cosine_dedup(merged)
+    merged = dedup_by_publication(merged)
+    merged = enforce_type_diversity(merged)
+    merged.first(limit)
+  end
+
+  # Multi-query expansion: generate alternative queries, search each, RRF merge.
+  # Drop-in replacement for hybrid_search when multi_query is enabled.
+  def self.expanded_hybrid_search(query, embedding: nil, limit: 5, source_scope: nil,
+                                   exclude_source_ids: nil, user: nil)
+    queries = QueryExpansionService.expand(query)
+
+    # Batch embed all queries in one API call
+    all_embeddings = EmbeddingService.embed_batch(queries)
+    return [] if all_embeddings.nil? || all_embeddings.empty?
+
+    # Search with each query, collect ranked lists
+    ranked_lists = queries.zip(all_embeddings).filter_map do |q, emb|
+      next if emb.nil?
+      results = hybrid_search(q, embedding: emb, limit: limit * 2,
+                              source_scope: source_scope,
+                              exclude_source_ids: exclude_source_ids,
+                              user: user)
+      results if results.any?
+    end
+
+    return [] if ranked_lists.empty?
+    return ranked_lists.first.first(limit) if ranked_lists.size == 1
+
+    # RRF merge all result lists
+    rrf_scores = ContentRelevanceService.rrf_merge(ranked_lists)
+    merged = rrf_scores
+      .sort_by { |_, score| -score }
+      .first(limit * 2)
+      .map(&:first)
+
+    # Post-merge dedup and diversity
+    merged = cosine_dedup(merged)
+    merged = dedup_by_publication(merged)
+    merged = enforce_type_diversity(merged)
+    merged.first(limit)
+  end
+
+  # Remove near-duplicate chunks from results using cosine similarity.
+  # Keeps chunks ordered, drops later chunks with similarity > threshold to any kept chunk.
+  COSINE_DEDUP_THRESHOLD = 0.85
+
+  def self.cosine_dedup(chunks, threshold: COSINE_DEDUP_THRESHOLD)
+    return chunks if chunks.size <= 1
+
+    kept = []
+    chunks.each do |chunk|
+      next if chunk.embedding.nil?
+
+      is_dup = kept.any? do |kept_chunk|
+        next false if kept_chunk.embedding.nil?
+        cosine_similarity(chunk.embedding, kept_chunk.embedding) >= threshold
+      end
+
+      kept << chunk unless is_dup
+    end
+
+    kept
+  end
+
+  # Enforce source type diversity: no single type exceeds 60% of results.
+  # Preserves overall ranking order.
+  MAX_TYPE_RATIO = 0.6
+
+  def self.enforce_type_diversity(chunks, max_ratio: MAX_TYPE_RATIO)
+    return chunks if chunks.size <= 2
+
+    max_per_type = (chunks.size * max_ratio).ceil
+    type_counts = Hash.new(0)
+
+    chunks.select do |chunk|
+      stype = chunk.content_source.source_type
+      if type_counts[stype] < max_per_type
+        type_counts[stype] += 1
+        true
+      else
+        false
+      end
+    end
   end
 
   # ─────────────────────────────────────────────────────────
@@ -187,6 +267,21 @@ class ContentChunk < ApplicationRecord
       .values
       .map { |group| group.min_by(&:neighbor_distance) }
       .sort_by(&:neighbor_distance)
+  end
+
+  # Cap results per publication to prevent source monoculture.
+  # Different articles from the same publication (e.g., GrowSF voter guides) have
+  # different content_source_ids but same publication_id.
+  MAX_PER_PUBLICATION = 2
+
+  def self.dedup_by_publication(chunks, max_per: MAX_PER_PUBLICATION)
+    pub_counts = Hash.new(0)
+    chunks.select do |chunk|
+      pub_id = chunk.content_source&.publication_id
+      next true if pub_id.nil?
+      pub_counts[pub_id] += 1
+      pub_counts[pub_id] <= max_per
+    end
   end
 
   def to_s

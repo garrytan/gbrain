@@ -1,0 +1,34 @@
+name: single_topic_yimby
+category: single_topic
+description: >
+  Focused editorial about the YIMBY movement's electoral strategy. Single
+  coherent topic throughout — a good chunker should NOT over-fragment this
+  into many tiny chunks, and chunks should flow logically.
+
+strategies:
+  - recursive
+  - semantic
+
+chunk_size: 80
+chunk_overlap: 0
+
+topic_hints:
+  - "YIMBY electoral strategy and political organizing"
+
+text: |
+  The YIMBY movement's electoral playbook has evolved dramatically since its scrappy origins in San Francisco living rooms circa 2014. What began as a loose coalition of frustrated renters tweeting about zoning has become a disciplined political machine that now endorses candidates, runs independent expenditure campaigns, and maintains a permanent field operation in six California cities. YIMBY Action's PAC spent $2.1 million on local races in 2024, backing 34 candidates of whom 28 won their elections. The win rate speaks to a targeting strategy that prioritizes winnable seats where housing policy is the decisive issue.
+
+  The key tactical innovation has been the YIMBY voter guide, distributed digitally to over 180,000 subscribers before each election. Unlike traditional endorsement lists, the guides include detailed explanations of each candidate's housing record, complete with voting histories on specific projects and direct quotes from planning commission hearings. This transparency has built trust with a constituency that is increasingly skeptical of political endorsements. Sonja Trauss, who co-founded YIMBY Action, argues that the movement succeeds precisely because it treats voters as informed adults rather than passive recipients of messaging. The approach has inspired similar organizations in Austin, Minneapolis, and Auckland, each adapting the model to local political structures.
+
+expectations:
+  - type: chunk_count_range
+    min: 2
+    max: 8
+  - type: lossless
+  - type: word_bound
+    max_words: 80
+  - type: quality_check
+    criteria:
+      topic_coherence: 0.5
+      boundary_quality: 0.5
+      context_completeness: 0.4

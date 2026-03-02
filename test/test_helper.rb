@@ -153,6 +153,12 @@ module ActiveSupport
         EmbeddingService.stubs(:embed).returns([0.1] * 1536)
         EmbeddingService.stubs(:embed_batch).returns([[0.1] * 1536])
 
+        # QueryExpansionService and ChunkRerankingService use AnthropicAdapter
+        # internally. The AnthropicAdapter stub above returns tool_use: nil,
+        # which triggers both services' graceful fallbacks:
+        # - expand(query) → [query] (pass-through)
+        # - rerank(query, chunks) → chunks (original order)
+
         # Stub Grok search (xAI API)
         GrokSearchService.any_instance.stubs(:x_search).returns([
           { text: "Stubbed tweet result", author: "testuser", url: "https://x.com/testuser/status/123" }

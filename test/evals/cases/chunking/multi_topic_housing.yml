@@ -1,0 +1,38 @@
+name: multi_topic_housing
+category: multi_topic
+description: >
+  Housing policy article covering three distinct topics: zoning reform,
+  transit-oriented development, and displacement concerns. A good chunker
+  should split at topic boundaries, not mid-paragraph or mid-sentence.
+
+strategies:
+  - recursive
+  - semantic
+
+chunk_size: 80
+chunk_overlap: 0
+
+topic_hints:
+  - "zoning reform and upzoning legislation"
+  - "transit-oriented development and BART station density"
+  - "displacement concerns and tenant protections"
+
+text: |
+  San Francisco's Board of Supervisors voted 8-3 on Tuesday to approve a sweeping zoning reform package that would allow buildings up to eight stories near major transit corridors. The legislation, sponsored by Supervisor Matt Dorsey, overrides existing neighborhood zoning limits that have kept much of the city's west side restricted to two-story buildings since the 1970s. Under the new rules, parcels within a quarter mile of BART stations and high-frequency Muni lines will be automatically rezoned for mixed-use development. The Planning Commission estimates this could add capacity for 82,000 new housing units across the city over the next two decades.
+
+  The transit-oriented development component of the plan goes beyond simple upzoning. The Metropolitan Transportation Commission has committed $340 million in regional funds to improve pedestrian infrastructure around the 12 BART stations that fall within the rezoning boundaries. This includes widened sidewalks, protected bike lanes, and new bus shelters connecting BART to local destinations. Mayor London Breed praised the integrated approach, calling it a model for how California cities can link housing production to transit investment. The plan also streamlines environmental review for projects near transit, reducing the typical approval timeline from 18 months to under 6 months.
+
+  Opponents of the plan, including several tenant advocacy organizations, argue that the upzoning will accelerate displacement in neighborhoods like the Mission, Bayview, and Chinatown. The Anti-Displacement Coalition released a report projecting that 4,200 existing tenants could face eviction pressure as property values rise in the newly upzoned areas. In response, the Board added a last-minute amendment requiring that 25% of units in new developments be offered at below-market rates, up from the city's current 15% inclusionary requirement. Additionally, the legislation creates a $50 million tenant stabilization fund to provide legal assistance, relocation support, and right-of-return guarantees for displaced residents. Critics say the protections are insufficient given the scale of development the plan would unleash.
+
+expectations:
+  - type: chunk_count_range
+    min: 3
+    max: 15
+  - type: lossless
+  - type: word_bound
+    max_words: 80
+  - type: quality_check
+    criteria:
+      topic_coherence: 0.5
+      boundary_quality: 0.5
+      context_completeness: 0.4

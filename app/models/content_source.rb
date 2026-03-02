@@ -208,16 +208,20 @@ class ContentSource < ApplicationRecord
     affinity_score.nil?
   end
 
-  # ai_readable_content fallback chain:
+  # ai_readable_content fallback chain — the single source of truth for what gets chunked.
+  # Every source type must return clean, structured text suitable for embedding.
   #
-  #   article:    clean_content ──► raw_content
-  #   blog_post:  raw_content (≥200) ──► Post#body ──► Post#content (ActionText) ──► raw_content
-  #   all others: raw_content
+  #   article:       clean_content ──► ArticleContentCleanerService.clean(raw) ──► raw_content
+  #   blog_post:     raw_content (≥200) ──► Post#body ──► Post#content (ActionText) ──► raw_content
+  #   pdf_document:  clean_pdf_content(raw_content)
+  #   youtube_video: clean_transcript(raw_content)
+  #   tweet:         raw_content (already clean, short)
+  #   all others:    raw_content
   #
   def ai_readable_content
     case source_type
     when "article"
-      clean_content.presence || raw_content
+      clean_content.presence || ArticleContentCleanerService.clean(raw_content.to_s)
     when "blog_post"
       return raw_content if raw_content.present? && raw_content.length >= 200
       post = Post.find_by(id: metadata&.dig("post_id"))
@@ -227,6 +231,10 @@ class ContentSource < ApplicationRecord
       else
         raw_content
       end
+    when "pdf_document"
+      clean_pdf_content(raw_content.to_s)
+    when "youtube_video"
+      clean_transcript(raw_content.to_s)
     else
       raw_content
     end
@@ -391,6 +399,27 @@ class ContentSource < ApplicationRecord
     "Affinity: #{score || 0} (#{affinity_label(score)})"
   end
 
+  # Contextual chunk header for embedding quality.
+  # Prepended to chunk text BEFORE embedding (not stored in chunk_text).
+  # Gives the embedding model context about the source document.
+  def chunk_header
+    parts = []
+    parts << case source_type
+             when "tweet" then "[Tweet]"
+             when "article" then "[Article]"
+             when "blog_post" then "[Garry's List]"
+             when "pdf_document" then "[PDF]"
+             when "youtube_video" then "[YouTube]"
+             else "[#{source_type.humanize}]"
+    end
+    parts << "\"#{title.truncate(80)}\"" if title.present?
+    parts << "by #{author}" if author.present?
+    parts << "— #{publication.name}" if publication&.name.present?
+    parts << "@#{metadata&.dig('author_username')}" if tweet? && metadata&.dig("author_username").present?
+    parts << published_at.strftime("%b %Y") if published_at.present?
+    parts.join(" ")
+  end
+
   private
 
   def canonicalize_url
@@ -409,5 +438,39 @@ class ContentSource < ApplicationRecord
         source.update!(garrylist_worthy: true)
       end
     end
+  end
+
+  # Clean PDF content: remove page numbers, headers/footers, excessive whitespace
+  def clean_pdf_content(text)
+    text
+      .gsub(/^Page \d+ of \d+\s*$/i, "")     # "Page X of Y"
+      .gsub(/^\d+\s*$/m, "")                  # Bare page numbers
+      .gsub(/^[-_=]{3,}\s*$/m, "")            # Horizontal rules
+      .gsub(/\n{3,}/, "\n\n")                 # Collapse excessive newlines
+      .strip
+  end
+
+  # Clean transcript: remove timestamps, filler annotations, normalize whitespace,
+  # and insert sentence boundaries for unpunctuated auto-captions.
+  def clean_transcript(text)
+    text
+      .gsub(/\[\d+:\d+(?::\d+)?\]\s*/, "")   # [0:15] or [1:30:45] timestamps
+      .gsub(/\(\d+:\d+(?::\d+)?\)\s*/, "")   # (0:15) timestamps
+      .gsub(/\d+:\d+(?::\d+)?\s+/, "")        # Bare timestamps at line start
+      .gsub(/\[(pause|laughter|music|applause|background[^\]]*)\]/i, "") # filler
+      .then { |t| add_sentence_boundaries(t) }
+      .gsub(/  +/, " ")                        # Multi-spaces
+      .gsub(/\n{3,}/, "\n\n")                 # Collapse excessive newlines
+      .strip
+  end
+
+  # Insert periods at likely sentence boundaries in unpunctuated transcript text.
+  # Only fires on text that's clearly unpunctuated (<2% period ratio).
+  # Heuristic: lowercase-to-uppercase transitions mid-line suggest new sentences.
+  def add_sentence_boundaries(text)
+    period_ratio = text.count(".").to_f / [text.split(/\s+/).size, 1].max
+    return text if period_ratio > 0.02
+
+    text.gsub(/([a-z])(\s+)([A-Z])/) { "#{$1}.#{$2}#{$3}" }
   end
 end

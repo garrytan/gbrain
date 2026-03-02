@@ -42,6 +42,30 @@ namespace :rag do
       log.call "  Kill file: touch tmp/.kill.rag_sync"
       log.call "═" * 60
 
+      # ── Pre-step: RECHUNK=1 re-indexing ───────────────────────
+      if ENV["RECHUNK"]
+        log.call ""
+        log.call "▶ RECHUNK: Deleting all chunks for re-indexing with new chunker"
+        log.call "─" * 60
+
+        # Non-blog sources: delete chunks so Step 3 re-queues them
+        deleted = ContentChunk.joins(:content_source)
+          .where(content_sources: { garrylist_worthy: true })
+          .where.not(content_sources: { source_type: :blog_post })
+          .delete_all
+        log.call "  Deleted #{deleted} chunks from worthy non-blog sources"
+
+        # Blog posts: reset content_hash so Step 2 re-syncs them
+        reset = ContentSource.where(source_type: :blog_post).update_all(content_hash: nil)
+        log.call "  Reset content_hash on #{reset} blog post sources"
+
+        # Media chunks: delete so Step 4 re-queues them
+        media_deleted = ContentChunk.where.not(content_media_id: nil).delete_all
+        log.call "  Deleted #{media_deleted} media chunks"
+
+        log.call "  RECHUNK complete — Steps 2-4 will re-create chunks"
+      end
+
       # ── Step 1: Clean orphaned blog_post ContentSources ────────
       log.call ""
       log.call "▶ Step 1: Clean orphaned blog_post sources"

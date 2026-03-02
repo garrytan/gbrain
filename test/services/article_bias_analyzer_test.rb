@@ -185,12 +185,13 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
   end
 
   test "falls back to raw_content when clean_content is blank" do
+    fallback_text = "Bay Area housing policy reform is making progress. " * 6
     @source.stubs(:clean_content).returns("")
-    @source.stubs(:raw_content).returns("B" * 300)
+    @source.stubs(:raw_content).returns(fallback_text)
 
     analyzer = ArticleBiasAnalyzer.new(@source)
     content = analyzer.send(:effective_content)
-    assert content.start_with?("B")
+    assert content.start_with?("Bay Area"), "Should use cleaned raw_content when clean_content is blank"
   end
 
   test "truncates content to MAX_CONTENT_LENGTH" do

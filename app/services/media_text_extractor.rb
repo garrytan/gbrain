@@ -74,7 +74,11 @@ class MediaTextExtractor
        - Political or social context if relevant
        - Any irony, satire, or subtext
 
-    2. "extracted_text": ALL text visible in the image. Include headlines, body text, captions, labels. Use newlines to preserve structure. If no text, use null.
+    2. "extracted_text": The meaningful text content visible in the image.
+       Include headlines, body text, captions, data labels, and annotations.
+       For charts/graphs: extract the title, data values, and key takeaways —
+       skip axis scales, grid lines, tick marks, and decorative numbers.
+       Use newlines to preserve structure. If no text, use null.
 
     Return ONLY valid JSON, no markdown:
     {"visual_description": "...", "extracted_text": "..."}

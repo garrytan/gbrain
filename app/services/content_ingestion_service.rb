@@ -47,25 +47,45 @@ class ContentIngestionService
     @source.content_chunks.destroy_all
     rag_debug "destroyed #{old_count} old chunks" if old_count > 0
 
-    # 6. Chunk and embed
-    chunks = ContentChunk.chunk_text(@source.raw_content)
-    rag_debug "chunked into #{chunks.size} pieces (raw_content=#{@source.raw_content.length} chars)"
+    # 6. Chunk CLEAN content (ai_readable_content, not raw_content)
+    content = @source.ai_readable_content.presence || @source.raw_content
+    chunks = if %w[article pdf_document youtube_video].include?(@source.source_type)
+      SemanticTextChunker.chunk(content)
+    else
+      TextChunker.chunk(content)
+    end
+    rag_debug "chunked into #{chunks.size} pieces (content=#{content.length} chars, strategy=#{%w[article pdf_document youtube_video].include?(@source.source_type) ? 'semantic' : 'recursive'})"
 
-    # 7. Batch embed for efficiency
-    embeddings = EmbeddingService.embed_batch(chunks)
-    rag_debug "embed_batch returned #{embeddings.size} embeddings"
+    # 7. Batch embed with contextual headers for better retrieval
+    header = @source.chunk_header
+    texts_for_embedding = chunks.map { |text| header.present? ? "#{header}\n\n#{text}" : text }
+    embeddings = EmbeddingService.embed_batch(texts_for_embedding)
+    rag_debug "embed_batch returned #{embeddings.size} embeddings (header=#{header.truncate(60)})"
 
     if embeddings.empty? && chunks.any?
       Rails.logger.error("[ContentIngestionService] #{source_tag} embed_batch returned EMPTY for #{chunks.size} chunks — source will have no searchable content")
     end
 
-    # 8. Create chunks with embeddings
+    # 8. Index-time dedup — remove near-duplicate chunks before storage
+    chunks_with_embeddings = chunks.zip(embeddings)
+    chunks_with_embeddings = deduplicate_chunks(chunks_with_embeddings)
+    rag_debug "after dedup: #{chunks_with_embeddings.size} chunks (removed #{chunks.size - chunks_with_embeddings.size} duplicates)"
+
+    # 8b. Filter out tiny chunks (image captions, OCR fragments)
+    before_filter = chunks_with_embeddings.size
+    chunks_with_embeddings.reject! { |(text, _)| estimate_tokens(text) < ContentChunk::MIN_CHUNK_TOKENS }
+    filtered_count = before_filter - chunks_with_embeddings.size
+    if filtered_count > 0
+      Rails.logger.info("[ContentIngestionService] #{source_tag} Filtered #{filtered_count} tiny chunks (<#{ContentChunk::MIN_CHUNK_TOKENS} tokens)")
+    end
+
+    # 9. Create chunks with embeddings (store original text, not header-prepended)
     created = 0
-    chunks.each_with_index do |text, position|
+    chunks_with_embeddings.each_with_index do |(text, embedding), position|
       @source.content_chunks.create!(
         chunk_text: text,
         chunk_position: position,
-        embedding: embeddings[position],
+        embedding: embedding,
         token_count: estimate_tokens(text),
         embedded_at: Time.current
       )
@@ -168,6 +188,28 @@ class ContentIngestionService
       access_key: Rails.application.credentials.dig(:screenshotone, :api_key)
     }
     "https://api.screenshotone.com/take?#{params.to_query}"
+  end
+
+  # Remove near-duplicate chunks using cosine similarity.
+  # Keeps the first occurrence, drops chunks with similarity > 0.95 to any kept chunk.
+  DEDUP_THRESHOLD = 0.95
+
+  def deduplicate_chunks(chunks_with_embeddings)
+    return chunks_with_embeddings if chunks_with_embeddings.size <= 1
+
+    kept = []
+    chunks_with_embeddings.each do |text, embedding|
+      next if embedding.nil?
+
+      is_dup = kept.any? do |_, kept_emb|
+        next false if kept_emb.nil?
+        ContentChunk.cosine_similarity(embedding, kept_emb) >= DEDUP_THRESHOLD
+      end
+
+      kept << [text, embedding] unless is_dup
+    end
+
+    kept
   end
 
   def estimate_tokens(text)

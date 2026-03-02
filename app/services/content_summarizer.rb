@@ -128,14 +128,7 @@ class ContentSummarizer
   end
 
   def chunk_content(content)
-    words = content.split(/\s+/)
-    chunks = []
-
-    words.each_slice(CHUNK_SIZE) do |chunk_words|
-      chunks << chunk_words.join(" ")
-    end
-
-    chunks
+    TextChunker.chunk(content, chunk_size: CHUNK_SIZE, chunk_overlap: 0)
   end
 
   def summarize_chunks(chunks)

@@ -277,8 +277,9 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
     assert_includes result, "Affinity: 0 (neutral)"
   end
 
-  test "passes user to ContentChunk.hybrid_search" do
-    ContentChunk.expects(:hybrid_search).with("housing policy", limit: 5, source_scope: nil, user: @user).returns([])
+  test "passes user to ContentChunk search" do
+    # When multi_query is enabled (default), expanded_hybrid_search is called
+    ContentChunk.expects(:expanded_hybrid_search).with("housing policy", limit: 5, source_scope: nil, user: @user).returns([])
 
     result = @tool.call({ query: "housing policy" })
 

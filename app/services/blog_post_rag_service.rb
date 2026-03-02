@@ -78,8 +78,13 @@ class BlogPostRagService
     # Clear and recreate chunks
     source.content_chunks.destroy_all
 
-    chunks = chunk_text(content_text)
-    embeddings = EmbeddingService.embed_batch(chunks)
+    chunks = TextChunker.chunk(content_text)
+    chunks.reject! { |text| estimate_tokens(text) < ContentChunk::MIN_CHUNK_TOKENS }
+
+    # Embed with contextual header for better retrieval quality
+    header = source.chunk_header
+    texts_for_embedding = chunks.map { |text| header.present? ? "#{header}\n\n#{text}" : text }
+    embeddings = EmbeddingService.embed_batch(texts_for_embedding)
 
     chunks.each_with_index do |text, position|
       source.content_chunks.create!(
@@ -145,21 +150,6 @@ class BlogPostRagService
 
   def post_body_text
     @post.body.presence || @post.content&.to_plain_text
-  end
-
-  def chunk_text(text)
-    words = text.split
-    chunks = []
-    start_idx = 0
-
-    while start_idx < words.length
-      end_idx = [start_idx + AppConstants.chunk_size, words.length].min
-      chunks << words[start_idx...end_idx].join(" ")
-      start_idx += (AppConstants.chunk_size - AppConstants.chunk_overlap)
-    end
-
-    # Ensure at least one chunk even for short posts
-    chunks.empty? ? [text] : chunks
   end
 
   def estimate_tokens(text)

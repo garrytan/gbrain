@@ -773,4 +773,34 @@ class ContentSourceTest < ActiveSupport::TestCase
     assert_equal "openclaw", result["source"]
     assert_equal 2, result["version"]
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Transcript sentence boundaries
+  # ─────────────────────────────────────────────────────────
+
+  test "clean_transcript adds sentence boundaries to unpunctuated text" do
+    source = ContentSource.new(source_url: "https://example.com/test", source_type: :youtube_video)
+    text = "so we went down there and we talked to the mayor Then we decided to go home After that nothing happened"
+    result = source.send(:clean_transcript, text)
+
+    assert_includes result, "mayor.", "Should insert period before uppercase transition"
+    assert_includes result, "home.", "Should insert period before uppercase transition"
+  end
+
+  test "clean_transcript preserves already-punctuated text" do
+    source = ContentSource.new(source_url: "https://example.com/test", source_type: :youtube_video)
+    text = "This is a sentence. Here is another one. And a third sentence. More text follows. Final sentence here."
+    result = source.send(:clean_transcript, text)
+
+    assert_equal text, result, "Should not modify already-punctuated text"
+  end
+
+  test "add_sentence_boundaries only fires on low punctuation ratio" do
+    source = ContentSource.new(source_url: "https://example.com/test", source_type: :youtube_video)
+    # 5 periods in 20 words = 0.25 ratio, well above 0.02 threshold
+    text = "First. Second. Third. Fourth. Fifth. The End"
+    result = source.send(:add_sentence_boundaries, text)
+
+    assert_equal text, result, "Should skip text with reasonable punctuation"
+  end
 end
