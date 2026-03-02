@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.6.0] - 2026-03-02
+
+### Changed
+- **JSON parsing: replace fragile cascade with `extract_json_object`** — consolidated 5-stage special-case JSON extraction in `parse_outline_string` into a single robust method on `LlmResponseParser`; two-pass strategy (direct parse, then delimiter-to-end with progressive trimming) handles markdown fences, text prefixes, and trailing delimiters
+- **Eval: use `grounding_check` instead of hardcoded `response_contains`** — `search_then_ignore_trap` eval now uses the existing LLM-as-judge `grounding_check` type to verify responses are grounded in search results, replacing brittle regex pattern matching
+
+### Added
+- **`extract_json_object` method** — reusable JSON extraction for LLM responses with surrounding text, supports both objects and arrays, with 13 unit tests
+- **`convert_markdown_links` test coverage** — 8 unit tests for XSS safety (javascript:/data: URL rejection, HTML escaping) on the markdown-to-anchor conversion added in PR #288
+
 ## [1.11.5.1] - 2026-03-02
 
 ### Changed

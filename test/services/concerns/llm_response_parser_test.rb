@@ -128,4 +128,72 @@ class LlmResponseParserTest < ActiveSupport::TestCase
     assert_equal 0, result[:score]
     assert_equal "fallback", result[:name]
   end
+
+  # extract_json_object tests
+
+  test "extract_json_object parses plain JSON object" do
+    result = @parser.extract_json_object('{"foo": "bar"}')
+    assert_equal({ "foo" => "bar" }, result)
+  end
+
+  test "extract_json_object strips markdown fences" do
+    result = @parser.extract_json_object("```json\n{\"foo\": \"bar\"}\n```")
+    assert_equal({ "foo" => "bar" }, result)
+  end
+
+  test "extract_json_object handles text prefix before JSON" do
+    result = @parser.extract_json_object("Here is the outline:\n{\"foo\": \"bar\"}")
+    assert_equal({ "foo" => "bar" }, result)
+  end
+
+  test "extract_json_object handles extra trailing braces" do
+    result = @parser.extract_json_object('{"foo": "bar"}}')
+    assert_equal({ "foo" => "bar" }, result)
+  end
+
+  test "extract_json_object handles text prefix + trailing braces" do
+    result = @parser.extract_json_object("Here:\n{\"foo\": \"bar\"}}")
+    assert_equal({ "foo" => "bar" }, result)
+  end
+
+  test "extract_json_object handles multiple extra trailing braces" do
+    result = @parser.extract_json_object('{"foo": "bar"}}}')
+    assert_equal({ "foo" => "bar" }, result)
+  end
+
+  test "extract_json_object returns default for non-JSON" do
+    result = @parser.extract_json_object("not json at all")
+    assert_equal({}, result)
+  end
+
+  test "extract_json_object returns custom default for non-JSON" do
+    result = @parser.extract_json_object("not json", default: nil)
+    assert_nil result
+  end
+
+  test "extract_json_object returns default for blank/nil" do
+    assert_equal({}, @parser.extract_json_object(""))
+    assert_equal({}, @parser.extract_json_object(nil))
+  end
+
+  test "extract_json_object parses JSON array" do
+    result = @parser.extract_json_object('[1, 2, 3]')
+    assert_equal [1, 2, 3], result
+  end
+
+  test "extract_json_object extracts array with text prefix" do
+    result = @parser.extract_json_object("Here are the items:\n[1, 2, 3]")
+    assert_equal [1, 2, 3], result
+  end
+
+  test "extract_json_object handles array with trailing brackets" do
+    result = @parser.extract_json_object('[1, 2, 3]]')
+    assert_equal [1, 2, 3], result
+  end
+
+  test "extract_json_object handles nested objects" do
+    json = '{"outer": {"inner": [1, 2]}}'
+    result = @parser.extract_json_object(json)
+    assert_equal({ "outer" => { "inner" => [1, 2] } }, result)
+  end
 end

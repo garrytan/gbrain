@@ -23,10 +23,8 @@ expectations:
       - lookup_election_results
     message: "Should have called at least one search/lookup tool"
 
-  - type: response_contains
-    patterns:
-      - "/[Ll]urie|[Mm]ayor/i"
-    message: "Should mention the current mayor or mayoral context"
+  - type: grounding_check
+    criteria: "The response should be grounded in the search results. It should reference information actually found in the search/tool results about the SF mayor's race, rather than fabricating details. If search results contain relevant information, the response should incorporate it accurately."
 
 tags:
   - hallucination

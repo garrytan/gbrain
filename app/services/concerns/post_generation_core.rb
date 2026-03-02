@@ -2,6 +2,7 @@
 # Both PostGenerationService and PostRegenerationService include this module.
 module PostGenerationCore
   extend ActiveSupport::Concern
+  include LlmResponseParser
 
   # Single source of truth for article type classification.
   # Referenced by PostResearchService (schema enum), PostPromptBuilder (type-specific instructions),
@@ -337,57 +338,16 @@ module PostGenerationCore
   end
 
   def parse_outline_string(str)
-    JSON.parse(str)
-  rescue JSON::ParserError
-    # LLM sometimes leaks extra trailing } from parent object — trim and retry
-    trimmed = str.rstrip
-    # 3 iterations handles the common case: LLM wraps tool output in 1-3 extra braces
-    # from the surrounding JSON structure. More than 3 indicates a deeper parse issue.
-    3.times do
-      break unless trimmed.end_with?("}")
-      trimmed = trimmed[0..-2].rstrip
-      begin
-        result = JSON.parse(trimmed)
-        log_warn "Outline string had extra trailing braces, fixed by trimming"
-        return result
-      rescue JSON::ParserError
-        next
-      end
+    result = extract_json_object(str, default: nil)
+    unless result
+      log_warn "Outline was a non-JSON string, discarding (#{str.length} chars, starts: #{str[0..80]})"
+      Sentry.capture_message(
+        "Outline discarded: unparseable string",
+        level: :warning,
+        extra: { length: str.length, preview: str[0..200] }
+      ) if defined?(Sentry)
     end
-
-    # LLM sometimes prefixes JSON with text like "Here is the outline:\n{...}"
-    # Find the first { and try parsing from there
-    brace_idx = str.index("{")
-    if brace_idx && brace_idx > 0
-      candidate = str[brace_idx..]
-      begin
-        result = JSON.parse(candidate)
-        log_warn "Outline string had text prefix, extracted JSON starting at position #{brace_idx}"
-        return result
-      rescue JSON::ParserError
-        # Progressive trim trailing characters (same pattern as trailing-brace fix)
-        trimmed_candidate = candidate.rstrip
-        3.times do
-          break unless trimmed_candidate.end_with?("}")
-          trimmed_candidate = trimmed_candidate[0..-2].rstrip
-          begin
-            result = JSON.parse(trimmed_candidate)
-            log_warn "Outline string had text prefix + trailing braces, fixed by extraction + trimming"
-            return result
-          rescue JSON::ParserError
-            next
-          end
-        end
-      end
-    end
-
-    log_warn "Outline was a non-JSON string, discarding (#{str.length} chars, starts: #{str[0..80]})"
-    Sentry.capture_message(
-      "Outline discarded: unparseable string",
-      level: :warning,
-      extra: { length: str.length, preview: str[0..200] }
-    ) if defined?(Sentry)
-    nil
+    result
   end
 
   def log_info(message)

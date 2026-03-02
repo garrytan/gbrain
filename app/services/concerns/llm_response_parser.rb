@@ -52,6 +52,42 @@ module LlmResponseParser
     default
   end
 
+  # Extract a JSON object or array from LLM response that may contain
+  # surrounding text, markdown fences, or trailing delimiters.
+  #
+  # Extraction strategy:
+  #   1. Strip markdown fences, try direct parse (fast path)
+  #   2. Find first '{' or '[', try parsing from there to end-of-string
+  #   3. Progressively trim trailing delimiters (LLMs leak extra }, ]])
+  #
+  # @param content [String] raw LLM response content
+  # @param default [Object] value to return on parse failure (default: {})
+  # @return [Hash, Array, Object] parsed JSON or default value
+  def extract_json_object(content, default: {})
+    return default if content.blank?
+
+    stripped = strip_markdown_code_block(content)
+
+    # Fast path: content is already valid JSON
+    begin
+      return JSON.parse(stripped)
+    rescue JSON::ParserError
+      # continue to extraction
+    end
+
+    # Find the first JSON delimiter
+    obj_idx = stripped.index("{")
+    arr_idx = stripped.index("[")
+    return default if obj_idx.nil? && arr_idx.nil?
+
+    # Determine which delimiter comes first
+    if arr_idx && (obj_idx.nil? || arr_idx < obj_idx)
+      try_extract(stripped, "[", "]") || default
+    else
+      try_extract(stripped, "{", "}") || default
+    end
+  end
+
   # Parse JSON and extract specific fields with type coercion
   # @param content [String] raw LLM response content
   # @param fields [Hash] field definitions { name: { type: :integer, default: 0 } }
@@ -78,6 +114,33 @@ module LlmResponseParser
       .gsub(/\A```\s*/i, "")       # Opening ``` (no language)
       .gsub(/\s*```\z/i, "")       # Closing ```
       .strip
+  end
+
+  # Try extracting JSON from first occurrence of open_delim.
+  # Attempt 1: from delimiter to end of string.
+  # Attempt 2: progressively trim trailing close delimiters (LLMs leak extra }, ]]).
+  def try_extract(str, open_delim, close_delim)
+    start_idx = str.index(open_delim)
+    return nil unless start_idx
+
+    # Try 1: from first delimiter to end of string
+    candidate = str[start_idx..]
+    begin
+      JSON.parse(candidate)
+    rescue JSON::ParserError
+      # Try 2: progressively trim trailing close delimiters
+      trimmed = candidate.rstrip
+      3.times do
+        break unless trimmed.end_with?(close_delim)
+        trimmed = trimmed[0..-2].rstrip
+        begin
+          return JSON.parse(trimmed)
+        rescue JSON::ParserError
+          next
+        end
+      end
+      nil
+    end
   end
 
   # Coerce value to expected type
