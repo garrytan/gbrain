@@ -421,38 +421,90 @@ class Admin::PostsController < Admin::BaseController
   end
 
   # PATCH /admin/posts/:id/apply_fact_check
+  #
+  # Builds patches from accepted fact-check items, applies them via SafeTextPatcher,
+  # and tracks per-item results (applied/skipped) with skip reasons.
+  #
+  # broken_link items with URL proposed_text get replace_all: true (URLs may appear
+  # multiple times in body). broken_link items with non-URL proposed_text (advice text)
+  # are skipped with a reason.
+  #
   def apply_fact_check
     decisions = params[:decisions]&.to_unsafe_h || {}
 
-    accepted_count, applied = @post.with_lock do
+    applied_count, skipped_count = @post.with_lock do
       PostVersion.snapshot_fact_check!(@post)
 
       body = @post.structured_content["body"]
       accepted_items = @post.structured_content.dig("fact_check", "items")
         &.select { |item| decisions[item["id"]] == "accepted" && item["proposed_text"].present? }
 
-      patches = (accepted_items || []).map { |item|
-        { original_text: item["current_text"], patched_text: item["proposed_text"] }
-      }.uniq { |p| [p[:original_text], p[:patched_text]] }
+      # Track per-item skip reasons and which items map to which patch
+      skip_reasons = {}
+      patch_to_items = {}  # { [current_text, proposed_text] => [item_id, ...] }
+
+      (accepted_items || []).each do |item|
+        item_id = item["id"]
+
+        # broken_link with non-URL proposed_text (advice text) — skip, don't create patch
+        if item["category"] == "broken_link" && !item["proposed_text"].start_with?("http")
+          decisions[item_id] = "skipped"
+          skip_reasons[item_id] = "Suggested replacement is not a valid URL"
+          next
+        end
+
+        key = [item["current_text"], item["proposed_text"]]
+        patch_to_items[key] ||= []
+        patch_to_items[key] << item_id
+      end
+
+      # Build deduped patches with replace_all for broken_link URL items
+      patches = patch_to_items.map do |(current_text, proposed_text), item_ids|
+        # Check if any item in this group is a broken_link (for replace_all)
+        items_for_patch = (accepted_items || []).select { |i| item_ids.include?(i["id"]) }
+        replace_all = items_for_patch.any? { |i| i["category"] == "broken_link" }
+
+        { original_text: current_text, patched_text: proposed_text, replace_all: replace_all }
+      end
+
       patch_result = SafeTextPatcher.apply_patches(body, patches)
+
+      # Map patch results back to individual items
+      patches.each do |patch|
+        key = [patch[:original_text], patch[:patched_text]]
+        item_ids = patch_to_items[key] || []
+        item_ids.each do |item_id|
+          if patch[:applied]
+            decisions[item_id] = "applied"
+          else
+            decisions[item_id] = "skipped"
+            skip_reasons[item_id] = patch[:skip_reason]
+          end
+        end
+      end
 
       @post.structured_content["body"] = patch_result[:patched_body]
       @post.structured_content["fact_check"]["decisions"] = decisions
+      @post.structured_content["fact_check"]["skip_reasons"] = skip_reasons
       @post.structured_content["fact_check"]["status"] = "reviewed"
       @post.structured_content["fact_check"]["reviewed_at"] = Time.current.iso8601
       @post.structured_content["fact_check"]["reviewed_by_user_id"] = current_user.id
       @post.fact_check_reviewed_at = Time.current
       @post.save!
 
-      [patches.size, patch_result[:applied_count]]
+      # Count at item level from final decisions hash
+      applied_count = decisions.count { |_, v| v == "applied" }
+      skipped_count = decisions.count { |_, v| v == "skipped" }
+      [applied_count, skipped_count]
     end
 
-    notice = if accepted_count == 0
+    total_attempted = applied_count + skipped_count
+    notice = if total_attempted == 0
       "Fact-check reviewed (no corrections accepted)"
-    elsif applied == accepted_count
-      "#{applied} fact-check correction(s) applied"
+    elsif skipped_count == 0
+      "#{applied_count} fact-check correction(s) applied"
     else
-      "Applied #{applied} of #{accepted_count} corrections (#{accepted_count - applied} skipped — body may have been edited since fact-check ran)"
+      "Applied #{applied_count} of #{total_attempted} corrections (#{skipped_count} skipped — body may have been edited since fact-check ran)"
     end
 
     redirect_to fact_check_admin_post_path(@post), notice: notice

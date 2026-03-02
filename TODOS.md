@@ -29,6 +29,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ### Admin UI
 - [x] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no Sent tab. Client-side only — add tab definition + filter in `MembershipReviewer.tsx`. Matches Inbox and Digest reviewer UIs.
+- [ ] **LLM fallback for fact-check apply when deterministic patching fails** — When SafeTextPatcher can't apply a correction deterministically (text not found, advice text as proposed replacement), fall back to a Sonnet prompt that receives the full body + the approved changes that couldn't be applied, and returns a minimally-edited body. Scoped to the paragraph using existing `position` data (line/offset) to limit blast radius. PostVersion snapshot already enables rollback if the LLM edit is wrong. **Only P1 if apply changes continues to fail after the deterministic fixes in v1.11.5.2 ship.** **Files:** New `FactCheckPatchService` or method in `apply_fact_check` controller action, `app/services/concerns/safe_text_patcher.rb` (add fallback hook). **Depends on:** Deterministic fix PR shipped, production data showing continued apply failures.
 
 ### Security
 - [ ] **Social auth OAuth state parameters (X, LinkedIn)** — Add CSRF state parameter validation to X and LinkedIn OAuth flows in `social_auth_controller.rb`. Same fix as Google OAuth (SecureRandom.hex(32) + secure_compare).

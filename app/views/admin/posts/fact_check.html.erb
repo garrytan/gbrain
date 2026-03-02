@@ -5,6 +5,7 @@
   <% items = @fact_check["items"] || [] %>
   <% summary = @fact_check["summary"] || {} %>
   <% decisions = @fact_check["decisions"] || {} %>
+  <% skip_reasons = @fact_check["skip_reasons"] || {} %>
   <% reviewed = @fact_check["status"] == "reviewed" %>
   <% actionable = items.select { |i| i["type"] == "actionable" } %>
   <% advisory = items.select { |i| i["type"] == "advisory" } %>
@@ -131,8 +132,13 @@
               <div class="flex items-start justify-between gap-4 mb-3">
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="<%= severity_badge_class.call(item) %>"><%= severity_label.call(item) %></span>
-                  <% if decision == "accepted" %>
+                  <% if decision == "applied" || decision == "accepted" %>
                     <span class="badge badge-success">Applied</span>
+                  <% elsif decision == "skipped" %>
+                    <span class="badge badge-warning">Skipped</span>
+                    <% if skip_reasons[item["id"]].present? %>
+                      <span class="text-muted text-xs"><%= skip_reasons[item["id"]] %></span>
+                    <% end %>
                   <% elsif decision == "ignored" %>
                     <span class="badge badge-neutral">Ignored</span>
                   <% end %>

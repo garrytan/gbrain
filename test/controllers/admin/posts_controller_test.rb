@@ -2406,7 +2406,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     @new_post.reload
     assert_equal "The vote passed 8-3 on Tuesday.", @new_post.structured_content["body"]
     assert_equal "reviewed", @new_post.structured_content.dig("fact_check", "status")
-    assert_equal "accepted", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
     assert_not_nil @new_post.fact_check_reviewed_at
   end
 
@@ -2462,6 +2462,11 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     assert_redirected_to fact_check_admin_post_path(@new_post)
     assert_match /skipped/, flash[:notice]
+
+    @new_post.reload
+    assert_equal "skipped", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
+    assert_equal "Text appears multiple times in body",
+      @new_post.structured_content.dig("fact_check", "skip_reasons", "fc_1")
   end
 
   test "apply_fact_check deduplicates identical patches" do
@@ -2489,12 +2494,14 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     }
 
     assert_redirected_to fact_check_admin_post_path(@new_post)
-    # Both accepted, but deduped to 1 patch — should say "1 correction applied", not "1 of 2 skipped"
-    assert_match /1 fact-check correction/, flash[:notice]
+    # Both accepted, deduped to 1 patch, but both items tracked as "applied"
+    assert_match /2 fact-check correction/, flash[:notice]
     refute_match /skipped/, flash[:notice]
     # Body should be patched
     @new_post.reload
     assert_equal "Visit https://www.cnbc.com/article for details.", @new_post.structured_content["body"]
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_2")
   end
 
   test "apply_fact_check creates PostVersion with fact_check trigger" do
@@ -2518,6 +2525,236 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     version = PostVersion.where(post: @new_post).last
     assert_equal "fact_check", version.snapshot_trigger
+  end
+
+  # --- T7: broken_link + URL proposed → replace_all, all occurrences replaced ---
+  test "apply_fact_check replaces broken_link URL appearing multiple times" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "See https://broken.com/page for details. Sources: https://broken.com/page end.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "Link returns 403",
+              "current_text" => "https://broken.com/page", "proposed_text" => "https://fixed.com/page" }
+          ],
+          "summary" => { "total" => 1, "actionable" => 1, "red" => 1 }
+        }
+      }
+    )
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_1" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    assert_match /1 fact-check correction/, flash[:notice]
+    refute_match /skipped/, flash[:notice]
+
+    @new_post.reload
+    # Both occurrences replaced
+    assert_equal "See https://fixed.com/page for details. Sources: https://fixed.com/page end.",
+      @new_post.structured_content["body"]
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
+  end
+
+  # --- T8: broken_link + advice proposed → skipped, reason stored ---
+  test "apply_fact_check skips broken_link with advice text proposed" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "See https://sfexaminer.com/article for details.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "Link returns 429",
+              "current_text" => "https://sfexaminer.com/article",
+              "proposed_text" => "Verify link is stable; consider adding web.archive.org backup link" }
+          ],
+          "summary" => { "total" => 1, "actionable" => 1, "red" => 1 }
+        }
+      }
+    )
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_1" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    assert_match /skipped/, flash[:notice]
+
+    @new_post.reload
+    # Body unchanged
+    assert_equal "See https://sfexaminer.com/article for details.", @new_post.structured_content["body"]
+    assert_equal "skipped", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
+    assert_equal "Suggested replacement is not a valid URL",
+      @new_post.structured_content.dig("fact_check", "skip_reasons", "fc_1")
+  end
+
+  # --- T9: Mixed scenario — Jo Boaler integration test ---
+  test "apply_fact_check mixed scenario: factual error + URL replace + advice skip" do
+    body = <<~BODY.strip
+      Over 440 STEM faculty signed objections. The EdSource report at https://edsource.org/broken is unavailable.
+      See also https://edsource.org/broken for context. The SF Examiner link https://sfexaminer.com/forum is also down.
+      More at https://sfexaminer.com/forum end.
+    BODY
+
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => body,
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_28", "type" => "actionable", "severity" => "red",
+              "category" => "factual_error", "commentary" => "Wrong number",
+              "current_text" => "Over 440 STEM faculty signed objections.",
+              "proposed_text" => "Over 1,100 STEM professionals signed objections." },
+            { "id" => "fc_6", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "EdSource returns 403",
+              "current_text" => "https://edsource.org/broken",
+              "proposed_text" => "https://caaspp-elpac.ets.org/caaspp/ResearchFileListSB" },
+            { "id" => "fc_20", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "SF Examiner returns 429",
+              "current_text" => "https://sfexaminer.com/forum",
+              "proposed_text" => "Verify link is stable; consider adding web.archive.org backup link" }
+          ],
+          "summary" => { "total" => 3, "actionable" => 3, "red" => 3 }
+        }
+      }
+    )
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_28" => "accepted", "fc_6" => "accepted", "fc_20" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    assert_match /Applied 2 of 3/, flash[:notice]
+    assert_match /1 skipped/, flash[:notice]
+
+    @new_post.reload
+    result_body = @new_post.structured_content["body"]
+
+    # fc_28: factual error applied (unique text)
+    assert_includes result_body, "Over 1,100 STEM professionals signed objections."
+    refute_includes result_body, "Over 440 STEM faculty"
+
+    # fc_6: broken URL replaced everywhere (appeared 2x)
+    assert_equal 2, result_body.scan("https://caaspp-elpac.ets.org/caaspp/ResearchFileListSB").size
+    refute_includes result_body, "https://edsource.org/broken"
+
+    # fc_20: advice text skipped — original URLs unchanged
+    assert_equal 2, result_body.scan("https://sfexaminer.com/forum").size
+
+    # Per-item decisions
+    decisions = @new_post.structured_content.dig("fact_check", "decisions")
+    assert_equal "applied", decisions["fc_28"]
+    assert_equal "applied", decisions["fc_6"]
+    assert_equal "skipped", decisions["fc_20"]
+
+    # Skip reasons
+    skip_reasons = @new_post.structured_content.dig("fact_check", "skip_reasons")
+    assert_nil skip_reasons["fc_28"]
+    assert_nil skip_reasons["fc_6"]
+    assert_equal "Suggested replacement is not a valid URL", skip_reasons["fc_20"]
+  end
+
+  # --- T12/T13/T14: View badges ---
+  test "fact_check view shows Applied badge for applied items" do
+    @new_post.update!(structured_content: {
+      "body" => "Text.",
+      "fact_check" => {
+        "status" => "reviewed",
+        "items" => [
+          { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+            "category" => "factual_error", "commentary" => "Fixed",
+            "current_text" => "old", "proposed_text" => "new" }
+        ],
+        "decisions" => { "fc_1" => "applied" },
+        "skip_reasons" => {}
+      }
+    })
+
+    get fact_check_admin_post_path(@new_post)
+
+    assert_response :success
+    assert_match /badge-success.*Applied/m, response.body
+  end
+
+  test "fact_check view shows Skipped badge with reason" do
+    @new_post.update!(structured_content: {
+      "body" => "Text.",
+      "fact_check" => {
+        "status" => "reviewed",
+        "items" => [
+          { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+            "category" => "broken_link", "commentary" => "Broken",
+            "current_text" => "https://broken.com", "proposed_text" => "Check the link" }
+        ],
+        "decisions" => { "fc_1" => "skipped" },
+        "skip_reasons" => { "fc_1" => "Suggested replacement is not a valid URL" }
+      }
+    })
+
+    get fact_check_admin_post_path(@new_post)
+
+    assert_response :success
+    assert_match /badge-warning.*Skipped/m, response.body
+    assert_includes response.body, "Suggested replacement is not a valid URL"
+  end
+
+  test "fact_check view backward compat: accepted renders as Applied" do
+    @new_post.update!(structured_content: {
+      "body" => "Text.",
+      "fact_check" => {
+        "status" => "reviewed",
+        "items" => [
+          { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+            "category" => "factual_error", "commentary" => "Old data",
+            "current_text" => "old", "proposed_text" => "new" }
+        ],
+        "decisions" => { "fc_1" => "accepted" }
+      }
+    })
+
+    get fact_check_admin_post_path(@new_post)
+
+    assert_response :success
+    assert_match /badge-success.*Applied/m, response.body
+  end
+
+  # --- T15: Dedup with both items applied ---
+  test "apply_fact_check dedup: two items same URL both get applied" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "Visit https://old.com/page for details.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "Broken (cite 1)",
+              "current_text" => "https://old.com/page", "proposed_text" => "https://new.com/page" },
+            { "id" => "fc_2", "type" => "actionable", "severity" => "red",
+              "category" => "broken_link", "commentary" => "Broken (cite 2)",
+              "current_text" => "https://old.com/page", "proposed_text" => "https://new.com/page" }
+          ],
+          "summary" => { "total" => 2, "actionable" => 2, "red" => 2 }
+        }
+      }
+    )
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_1" => "accepted", "fc_2" => "accepted" }
+    }
+
+    @new_post.reload
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_2")
+    assert_equal "Visit https://new.com/page for details.", @new_post.structured_content["body"]
   end
 
   test "post_json_full includes fact_check_summary" do
