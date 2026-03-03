@@ -107,4 +107,72 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
+          PARALLEL_WORKERS: "16"
         run: bin/rails db:test:prepare db:migrate:queue test
+
+  test_js:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run JS tests
+        run: npm run test:run
+
+  test_e2e:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+
+    steps:
+      - name: Start PostgreSQL (PostGIS + pgvector)
+        run: |
+          docker run -d --name postgres \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=postgres \
+            -p 5432:5432 \
+            postgis/postgis:17-3.5
+          until docker exec postgres pg_isready -U postgres 2>/dev/null; do sleep 1; done
+          docker exec postgres sh -c \
+            'apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector && rm -rf /var/lib/apt/lists/*'
+          docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick libidn11-dev
+
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run E2E tests
+        env:
+          RAILS_ENV: test
+          CI: "true"
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e
+          QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_queue
+          RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
+        run: bin/e2e
