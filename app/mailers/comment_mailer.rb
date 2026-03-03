@@ -28,6 +28,7 @@ class CommentMailer < ApplicationMailer
       expires_in: 30.days
     )
     @unsubscribe_url = comment_unsubscribe_url(token: token)
+    @unsubscribe_token = generate_unsubscribe_token(recipient, "comment")
 
     mail(
       to: recipient.email_address,

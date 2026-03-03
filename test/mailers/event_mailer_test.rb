@@ -104,6 +104,26 @@ class EventMailerTest < ActionMailer::TestCase
     assert_match %r{/rsvp/}, text_body
   end
 
+  # ─── RFC 8058 List-Unsubscribe headers ──────────────────
+
+  test "drip emails include List-Unsubscribe header" do
+    email = EventMailer.drip_1(@invitation)
+    assert email["List-Unsubscribe"].present?, "Missing List-Unsubscribe header"
+    assert_includes email["List-Unsubscribe"].value, "/unsubscribe/one_click/"
+    assert_equal "List-Unsubscribe=One-Click", email["List-Unsubscribe-Post"].value
+  end
+
+  test "confirmation email includes List-Unsubscribe header" do
+    email = EventMailer.confirmation(@invitation)
+    assert email["List-Unsubscribe"].present?, "Missing List-Unsubscribe header on confirmation"
+  end
+
+  test "you_should_meet does NOT include List-Unsubscribe header" do
+    ysm_email = event_meeting_emails(:admin_user_ysm_email)
+    email = EventMailer.you_should_meet(ysm_email)
+    assert_nil email["List-Unsubscribe"], "you_should_meet should not have List-Unsubscribe"
+  end
+
   # ─── Shared behavior ────────────────────────────────────
 
   test "all drip emails from Garry Tan" do

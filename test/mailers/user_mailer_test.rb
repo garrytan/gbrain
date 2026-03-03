@@ -299,4 +299,25 @@ class UserMailerTest < ActionMailer::TestCase
     refute_includes html, ".foo"
     refute_includes html, "color: red"
   end
+
+  # ─── List-Unsubscribe header absence ──────────────────
+
+  test "welcome does NOT include List-Unsubscribe header" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "approved",
+      generated_subject: "Welcome!", generated_body: "Hi there"
+    )
+    email = UserMailer.welcome(welcome)
+    assert_nil email["List-Unsubscribe"], "Transactional email should not have List-Unsubscribe"
+  end
+
+  test "response does NOT include List-Unsubscribe header" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_body: "Great to hear from you!", in_response_to_reply: @reply,
+      conversation_id: @thread_root.id
+    )
+    email = UserMailer.response(response)
+    assert_nil email["List-Unsubscribe"], "Transactional email should not have List-Unsubscribe"
+  end
 end

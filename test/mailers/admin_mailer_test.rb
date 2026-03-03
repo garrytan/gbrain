@@ -187,4 +187,11 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes text, "issue"
     assert_includes text, "BART reliability issues"
   end
+
+  # ─── List-Unsubscribe header absence ──────────────────
+
+  test "new_applicant_screened does NOT include List-Unsubscribe header" do
+    email = AdminMailer.new_applicant_screened(@user)
+    assert_nil email["List-Unsubscribe"], "Transactional email should not have List-Unsubscribe"
+  end
 end

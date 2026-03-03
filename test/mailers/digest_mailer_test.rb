@@ -58,6 +58,21 @@ class DigestMailerTest < ActionMailer::TestCase
     refute_includes html, "mailer-content"
   end
 
+  # ─── RFC 8058 List-Unsubscribe headers ──────────────────
+
+  test "includes List-Unsubscribe header" do
+    mail = DigestMailer.digest(@digest_email)
+    assert mail["List-Unsubscribe"].present?, "Missing List-Unsubscribe header"
+    assert_includes mail["List-Unsubscribe"].value, "/unsubscribe/one_click/"
+  end
+
+  test "includes List-Unsubscribe-Post header" do
+    mail = DigestMailer.digest(@digest_email)
+    assert_equal "List-Unsubscribe=One-Click", mail["List-Unsubscribe-Post"].value
+  end
+
+  # ─── Final subject/body ────────────────────────────────
+
   test "uses final subject/body when edited" do
     @digest_email.update!(
       final_subject: "Edited subject",

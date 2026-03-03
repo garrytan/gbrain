@@ -1,0 +1,302 @@
+<% content_for(:title, "Deliverability") %>
+
+<div class="admin-panel p-4 md:p-6">
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold">Email Deliverability</h1>
+  </div>
+
+  <%# ═══ RESEND EMAIL METRICS SECTION ═══ %>
+  <div class="mb-8">
+    <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Resend Email Metrics</h2>
+
+    <%# Time Filter %>
+    <div class="flex gap-2 mb-4">
+      <% [[7, "7 days"], [30, "30 days"], [90, "90 days"]].each do |days, label| %>
+        <%= link_to label, admin_deliverability_path(days: days),
+          class: "btn #{@days == days ? 'btn-tab-active' : 'btn-tab'}" %>
+      <% end %>
+    </div>
+
+    <%# KPI Stat Cards %>
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Emails Sent</div>
+        <div class="stat-value"><%= number_with_delimiter(@sent) %></div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Deliverability</div>
+        <div class="stat-value <%= @delivery_rate >= 95 ? 'stat-value-green' : @delivery_rate >= 90 ? 'stat-value-yellow' : 'stat-value-red' %>">
+          <%= @delivery_rate %>%
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Bounce Rate</div>
+        <div class="stat-value <%= @bounce_rate > 5 ? 'stat-value-red' : @bounce_rate > 2 ? 'stat-value-yellow' : '' %>">
+          <%= @bounce_rate %>%
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Complaint Rate</div>
+        <div class="stat-value <%= @complaint_rate > 0.1 ? 'stat-value-red' : '' %>">
+          <%= @complaint_rate %>%
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Click Rate</div>
+        <div class="stat-value"><%= @click_rate %>%</div>
+      </div>
+    </div>
+
+    <%# By Mailer Type %>
+    <% if @mailer_breakdown.any? %>
+      <div class="mb-4">
+        <h3 class="text-sm font-semibold mb-2">By Email Type</h3>
+        <div class="admin-card overflow-x-auto">
+          <table class="admin-table w-full text-sm">
+            <thead>
+              <tr>
+                <th class="text-left">Mailer</th>
+                <th class="text-right">Sent</th>
+                <th class="text-right">Delivered %</th>
+                <th class="text-right">Bounced %</th>
+                <th class="text-right">Complained %</th>
+                <th class="text-right">Clicked %</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @mailer_breakdown.each do |mailer, counts| %>
+                <tr>
+                  <td class="font-medium"><%= mailer.to_s.gsub("_", " ") %></td>
+                  <td class="text-right"><%= number_with_delimiter(counts[:sent]) %></td>
+                  <td class="text-right"><%= counts[:delivery_rate] %>%</td>
+                  <td class="text-right"><%= counts[:bounce_rate] %>%</td>
+                  <td class="text-right"><%= counts[:complaint_rate] %>%</td>
+                  <td class="text-right"><%= counts[:click_rate] %>%</td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Daily Trend %>
+    <% if @daily_breakdown.any? %>
+      <details>
+        <summary class="action-btn" style="font-size: 11px; list-style: none; cursor: pointer;">
+          Daily trend (<%= @daily_breakdown.size %> days)
+        </summary>
+        <div class="admin-card overflow-x-auto mt-2">
+          <table class="admin-table w-full text-sm">
+            <thead>
+              <tr>
+                <th class="text-left">Date</th>
+                <th class="text-right">Sent</th>
+                <th class="text-right">Delivered</th>
+                <th class="text-right">Bounced</th>
+                <th class="text-right">Complained</th>
+                <th class="text-right">Clicked</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @daily_breakdown.each do |day| %>
+                <tr>
+                  <td class="font-medium"><%= day[:date] %></td>
+                  <td class="text-right"><%= day[:sent] || 0 %></td>
+                  <td class="text-right"><%= day[:delivered] || 0 %></td>
+                  <td class="text-right"><%= day[:bounced] || 0 %></td>
+                  <td class="text-right"><%= day[:complained] || 0 %></td>
+                  <td class="text-right"><%= day[:clicked] || 0 %></td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    <% end %>
+  </div>
+
+  <%# ═══ MAILREACH SPAM TEST SECTION ═══ %>
+  <div>
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="text-base font-semibold" style="font-family: 'Fraunces', Georgia, serif;">MailReach Inbox Placement Tests</h2>
+      <div class="flex items-center gap-3">
+        <%= link_to import_spam_tests_admin_deliverability_path, method: :post, class: "link text-xs", data: { turbo_method: :post } do %>
+          Import from MailReach
+        <% end %>
+        <% unless @show_all %>
+          <%= link_to "Show all", admin_deliverability_path(all: 1), class: "link text-xs" %>
+        <% end %>
+        <% if @test_in_progress %>
+          <span style="opacity: 0.6; display: inline-flex; align-items: center; font-size: 13px; margin-right: 8px;">
+            <svg class="animate-spin" style="width: 14px; height: 14px; margin-right: 6px;" fill="none" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" style="opacity: 0.25;"></circle>
+              <path fill="currentColor" style="opacity: 0.75;" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            Test in Progress...
+          </span>
+          <%= link_to cancel_spam_test_admin_deliverability_path, method: :post, class: "btn btn-secondary", data: { turbo_method: :post, turbo_confirm: "Cancel the in-progress spam test?" } do %>
+            Cancel
+          <% end %>
+        <% else %>
+          <%= link_to run_spam_test_admin_deliverability_path, method: :post, class: "btn btn-primary", data: { turbo_method: :post, turbo_confirm: "⚠️ Only run this 1–2 times per week!\n\n• Running too often hurts our domain reputation\n• Each run costs ~$1\n\nContinue?" } do %>
+            <svg style="width: 14px; height: 14px; margin-right: 6px;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            Run Spam Test
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+
+    <% if @spam_tests.any? %>
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Status</th>
+              <th>Sent</th>
+              <th>Inbox</th>
+              <th>Spam</th>
+              <th>Missing</th>
+              <th>Triggered By</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @spam_tests.each do |test| %>
+              <tr id="spam-test-<%= test.id %>"
+                <% if test.processing? || test.status == "pending" %>data-poll-url="<%= spam_test_status_admin_deliverability_path(id: test.id) %>"<% end %>
+                <% if test.completed? && test.results_json.present? %>style="cursor: pointer;" onclick="window.location='<%= spam_test_detail_admin_deliverability_path(id: test.id) %>'"<% end %>>
+                <td class="text-primary"><%= test.created_at.strftime("%b %-d, %Y %l:%M %p") %></td>
+                <td>
+                  <% case test.status %>
+                  <% when "completed" %>
+                    <span class="badge badge-success">Completed</span>
+                  <% when "processing" %>
+                    <span class="badge badge-info" data-stage-label>
+                      <svg class="animate-spin" style="width: 10px; height: 10px; margin-right: 4px; display: inline-block; vertical-align: middle;" fill="none" viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" style="opacity: 0.25;"></circle>
+                        <path fill="currentColor" style="opacity: 0.75;" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                      </svg>
+                      <%= test.seeds_total.present? ? "Waiting for results..." : "Sending emails..." %>
+                    </span>
+                  <% when "pending" %>
+                    <span class="badge badge-neutral">Starting test...</span>
+                  <% when "cancelled" %>
+                    <span class="badge badge-neutral">Cancelled</span>
+                  <% when "failed" %>
+                    <span class="badge badge-danger" title="<%= test.error_message %>">Failed</span>
+                  <% end %>
+                </td>
+                <td data-sent-cell>
+                  <% if test.seeds_total.present? %>
+                    <span class="<%= test.seeds_failed.to_i > 0 ? 'text-danger' : '' %>">
+                      <%= test.seeds_sent %>/<%= test.seeds_total %>
+                    </span>
+                  <% else %>
+                    <span class="text-light">—</span>
+                  <% end %>
+                </td>
+                <td>
+                  <% if test.completed? %>
+                    <span class="<%= test.inbox_rate && test.inbox_rate >= 90 ? 'text-success' : test.inbox_rate && test.inbox_rate >= 70 ? '' : 'text-danger' %>" style="font-weight: 500;">
+                      <%= test.inbox_rate ? "#{test.inbox_rate}%" : "—" %>
+                    </span>
+                  <% else %>
+                    <span class="text-light">—</span>
+                  <% end %>
+                </td>
+                <td>
+                  <% if test.completed? %>
+                    <span class="<%= test.spam_rate && test.spam_rate > 5 ? 'text-danger' : '' %>">
+                      <%= test.spam_rate ? "#{test.spam_rate}%" : "—" %>
+                    </span>
+                  <% else %>
+                    <span class="text-light">—</span>
+                  <% end %>
+                </td>
+                <td>
+                  <% if test.completed? %>
+                    <%= test.missing_rate ? "#{test.missing_rate}%" : "—" %>
+                  <% else %>
+                    <span class="text-light">—</span>
+                  <% end %>
+                </td>
+                <td class="text-muted"><%= test.triggered_by&.email_address || "—" %></td>
+              </tr>
+              <% if test.failed? && test.error_message.present? %>
+                <tr>
+                  <td colspan="7" style="padding-top: 0; border-bottom: 1px solid var(--fog);">
+                    <span class="text-danger" style="font-size: 11px;"><%= test.error_message %></span>
+                  </td>
+                </tr>
+              <% end %>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% else %>
+      <div class="card p-8 text-center">
+        <p class="text-light">No spam tests yet. Click "Run Spam Test" to check inbox placement.</p>
+      </div>
+    <% end %>
+  </div>
+</div>
+
+<%# ═══ JS: Poll processing tests for live updates ═══ %>
+<script>
+  document.addEventListener("DOMContentLoaded", function() {
+    var rows = document.querySelectorAll("[data-poll-url]");
+    rows.forEach(function(row) {
+      pollSpamTest(row, row.getAttribute("data-poll-url"), 0);
+    });
+  });
+
+  function pollInterval(attempt) {
+    if (attempt < 10) return 3000;   // first 30s: every 3s
+    if (attempt < 20) return 10000;  // next ~2 min: every 10s
+    return 30000;                    // after that: every 30s
+  }
+
+  function pollSpamTest(row, url, attempt) {
+    if (attempt > 120) return; // stop after ~30 min
+
+    fetch(url, { headers: { "Accept": "application/json" } })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data.status === "completed" || data.status === "failed" || data.status === "cancelled") {
+          window.location.reload();
+        } else {
+          // Update status badge — handle both pending and processing states
+          var label = row.querySelector("[data-stage-label]");
+          if (!label) {
+            // Pending badge doesn't have data-stage-label — replace the whole badge
+            var badge = row.querySelector(".badge");
+            if (badge && data.status === "processing") {
+              var spinnerSvg = '<svg class="animate-spin" style="width: 10px; height: 10px; margin-right: 4px; display: inline-block; vertical-align: middle;" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" style="opacity: 0.25;"></circle><path fill="currentColor" style="opacity: 0.75;" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>';
+              var text = data.seeds_total ? "Waiting for results..." : "Sending emails...";
+              badge.className = "badge badge-info";
+              badge.setAttribute("data-stage-label", "");
+              badge.innerHTML = spinnerSvg + " " + text;
+            }
+          } else {
+            var svg = label.querySelector("svg");
+            var text = data.seeds_total ? "Waiting for results..." : "Sending emails...";
+            label.innerHTML = (svg ? svg.outerHTML : "") + " " + text;
+          }
+          // Update sent count
+          var sentCell = row.querySelector("[data-sent-cell]");
+          if (sentCell && data.seeds_total) {
+            var cls = data.seeds_failed > 0 ? ' class="text-danger"' : '';
+            sentCell.innerHTML = '<span' + cls + '>' + data.seeds_sent + '/' + data.seeds_total + '</span>';
+          }
+          setTimeout(function() { pollSpamTest(row, url, attempt + 1); }, pollInterval(attempt));
+        }
+      })
+      .catch(function() {
+        setTimeout(function() { pollSpamTest(row, url, attempt + 1); }, pollInterval(attempt));
+      });
+  }
+</script>

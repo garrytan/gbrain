@@ -14,6 +14,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.11.9.0] - 2026-03-02
 
+## [1.11.8.0] - 2026-03-02
+
+### Added
+- **Spam test detail view** — click any completed test row to see per-provider inbox/spam breakdown (Gmail vs Outlook vs Yahoo), content analysis (spam words, broken links), infrastructure info (sending provider, IP blacklists), and MailReach scores
+- **RFC 8058 one-click unsubscribe** — `POST /unsubscribe/one_click/:token` machine endpoint for Gmail/Microsoft to unsubscribe users directly. Supports digest, event, and comment email types. No auth/CSRF required per spec.
+- **List-Unsubscribe headers** — `List-Unsubscribe` and `List-Unsubscribe-Post` headers on all bulk mailers (digest, event drips/confirmation, comment notifications). Transactional mailers (magic link, password, admin, welcome, you_should_meet) intentionally excluded.
+- **Event notification opt-out** — `event_notifications` boolean on users (default true). Opted-out users skipped by auto-invite job and batch send. "Opted Out" badge shown in admin event page.
+
+### Removed
+- **Google Postmaster integration** — removed unconfigured Postmaster Tools API, model, job, migration, and gem; was failing silently due to missing credentials
+
+## [1.11.7.1] - 2026-03-02
+
 ### Added
 - **PerplexityService** — new `sonar` model integration for grounded fact-checking with cited sources; added to evidence blast alongside Exa, Captain, and Grok; per-claim answer_preview stored in tool_log
 - **LlmTextPatcher** — paragraph-scoped LLM text editing module for fact-check items that SafeTextPatcher can't handle deterministically; uses Sonnet to apply minimal edits within paragraph boundaries

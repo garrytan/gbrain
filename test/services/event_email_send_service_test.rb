@@ -69,6 +69,16 @@ class EventEmailSendServiceTest < ActiveSupport::TestCase
     assert_nil @invitation.next_drip_at
   end
 
+  test "send_single! skips opted-out users" do
+    @user.update!(event_notifications: false)
+
+    user_email = @service.send_single!(@invitation, drip_step: 1)
+
+    assert_equal "skipped", user_email.status
+    assert_equal "User opted out of event emails", user_email.error_message
+    assert_equal 0, @invitation.reload.drip_step
+  end
+
   test "send_single! skips bounced addresses" do
     EmailEvent.create!(
       email_address: @user.email_address,
@@ -173,6 +183,27 @@ class EventEmailSendServiceTest < ActiveSupport::TestCase
     @service.send_batch!([@invitation], drip_step: 1)
 
     assert_equal 1, UserEmail.where(event_invitation: @invitation, email_type: "event_invitation").count
+  end
+
+  test "send_batch! filters out opted-out users" do
+    batch_event = Event.create!(name: "Batch Opt-Out Test Event")
+    opted_out_user = users(:verified_user)
+    opted_out_user.update!(event_notifications: false)
+    opted_in_inv = EventInvitation.create!(event: batch_event, user: @user, status: "awaiting_reply")
+    opted_out_inv = EventInvitation.create!(event: batch_event, user: opted_out_user, status: "awaiting_reply")
+
+    mock_sender = mock("batch_sender")
+    mock_sender.expects(:send_batch!).with do |sendable, **_opts|
+      # Only the non-opted-out invitation should make it through
+      sendable.count == 1
+    end.returns({ sent: 1, failed: 0, skipped: 0, errors: [] })
+    ResendBatchSender.stubs(:new).returns(mock_sender)
+
+    results = @service.send_batch!([opted_in_inv, opted_out_inv], drip_step: 1)
+
+    assert_equal 1, results[:sent]
+    # Opted-out user should NOT have a UserEmail created
+    assert_nil UserEmail.find_by(event_invitation: opted_out_inv)
   end
 
   # ─── retry_failed! ────────────────────────────────────────

@@ -21,6 +21,8 @@ class EventMailer < ApplicationMailer
     send_template(:confirmation, default_subject: "You're confirmed: #{@event.name}", show_rsvp: false)
   end
 
+  # No @unsubscribe_token here — this is a one-off post-RSVP email, not a drip campaign.
+  # Transactional emails don't need List-Unsubscribe headers.
   def you_should_meet(event_meeting_email)
     @email = event_meeting_email
     @user = event_meeting_email.user
@@ -43,6 +45,7 @@ class EventMailer < ApplicationMailer
     @rsvp_url = event_rsvp_url(
       token: EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
     )
+    @unsubscribe_token = generate_unsubscribe_token(@user, "event")
   end
 
   def send_template(step_or_key, default_subject:, show_rsvp:)

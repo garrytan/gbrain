@@ -97,6 +97,15 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_select "h2", text: "Email Invite Settings"
   end
 
+  test "show displays Opted Out badge for user with event_notifications off" do
+    member = users(:verified_user)
+    member.update!(event_notifications: false)
+
+    get admin_event_path(@event)
+    assert_response :success
+    assert_select "span.badge-neutral", text: "Opted Out"
+  end
+
   # ─── Authorization ───────────────────────────────────────
 
   test "non-admin redirected from index" do

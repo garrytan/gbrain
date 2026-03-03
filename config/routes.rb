@@ -104,6 +104,9 @@ Rails.application.routes.draw do
   # OG image redirect (for social crawlers that need .jpg extension)
   get "og/:id.jpg", to: "og_images#show", as: :og_image, constraints: { id: /\d+/ }
 
+  # RFC 8058 one-click unsubscribe (machine endpoint for Gmail/Microsoft)
+  post "unsubscribe/one_click/:token", to: "unsubscribes#one_click", as: :one_click_unsubscribe
+
   # Comment unsubscribe (token-based, no auth required)
   get "comments/unsubscribe/:token", to: "comments#unsubscribe_page", as: :comment_unsubscribe
   post "comments/unsubscribe/:token", to: "comments#unsubscribe", as: :comment_do_unsubscribe
@@ -443,6 +446,14 @@ Rails.application.routes.draw do
       get :summary, on: :member
     end
     resources :feature_flags, only: [:index, :update]
+
+    resource :deliverability, only: [:show], controller: "deliverability" do
+      post :run_spam_test, on: :member
+      post :cancel_spam_test, on: :member
+      post :import_spam_tests, on: :member
+      get "spam_test_status/:id", action: :spam_test_status, as: :spam_test_status, on: :member
+      get "spam_test/:id", action: :spam_test_detail, as: :spam_test_detail, on: :member
+    end
     resources :digests, only: [:index, :show, :create] do
       member do
         get :generation_status

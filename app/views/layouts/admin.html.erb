@@ -174,6 +174,7 @@
       .admin-panel .stat-value { font-size: 20px; font-weight: 600; color: var(--earth-dark); font-family: 'Fraunces', Georgia, serif; }
       .admin-panel .stat-value-green, .admin-panel .stat-value.success { color: #2E7D32; }
       .admin-panel .stat-value-yellow, .admin-panel .stat-value.warning { color: #E65100; }
+      .admin-panel .stat-value-red, .admin-panel .stat-value.danger { color: #C62828; }
       .admin-panel .stat-value-blue, .admin-panel .stat-value.info { color: var(--bridge); }
       .admin-panel .stat-label { font-size: 11px; color: var(--hills); margin-bottom: 4px; }
 
@@ -269,7 +270,7 @@
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads])
             community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments user_map])
-            system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns audit_events])
+            system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns audit_events deliverability])
           %>
           <nav class="mt-2 flex-1 overflow-y-auto">
             <%# ═══ ALWAYS VISIBLE — daily driver items ═══ %>
@@ -526,6 +527,12 @@
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
                   </svg>
                   Audit Log
+                <% end %>
+                <%= link_to admin_deliverability_path, class: "nav-item #{controller_name == 'deliverability' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                  </svg>
+                  Deliverability
                 <% end %>
               </div>
             </div>

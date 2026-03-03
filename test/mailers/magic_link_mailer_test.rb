@@ -39,6 +39,11 @@ class MagicLinkMailerTest < ActionMailer::TestCase
     assert_includes body, "redirect_to=%2Fmembership"
   end
 
+  test "login_link does NOT include List-Unsubscribe header" do
+    email = MagicLinkMailer.login_link(@user, @token)
+    assert_nil email["List-Unsubscribe"], "Transactional email should not have List-Unsubscribe"
+  end
+
   test "login_link does not include redirect_to param when not provided" do
     email = MagicLinkMailer.login_link(@user, @token)
     body = email.html_part&.body&.to_s || email.body.encoded

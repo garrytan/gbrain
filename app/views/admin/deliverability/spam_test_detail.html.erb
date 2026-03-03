@@ -1,0 +1,192 @@
+<% content_for(:title, "Spam Test Details") %>
+
+<div class="admin-panel p-4 md:p-6">
+  <div class="mb-4">
+    <%= link_to "← Back to Deliverability", admin_deliverability_path, class: "link text-sm" %>
+  </div>
+
+  <%# ═══ HEADER ═══ %>
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-xl font-semibold">Spam Test — <%= @spam_test.created_at.strftime("%b %-d, %Y %l:%M %p") %></h1>
+      <p class="text-muted text-sm mt-1">
+        Triggered by <%= @spam_test.triggered_by&.email_address || "system" %>
+      </p>
+    </div>
+    <div class="flex items-center gap-4">
+      <% if @score %>
+        <div class="text-right">
+          <div class="text-muted text-xs">Score</div>
+          <div style="font-size: 24px; font-weight: 600;" class="<%= @score >= 8 ? 'text-success' : @score >= 5 ? '' : 'text-danger' %>">
+            <%= @score %><span class="text-muted" style="font-size: 14px;">/10</span>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# ═══ PER-PROVIDER BREAKDOWN ═══ %>
+  <div class="mb-6">
+    <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Inbox Placement by Provider</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Provider</th>
+            <th>Seeds</th>
+            <th>Inbox</th>
+            <th>Spam</th>
+            <th>Inbox Rate</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @provider_stats.each do |stat| %>
+            <tr>
+              <td style="font-weight: 500; text-transform: capitalize;"><%= stat[:provider] %></td>
+              <td><%= stat[:total] %></td>
+              <td class="text-success"><%= stat[:inbox] %></td>
+              <td class="<%= stat[:spam] > 0 ? 'text-danger' : '' %>"><%= stat[:spam] %></td>
+              <td>
+                <span class="<%= stat[:inbox_rate] >= 90 ? 'text-success' : stat[:inbox_rate] >= 50 ? '' : 'text-danger' %>" style="font-weight: 500;">
+                  <%= stat[:inbox_rate] %>%
+                </span>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <%# ═══ SCORES ═══ %>
+  <% if @btob_score || @btoc_score %>
+    <div class="mb-6">
+      <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Scores</h2>
+      <div style="display: flex; gap: 16px;">
+        <% if @btob_score %>
+          <div class="card" style="padding: 12px 20px;">
+            <span class="text-muted text-xs">B2B</span>
+            <div style="font-weight: 500;"><%= @btob_score %>/10</div>
+          </div>
+        <% end %>
+        <% if @btoc_score %>
+          <div class="card" style="padding: 12px 20px;">
+            <span class="text-muted text-xs">B2C</span>
+            <div style="font-weight: 500;"><%= @btoc_score %>/10</div>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# ═══ CONTENT ANALYSIS ═══ %>
+  <% if @analysis %>
+    <div class="mb-6">
+      <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Content Analysis</h2>
+      <div class="card" style="padding: 16px;">
+        <% if @analysis["spamwords"].present? %>
+          <div class="mb-3">
+            <span class="text-muted text-xs">Spam Words Detected</span>
+            <div class="text-danger"><%= @analysis["spamwords"].join(", ") %></div>
+          </div>
+        <% end %>
+        <% if @analysis["links_results"] %>
+          <% links = @analysis["links_results"] %>
+          <div class="mb-3">
+            <span class="text-muted text-xs">Links</span>
+            <div>
+              <% if links["broken_links"].to_i > 0 %>
+                <span class="text-danger"><%= links["broken_links"] %> broken</span>
+              <% else %>
+                <span class="text-success">No broken links</span>
+              <% end %>
+              <% if links["details"].present? %>
+                <div class="mt-1" style="font-size: 12px;">
+                  <% links["details"].each do |link| %>
+                    <div class="<%= link["broken"] ? 'text-danger' : 'text-muted' %>">
+                      <%= link["url"].truncate(80) %> — <%= link["broken"] ? "#{link["code"]} broken" : "#{link["code"]} ok" %>
+                    </div>
+                  <% end %>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+        <% if @analysis["nextsteps"].present? %>
+          <div>
+            <span class="text-muted text-xs">Recommendations</span>
+            <div style="font-size: 13px;">
+              <% @analysis["nextsteps"].each do |step| %>
+                <div class="text-muted"><%= step.gsub("spamtest_", "").gsub("_", " ").gsub(" red", "").gsub(" yellow", "").capitalize %></div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# ═══ INFRASTRUCTURE ═══ %>
+  <% if @sending_provider || @blacklists.present? %>
+    <div class="mb-6">
+      <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Infrastructure</h2>
+      <div class="card" style="padding: 16px;">
+        <% if @sending_provider %>
+          <div class="mb-3">
+            <span class="text-muted text-xs">Sending Provider</span>
+            <div><%= @sending_provider %></div>
+          </div>
+        <% end %>
+        <% if @reverse_dns %>
+          <div class="mb-3">
+            <span class="text-muted text-xs">Reverse DNS</span>
+            <div class="text-muted"><%= @reverse_dns %></div>
+          </div>
+        <% end %>
+        <% if @blacklists.present? %>
+          <div>
+            <span class="text-muted text-xs">IP Blacklists</span>
+            <% @blacklists.each do |bl| %>
+              <div class="<%= bl["listed"] ? 'text-danger' : 'text-success' %>">
+                <%= bl["blacklist"] %> — <%= bl["checked_value"] %> (<%= bl["listed"] ? "LISTED" : "clean" %>)
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# ═══ SEED DETAILS ═══ %>
+  <div class="mb-6">
+    <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">All Seeds (<%= @seeds.size %>)</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Provider</th>
+            <th>Email</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @seeds.sort_by { |s| [s["provider"], s["received_in"] == "SPAM" ? 0 : 1] }.each do |seed| %>
+            <tr>
+              <td style="text-transform: capitalize;"><%= seed["provider"] %></td>
+              <td class="text-muted"><%= seed["email"] %></td>
+              <td>
+                <% if seed["received_in"] == "INBOX" %>
+                  <span class="badge badge-success">Inbox</span>
+                <% elsif seed["received_in"] == "SPAM" %>
+                  <span class="badge badge-danger">Spam</span>
+                <% else %>
+                  <span class="badge badge-neutral">Missing</span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

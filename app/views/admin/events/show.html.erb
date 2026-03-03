@@ -228,6 +228,9 @@
                 <% if member.comments_require_approval %>
                   <span title="Beware: Known bad commenter" style="cursor: help;">&#9888;&#65039;</span>
                 <% end %>
+                <% unless member.event_notifications %>
+                  <span class="badge badge-neutral" title="Opted out of event emails">Opted Out</span>
+                <% end %>
               </td>
               <td class="text-muted"><%= member.email_address %></td>
               <td>
@@ -308,6 +311,9 @@
                   <%= member.name || member.email_address %>
                   <% if member.comments_require_approval %>
                     <span title="Beware: Known bad commenter" style="cursor: help;">&#9888;&#65039;</span>
+                  <% end %>
+                  <% unless member.event_notifications %>
+                    <span class="badge badge-neutral" title="Opted out of event emails">Opted Out</span>
                   <% end %>
                 </div>
               <% end %>

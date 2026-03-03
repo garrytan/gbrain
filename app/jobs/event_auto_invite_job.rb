@@ -4,6 +4,7 @@ class EventAutoInviteJob < ApplicationJob
   def perform(user_id)
     user = User.find_by(id: user_id)
     return unless user&.membership&.active? || user&.membership&.approved?
+    return unless user.event_notifications
 
     score = user.applicant_screening&.affinity_score
     return unless score

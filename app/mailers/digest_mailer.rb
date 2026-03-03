@@ -8,6 +8,7 @@ class DigestMailer < ApplicationMailer
     @digest_email = digest_email
     @magic_link_urls = build_magic_link_urls(digest_email.user)
     @body = digest_email.body
+    @unsubscribe_token = generate_unsubscribe_token(digest_email.user, "digest")
 
     mail(
       to: digest_email.user.email_address,

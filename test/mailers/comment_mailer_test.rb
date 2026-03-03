@@ -112,6 +112,19 @@ class CommentMailerTest < ActionMailer::TestCase
     assert_includes email.html_part.body.to_s, "Housing policy needs reform"
   end
 
+  test "subscriber_notification includes List-Unsubscribe header" do
+    recipient = users(:admin_user)
+    email = CommentMailer.subscriber_notification(@comment, recipient)
+    assert email["List-Unsubscribe"].present?, "Missing List-Unsubscribe header"
+    assert_includes email["List-Unsubscribe"].value, "/unsubscribe/one_click/"
+    assert_equal "List-Unsubscribe=One-Click", email["List-Unsubscribe-Post"].value
+  end
+
+  test "admin_notification does NOT include List-Unsubscribe header" do
+    email = CommentMailer.admin_notification(@comment)
+    assert_nil email["List-Unsubscribe"], "admin_notification should not have List-Unsubscribe"
+  end
+
   test "subscriber_notification includes unsubscribe link" do
     recipient = users(:admin_user)
     email = CommentMailer.subscriber_notification(@comment, recipient)

@@ -3077,6 +3077,48 @@ ALTER SEQUENCE public.social_connections_id_seq OWNED BY public.social_connectio
 
 
 --
+-- Name: spam_tests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.spam_tests (
+    id bigint NOT NULL,
+    mailreach_test_id character varying,
+    status character varying,
+    inbox_rate numeric,
+    spam_rate numeric,
+    missing_rate numeric,
+    results_json jsonb,
+    error_message text,
+    triggered_by_id bigint,
+    tested_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    seeds_total integer,
+    seeds_sent integer,
+    seeds_failed integer
+);
+
+
+--
+-- Name: spam_tests_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.spam_tests_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: spam_tests_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.spam_tests_id_seq OWNED BY public.spam_tests.id;
+
+
+--
 -- Name: stories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3669,7 +3711,8 @@ CREATE TABLE public.users (
     last_sign_in_ip character varying,
     sign_in_count integer DEFAULT 0 NOT NULL,
     last_sign_in_at timestamp(6) without time zone,
-    profile_embedding public.vector(1536)
+    profile_embedding public.vector(1536),
+    event_notifications boolean DEFAULT true NOT NULL
 );
 
 
@@ -4375,6 +4418,13 @@ ALTER TABLE ONLY public.sessions ALTER COLUMN id SET DEFAULT nextval('public.ses
 --
 
 ALTER TABLE ONLY public.social_connections ALTER COLUMN id SET DEFAULT nextval('public.social_connections_id_seq'::regclass);
+
+
+--
+-- Name: spam_tests id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.spam_tests ALTER COLUMN id SET DEFAULT nextval('public.spam_tests_id_seq'::regclass);
 
 
 --
@@ -5100,6 +5150,14 @@ ALTER TABLE ONLY public.sessions
 
 ALTER TABLE ONLY public.social_connections
     ADD CONSTRAINT social_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: spam_tests spam_tests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.spam_tests
+    ADD CONSTRAINT spam_tests_pkey PRIMARY KEY (id);
 
 
 --
@@ -7159,6 +7217,20 @@ CREATE INDEX index_social_connections_on_user_id ON public.social_connections US
 
 
 --
+-- Name: index_spam_tests_on_mailreach_test_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_spam_tests_on_mailreach_test_id ON public.spam_tests USING btree (mailreach_test_id);
+
+
+--
+-- Name: index_spam_tests_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_spam_tests_on_status ON public.spam_tests USING btree (status);
+
+
+--
 -- Name: index_stories_on_latest_post_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8343,6 +8415,14 @@ ALTER TABLE ONLY public.takedown_hashes
 
 
 --
+-- Name: spam_tests fk_rails_79de5584d8; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.spam_tests
+    ADD CONSTRAINT fk_rails_79de5584d8 FOREIGN KEY (triggered_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8949,7 +9029,12 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260303013821'),
 ('20260303011039'),
+('20260302235624'),
+('20260302213121'),
+('20260302044833'),
+('20260302044827'),
 ('20260301144613'),
 ('20260301140756'),
 ('20260301060054'),

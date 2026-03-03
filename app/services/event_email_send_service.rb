@@ -29,7 +29,9 @@ class EventEmailSendService
   # @return [Hash] { sent:, failed:, skipped:, errors: [] }
   def send_batch!(invitations, drip_step: 1)
     invitation_list = invitations.to_a
-    log "[EventEmailSendService].send_batch! - #{invitation_list.size} invitations, drip_step=#{drip_step}"
+    opted_out = invitation_list.select { |inv| !inv.user.event_notifications }
+    invitation_list -= opted_out
+    log "[EventEmailSendService].send_batch! - #{invitation_list.size} invitations (#{opted_out.size} opted out), drip_step=#{drip_step}"
 
     user_emails = invitation_list.map { |inv| create_user_email(inv, drip_step) }
     sendable = UserEmail.where(id: user_emails.map(&:id), status: "approved")
@@ -51,6 +53,14 @@ class EventEmailSendService
   # @return [UserEmail] the created/updated UserEmail record
   # @raise [StandardError] re-raises after marking UserEmail as failed
   def send_single!(invitation, drip_step:)
+    # Opt-out check — user unsubscribed from event emails via RFC 8058 one-click
+    unless invitation.user.event_notifications
+      log "[EventEmailSendService].send_single! - opted out, skipping [EventInvitation:#{invitation.id}]"
+      ue = create_user_email(invitation, drip_step)
+      ue.update!(status: "skipped", error_message: "User opted out of event emails")
+      return ue
+    end
+
     # Bounce check — same protection as ResendBatchSender#filter_emails
     if EmailEvent.bounced?(invitation.user.email_address)
       log "[EventEmailSendService].send_single! - bounced, skipping [EventInvitation:#{invitation.id}]"

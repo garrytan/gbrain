@@ -58,6 +58,36 @@ class EmailEvent < ApplicationRecord
     result
   end
 
+  # ── Aggregate metrics (used by admin deliverability dashboard) ──
+
+  # Global counts by event_type within date range
+  def self.aggregate_stats(since:)
+    where("created_at >= ?", since).group(:event_type).count
+  end
+
+  # Unique emails that had at least one click (not total click events).
+  # Matches how Resend calculates click rate.
+  def self.unique_clicked_count(since:)
+    where("created_at >= ?", since)
+      .where(event_type: "clicked")
+      .distinct.count(:resend_email_id)
+  end
+
+  # Day-by-day counts: { ["2026-02-28", "sent"] => 5, ... }
+  def self.daily_breakdown(since:)
+    where("created_at >= ?", since)
+      .group("DATE(created_at)", :event_type).count
+  end
+
+  # Per-mailer counts: { ["DigestMailer_digest", "sent"] => 10, ... }
+  def self.mailer_breakdown(since:)
+    where("created_at >= ?", since)
+      .where.not(mailer_class: nil)
+      .group(:mailer_class, :event_type).count
+  end
+
+  # ── Per-user stats ──
+
   # Aggregate counts for an email address
   def self.stats_for(email)
     normalized = email.strip.downcase

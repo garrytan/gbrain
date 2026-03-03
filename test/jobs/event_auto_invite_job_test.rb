@@ -78,6 +78,18 @@ class EventAutoInviteJobTest < ActiveJob::TestCase
     end
   end
 
+  # ─── Guard: event notifications opted out ───────────────
+
+  test "skips user who opted out of event notifications" do
+    setup_eligible_user!
+    @user.update!(event_notifications: false)
+    @mock_service.expects(:send_single!).never
+
+    assert_no_difference "EventInvitation.count" do
+      EventAutoInviteJob.perform_now(@user.id)
+    end
+  end
+
   # ─── Per-event error rescue ─────────────────────────────
 
   test "continues after service error for one event" do
