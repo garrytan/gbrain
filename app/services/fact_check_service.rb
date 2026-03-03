@@ -12,11 +12,12 @@
 #   └─ Non-fatal: rescue → empty map
 #        │
 #        ▼
-#   Parallel blast (configurable wall timeout, Concurrent::Promises):
+#   Parallel blast (configurable wall timeout, Concurrent::Promises, priority-sorted):
 #   ├─ Embedded tweet injection (URL-matched, score: 1.0)
 #   ├─ Exa search per claim (diag: raw/blocked/dedup/final logged)
 #   ├─ Captain search per claim (internal KB)
 #   ├─ Grok x_search (attribution + x.com-linked claims)
+#   ├─ Perplexity sonar (grounded fact verification with citations, all claims)
 #   ├─ Bundle cross-reference (local, no API — searches primary + associated bundles)
 #   ├─ Link validation:
 #   │    x.com/twitter.com → XPost.find_by (DB) → XPost.retrieve (API) → fail
@@ -26,7 +27,15 @@
 #        ▼
 #   Call 1.5: ONE batch Haiku call ────────────────── ~2-3s
 #   ├─ Extract supporting/contradicting sentences per claim
-#   └─ Returns best_source_url/best_source_title per claim
+#   ├─ Returns best_source_url/best_source_title per claim
+#   ├─ Truncation detection: if stop_reason=max_tokens → log WARNING
+#   └─ Fallback: if condensed empty but blast had evidence →
+#        build_fallback_condensed (Perplexity preferred → highest-score)
+#        │
+#        ▼
+#   Evidence attachment ─────────────────────────── instant
+#   ├─ Backfill source_url/source_title on items where judge left empty
+#   └─ Try condensed first, fall back to raw blast Perplexity
 #        │
 #        ▼
 #   Call 2: Opus judges condensed evidence ──────────── ~15-20s
@@ -38,7 +47,7 @@
 #   ├─ Drop advisory items where claim has working link
 #   ├─ Drop advisory items with confidence < threshold
 #   ├─ Normalize uncited items to advisory/yellow (unless verified)
-#   ├─ Promote advisory/uncited → verified/green when evidence has best_source_url
+#   ├─ Promote advisory/uncited|unsourced → verified/green when evidence has best_source_url
 #   ├─ Auto-flag unsourced claims matching SPECIFICS_PATTERN
 #   ├─ Dedup: context, patch, paragraph consolidation
 #   └─ Cap to max_items_final (priority: red > yellow > green)
@@ -150,6 +159,7 @@ class FactCheckService
       "exa" => { "available" => WebSearchService.available? },
       "captain" => { "available" => CaptainService.available? },
       "grok" => { "available" => Rails.application.credentials.dig(:xai, :api_key).present? },
+      "perplexity" => { "available" => PerplexityService.available? },
       "x_api" => { "available" => Rails.application.credentials.dig(:x, :bearer_token).present? }
     }
     log "[FactCheckService] Service availability: #{@tool_log["services"].map { |k, v| "#{k}=#{v["available"]}" }.join(", ")}"
@@ -202,6 +212,17 @@ class FactCheckService
     condensed = condense_evidence(claims, evidence)
     log "[FactCheckService] Condensed #{condensed.size} claim evidence bundles"
 
+    # Fallback: if condensation returned empty but blast had evidence, build
+    # minimal condensed from raw blast (Perplexity preferred → highest-score).
+    if condensed.empty?
+      claims_with_evidence = evidence.count { |_, v| v[:sources].present? }
+      if claims_with_evidence > 0
+        condensed = build_fallback_condensed(evidence)
+        log "[FactCheckService] Fallback condensation: built #{condensed.size} entries from raw blast"
+        @tool_log["condensation_fallback"] = true
+      end
+    end
+
     # DEBUG: per-claim best sources → @tool_log["condensed_evidence"]
     @tool_log["condensed_evidence"] = condensed.transform_values { |v|
       { "supporting" => v[:supporting].to_s.truncate(200),
@@ -215,6 +236,9 @@ class FactCheckService
     items = judge_claims(claims, condensed, evidence)
     # DEBUG: if 0 items → @tool_log["judgment_empty"], @tool_log["judgment_debug"] (response type + text preview)
     log "[FactCheckService] Produced #{items.size} items"
+
+    # Backfill evidence on items where judge left source_url empty
+    attach_evidence_to_items(items, evidence, condensed)
 
     # Post-judgment filters: suppress low-quality advisory items
     items = apply_post_judgment_filters(items, claims, condensed)
@@ -374,8 +398,21 @@ class FactCheckService
     blocked = config[:blocked_domains] || []
     min_score = config[:min_relevance_score] || 0.3
 
-    # Cap claims for blast, prioritize by type
-    capped = claims.first(max_claims_per_blast)
+    # Priority-sort claims before capping: attribution/specifics first (most
+    # important to verify), linked claims last (already have source evidence).
+    sorted = claims.sort_by do |c|
+      if c[:has_existing_link]
+        2  # already linked — lowest priority for blast
+      elsif %w[attribution statistic date_timeline entity].include?(c[:category].to_s)
+        0  # high-value factual claims — blast first
+      else
+        1  # everything else
+      end
+    end
+    capped = sorted.first(max_claims_per_blast)
+    if sorted.size > capped.size
+      log "[FactCheckService] Blast capped: #{sorted.size} → #{capped.size} claims (#{sorted.size - capped.size} deprioritized)"
+    end
 
     # Shared Grok instance — no Mutex (race on @search_count costs $0.005 max)
     grok = begin
@@ -399,6 +436,9 @@ class FactCheckService
         captain_count = 0
         grok_searched = false
         grok_count = 0
+        perplexity_searched = false
+        perplexity_count = 0
+        perplexity_citations = 0
 
         # Embedded tweet injection: URL-only matching (primary source, score: 1.0)
         embedded_tweets.each do |tweet_url, tweet_data|
@@ -461,6 +501,23 @@ class FactCheckService
           end
         end
 
+        # Perplexity grounded verification (all claims — cheap + fast)
+        if PerplexityService.available?
+          perplexity_searched = true
+          begin
+            ppl_result = PerplexityService.verify_claim(claim[:text], context: claim[:context_sentence])
+            if ppl_result[:answer].present?
+              citation_url = ppl_result[:citations]&.first
+              sources << { title: ppl_result[:citations]&.first || "Perplexity", url: citation_url,
+                           content: ppl_result[:answer], score: 0.9, source: "perplexity" }
+              perplexity_count = 1
+              perplexity_citations = ppl_result[:citations]&.size || 0
+            end
+          rescue => e
+            log "[FactCheckService] Perplexity failed for '#{claim[:text].truncate(50)}': #{e.message}"
+          end
+        end
+
         # Bundle source cross-reference (local, no API — searches primary + associated bundles)
         if @post&.all_bundles&.any?
           begin
@@ -491,12 +548,18 @@ class FactCheckService
           end
         end
 
+        perplexity_log = { "searched" => perplexity_searched, "results" => perplexity_count, "citations" => perplexity_citations }
+        if perplexity_searched && ppl_result && ppl_result[:answer].present?
+          perplexity_log["answer_preview"] = ppl_result[:answer].truncate(500)
+        end
+
         claim_logs << {
           "claim_id" => claim[:id], "claim_text" => claim[:text].truncate(100),
           "embedded_tweet" => { "matched" => embedded_tweet_count },
           "exa" => { "searched" => exa_searched, "results" => exa_count }.merge(exa_diag ? { "diag" => exa_diag } : {}),
           "captain" => { "searched" => captain_searched, "results" => captain_count },
           "grok" => { "searched" => grok_searched, "results" => grok_count },
+          "perplexity" => perplexity_log,
           "link_validation" => link_status.present? ? "checked" : "skipped",
           "total_sources" => sources.size
         }
@@ -559,13 +622,20 @@ class FactCheckService
       messages: condense_messages,
       tools: condense_tools,
       tool_choice: { type: "tool", name: "condense_evidence" },
-      max_tokens: 8192
+      max_tokens: 32768
     )
     condensation_duration_ms = ((Time.current - llm_start) * 1000).round
 
     if defined?(EvalLogger)
       EvalLogger.llm_output(response, duration_ms: condensation_duration_ms)
       EvalLogger.llm_complete("FactCheckService (condensation)", duration_s: Time.current - llm_start)
+    end
+
+    # Detect truncation — Haiku 4.5 supports 64K output tokens, so 32K should
+    # be sufficient, but log a warning if we still hit the limit.
+    if response[:stop_reason] == "max_tokens"
+      log "[FactCheckService] WARNING: Condensation truncated (stop_reason=max_tokens, output_tokens=#{response.dig(:metadata, :output_tokens)})"
+      @tool_log["condensation_truncated"] = true
     end
 
     @tool_log["llm_calls"] << {
@@ -595,6 +665,70 @@ class FactCheckService
   rescue => e
     log "[FactCheckService] Condensation failed (non-fatal): #{e.message}"
     {}
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # FALLBACK CONDENSATION + EVIDENCE ATTACHMENT
+  # ─────────────────────────────────────────────────────────────
+
+  # When Haiku condensation fails (truncation, error), build minimal condensed
+  # entries from raw blast evidence. Prefers Perplexity (grounded, cited), then
+  # highest-score source.
+  def build_fallback_condensed(evidence)
+    result = {}
+    evidence.each do |claim_id, ev|
+      sources = ev[:sources]
+      next if sources.blank?
+
+      # Prefer Perplexity (grounded answers with citations), else highest score
+      best = sources.find { |s| s[:source] == "perplexity" } ||
+             sources.max_by { |s| s[:score].to_f }
+      next unless best
+
+      result[claim_id.to_s] = {
+        supporting: best[:content].to_s.truncate(500),
+        contradicting: "",
+        best_source_url: best[:url].to_s,
+        best_source_title: best[:title].to_s
+      }
+    end
+    result
+  end
+
+  # Backfill source_url/source_title on items where the judge left them empty.
+  # Tries condensed evidence first (higher quality), falls back to raw blast.
+  def attach_evidence_to_items(items, evidence, condensed)
+    attached = 0
+    items.each do |item|
+      next if item["source_url"].present?
+      claim_id = item["claim_id"].to_s
+
+      # Try condensed evidence first (dual-key access)
+      ev = condensed[claim_id] || condensed[claim_id.to_i] || {}
+      url = ev[:best_source_url].presence || ev["best_source_url"].presence
+      title = ev[:best_source_title].presence || ev["best_source_title"].presence
+
+      # Fall back to raw blast Perplexity evidence
+      if url.blank?
+        raw = evidence[claim_id] || evidence[claim_id.to_i] || { sources: [] }
+        best = raw[:sources]&.find { |s| s[:source] == "perplexity" } ||
+               raw[:sources]&.max_by { |s| s[:score].to_f }
+        if best
+          url = best[:url].to_s.presence
+          title = best[:title].to_s.presence
+        end
+      end
+
+      if url.present?
+        item["source_url"] = url
+        item["source_title"] = title if title.present?
+        attached += 1
+      end
+    end
+    if attached > 0
+      log "[FactCheckService] Evidence attached to #{attached} items"
+      @tool_log["evidence_attached"] = attached
+    end
   end
 
   # ─────────────────────────────────────────────────────────────
@@ -719,7 +853,7 @@ class FactCheckService
     # Uses dual-key access (matches auto_flag_unsourced_specifics pattern).
     promoted_count = 0
     items.each do |item|
-      next unless item["type"] == "advisory" && item["category"] == "uncited"
+      next unless item["type"] == "advisory" && item["category"].in?(%w[uncited unsourced])
       ev = condensed[item["claim_id"].to_s] || condensed[item["claim_id"]] || {}
       found_url = ev[:best_source_url].presence || ev["best_source_url"].presence
       next unless found_url
@@ -727,6 +861,7 @@ class FactCheckService
       item["severity"] = "green"
       item["source_url"] ||= found_url
       promoted_count += 1
+      item["category"] = "uncited"  # normalize unsourced→uncited (confirmed true, just needs link)
       log "[FactCheckService] Promoted advisory/uncited → verified/green: #{item["claim_id"]} (evidence: #{found_url})"
     end
     @tool_log["promoted_count"] = promoted_count if promoted_count > 0
@@ -1277,7 +1412,7 @@ class FactCheckService
   end
 
   def max_claims_per_blast
-    (config[:max_claims_per_blast] || 30).to_i
+    (config[:max_claims_per_blast] || 50).to_i
   end
 
   # Build a richer search query from claim text + context + post title.

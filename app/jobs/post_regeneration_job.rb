@@ -21,6 +21,7 @@
 #   PostRegenerationJob.perform_later(post.id, thinking_mode: "max_thinking", chain_next: :mega)
 #
 class PostRegenerationJob < ApplicationJob
+  include AsyncStateSafetyNet
   include ProcessingRunnable
   include VerboseLogging
 
@@ -96,7 +97,6 @@ class PostRegenerationJob < ApplicationJob
     )
 
     timeout_processing_run!(final_step: "timeout")
-    @post&.update!(generation_status: "failed", async_job_type: nil, async_job_started_at: nil)
 
   rescue => e
     log "PostRegenerationJob failed: #{e.class}: #{e.message}"
@@ -109,10 +109,6 @@ class PostRegenerationJob < ApplicationJob
     })
 
     fail_processing_run!(error: e, final_step: "failed")
-    # Service already sets failed + clears async fields, but this is the safety net
-    # for cases where the process dies before the service rescue runs.
-    @post&.update!(generation_status: "failed", async_job_type: nil, async_job_started_at: nil)
-
     raise  # Re-raise for Solid Queue retry
   end
 

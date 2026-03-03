@@ -337,6 +337,9 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def generation_status
+    # Auto-clear stale async jobs (timeout swallowed, process crash, etc.)
+    clear_stale_async_job!(@post)
+
     processing_run = @post.processing_runs.order(created_at: :desc).first
 
     render json: {
@@ -395,6 +398,9 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
+    # Clear stale jobs so re-triggering works without manual intervention
+    clear_stale_async_job!(@post)
+
     previous_status = @post.generation_status
     @post.update!(
       generation_status: "fact_checking",
@@ -436,20 +442,23 @@ class Admin::PostsController < Admin::BaseController
       PostVersion.snapshot_fact_check!(@post)
 
       body = @post.structured_content["body"]
-      accepted_items = @post.structured_content.dig("fact_check", "items")
-        &.select { |item| decisions[item["id"]] == "accepted" && item["proposed_text"].present? }
+      all_items = @post.structured_content.dig("fact_check", "items") || []
+      accepted_items = all_items
+        .select { |item| decisions[item["id"]] == "accepted" && item["proposed_text"].present? }
 
-      # Track per-item skip reasons and which items map to which patch
+      # Track per-item skip reasons, patch methods, and which items map to which patch
       skip_reasons = {}
+      patch_methods = {}
       patch_to_items = {}  # { [current_text, proposed_text] => [item_id, ...] }
 
       (accepted_items || []).each do |item|
         item_id = item["id"]
 
-        # broken_link with non-URL proposed_text (advice text) — skip, don't create patch
+        # broken_link with non-URL proposed_text (advice text) — skip, not eligible for LLM fallback
         if item["category"] == "broken_link" && !item["proposed_text"].start_with?("http")
           decisions[item_id] = "skipped"
           skip_reasons[item_id] = "Suggested replacement is not a valid URL"
+          patch_methods[item_id] = "ineligible"
           next
         end
 
@@ -458,24 +467,23 @@ class Admin::PostsController < Admin::BaseController
         patch_to_items[key] << item_id
       end
 
-      # Build deduped patches with replace_all for broken_link URL items
+      # Phase 1: Deterministic patches via SafeTextPatcher
       patches = patch_to_items.map do |(current_text, proposed_text), item_ids|
-        # Check if any item in this group is a broken_link (for replace_all)
         items_for_patch = (accepted_items || []).select { |i| item_ids.include?(i["id"]) }
         replace_all = items_for_patch.any? { |i| i["category"] == "broken_link" }
-
         { original_text: current_text, patched_text: proposed_text, replace_all: replace_all }
       end
 
       patch_result = SafeTextPatcher.apply_patches(body, patches)
 
-      # Map patch results back to individual items
+      # Map Phase 1 results back to individual items
       patches.each do |patch|
         key = [patch[:original_text], patch[:patched_text]]
         item_ids = patch_to_items[key] || []
         item_ids.each do |item_id|
           if patch[:applied]
             decisions[item_id] = "applied"
+            patch_methods[item_id] = "deterministic"
           else
             decisions[item_id] = "skipped"
             skip_reasons[item_id] = patch[:skip_reason]
@@ -483,9 +491,36 @@ class Admin::PostsController < Admin::BaseController
         end
       end
 
-      @post.structured_content["body"] = patch_result[:patched_body]
+      # Phase 2: LLM fallback for advisory items and Phase 1 failures
+      # Candidates: accepted advisory items (no current_text/proposed_text) + skipped deterministic items
+      llm_candidates = all_items.select do |item|
+        item_id = item["id"]
+        (decisions[item_id] == "accepted" && item["type"] == "advisory") ||
+          (decisions[item_id] == "skipped" && patch_methods[item_id].nil?)
+      end
+
+      llm_body = patch_result[:patched_body]
+
+      llm_candidates.each do |item|
+        item_id = item["id"]
+        Rails.logger.info "[apply_fact_check] Phase 2: LLM patch for #{item_id}"
+        result = LlmTextPatcher.apply_llm_patch(llm_body, item)
+        if result[:applied]
+          llm_body = result[:patched_body]
+          decisions[item_id] = "applied"
+          skip_reasons.delete(item_id)
+          patch_methods[item_id] = "llm"
+        else
+          decisions[item_id] = "skipped"
+          skip_reasons[item_id] = result[:error] || "LLM edit could not be applied"
+          patch_methods[item_id] = "llm_failed"
+        end
+      end
+
+      @post.structured_content["body"] = llm_body
       @post.structured_content["fact_check"]["decisions"] = decisions
       @post.structured_content["fact_check"]["skip_reasons"] = skip_reasons
+      @post.structured_content["fact_check"]["patch_methods"] = patch_methods
       @post.structured_content["fact_check"]["status"] = "reviewed"
       @post.structured_content["fact_check"]["reviewed_at"] = Time.current.iso8601
       @post.structured_content["fact_check"]["reviewed_by_user_id"] = current_user.id
@@ -849,6 +884,40 @@ class Admin::PostsController < Admin::BaseController
   end
 
   private
+
+  # Auto-clear async jobs that have been running longer than their timeout.
+  # Ruby's Timeout::Error inherits from RuntimeError, so inner rescue blocks
+  # (in PerplexityService, AnthropicAdapter, etc.) can swallow it, leaving
+  # the post stuck in "fact_checking" or "generating" forever. This safety
+  # net runs on every generation_status poll (~2s) and clears stale jobs.
+  STALE_JOB_TIMEOUTS = {
+    "fact_checking" => 15.minutes,
+    "reingesting" => 45.minutes
+  }.freeze
+  STALE_JOB_DEFAULT_TIMEOUT = 45.minutes
+
+  def clear_stale_async_job!(post)
+    return unless post.async_job_type.present? && post.async_job_started_at.present?
+
+    threshold = STALE_JOB_TIMEOUTS[post.async_job_type] || STALE_JOB_DEFAULT_TIMEOUT
+    return unless post.async_job_started_at < threshold.ago
+
+    Rails.logger.warn "[StaleJobSweeper] Clearing stale #{post.async_job_type} job for Post##{post.id} " \
+                      "(started #{post.async_job_started_at.iso8601}, threshold #{threshold.inspect})"
+
+    # Mark the stuck processing run as timed out
+    stuck_run = post.processing_runs.where(status: "running").order(created_at: :desc).first
+    stuck_run&.update_columns(status: "timeout", completed_at: Time.current,
+                              duration_ms: (Time.current - stuck_run.started_at) * 1000)
+
+    # Reset the post so the admin can re-trigger
+    post.update_columns(
+      generation_status: post.structured_content&.dig("fact_check").present? ? "edited" : "generated",
+      async_job_type: nil,
+      async_job_started_at: nil
+    )
+    post.reload
+  end
 
   # Shared flow for regenerate and reingest actions.
   #

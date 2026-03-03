@@ -2,19 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 
-// Mock apiFetch at the module level — vi.stubGlobal('fetch') doesn't reliably
-// propagate to imported ESM modules in vitest's jsdom sandbox.
-// Delegates to globalThis.fetch so all existing vi.stubGlobal('fetch', ...) patterns work.
+// Mock apiFetch at the module level using vi.hoisted() so the mock fn exists
+// before module evaluation — avoids the globalThis.fetch timing race.
+const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
 vi.mock('../shared/helpers', async () => {
   const actual = await vi.importActual<typeof import('../shared/helpers')>('../shared/helpers');
-  return {
-    ...actual,
-    apiFetch: (url: string, _csrfToken: string, options: RequestInit = {}) =>
-      globalThis.fetch(url, {
-        ...options,
-        headers: { 'Content-Type': 'application/json', ...options.headers },
-      }),
-  };
+  return { ...actual, apiFetch: apiFetchMock };
 });
 
 import { InboxQueue } from '../InboxQueue';
@@ -178,7 +171,7 @@ function mockMatchMedia(matches = false) {
 // ─── Fetch Mock ──────────────────────────────────────────────────
 
 function createFetchMock(convs: Conversation[] = mockConversations) {
-  return vi.fn().mockImplementation((url: string) => {
+  apiFetchMock.mockImplementation((url: string) => {
     if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
       // Detail endpoint — extract id param
       const match = url.match(/[?&]id=(\d+)/);
@@ -198,6 +191,9 @@ function createFetchMock(convs: Conversation[] = mockConversations) {
     if (url.includes('/unskip')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'unskipped' }) });
     }
+    if (url.includes('/unapprove')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'generated' }) });
+    }
     if (url.includes('/regenerate')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'regenerating' }) });
     }
@@ -212,20 +208,19 @@ function createFetchMock(convs: Conversation[] = mockConversations) {
     }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
   });
+  return apiFetchMock;
 }
 
 // ─── Tests ───────────────────────────────────────────────────────
 
 describe('InboxQueue', () => {
-  let fetchMock: ReturnType<typeof vi.fn>;
-
   beforeEach(() => {
     mockMatchMedia(false); // desktop by default
-    fetchMock = createFetchMock();
-    vi.stubGlobal('fetch', fetchMock);
+    createFetchMock();
   });
 
   afterEach(() => {
+    apiFetchMock.mockReset();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     window.location.hash = '';
@@ -315,7 +310,7 @@ describe('InboxQueue', () => {
 
   it('shows "No AI draft" for conversations without draft', async () => {
     const noDraftConvs = [mockConversations[1]];
-    vi.stubGlobal('fetch', createFetchMock(noDraftConvs));
+    createFetchMock(noDraftConvs);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -333,7 +328,7 @@ describe('InboxQueue', () => {
     if (approveBtn) fireEvent.click(approveBtn);
 
     await waitFor(() => {
-      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const approveCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/approve')
       );
       expect(approveCalls.length).toBe(1);
@@ -356,7 +351,7 @@ describe('InboxQueue', () => {
     if (skipBtn) fireEvent.click(skipBtn);
 
     await waitFor(() => {
-      const skipCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const skipCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/skip')
       );
       expect(skipCalls.length).toBe(1);
@@ -364,13 +359,12 @@ describe('InboxQueue', () => {
   });
 
   it('empty filter shows message with link to view all conversations', async () => {
-    const emptyMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(null) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(buildListResponse([])) });
     });
-    vi.stubGlobal('fetch', emptyMock);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -383,13 +377,12 @@ describe('InboxQueue', () => {
   });
 
   it('empty state shows different text for filter=all', async () => {
-    const emptyMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(null) });
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(buildListResponse([])) });
     });
-    vi.stubGlobal('fetch', emptyMock);
 
     render(<InboxQueue {...defaultProps} filter="all" />);
     await waitFor(() => {
@@ -400,7 +393,7 @@ describe('InboxQueue', () => {
 
   it('handles nil screening gracefully', async () => {
     const noDraftConvs = [mockConversations[1]];
-    vi.stubGlobal('fetch', createFetchMock(noDraftConvs));
+    createFetchMock(noDraftConvs);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -470,7 +463,6 @@ describe('InboxQueue', () => {
   it('a key is blocked when no draft (canApprove false)', async () => {
     const noDraftConvs = [mockConversations[1]];
     const singleConv = createFetchMock(noDraftConvs);
-    vi.stubGlobal('fetch', singleConv);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -494,7 +486,7 @@ describe('InboxQueue', () => {
     fireEvent.keyDown(window, { key: 'x' });
 
     await waitFor(() => {
-      const skipCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const skipCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/skip')
       );
       expect(skipCalls.length).toBe(1);
@@ -509,7 +501,7 @@ describe('InboxQueue', () => {
 
     fireEvent.keyDown(window, { key: 'r', metaKey: true });
     await new Promise(r => setTimeout(r, 100));
-    const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
+    const regenCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
       c[0]?.includes('/regenerate')
     );
     expect(regenCalls.length).toBe(0);
@@ -517,7 +509,7 @@ describe('InboxQueue', () => {
 
   it('no textarea shown when conversation has no draft', async () => {
     const noDraftConvs = [mockConversations[1]];
-    vi.stubGlobal('fetch', createFetchMock(noDraftConvs));
+    createFetchMock(noDraftConvs);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -530,7 +522,7 @@ describe('InboxQueue', () => {
   });
 
   it('rollback on skip failure restores conversation status', async () => {
-    const failSkipMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         const match = url.match(/[?&]id=(\d+)/);
         const id = match ? parseInt(match[1]) : null;
@@ -545,7 +537,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', failSkipMock);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -591,7 +582,7 @@ describe('InboxQueue', () => {
         m.direction === 'inbound' ? { ...m, inbox_status: 'skipped' } : m
       ),
     }];
-    vi.stubGlobal('fetch', createFetchMock(skippedConv));
+    createFetchMock(skippedConv);
 
     render(<InboxQueue {...defaultProps} filter="skipped" />);
     await waitFor(() => {
@@ -606,9 +597,7 @@ describe('InboxQueue', () => {
     fireEvent.keyDown(window, { key: 'x' });
 
     await waitFor(() => {
-      // Use the global fetch mock reference (since we re-stubbed fetch)
-      const globalFetch = vi.mocked(globalThis.fetch);
-      const unskipCalls = globalFetch.mock.calls.filter((c: any[]) =>
+      const unskipCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/unskip')
       );
       expect(unskipCalls.length).toBe(1);
@@ -626,7 +615,7 @@ describe('InboxQueue', () => {
     fireEvent.click(screen.getByText('Approve & Send'));
 
     await waitFor(() => {
-      const sendCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const sendCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/send_single')
       );
       expect(sendCalls.length).toBe(1);
@@ -645,7 +634,6 @@ describe('InboxQueue', () => {
       ),
     }];
     const batchMock = createFetchMock(approvedConvs);
-    vi.stubGlobal('fetch', batchMock);
     vi.stubGlobal('confirm', vi.fn(() => true));
 
     render(<InboxQueue {...defaultProps} />);
@@ -675,7 +663,7 @@ describe('InboxQueue', () => {
     fireEvent.keyDown(window, { key: 'r' });
 
     await waitFor(() => {
-      const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const regenCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/regenerate')
       );
       expect(regenCalls.length).toBe(1);
@@ -691,7 +679,7 @@ describe('InboxQueue', () => {
     fireEvent.click(screen.getByText(/\[r\] Regenerate/));
 
     await waitFor(() => {
-      const regenCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const regenCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/regenerate')
       );
       expect(regenCalls.length).toBe(1);
@@ -743,11 +731,11 @@ describe('InboxQueue', () => {
     if (approveBtn) fireEvent.click(approveBtn);
 
     await waitFor(() => {
-      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const approveCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/approve')
       );
       expect(approveCalls.length).toBe(1);
-      const body = JSON.parse(approveCalls[0][1]?.body || '{}');
+      const body = JSON.parse(approveCalls[0][2]?.body || '{}');
       expect(body.final_cc).toEqual(['new-cc@example.com', 'another@example.com']);
     });
   });
@@ -786,7 +774,7 @@ describe('InboxQueue', () => {
     fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true });
 
     await waitFor(() => {
-      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const approveCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/approve')
       );
       expect(approveCalls.length).toBe(1);
@@ -829,7 +817,7 @@ describe('InboxQueue', () => {
     fireEvent.keyDown(window, { key: 'a' });
 
     await waitFor(() => {
-      const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      const approveCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/approve')
       );
       expect(approveCalls.length).toBe(1);
@@ -842,7 +830,6 @@ describe('InboxQueue', () => {
   it('skip on no-draft conversation calls skip_reply with reply_id', async () => {
     const noDraftConvs = [mockConversations[1]];
     const noDraftMock = createFetchMock(noDraftConvs);
-    vi.stubGlobal('fetch', noDraftMock);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -856,7 +843,7 @@ describe('InboxQueue', () => {
         c[0]?.includes('/skip_reply')
       );
       expect(skipCalls.length).toBe(1);
-      const body = JSON.parse(skipCalls[0][1]?.body || '{}');
+      const body = JSON.parse(skipCalls[0][2]?.body || '{}');
       expect(body.reply_id).toBe(2);
     });
   });
@@ -913,7 +900,7 @@ describe('InboxQueue', () => {
     };
 
     let detailCallCount = 0;
-    const pollerMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         detailCallCount++;
         if (detailCallCount <= 1) {
@@ -930,7 +917,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', pollerMock);
 
     render(<InboxQueue {...defaultProps} filter="all" />);
 
@@ -964,7 +950,7 @@ describe('InboxQueue', () => {
   // ─── Rollback on approve failure ─────────────────────────────
 
   it('rollback on approve failure restores status', async () => {
-    const failApproveMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         const match = url.match(/[?&]id=(\d+)/);
         const id = match ? parseInt(match[1]) : null;
@@ -979,7 +965,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', failApproveMock);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -999,7 +984,7 @@ describe('InboxQueue', () => {
   it('search filters conversation list by name (server-side)', async () => {
     // The search is now server-side with debounce. We mock fetch to return
     // filtered results when q param is present.
-    const searchMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         const match = url.match(/[?&]id=(\d+)/);
         const id = match ? parseInt(match[1]) : null;
@@ -1014,7 +999,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', searchMock);
 
     vi.useFakeTimers({ shouldAdvanceTime: true });
 
@@ -1128,8 +1112,8 @@ describe('InboxQueue', () => {
     fireEvent.change(textarea, { target: { value: 'Auto-saved body text' } });
 
     // Before debounce: no PATCH calls
-    const patchCallsBefore = fetchMock.mock.calls.filter((c: any[]) =>
-      c[1]?.method === 'PATCH' && c[0]?.includes('/inbox_responses/')
+    const patchCallsBefore = apiFetchMock.mock.calls.filter((c: any[]) =>
+      c[2]?.method === 'PATCH' && c[0]?.includes('/inbox_responses/')
     );
     expect(patchCallsBefore.length).toBe(0);
 
@@ -1137,11 +1121,11 @@ describe('InboxQueue', () => {
     await vi.advanceTimersByTimeAsync(1600);
 
     await vi.waitFor(() => {
-      const patchCalls = fetchMock.mock.calls.filter((c: any[]) =>
-        c[1]?.method === 'PATCH' && c[0]?.includes('/inbox_responses/')
+      const patchCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
+        c[2]?.method === 'PATCH' && c[0]?.includes('/inbox_responses/')
       );
       expect(patchCalls.length).toBe(1);
-      const body = JSON.parse(patchCalls[0][1]?.body || '{}');
+      const body = JSON.parse(patchCalls[0][2]?.body || '{}');
       expect(body.final_body).toBe('Auto-saved body text');
     });
 
@@ -1159,7 +1143,7 @@ describe('InboxQueue', () => {
         } : m
       ),
     }];
-    vi.stubGlobal('fetch', createFetchMock(savedConvs));
+    createFetchMock(savedConvs);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -1189,7 +1173,7 @@ describe('InboxQueue', () => {
     };
 
     let detailCount = 0;
-    const regenMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         detailCount++;
         if (detailCount <= 1) {
@@ -1206,7 +1190,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', regenMock);
 
     render(<InboxQueue {...defaultProps} />);
     await vi.waitFor(() => {
@@ -1267,7 +1250,7 @@ describe('InboxQueue', () => {
     };
 
     let detailCount = 0;
-    const raceMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         detailCount++;
         if (detailCount <= 1) {
@@ -1289,7 +1272,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', raceMock);
 
     render(<InboxQueue {...defaultProps} />);
     await vi.waitFor(() => {
@@ -1362,7 +1344,7 @@ describe('InboxQueue', () => {
     };
 
     let detailCount = 0;
-    const genMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         detailCount++;
         if (detailCount <= 1) {
@@ -1384,7 +1366,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', genMock);
 
     render(<InboxQueue {...defaultProps} />);
     await vi.waitFor(() => {
@@ -1422,7 +1403,7 @@ describe('InboxQueue', () => {
         m.direction === 'draft' ? { ...m, status: 'approved' } : m
       ),
     }];
-    vi.stubGlobal('fetch', createFetchMock(approvedConvs));
+    createFetchMock(approvedConvs);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -1432,8 +1413,7 @@ describe('InboxQueue', () => {
     fireEvent.keyDown(window, { key: 'a' });
 
     await waitFor(() => {
-      const globalFetch = vi.mocked(globalThis.fetch);
-      const unapproveCalls = globalFetch.mock.calls.filter((c: any[]) =>
+      const unapproveCalls = apiFetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/unapprove')
       );
       expect(unapproveCalls.length).toBe(1);
@@ -1450,7 +1430,7 @@ describe('InboxQueue', () => {
         m.direction === 'draft' ? { ...m, status: 'approved' } : m
       ),
     }];
-    vi.stubGlobal('fetch', createFetchMock(approvedConvs));
+    createFetchMock(approvedConvs);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
@@ -1480,7 +1460,7 @@ describe('InboxQueue', () => {
   it('j/k only navigates search-filtered conversations', async () => {
     // When search is active, the server returns only matching items.
     // Since search is debounced, we need fake timers.
-    const searchMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json')) {
         const match = url.match(/[?&]id=(\d+)/);
         const id = match ? parseInt(match[1]) : null;
@@ -1495,7 +1475,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', searchMock);
     vi.useFakeTimers({ shouldAdvanceTime: true });
 
     render(<InboxQueue {...defaultProps} />);
@@ -1632,7 +1611,7 @@ describe('InboxQueue', () => {
       ),
     }];
 
-    const failMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs[0]) });
       }
@@ -1644,7 +1623,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', failMock);
     vi.stubGlobal('confirm', vi.fn(() => true));
 
     render(<InboxQueue {...defaultProps} />);
@@ -1673,7 +1651,7 @@ describe('InboxQueue', () => {
       ),
     }];
 
-    const successMock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs[0]) });
       }
@@ -1685,7 +1663,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', successMock);
     vi.stubGlobal('confirm', vi.fn(() => true));
 
     render(<InboxQueue {...defaultProps} />);
@@ -1769,7 +1746,7 @@ describe('InboxQueue', () => {
     ];
 
     let detailCallCount = 0;
-    const mock = vi.fn().mockImplementation((url: string) => {
+    apiFetchMock.mockImplementation((url: string) => {
       if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
         detailCallCount++;
         const match = url.match(/[?&]id=(\d+)/);
@@ -1786,7 +1763,6 @@ describe('InboxQueue', () => {
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
-    vi.stubGlobal('fetch', mock);
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {

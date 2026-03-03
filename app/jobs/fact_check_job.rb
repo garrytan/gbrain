@@ -9,13 +9,14 @@
 #     → Job completes → clears async fields → AdminBar shows "Apply Factcheck (N)"
 #
 class FactCheckJob < ApplicationJob
+  include AsyncStateSafetyNet
   include ProcessingRunnable
   include VerboseLogging
 
   queue_as :high
   limits_concurrency to: 1, key: ->(post_id, **) { "fact_check_#{post_id}" }
 
-  TIMEOUT = 5.minutes
+  TIMEOUT = 15.minutes
 
   def proctitle_description
     post_id = arguments.first
@@ -79,7 +80,6 @@ class FactCheckJob < ApplicationJob
     log "FactCheckJob timed out for Post##{@post&.id}"
     Sentry.capture_message("FactCheckJob hit timeout", level: :warning, extra: { post_id: @post&.id })
     timeout_processing_run!(final_step: "timeout")
-    @post&.update!(generation_status: @previous_status, async_job_type: nil, async_job_started_at: nil)
 
   rescue => e
     teardown_file_logging
@@ -92,8 +92,12 @@ class FactCheckJob < ApplicationJob
     })
 
     fail_processing_run!(error: e, final_step: "failed")
-    @post&.update!(generation_status: @previous_status, async_job_type: nil, async_job_started_at: nil)
-
     raise  # Re-raise for SolidQueue retry
+  end
+
+  private
+
+  def async_fallback_status
+    @previous_status || "edited"
   end
 end

@@ -62,7 +62,7 @@ test.describe.serial('Chat — admin flow', () => {
     await waitForChat(page);
 
     // Get the conversation items in sidebar
-    const convItems = page.locator('[class*="overflow-y-auto"] [class*="cursor-pointer"]');
+    const convItems = page.getByTestId('conversation-item');
     const count = await convItems.count();
     expect(count).toBeGreaterThanOrEqual(2);
 
@@ -107,7 +107,7 @@ test.describe.serial('Chat — admin flow', () => {
     await page.goto('/chat');
     await waitForChat(page);
 
-    const convItems = page.locator('[class*="overflow-y-auto"] [class*="cursor-pointer"]');
+    const convItems = page.getByTestId('conversation-item');
     const initialCount = await convItems.count();
 
     // Accept the confirm dialog

@@ -258,7 +258,7 @@ default: &default
   # blast_timeout: wall timeout for the parallel search phase (seconds).
   fact_check:
     enabled: true
-    max_claims_per_blast: 30
+    max_claims_per_blast: 50
     concurrency_limit: 3
     concurrency_timeout: 30
     blast_timeout: 25

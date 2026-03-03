@@ -27,6 +27,7 @@
 #   PostReingestJob.perform_later(post.id, thinking_mode: "max_thinking", chain_next: :mega)
 #
 class PostReingestJob < ApplicationJob
+  include AsyncStateSafetyNet
   include GracefulShutdown
   include ProcessingRunnable
   include ParallelContentProcessor
@@ -107,7 +108,8 @@ class PostReingestJob < ApplicationJob
 
     log "PostReingestJob complete for Post##{@post.id}"
     log "  Restoring status: #{@original_status}"
-    @post.update!(generation_status: "generated", status: @original_status)
+    @post.update!(generation_status: "generated", status: @original_status,
+                   async_job_type: nil, async_job_started_at: nil)
     @bundle.embed_from_post!
 
     # Mark run as complete

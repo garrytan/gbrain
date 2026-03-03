@@ -29,7 +29,8 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ### Admin UI
 - [x] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no Sent tab. Client-side only — add tab definition + filter in `MembershipReviewer.tsx`. Matches Inbox and Digest reviewer UIs.
-- [ ] **LLM fallback for fact-check apply when deterministic patching fails** — When SafeTextPatcher can't apply a correction deterministically (text not found, advice text as proposed replacement), fall back to a Sonnet prompt that receives the full body + the approved changes that couldn't be applied, and returns a minimally-edited body. Scoped to the paragraph using existing `position` data (line/offset) to limit blast radius. PostVersion snapshot already enables rollback if the LLM edit is wrong. **Only P1 if apply changes continues to fail after the deterministic fixes in v1.11.5.2 ship.** **Files:** New `FactCheckPatchService` or method in `apply_fact_check` controller action, `app/services/concerns/safe_text_patcher.rb` (add fallback hook). **Depends on:** Deterministic fix PR shipped, production data showing continued apply failures.
+- [x] **LLM fallback for fact-check apply when deterministic patching fails** — DONE (v1.11.7.0): `LlmTextPatcher` module with paragraph-scoped Sonnet editing. Phase 2 in `apply_fact_check` tries LLM after SafeTextPatcher failures. Advisory items get Accept/Ignore buttons. `patch_methods` tracks deterministic vs LLM vs failed.
+- [x] **Perplexity grounded evidence for fact-check** — DONE (v1.11.7.0): `PerplexityService` with sonar model added to evidence blast. Grounded answers + citations reduce false "unsourced" findings.
 
 ### Security
 - [ ] **Social auth OAuth state parameters (X, LinkedIn)** — Add CSRF state parameter validation to X and LinkedIn OAuth flows in `social_auth_controller.rb`. Same fix as Google OAuth (SecureRandom.hex(32) + secure_compare).
@@ -59,6 +60,10 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Global Captain rate limiter** — Redis-based counter across all Captain consumers if usage approaches 100/hr API limit. Currently budgeted at ~60-90/hr worst case across chat + research + source finder + source audit. **Depends on:** Monitoring showing rate limit hits.
 - [ ] **Worthiness-aware RAG** — Use XPost worthiness classification to filter what goes into RAG. Prevent low-quality content from polluting search results.
 - [ ] **Media content in RAG** — Create ContentChunks for video transcripts, image OCR text. Add `content_media_id` to ContentChunk.
+
+### Fact-Check
+- [ ] **Perplexity in other pipelines** — Use PerplexityService in PostResearchService and chat tools for grounded fact-checking beyond the evidence blast. **Depends on:** Perplexity proving value in fact-check production runs. **Effort:** M.
+- [ ] **Perplexity result caching by claim hash** — Cache PerplexityService.verify_claim results by claim text hash to avoid re-querying identical claims across re-runs. Short TTL (24h). **Effort:** S.
 
 ### Content Pipeline
 - [ ] **Story Finder "search for more sources" on post edit page** — Add Exa-powered source discovery to admin post edit. Expandable section with cluster cards + [+] buttons that append URLs to revision textarea. Reuses ExaService, NewsScanClusteringService. **Files:** `app/views/admin/posts/_form.html.erb`, new `search_sources` action on `Admin::PostsController`.
@@ -145,6 +150,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Investigate Elmendorf thread expansion** — Research incomplete thread pull-down.
 - [ ] **GIN index on ContentSource.metadata** — Add when tweet_media_pending queries slow down.
 - [ ] **God class decomposition** — PostPromptBuilder (1,326 LOC), PostResearchService (1,235 LOC), ThreadIngestionService (1,076 LOC), ContentMediaProcessor (949 LOC).
+- [ ] **Shared HTTP retry concern** — Extract common retry-with-exponential-backoff pattern from PerplexityService, WebSearchService, GrokSearchService into a reusable concern. ~40 LOC. **Effort:** S.
 
 ### Memory & Privacy
 - [ ] **User memory audit/deletion UI** — Users cannot see or delete memories stored about them. Grace had no way to know a memory existed until the chatbot surfaced it. Add a `/settings/memories` page showing all active memories with delete buttons. **Context:** Cross-user memory attribution bug (fixed in this branch) created a memory on Grace's profile from Forrest's email. Even with the fix, users should be able to review and remove any memory. **Files:** New view under settings, `UserMemory` model already has `active` scope and `supersede_with!`.

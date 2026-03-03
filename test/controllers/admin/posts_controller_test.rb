@@ -2456,6 +2456,11 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       }
     )
 
+    # Phase 1 fails (duplicate text), Phase 2 LLM also fails (no context_sentence)
+    LlmTextPatcher.stubs(:apply_llm_patch).returns({
+      patched_body: "Duplicate word word in text.", applied: false, error: "Could not locate paragraph in body"
+    })
+
     patch apply_fact_check_admin_post_path(@new_post), params: {
       decisions: { "fc_1" => "accepted" }
     }
@@ -2465,8 +2470,9 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     @new_post.reload
     assert_equal "skipped", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
-    assert_equal "Text appears multiple times in body",
+    assert_equal "Could not locate paragraph in body",
       @new_post.structured_content.dig("fact_check", "skip_reasons", "fc_1")
+    assert_equal "llm_failed", @new_post.structured_content.dig("fact_check", "patch_methods", "fc_1")
   end
 
   test "apply_fact_check deduplicates identical patches" do
@@ -2755,6 +2761,272 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
     assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_2")
     assert_equal "Visit https://new.com/page for details.", @new_post.structured_content["body"]
+  end
+
+  # --- T16: LLM fallback — advisory item accepted → LLM applies edit ---
+  test "apply_fact_check advisory item accepted: LLM applies edit" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "The policy will create 50,000 housing units over the next decade.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_adv_1", "type" => "advisory", "severity" => "yellow",
+              "category" => "unsourced", "commentary" => "Add a citation for the housing units claim.",
+              "context_sentence" => "The policy will create 50,000 housing units over the next decade.",
+              "source_url" => "https://sfchronicle.com/housing", "source_title" => "SF Chronicle" }
+          ],
+          "summary" => { "total" => 1, "advisory" => 1, "yellow" => 1 }
+        }
+      }
+    )
+
+    edited_text = "The policy will create 50,000 housing units over the next decade, [according to the SF Chronicle](https://sfchronicle.com/housing)."
+    LlmTextPatcher.stubs(:apply_llm_patch).returns({
+      patched_body: edited_text, applied: true, error: nil
+    })
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_adv_1" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    assert_match /1 fact-check correction/, flash[:notice]
+
+    @new_post.reload
+    assert_equal edited_text, @new_post.structured_content["body"]
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_adv_1")
+    assert_equal "llm", @new_post.structured_content.dig("fact_check", "patch_methods", "fc_adv_1")
+  end
+
+  # --- T17: LLM fallback — advisory item ignored → no LLM call ---
+  test "apply_fact_check advisory item ignored: no LLM call" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "The policy will create 50,000 housing units.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_adv_1", "type" => "advisory", "severity" => "yellow",
+              "category" => "unsourced", "commentary" => "Add citation.",
+              "context_sentence" => "The policy will create 50,000 housing units." }
+          ],
+          "summary" => { "total" => 1, "advisory" => 1, "yellow" => 1 }
+        }
+      }
+    )
+
+    LlmTextPatcher.expects(:apply_llm_patch).never
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_adv_1" => "ignored" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    @new_post.reload
+    assert_equal "The policy will create 50,000 housing units.", @new_post.structured_content["body"]
+  end
+
+  # --- T18: Deterministic patch fails → LLM fallback succeeds ---
+  test "apply_fact_check deterministic patch fails then LLM fallback succeeds" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "The mayor confirmed the budget at $5 billion. More details to come.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+              "category" => "factual_error", "commentary" => "Budget is actually $4.8 billion.",
+              "current_text" => "the budget is $5 billion",  # doesn't match — body says "at $5 billion"
+              "proposed_text" => "the budget is $4.8 billion",
+              "context_sentence" => "The mayor confirmed the budget at $5 billion." }
+          ],
+          "summary" => { "total" => 1, "actionable" => 1, "red" => 1 }
+        }
+      }
+    )
+
+    edited_body = "The mayor confirmed the budget at $4.8 billion. More details to come."
+    LlmTextPatcher.stubs(:apply_llm_patch).returns({
+      patched_body: edited_body, applied: true, error: nil
+    })
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_1" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    assert_match /1 fact-check correction/, flash[:notice]
+
+    @new_post.reload
+    assert_equal edited_body, @new_post.structured_content["body"]
+    assert_equal "applied", @new_post.structured_content.dig("fact_check", "decisions", "fc_1")
+    assert_equal "llm", @new_post.structured_content.dig("fact_check", "patch_methods", "fc_1")
+  end
+
+  # --- T19: LLM fallback fails → skipped with reason ---
+  test "apply_fact_check LLM fallback fails: skipped with reason" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "The policy will create 50,000 housing units.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_adv_1", "type" => "advisory", "severity" => "yellow",
+              "category" => "unsourced", "commentary" => "Add citation.",
+              "context_sentence" => "The policy will create 50,000 housing units." }
+          ],
+          "summary" => { "total" => 1, "advisory" => 1, "yellow" => 1 }
+        }
+      }
+    )
+
+    LlmTextPatcher.stubs(:apply_llm_patch).returns({
+      patched_body: "The policy will create 50,000 housing units.", applied: false, error: "LLM returned paragraph unchanged"
+    })
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_adv_1" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    assert_match /skipped/, flash[:notice]
+
+    @new_post.reload
+    assert_equal "skipped", @new_post.structured_content.dig("fact_check", "decisions", "fc_adv_1")
+    assert_equal "LLM returned paragraph unchanged", @new_post.structured_content.dig("fact_check", "skip_reasons", "fc_adv_1")
+    assert_equal "llm_failed", @new_post.structured_content.dig("fact_check", "patch_methods", "fc_adv_1")
+  end
+
+  # --- T20: Mixed scenario — deterministic + LLM success + LLM failure ---
+  test "apply_fact_check mixed: deterministic + LLM success + LLM failure" do
+    @new_post.update!(
+      generation_status: "generated",
+      structured_content: {
+        "body" => "The vote passed 12-1 on Tuesday. The policy will create 50,000 units. No source for spending claim.",
+        "fact_check" => {
+          "status" => "pending_review",
+          "items" => [
+            { "id" => "fc_1", "type" => "actionable", "severity" => "red",
+              "category" => "factual_error", "commentary" => "Wrong count",
+              "current_text" => "12-1", "proposed_text" => "8-3" },
+            { "id" => "fc_adv_1", "type" => "advisory", "severity" => "yellow",
+              "category" => "unsourced", "commentary" => "Add citation for housing.",
+              "context_sentence" => "The policy will create 50,000 units.",
+              "source_url" => "https://sfchronicle.com" },
+            { "id" => "fc_adv_2", "type" => "advisory", "severity" => "yellow",
+              "category" => "unsourced", "commentary" => "Add citation for spending.",
+              "context_sentence" => "No source for spending claim." }
+          ],
+          "summary" => { "total" => 3, "actionable" => 1, "advisory" => 2, "red" => 1, "yellow" => 2 }
+        }
+      }
+    )
+
+    # fc_adv_1 LLM succeeds, fc_adv_2 LLM fails
+    LlmTextPatcher.stubs(:apply_llm_patch).with { |_body, item| item["id"] == "fc_adv_1" }.returns({
+      patched_body: "The vote passed 8-3 on Tuesday. The policy will create 50,000 units, [per the SF Chronicle](https://sfchronicle.com). No source for spending claim.",
+      applied: true, error: nil
+    })
+    LlmTextPatcher.stubs(:apply_llm_patch).with { |_body, item| item["id"] == "fc_adv_2" }.returns({
+      patched_body: "The vote passed 8-3 on Tuesday. The policy will create 50,000 units, [per the SF Chronicle](https://sfchronicle.com). No source for spending claim.",
+      applied: false, error: "Could not locate paragraph in body"
+    })
+
+    patch apply_fact_check_admin_post_path(@new_post), params: {
+      decisions: { "fc_1" => "accepted", "fc_adv_1" => "accepted", "fc_adv_2" => "accepted" }
+    }
+
+    assert_redirected_to fact_check_admin_post_path(@new_post)
+    assert_match /Applied 2 of 3/, flash[:notice]
+
+    @new_post.reload
+    decisions = @new_post.structured_content.dig("fact_check", "decisions")
+    patch_methods = @new_post.structured_content.dig("fact_check", "patch_methods")
+
+    assert_equal "applied", decisions["fc_1"]
+    assert_equal "deterministic", patch_methods["fc_1"]
+    assert_equal "applied", decisions["fc_adv_1"]
+    assert_equal "llm", patch_methods["fc_adv_1"]
+    assert_equal "skipped", decisions["fc_adv_2"]
+    assert_equal "llm_failed", patch_methods["fc_adv_2"]
+
+    # Body has the deterministic fix
+    assert_includes @new_post.structured_content["body"], "8-3"
+    refute_includes @new_post.structured_content["body"], "12-1"
+  end
+
+  # --- T21: View shows AI-edited badge ---
+  test "fact_check view shows AI-edited badge for LLM-patched items" do
+    @new_post.update!(structured_content: {
+      "body" => "Text.",
+      "fact_check" => {
+        "status" => "reviewed",
+        "items" => [
+          { "id" => "fc_1", "type" => "advisory", "severity" => "yellow",
+            "category" => "unsourced", "commentary" => "Added citation." }
+        ],
+        "decisions" => { "fc_1" => "applied" },
+        "patch_methods" => { "fc_1" => "llm" },
+        "skip_reasons" => {}
+      }
+    })
+
+    get fact_check_admin_post_path(@new_post)
+
+    assert_response :success
+    assert_includes response.body, "AI-edited"
+  end
+
+  # --- T22: Advisory items render Accept/Ignore buttons ---
+  test "fact_check view shows Accept button when advisory item has proposed_text" do
+    @new_post.update!(structured_content: {
+      "body" => "Some text.",
+      "fact_check" => {
+        "status" => "pending_review",
+        "items" => [
+          { "id" => "fc_adv_1", "type" => "advisory", "severity" => "yellow",
+            "category" => "unsourced", "commentary" => "Consider adding a citation.",
+            "context_sentence" => "Some text.", "proposed_text" => "Some text. [source](https://example.com)" }
+        ],
+        "decisions" => {},
+        "skip_reasons" => {}
+      }
+    })
+
+    get fact_check_admin_post_path(@new_post)
+
+    assert_response :success
+    assert_includes response.body, 'data-action="click->fact-check#accept"'
+    assert_includes response.body, 'data-item-id="fc_adv_1"'
+  end
+
+  test "fact_check view hides Accept button when advisory item has no proposed_text" do
+    @new_post.update!(structured_content: {
+      "body" => "Some text.",
+      "fact_check" => {
+        "status" => "pending_review",
+        "items" => [
+          { "id" => "fc_adv_1", "type" => "advisory", "severity" => "yellow",
+            "category" => "unsourced", "commentary" => "Consider adding a citation.",
+            "context_sentence" => "Some text." }
+        ],
+        "decisions" => {},
+        "skip_reasons" => {}
+      }
+    })
+
+    get fact_check_admin_post_path(@new_post)
+
+    assert_response :success
+    # Accept button hidden when no proposed_text, but Ignore always visible
+    refute_includes response.body, 'data-action="click->fact-check#accept"'
+    assert_includes response.body, 'data-action="click->fact-check#ignore"'
+    assert_includes response.body, 'data-item-id="fc_adv_1"'
   end
 
   test "post_json_full includes fact_check_summary" do

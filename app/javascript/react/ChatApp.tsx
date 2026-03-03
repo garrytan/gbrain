@@ -439,6 +439,7 @@ function Sidebar({
           {conversations.map((conv) => (
             <div
               key={conv.id}
+              data-testid="conversation-item"
               className={`group flex items-center rounded-lg px-3 py-2 text-sm cursor-pointer mb-0.5 ${
                 conv.id === currentId
                   ? 'bg-bridge/10 text-earth-dark font-medium'
@@ -1069,20 +1070,21 @@ function ChatApp({
         },
       });
 
-      const remaining = conversations.filter((c) => c.id !== id);
-      setConversations(remaining);
-
-      if (id === currentId) {
-        if (remaining.length > 0) {
-          selectConversation(remaining[0].id);
-        } else {
-          createConversation();
+      setConversations(prev => {
+        const remaining = prev.filter((c) => c.id !== id);
+        if (id === currentId) {
+          if (remaining.length > 0) {
+            selectConversation(remaining[0].id);
+          } else {
+            createConversation();
+          }
         }
-      }
+        return remaining;
+      });
     } catch (err) {
       console.error('Failed to delete conversation:', err);
     }
-  }, [conversations, currentId, csrfToken, selectConversation, createConversation]);
+  }, [currentId, csrfToken, selectConversation, createConversation]);
 
   // ─── Cleanup on unmount ─────────────────────────────────────
 

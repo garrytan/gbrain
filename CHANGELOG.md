@@ -4,24 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.11.7.1] - 2026-03-02
+## [1.11.9.0] - 2026-03-02
 
 ### Added
-- **Min chunk token filter** — `ContentChunk::MIN_CHUNK_TOKENS = 15` filters garbage OCR fragments (<15 tokens like "PLATFORM 2") from all 3 ingestion paths; prevents tiny chunks from wasting retrieval slots
-- **Publication-level dedup** — `ContentChunk.dedup_by_publication` caps results at 2 per publication to prevent source monoculture (e.g. 3/5 results all from GrowSF voter guides)
-- **Transcript sentence repair** — `add_sentence_boundaries` inserts periods at lowercase→uppercase transitions in unpunctuated YouTube auto-captions; only fires when period ratio < 2%
-
-### Changed
-- **Cosine dedup in hybrid_search** — `cosine_dedup` + `enforce_type_diversity` + `dedup_by_publication` now apply in `hybrid_search` (not just `expanded_hybrid_search`), fixing dedup gaps when multi-query is disabled
-- **Lower cosine dedup threshold** — retrieval-time dedup threshold lowered from 0.90 to 0.85 to catch near-duplicate chart images that slipped through
-- **Chart-aware OCR prompt** — `VISION_PROMPT` now instructs Claude Vision to skip axis scales, grid lines, and decorative numbers for charts/graphs, extracting only meaningful data
-
-## [1.11.7.0] - 2026-03-02
+- **PerplexityService** — new `sonar` model integration for grounded fact-checking with cited sources; added to evidence blast alongside Exa, Captain, and Grok; per-claim answer_preview stored in tool_log
+- **LlmTextPatcher** — paragraph-scoped LLM text editing module for fact-check items that SafeTextPatcher can't handle deterministically; uses Sonnet to apply minimal edits within paragraph boundaries
+- **Advisory item Accept/Ignore buttons** — fact-check advisory items (yellow "Unsourced"/"Uncited") now have Accept/Ignore buttons in both Issues and Diff views; accepted advisory items trigger LLM text patching
+- **Phase 2 LLM fallback in apply_fact_check** — after SafeTextPatcher (Phase 1), accepted advisory items and Phase 1 failures go through LlmTextPatcher; `patch_methods` tracks deterministic vs LLM vs failed per item; "AI-edited" badge shown for LLM-patched items
+- **AsyncStateSafetyNet concern** — extracted auto-clear logic for stale async jobs (fact_checking/generating) into shared concern; increases fact-check timeout from 5 to 15 minutes
 
 ### Fixed
-- **Article ideas stuck in inbox after post generation/rejection** — added `after_update_commit` callback on Post to sync linked ArticleIdea status: transitions to "generated" when post generation completes, "skipped" when post is rejected
-- **Generating ideas no longer block inbox** — removed "generating" status from needs_review filter so ideas leave "To Review" immediately when generation starts (appear only in "All" while generating)
-- **Default generation tier was LFG instead of Quick** — InboxQueue React component defaulted to LFG mode; now defaults to Quick
+- **Fact-check condensation truncation** — increased Haiku condensation `max_tokens` from 8192 to 32768; adds truncation detection logging when `stop_reason=max_tokens`
+- **Fact-check blast cap too low** — increased `max_claims_per_blast` from 30 to 50; priority-sorts claims before capping (attribution/specifics first, linked claims last)
+- **Fact-check evidence thrown away** — fallback condensation builds minimal entries from raw blast evidence (Perplexity preferred) when Haiku condensation fails; evidence attachment backfills `source_url`/`source_title`
+- **Unsourced claims not promoted** — extended advisory-to-verified promotion to include `unsourced` category; normalizes promoted items to `uncited`
+- **Accept button on advisory items without fix** — hidden Accept button when no `proposed_text` exists; Ignore button always visible
+- **InboxQueue test timing race** — adopted `vi.hoisted()` mock pattern (from DigestReviewer) to eliminate `globalThis.fetch` delegation fragility; all 63 tests pass reliably
+- **Chat delete stale closure** — `deleteConversation` now uses functional state update (`setConversations(prev => ...)`) instead of closure-captured conversations
+- **Chat E2E locator fragility** — replaced CSS class-based locator with `data-testid="conversation-item"` for stable Playwright assertions
 
 ## [1.11.6.0] - 2026-03-02
 

@@ -6,6 +6,7 @@
   <% summary = @fact_check["summary"] || {} %>
   <% decisions = @fact_check["decisions"] || {} %>
   <% skip_reasons = @fact_check["skip_reasons"] || {} %>
+  <% patch_methods = @fact_check["patch_methods"] || {} %>
   <% reviewed = @fact_check["status"] == "reviewed" %>
   <% actionable = items.select { |i| i["type"] == "actionable" } %>
   <% advisory = items.select { |i| i["type"] == "advisory" } %>
@@ -102,7 +103,7 @@
   <%= form_with url: apply_fact_check_admin_post_path(@post), method: :patch, data: { "fact-check-target": "form" } do |f| %>
 
     <%# Hidden decision inputs — OUTSIDE both panels so decisions persist across tab switches %>
-    <% actionable.each do |item| %>
+    <% (actionable + advisory).each do |item| %>
       <input type="hidden" name="decisions[<%= item["id"] %>]" value="" data-fact-check-target="decision" data-item-id="<%= item["id"] %>">
     <% end %>
 
@@ -134,6 +135,9 @@
                   <span class="<%= severity_badge_class.call(item) %>"><%= severity_label.call(item) %></span>
                   <% if decision == "applied" || decision == "accepted" %>
                     <span class="badge badge-success">Applied</span>
+                    <% if patch_methods[item["id"]] == "llm" %>
+                      <span class="badge badge-neutral text-xs">AI-edited</span>
+                    <% end %>
                   <% elsif decision == "skipped" %>
                     <span class="badge badge-warning">Skipped</span>
                     <% if skip_reasons[item["id"]].present? %>
@@ -184,12 +188,39 @@
         <% if advisory.any? %>
           <h2 class="text-sm font-semibold text-muted mt-6 mb-3">Advisory (<%= advisory.size %>)</h2>
           <% advisory.each do |item| %>
+            <% decision = decisions[item["id"]] %>
             <% uncited = item["category"] == "uncited" %>
-            <div class="card p-4 mb-3" style="border-left: 3px solid <%= uncited ? "#fbbf24" : "#f59e0b" %>;<%= " opacity: 0.8;" if uncited %>">
-              <div class="flex items-center gap-2 mb-2">
-                <span class="<%= uncited ? "badge badge-neutral" : "badge badge-warning" %>"><%= severity_label.call(item) %></span>
-                <% if confidence_text.call(item) %>
-                  <span class="text-muted text-xs"><%= confidence_text.call(item) %> confidence</span>
+            <div class="card p-4 mb-3 <%= decision ? 'opacity-60' : '' %>" style="border-left: 3px solid <%= uncited ? "#fbbf24" : "#f59e0b" %>;"
+                 data-fact-check-target="item" data-item-id="<%= item["id"] %>">
+              <div class="flex items-start justify-between gap-4 mb-2">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="<%= uncited ? "badge badge-neutral" : "badge badge-warning" %>"><%= severity_label.call(item) %></span>
+                  <% if decision == "applied" || decision == "accepted" %>
+                    <span class="badge badge-success">Applied</span>
+                    <% if patch_methods[item["id"]] == "llm" %>
+                      <span class="badge badge-neutral text-xs">AI-edited</span>
+                    <% end %>
+                  <% elsif decision == "skipped" %>
+                    <span class="badge badge-warning">Skipped</span>
+                    <% if skip_reasons[item["id"]].present? %>
+                      <span class="text-muted text-xs"><%= skip_reasons[item["id"]] %></span>
+                    <% end %>
+                  <% elsif decision == "ignored" %>
+                    <span class="badge badge-neutral">Ignored</span>
+                  <% end %>
+                  <% if confidence_text.call(item) %>
+                    <span class="text-muted text-xs"><%= confidence_text.call(item) %> confidence</span>
+                  <% end %>
+                </div>
+                <% unless decision || reviewed %>
+                  <div class="flex gap-2 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
+                    <% if item["proposed_text"].present? %>
+                      <button type="button" class="btn btn-success"
+                              data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                    <% end %>
+                    <button type="button" class="btn btn-secondary"
+                            data-action="click->fact-check#ignore" data-item-id="<%= item["id"] %>">Ignore</button>
+                  </div>
                 <% end %>
               </div>
               <p class="text-sm"><%= item["commentary"] %></p>
@@ -279,10 +310,12 @@
                     <% end %>
                   </div>
 
-                  <% if item["type"] == "actionable" %>
+                  <% if item["type"].in?(%w[actionable advisory]) %>
                     <div class="flex gap-1 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
-                      <button type="button" class="btn btn-success"
-                              data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                      <% if item["proposed_text"].present? %>
+                        <button type="button" class="btn btn-success"
+                                data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                      <% end %>
                       <button type="button" class="btn btn-secondary"
                               data-action="click->fact-check#ignore" data-item-id="<%= item["id"] %>">Ignore</button>
                     </div>
@@ -310,10 +343,12 @@
                     <p class="text-muted text-xs mt-1 italic">"<%= item["context_sentence"] %>"</p>
                   <% end %>
                 </div>
-                <% if item["type"] == "actionable" %>
+                <% if item["type"].in?(%w[actionable advisory]) %>
                   <div class="flex gap-1 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
-                    <button type="button" class="btn btn-success"
-                            data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                    <% if item["proposed_text"].present? %>
+                      <button type="button" class="btn btn-success"
+                              data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                    <% end %>
                     <button type="button" class="btn btn-secondary"
                             data-action="click->fact-check#ignore" data-item-id="<%= item["id"] %>">Ignore</button>
                   </div>
@@ -327,7 +362,7 @@
     </div>
 
     <%# ── Sticky Save Bar (hidden when already reviewed) ── %>
-    <% if actionable.any? && !reviewed %>
+    <% if (actionable.any? || advisory.any?) && !reviewed %>
       <div class="sticky bottom-0 py-4 mt-6" style="background: var(--fog); border-top: 1px solid var(--fog-dark);">
         <div class="flex items-center gap-3">
           <button type="submit" class="btn btn-primary" data-fact-check-target="submit">

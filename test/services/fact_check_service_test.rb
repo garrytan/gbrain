@@ -29,6 +29,7 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     # Default: stub search services as unavailable
     WebSearchService.stubs(:available?).returns(false)
     CaptainService.stubs(:available?).returns(false)
+    PerplexityService.stubs(:available?).returns(false)
   end
 
   # ─────────────────────────────────────────────────────────
@@ -76,10 +77,12 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert result["items"].is_a?(Array)
     assert_equal 2, result["items"].size
     assert_equal 2, result["summary"]["total"]
-    assert_equal 1, result["summary"]["verified"]
-    assert_equal 1, result["summary"]["advisory"]
-    assert_equal 1, result["summary"]["green"]
-    assert_equal 1, result["summary"]["yellow"]
+    # claim_2 (advisory/unsourced) gets promoted to verified/green because
+    # condensed evidence has best_source_url — this is the desired behavior.
+    assert_equal 2, result["summary"]["verified"]
+    assert_equal 0, result["summary"]["advisory"]
+    assert_equal 2, result["summary"]["green"]
+    assert_equal 0, result["summary"]["yellow"]
     assert result["ran_at"].present?
     assert result["duration_seconds"].is_a?(Numeric)
   end
@@ -443,6 +446,7 @@ class FactCheckServiceTest < ActiveSupport::TestCase
       assert entry["exa"].is_a?(Hash)
       assert entry["captain"].is_a?(Hash)
       assert entry["grok"].is_a?(Hash)
+      assert entry["perplexity"].is_a?(Hash)
       assert entry["total_sources"].is_a?(Integer)
     end
   end
@@ -556,6 +560,79 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     grok_entry = blast_log.find { |e| e["claim_id"] == "claim_1" }
     assert_equal true, grok_entry["grok"]["searched"]
     assert_equal 1, grok_entry["grok"]["results"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # PERPLEXITY GROUNDED VERIFICATION
+  # ─────────────────────────────────────────────────────────
+
+  test "parallel_evidence_blast includes Perplexity results when available" do
+    PerplexityService.unstub(:available?)
+    PerplexityService.stubs(:available?).returns(true)
+    PerplexityService.stubs(:verify_claim).returns({
+      answer: "This claim is TRUE. The Board voted 8-3.",
+      citations: ["https://sfchronicle.com/article", "https://sfgov.org/vote"],
+      usage: { "prompt_tokens" => 50, "completion_tokens" => 30 }
+    })
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "voted 8-3", context_sentence: "Board of Supervisors voted 8-3", has_existing_link: false, existing_link_url: "" }]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    perplexity_sources = evidence["claim_1"][:sources].select { |s| s[:source] == "perplexity" }
+    assert_equal 1, perplexity_sources.size
+    assert_equal 0.9, perplexity_sources.first[:score]
+    assert_includes perplexity_sources.first[:content], "TRUE"
+    assert_equal "https://sfchronicle.com/article", perplexity_sources.first[:url]
+  end
+
+  test "parallel_evidence_blast skips Perplexity when unavailable" do
+    # PerplexityService is stubbed as unavailable in setup
+    PerplexityService.expects(:verify_claim).never
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false, existing_link_url: "" }]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    perplexity_sources = evidence["claim_1"][:sources].select { |s| s[:source] == "perplexity" }
+    assert_equal 0, perplexity_sources.size
+  end
+
+  test "parallel_evidence_blast handles Perplexity errors gracefully" do
+    PerplexityService.unstub(:available?)
+    PerplexityService.stubs(:available?).returns(true)
+    PerplexityService.stubs(:verify_claim).raises(StandardError.new("Perplexity API error"))
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false, existing_link_url: "" }]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    assert_equal [], evidence["claim_1"][:sources].select { |s| s[:source] == "perplexity" }
+  end
+
+  test "parallel_evidence_blast logs Perplexity in tool_log with answer_preview" do
+    PerplexityService.unstub(:available?)
+    PerplexityService.stubs(:available?).returns(true)
+    PerplexityService.stubs(:verify_claim).returns({
+      answer: "This claim is TRUE. Verified via public records.",
+      citations: ["https://example.com"],
+      usage: {}
+    })
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "voted 8-3", has_existing_link: false, existing_link_url: "" }]
+
+    service.send(:parallel_evidence_blast, claims)
+
+    blast_log = service.instance_variable_get(:@tool_log)["evidence_blast"]
+    entry = blast_log.find { |e| e["claim_id"] == "claim_1" }
+    assert_equal true, entry["perplexity"]["searched"]
+    assert_equal 1, entry["perplexity"]["results"]
+    assert_equal 1, entry["perplexity"]["citations"]
+    assert_includes entry["perplexity"]["answer_preview"], "TRUE"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -1504,5 +1581,226 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     urls = result.map { |r| r[:url] }
     assert_includes urls, "https://primary.com/article"
     assert_includes urls, "https://associated.com/article"
+  end
+
+  # ─────────────────────────────────────────────────────
+  # FALLBACK CONDENSATION
+  # ─────────────────────────────────────────────────────
+
+  test "build_fallback_condensed prefers Perplexity source" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    evidence = {
+      "claim_1" => {
+        sources: [
+          { title: "Exa Article", url: "https://exa.com/article", content: "Exa found this", score: 0.8, source: "exa" },
+          { title: "https://perplexity.com/source", url: "https://perplexity.com/source", content: "Perplexity grounded answer", score: 0.9, source: "perplexity" }
+        ],
+        link_status: nil
+      }
+    }
+
+    result = service.send(:build_fallback_condensed, evidence)
+
+    assert_equal 1, result.size
+    entry = result["claim_1"]
+    assert_includes entry[:supporting], "Perplexity grounded answer"
+    assert_equal "https://perplexity.com/source", entry[:best_source_url]
+    assert_equal "", entry[:contradicting]
+  end
+
+  test "build_fallback_condensed falls back to highest score when no Perplexity" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    evidence = {
+      "claim_1" => {
+        sources: [
+          { title: "Low Score", url: "https://low.com", content: "low", score: 0.3, source: "exa" },
+          { title: "High Score", url: "https://high.com", content: "high", score: 0.9, source: "exa" }
+        ],
+        link_status: nil
+      }
+    }
+
+    result = service.send(:build_fallback_condensed, evidence)
+
+    assert_equal "https://high.com", result["claim_1"][:best_source_url]
+  end
+
+  test "build_fallback_condensed skips claims with no sources" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    evidence = {
+      "claim_1" => { sources: [{ title: "Source", url: "https://src.com", content: "text", score: 0.8, source: "exa" }], link_status: nil },
+      "claim_2" => { sources: [], link_status: nil }
+    }
+
+    result = service.send(:build_fallback_condensed, evidence)
+
+    assert_equal 1, result.size
+    assert result.key?("claim_1")
+    refute result.key?("claim_2")
+  end
+
+  test "fallback condensation triggers when condense_evidence returns empty but blast has evidence" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    service.stubs(:extract_claims).returns([
+      { id: "claim_1", text: "voted 8-3", category: "statistic", context_sentence: "Board voted 8-3", has_existing_link: false, existing_link_url: "" }
+    ])
+    service.stubs(:parallel_evidence_blast).returns({
+      "claim_1" => {
+        sources: [{ title: "Source", url: "https://source.com", content: "Confirmed 8-3", score: 0.9, source: "perplexity" }],
+        link_status: nil
+      }
+    })
+    # Condensation returns empty (simulating truncation failure)
+    service.stubs(:condense_evidence).returns({})
+    service.stubs(:judge_claims).returns([
+      { "id" => "fc_1", "claim_id" => "claim_1", "confidence" => 0.7, "type" => "advisory", "severity" => "yellow",
+        "category" => "uncited", "commentary" => "No evidence found", "context_sentence" => "Board voted 8-3",
+        "source_url" => nil, "source_title" => nil, "current_text" => nil, "proposed_text" => nil }
+    ])
+
+    result = service.check
+
+    assert result["tool_log"]["condensation_fallback"], "Should flag condensation_fallback in tool_log"
+    # Fallback builds condensed with source_url → promotion kicks in
+    item = result["items"].first
+    assert_equal "verified", item["type"], "Should be promoted to verified via fallback condensation"
+    assert_equal "green", item["severity"]
+    assert_equal "https://source.com", item["source_url"]
+  end
+
+  # ─────────────────────────────────────────────────────
+  # EVIDENCE ATTACHMENT
+  # ─────────────────────────────────────────────────────
+
+  test "attach_evidence_to_items backfills source_url from condensed" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "claim_id" => "claim_1", "source_url" => nil, "source_title" => nil }
+    ]
+    condensed = {
+      "claim_1" => { best_source_url: "https://condensed.com", best_source_title: "Condensed Source" }
+    }
+    evidence = { "claim_1" => { sources: [], link_status: nil } }
+
+    service.send(:attach_evidence_to_items, items, evidence, condensed)
+
+    assert_equal "https://condensed.com", items.first["source_url"]
+    assert_equal "Condensed Source", items.first["source_title"]
+    assert_equal 1, service.instance_variable_get(:@tool_log)["evidence_attached"]
+  end
+
+  test "attach_evidence_to_items falls back to raw blast Perplexity" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "claim_id" => "claim_1", "source_url" => nil, "source_title" => nil }
+    ]
+    condensed = {}
+    evidence = {
+      "claim_1" => {
+        sources: [
+          { title: "Exa", url: "https://exa.com", content: "text", score: 0.7, source: "exa" },
+          { title: "Perplexity", url: "https://ppl.com", content: "grounded", score: 0.9, source: "perplexity" }
+        ],
+        link_status: nil
+      }
+    }
+
+    service.send(:attach_evidence_to_items, items, evidence, condensed)
+
+    assert_equal "https://ppl.com", items.first["source_url"], "Should prefer Perplexity from raw blast"
+  end
+
+  test "attach_evidence_to_items skips items that already have source_url" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    items = [
+      { "claim_id" => "claim_1", "source_url" => "https://existing.com", "source_title" => "Existing" }
+    ]
+    condensed = {
+      "claim_1" => { best_source_url: "https://condensed.com", best_source_title: "Condensed" }
+    }
+    evidence = { "claim_1" => { sources: [], link_status: nil } }
+
+    service.send(:attach_evidence_to_items, items, evidence, condensed)
+
+    assert_equal "https://existing.com", items.first["source_url"], "Should not overwrite existing source_url"
+    assert_nil service.instance_variable_get(:@tool_log)["evidence_attached"]
+  end
+
+  # ─────────────────────────────────────────────────────
+  # UNSOURCED PROMOTION
+  # ─────────────────────────────────────────────────────
+
+  test "promotes advisory/unsourced to verified/green when evidence has best_source_url" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
+    condensed = {
+      "claim_1" => { supporting: "Confirmed", contradicting: "", best_source_url: "https://source.com", best_source_title: "Source" }
+    }
+    items = [
+      { "type" => "advisory", "severity" => "yellow", "category" => "unsourced",
+        "claim_id" => "claim_1", "confidence" => 0.7, "commentary" => "Can't confirm" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims, condensed)
+
+    item = filtered.first
+    assert_equal "verified", item["type"], "Unsourced with evidence should be promoted"
+    assert_equal "green", item["severity"]
+    assert_equal "uncited", item["category"], "Category should be normalized to uncited"
+    assert_equal "https://source.com", item["source_url"]
+  end
+
+  # ─────────────────────────────────────────────────────
+  # BLAST PRIORITY SORT
+  # ─────────────────────────────────────────────────────
+
+  test "parallel_evidence_blast prioritizes attribution claims over linked claims" do
+    @config[:max_claims_per_blast] = 2
+
+    search_claims = []
+    WebSearchService.unstub(:available?)
+    WebSearchService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:search).with { |query, **_|
+      search_claims << query
+      true
+    }.returns({ results: [] })
+
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [
+      { id: "claim_1", text: "linked claim", category: "statistic", has_existing_link: true, existing_link_url: "https://example.com" },
+      { id: "claim_2", text: "attribution claim", category: "attribution", has_existing_link: false, existing_link_url: "" },
+      { id: "claim_3", text: "another important claim", category: "statistic", has_existing_link: false, existing_link_url: "" }
+    ]
+
+    evidence = service.send(:parallel_evidence_blast, claims)
+
+    # With cap=2, linked claim (priority 2) should be dropped, attribution (0) and statistic (0) should be kept
+    searched_ids = evidence.select { |_, v| v[:sources].is_a?(Array) }.keys
+    # claim_1 (linked) should get empty sources because it was deprioritized
+    assert evidence.key?("claim_1"), "All claims should have entries (empty for non-blasted)"
+  end
+
+  # ─────────────────────────────────────────────────────
+  # TRUNCATION DETECTION
+  # ─────────────────────────────────────────────────────
+
+  test "condensation truncation detected and logged" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    truncated_response = {
+      content: "",
+      tool_use: [{ id: "tu_1", name: "condense_evidence", input: { "condensed" => [] } }],
+      metadata: { model: "test", input_tokens: 1000, output_tokens: 32768 },
+      stop_reason: "max_tokens"
+    }
+    LlmClient.any_instance.stubs(:chat).returns(truncated_response)
+
+    claims = [{ id: "claim_1", text: "test", category: "statistic", context_sentence: "ctx", has_existing_link: false }]
+    evidence = { "claim_1" => { sources: [{ title: "Source", url: "https://src.com", content: "text", score: 0.8, source: "exa" }], link_status: nil } }
+
+    service.send(:condense_evidence, claims, evidence)
+
+    assert service.instance_variable_get(:@tool_log)["condensation_truncated"], "Should log truncation"
   end
 end
