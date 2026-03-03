@@ -832,4 +832,42 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     result = @harness.send(:extract_fact_check_corrections, post)
     assert_nil result
   end
+
+  # ─────────────────────────────────────────────────────────
+  # sanitize_meta
+  # ─────────────────────────────────────────────────────────
+
+  test "sanitize_meta passes Hash through unchanged" do
+    meta = { "confidence" => 0.85, "tone" => "informative" }
+    result = @harness.send(:sanitize_meta, meta)
+    assert_equal meta, result
+  end
+
+  test "sanitize_meta parses valid JSON String into Hash" do
+    meta = '{"confidence": 0.9, "tone": "analytical"}'
+
+    Sentry.expects(:capture_message).with(
+      regexp_matches(/coerced meta from String/),
+      has_entries(level: :warning)
+    ).once
+
+    result = @harness.send(:sanitize_meta, meta)
+    assert_instance_of Hash, result
+    assert_in_delta 0.9, result["confidence"]
+    assert_equal "analytical", result["tone"]
+  end
+
+  test "sanitize_meta wraps invalid String as raw with truncation" do
+    meta = "This is not JSON at all, just a plain string"
+
+    Sentry.expects(:capture_message).with(
+      regexp_matches(/coerced meta from String/),
+      has_entries(level: :warning)
+    ).once
+
+    result = @harness.send(:sanitize_meta, meta)
+    assert_instance_of Hash, result
+    assert_equal ["raw"], result.keys
+    assert_equal meta, result["raw"]
+  end
 end

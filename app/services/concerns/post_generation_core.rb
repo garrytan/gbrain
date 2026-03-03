@@ -235,7 +235,7 @@ module PostGenerationCore
 
     # Log generation results
     log_info "Generated: \"#{structured[:title]}\" (#{structured[:body]&.length || 0} chars body)"
-    if structured[:meta]&.dig(:confidence)
+    if structured[:meta].is_a?(Hash) && structured[:meta][:confidence]
       log_info "Confidence: #{structured[:meta][:confidence]} - #{structured[:meta][:confidence_reason]}"
     end
 
@@ -593,7 +593,7 @@ module PostGenerationCore
       "related_links" => structured[:related_links],
       "channels" => structured[:channels],
       "read_time_minutes" => structured[:read_time_minutes],
-      "meta" => structured[:meta]
+      "meta" => sanitize_meta(structured[:meta])
     }
     # Include outline's featured_media_id for backward compatibility
     content["featured_media_id"] = outline[:featured_media_id] if outline&.dig(:featured_media_id)
@@ -957,5 +957,31 @@ module PostGenerationCore
     end
 
     log_info "Added channel classifications: #{added.join(', ')}" if added.any?
+  end
+
+  # Sanitize LLM-returned meta field before storing in structured_content JSONB.
+  # The LLM occasionally returns meta as a raw JSON string instead of a Hash object.
+  def sanitize_meta(meta)
+    return meta if meta.is_a?(Hash)
+    return nil if meta.nil?
+
+    coerced = if meta.is_a?(String)
+      begin
+        parsed = JSON.parse(meta)
+        parsed.is_a?(Hash) ? parsed : { "raw" => meta.truncate(1000) }
+      rescue JSON::ParserError
+        { "raw" => meta.truncate(1000) }
+      end
+    else
+      { "raw" => meta.inspect.truncate(1000) }
+    end
+
+    Sentry.capture_message(
+      "PostGenerationCore: coerced meta from #{meta.class} to Hash",
+      level: :warning,
+      extra: { original_class: meta.class.name, coerced_keys: coerced.keys }
+    ) if defined?(Sentry)
+
+    coerced
   end
 end

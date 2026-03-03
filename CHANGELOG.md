@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.10.0] - 2026-03-03
+
+### Added
+- **Auto-retry failed posts** — StaleRunCleanupService now retries failed posts (30-min cooldown, max 3 retries via AppConstants.max_retry_count); stops if last 2 runs have identical error_class + error_message; Sentry alert when max retries exhausted; skips posts with nil content_bundle_id
+
+### Fixed
+- **Meta field crash on non-Hash** — guarded `.dig` call when LLM returns meta as a JSON string instead of a Hash (root cause of Post #898 NoMethodError); added `sanitize_meta` that coerces strings to Hashes at the storage boundary with Sentry warning
+- **ProcessJob cascading error wrapping** — changed `raise` to `return` for pre-existing failed posts and just-failed generation; prevents "ProcessJob failed: ProcessJob failed: ..." wrapping in rescue block and unnecessary SolidQueue retries
+
 ## [1.11.9.1] - 2026-03-03
 
 ### Changed

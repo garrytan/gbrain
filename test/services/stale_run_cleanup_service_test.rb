@@ -1,6 +1,8 @@
 require "test_helper"
 
 class StaleRunCleanupServiceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     @service = StaleRunCleanupService.new
     @admin = users(:admin_user)
@@ -161,5 +163,239 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
 
     assert_equal 0, results[:runs_recovered]
     assert_equal 0, results[:posts_reset]
+    assert_equal 0, results[:posts_retried]
+  end
+
+  # ─── Failed post auto-retry ─────────────────────────────────
+
+  test "retries failed post after cooldown with enqueued job" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Failed Post", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: post, job_type: "PostReingestJob", status: "failed",
+      error_class: "ActiveRecord::ConnectionFailed",
+      error_message: "connection dropped",
+      started_at: 2.hours.ago, completed_at: 2.hours.ago
+    )
+    post.update_columns(updated_at: 1.hour.ago)
+
+    assert_enqueued_with(job: PostReingestJob, args: [post.id]) do
+      results = @service.detect_and_recover!
+      assert_equal 1, results[:posts_retried]
+    end
+
+    post.reload
+    assert_equal "reingesting", post.generation_status
+  end
+
+  test "retries failed post with zero processing runs" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Draft: Tweet by @test", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    post.update_columns(updated_at: 1.hour.ago)
+
+    assert_enqueued_with(job: PostReingestJob, args: [post.id]) do
+      @service.detect_and_recover!
+    end
+
+    post.reload
+    assert_equal "reingesting", post.generation_status
+  end
+
+  test "skips failed post that failed too recently" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Recent Failure", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    # updated_at is within cooldown window (default is now)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:posts_retried]
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  test "skips failed post at max retries" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Max Retries Post", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    # Create 3 failed runs (= AppConstants.max_retry_count)
+    3.times do |i|
+      ProcessingRun.create!(
+        job_id: SecureRandom.uuid,
+        post: post, job_type: "PostReingestJob", status: "failed",
+        error_class: "SomeError", error_message: "attempt #{i}",
+        started_at: (3 - i).hours.ago, completed_at: (3 - i).hours.ago
+      )
+    end
+    post.update_columns(updated_at: 1.hour.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:posts_retried]
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  test "skips failed post with repeated error class and message" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Same Error Post", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    # Two runs with identical error_class + error_message
+    2.times do |i|
+      ProcessingRun.create!(
+        job_id: SecureRandom.uuid,
+        post: post, job_type: "PostReingestJob", status: "failed",
+        error_class: "NoMethodError",
+        error_message: "undefined method 'dig' for an instance of String",
+        started_at: (2 - i).hours.ago, completed_at: (2 - i).hours.ago
+      )
+    end
+    post.update_columns(updated_at: 1.hour.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:posts_retried]
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  test "retries failed post when last two errors differ" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Different Errors Post", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: post, job_type: "PostReingestJob", status: "failed",
+      error_class: "ActiveRecord::ConnectionFailed",
+      error_message: "connection dropped",
+      started_at: 3.hours.ago, completed_at: 3.hours.ago
+    )
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: post, job_type: "PostReingestJob", status: "timeout",
+      error_class: "Timeout::Error",
+      error_message: "execution expired",
+      started_at: 2.hours.ago, completed_at: 2.hours.ago
+    )
+    post.update_columns(updated_at: 1.hour.ago)
+
+    assert_enqueued_with(job: PostReingestJob, args: [post.id]) do
+      @service.detect_and_recover!
+    end
+  end
+
+  test "skips failed post with nil content_bundle_id" do
+    post = Post.create!(
+      title: "No Bundle Post", author: @admin, status: "draft",
+      generation_status: "failed", structured_content: {}
+    )
+    post.update_columns(updated_at: 1.hour.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:posts_retried]
+  end
+
+  test "retries multiple failed posts in same cycle" do
+    # Each post needs its own bundle (unique index on content_bundle_id)
+    root_source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/test/status/multi_fail_root",
+      title: "Multi fail root",
+      raw_content: "test"
+    )
+    posts = 2.times.map do |i|
+      src = ContentSource.create!(
+        source_type: :tweet,
+        source_url: "https://x.com/test/status/multi_fail_#{i}",
+        title: "Multi fail #{i}",
+        raw_content: "test #{i}"
+      )
+      b = ContentBundle.create!(
+        bundle_type: "thread",
+        root_content_source: src,
+        post_worthy: true,
+        worthiness_evaluated_at: Time.current
+      )
+      p = Post.create!(
+        title: "Multi Fail #{i}", author: @admin, status: "draft",
+        generation_status: "failed", content_bundle: b,
+        structured_content: {}
+      )
+      p.update_columns(updated_at: 1.hour.ago)
+      p
+    end
+
+    results = @service.detect_and_recover!
+
+    assert_equal 2, results[:posts_retried]
+    posts.each do |p|
+      p.reload
+      assert_equal "reingesting", p.generation_status
+    end
+  end
+
+  test "sends Sentry gave-up alert when max retries exhausted" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Gave Up Post", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    3.times do |i|
+      ProcessingRun.create!(
+        job_id: SecureRandom.uuid,
+        post: post, job_type: "PostReingestJob", status: "failed",
+        error_class: "SomeError", error_message: "attempt #{i}",
+        started_at: (3 - i).hours.ago, completed_at: (3 - i).hours.ago
+      )
+    end
+    # Make the last run recent enough that post_already_alerted? returns false
+    post.processing_runs.order(created_at: :desc).first.update_columns(created_at: 20.minutes.ago)
+    post.update_columns(updated_at: 1.hour.ago)
+
+    Sentry.expects(:capture_message).with(
+      "Post exhausted auto-retries",
+      has_entries(level: :warning, extra: has_entry(:post_id, post.id))
+    ).once
+
+    @service.detect_and_recover!
+  end
+
+  test "returns results hash with posts_retried count" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Retried Post", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle,
+      structured_content: {}
+    )
+    post.update_columns(updated_at: 1.hour.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:runs_recovered]
+    assert_equal 0, results[:posts_reset]
+    assert_equal 1, results[:posts_retried]
   end
 end

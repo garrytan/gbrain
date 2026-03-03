@@ -307,6 +307,119 @@ class ProcessJobTest < ActiveSupport::TestCase
   # - stale generating posts -> reset and regenerate
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # RETURN-INSTEAD-OF-RAISE TESTS
+  # Pre-existing failed posts and just-failed generation use return (not raise)
+  # to avoid cascading "ProcessJob failed: ProcessJob failed: ..." wrapping.
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "pre-existing failed post returns without raising" do
+    xpost = XPost.create!(
+      tweet_id: "test_no_raise_existing_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Tweet with failed post - should not raise",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_no_raise_existing",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_no_raise", "text" => "No raise test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Failed post - no raise",
+      status: :draft,
+      generation_status: :failed
+    )
+
+    # Job should complete without raising — return instead of raise
+    assert_nothing_raised do
+      ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+    end
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+  end
+
+  test "just-failed generation returns without raising" do
+    xpost = XPost.create!(
+      tweet_id: "test_no_raise_gen_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Tweet where generation will fail",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_no_raise_gen",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_no_raise_gen", "text" => "Gen fail test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Stub PostGenerationService to return a failed post
+    failed_post = Post.create!(
+      title: "Just failed", status: :draft, author: User.garry_tan,
+      generation_status: :failed
+    )
+    PostGenerationService.any_instance.unstub(:generate!)
+    PostGenerationService.any_instance.stubs(:generate!).returns(failed_post)
+
+    # Job should complete without raising — return instead of raise
+    assert_nothing_raised do
+      ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+    end
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+    assert_equal failed_post.id, xpost.post_id
+  end
+
+  test "failed post error message is clean — no cascading wrapping" do
+    xpost = XPost.create!(
+      tweet_id: "test_clean_error_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Tweet to verify clean error message",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_clean_error",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_clean_error", "text" => "Clean error test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    failed_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Failed post - clean error",
+      status: :draft,
+      generation_status: :failed
+    )
+
+    # Create an IngestLog entry so find_previous_error_for_post has something to find
+    IngestLog.create!(
+      x_post: xpost,
+      level: "error",
+      message: "ActiveRecord::ConnectionFailed: query_wait_timeout",
+      step: "generate"
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+
+    # Error should be the original error, not wrapped with "StandardError:" or "ProcessJob failed:"
+    refute_match(/StandardError: StandardError/, xpost.processing_error)
+    refute_match(/ProcessJob failed: ProcessJob failed/, xpost.processing_error)
+    assert_match(/ConnectionFailed.*query_wait_timeout/, xpost.processing_error)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # STEP 4.5: PROMOTE RELATED BUNDLES TESTS
   # ═══════════════════════════════════════════════════════════════════════════
 

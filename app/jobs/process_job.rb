@@ -291,11 +291,14 @@ class ProcessJob < ApplicationJob
         ilog "Post already exists: Post##{post.id}"
         return
       elsif post.generation_status_failed?
-        # Failed state - look up actual error and propagate it
+        # Failed state - look up actual error for xpost record, then return.
+        # Do NOT re-raise: xpost is already updated here, and re-raising causes
+        # the rescue block to overwrite with cascading "ProcessJob failed: ProcessJob failed: ..."
+        # wrapping. Auto-retry of failed posts is handled by StaleRunCleanupService.
         actual_error = find_previous_error_for_post(post) || "Post generation previously failed (no details available)"
         @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
         ilog "Post exists but generation failed: Post##{post.id} - #{actual_error}", level: :warn
-        raise StandardError, actual_error  # Raise so rescue block handles status properly
+        return
       elsif post.generation_status_manual?
         # Manual posts have user_prompt - continue to generation (don't skip)
         ilog "Manual post exists, continuing to generation: Post##{post.id}"
@@ -318,11 +321,14 @@ class ProcessJob < ApplicationJob
       ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
       bundle.embed_from_post!
     elsif post&.generation_status_failed?
-      # Look up actual error (just logged by PostGenerationService)
+      # Generation just failed — look up actual error for xpost record, then return.
+      # Do NOT re-raise: PostGenerationService already exhausted its retries, and
+      # re-raising causes cascading "ProcessJob failed: ..." wrapping in the rescue block.
+      # Auto-retry of failed posts is handled by StaleRunCleanupService.
       actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
       @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
       ilog "Post generation failed: Post##{post.id} - #{actual_error}", level: :error
-      raise StandardError, actual_error  # Raise so rescue block handles status properly
+      nil
     else
       @xpost.update!(processing_step: :not_worthy)
       ilog "Post generation returned nil (likely pre-cutoff date)"
