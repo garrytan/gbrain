@@ -1184,4 +1184,106 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
       assert_includes @logged_messages.first, "Source density: thin"
     end
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Outline-Only Mode (Sanjana Mode) — Pipeline Early Return
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  class OutlineOnlyModeTest < ActiveSupport::TestCase
+    setup do
+      @author = users(:admin_user)
+
+      @root_source = ContentSource.create!(
+        source_url: "admin://generated-#{SecureRandom.uuid}",
+        source_type: :article,
+        title: "Test outline-only",
+        crawl_status: :crawl_complete
+      )
+      @bundle = ContentBundle.create!(
+        root_content_source: @root_source,
+        bundle_type: :single,
+        completeness_status: :completeness_pending,
+        post_worthy: true,
+        feed_eligible: true
+      )
+      @bundle.content_bundle_items.create!(content_source: @root_source, role: :root, position: 0)
+    end
+
+    test "outline_only post skips Phase 2 and Phase 3" do
+      post = Post.create!(
+        content_bundle: @bundle,
+        author: @author,
+        title: "Generating...",
+        status: "draft",
+        generation_status: "generating",
+        visibility: "public",
+        outline_only: true,
+        user_prompt: "Write about housing"
+      )
+
+      outline = {
+        hook: "Housing crisis deepens",
+        sections: [
+          { header: "Background", theme: "Historical context", key_points: ["Point 1"] }
+        ],
+        closing: "Action needed",
+        cta_recommendation: "Contact your supervisor"
+      }
+
+      research = {
+        outline: outline,
+        research_prompt: "test",
+        research_response: "test",
+        discovered_source_ids: [],
+        evidence_inventory: [],
+        source_density: "rich"
+      }
+
+      # Stub the research phase to return our outline
+      service = PostRegenerationService.new(post)
+      PostResearchService.any_instance.stubs(:research!).returns(research)
+
+      # Phase 2 should never be called (PostPromptBuilder.new never instantiated)
+      PostPromptBuilder.any_instance.expects(:build).never
+
+      service.regenerate!
+
+      post.reload
+      assert_equal "generated", post.generation_status
+      assert_not_nil post.outline
+      assert_nil post.structured_content&.dig("body")
+    end
+
+    test "outline_only with nil outline raises ResearchFailedError" do
+      post = Post.create!(
+        content_bundle: @bundle,
+        author: @author,
+        title: "Generating...",
+        status: "draft",
+        generation_status: "generating",
+        visibility: "public",
+        outline_only: true,
+        user_prompt: "Write about housing"
+      )
+
+      research = {
+        outline: nil,
+        research_prompt: "test",
+        research_response: "test",
+        discovered_source_ids: [],
+        evidence_inventory: [],
+        source_density: "thin"
+      }
+
+      service = PostRegenerationService.new(post)
+      PostResearchService.any_instance.stubs(:research!).returns(research)
+
+      assert_raises(PostResearchService::ResearchFailedError) do
+        service.regenerate!
+      end
+
+      post.reload
+      assert_equal "failed", post.generation_status
+    end
+  end
 end

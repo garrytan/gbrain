@@ -205,4 +205,47 @@ class PostCreationServiceTest < ActiveSupport::TestCase
 
     PostCreationService.new(prompt: "Write about housing", author: @author).create!
   end
+
+  # ─── Outline-only mode ─────────────────────────────────────
+
+  test "outline_only sets flag on created post" do
+    post = PostCreationService.new(
+      prompt: "Write about housing",
+      author: @author,
+      outline_only: true
+    ).create!
+
+    assert post.outline_only?, "Post should have outline_only set to true"
+  end
+
+  test "outline_only defaults to false" do
+    post = PostCreationService.new(
+      prompt: "Write about housing",
+      author: @author
+    ).create!
+
+    assert_not post.outline_only?, "Post should default to outline_only=false"
+  end
+
+  # ─── Enqueue failure handling ──────────────────────────────
+
+  test "enqueue failure marks post as failed" do
+    PostRegenerationJob.unstub(:perform_later)
+    PostRegenerationJob.stubs(:perform_later).raises(ActiveJob::EnqueueError.new("Redis down"))
+
+    post = PostCreationService.new(prompt: "Write about housing", author: @author).create!
+
+    assert_equal "failed", post.generation_status
+    assert_nil post.async_job_type
+    assert_nil post.async_job_started_at
+  end
+
+  test "enqueue failure on connection error marks post as failed" do
+    PostRegenerationJob.unstub(:perform_later)
+    PostRegenerationJob.stubs(:perform_later).raises(Errno::ECONNREFUSED.new("Connection refused"))
+
+    post = PostCreationService.new(prompt: "Write about housing", author: @author).create!
+
+    assert_equal "failed", post.generation_status
+  end
 end

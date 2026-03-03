@@ -201,7 +201,8 @@ CREATE TABLE public.posts (
     publish_at timestamp(6) without time zone,
     synthesis_context jsonb,
     fact_check_reviewed_at timestamp(6) without time zone,
-    article_idea_id bigint
+    article_idea_id bigint,
+    outline_only boolean DEFAULT false NOT NULL
 );
 
 
@@ -9047,12 +9048,12 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260303072406'),
 ('20260303065801'),
 ('20260303013821'),
 ('20260303011039'),
 ('20260302235624'),
 ('20260302213121'),
-('20260302044833'),
 ('20260302044827'),
 ('20260301144613'),
 ('20260301140756'),

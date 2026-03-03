@@ -1,7 +1,8 @@
 import { Controller } from "@hotwired/stimulus"
 
 // Editor toolbar controller — manages save, preview toggle, dirty tracking,
-// and live preview (debounced auto-save + iframe refresh with scroll preservation).
+// live preview (debounced auto-save + iframe refresh with scroll preservation),
+// preview tab switching (Preview / Outline), and localStorage draft backup.
 //
 // Targets:
 //   saveBtn        - Save button in top bar
@@ -10,26 +11,29 @@ import { Controller } from "@hotwired/stimulus"
 //   layoutWrap     - Grid wrapper for split pane
 //   previewPane    - Desktop preview pane
 //   previewFrame   - Desktop preview iframe
+//   previewTabContent - Tab content containers (preview + outline)
 //   mobileOverlay  - Mobile full-screen preview overlay
 //   mobilePreviewFrame - Mobile preview iframe
 //   editorPane     - Editor pane (for form detection)
 //
 // Values:
-//   previewUrl - URL for the preview endpoint
-//   postId     - Post ID
+//   previewUrl  - URL for the preview endpoint
+//   postId      - Post ID
+//   outlineOnly - Whether this is an outline-only post
 
 export default class extends Controller {
   static targets = [
     "saveBtn", "dirtyDot", "previewToggle",
-    "layoutWrap", "previewPane", "previewFrame",
+    "layoutWrap", "previewPane", "previewFrame", "previewTabContent",
     "mobileOverlay", "mobilePreviewFrame", "editorPane"
   ]
-  static values = { previewUrl: String, postId: Number }
+  static values = { previewUrl: String, postId: Number, outlineOnly: Boolean }
 
   connect() {
     this._dirty = false
     this._saving = false
     this._debounceTimer = null
+    this._localStorageTimer = null
     this._previewScrollY = 0
     this._scrollSyncHandler = null
     this._scrollSyncRAF = null
@@ -71,12 +75,16 @@ export default class extends Controller {
 
     // Restore preview state from localStorage
     this._restorePreviewState()
+
+    // Restore localStorage draft backup
+    this._restoreFromLocalStorage()
   }
 
   disconnect() {
     document.removeEventListener("keydown", this._keyHandler)
     window.removeEventListener("beforeunload", this._beforeUnloadHandler)
     if (this._debounceTimer) clearTimeout(this._debounceTimer)
+    if (this._localStorageTimer) clearTimeout(this._localStorageTimer)
     this._stopScrollSync()
     if (this.hasSaveBtnTarget) {
       this.saveBtnTarget.removeEventListener("pointerdown", this._pointerSaveHandler)
@@ -126,6 +134,7 @@ export default class extends Controller {
         this._clearDirty()
         this._showToast("Saved")
         this._refreshPreview()
+        this._clearLocalStorage()
       } else {
         this._showToast("Save failed", true)
       }
@@ -170,6 +179,30 @@ export default class extends Controller {
     this.mobileOverlayTarget.classList.remove("active")
   }
 
+  // ─── Preview Tab Switching ───
+
+  switchPreviewTab(event) {
+    const tab = event.params.tab
+    if (!tab) return
+
+    // Update tab buttons
+    this.element.querySelectorAll('.preview-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.editorToolbarTabParam === tab)
+    })
+
+    // Update tab content
+    this.previewTabContentTargets.forEach(content => {
+      content.classList.toggle('active', content.dataset.tab === tab)
+    })
+
+    // Persist tab state
+    if (this.postIdValue) {
+      try {
+        localStorage.setItem(`editor-preview-tab-${this.postIdValue}`, tab)
+      } catch (_) {}
+    }
+  }
+
   // ─── Private ───
 
   _handleKeydown(e) {
@@ -186,6 +219,7 @@ export default class extends Controller {
   _onInput() {
     this._markDirty()
     this._scheduleAutoSave()
+    this._scheduleLocalStorageSave()
   }
 
   _markDirty() {
@@ -216,11 +250,32 @@ export default class extends Controller {
   }
 
   _restorePreviewState() {
-    if (window.innerWidth >= 768 && localStorage.getItem("editor-preview-open") === "1") {
+    const shouldOpen = window.innerWidth >= 768 && (
+      localStorage.getItem("editor-preview-open") === "1" ||
+      this.outlineOnlyValue
+    )
+
+    if (shouldOpen) {
       this.layoutWrapTarget.classList.add("preview-active")
       this.previewToggleTarget.classList.add("active")
       this._loadPreview(this.previewFrameTarget)
       this._startScrollSync()
+    }
+
+    // Restore active tab (or default to outline for outline-only posts)
+    if (this.hasPreviewTabContentTarget) {
+      const savedTab = this.postIdValue
+        ? localStorage.getItem(`editor-preview-tab-${this.postIdValue}`)
+        : null
+      const defaultTab = this.outlineOnlyValue ? "outline" : "preview"
+      const activeTab = savedTab || defaultTab
+
+      this.element.querySelectorAll('.preview-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.editorToolbarTabParam === activeTab)
+      })
+      this.previewTabContentTargets.forEach(content => {
+        content.classList.toggle('active', content.dataset.tab === activeTab)
+      })
     }
   }
 
@@ -291,6 +346,115 @@ export default class extends Controller {
       toast.style.opacity = "0"
       setTimeout(() => toast.remove(), 300)
     }, 2000)
+  }
+
+  // ─── localStorage Draft Backup ───
+
+  _storageKey() {
+    return `editor_draft_${this.postIdValue}`
+  }
+
+  _scheduleLocalStorageSave() {
+    if (this._localStorageTimer) clearTimeout(this._localStorageTimer)
+    this._localStorageTimer = setTimeout(() => {
+      this._saveToLocalStorage()
+    }, 1500)
+  }
+
+  _saveToLocalStorage() {
+    if (!this.postIdValue) return
+    const form = this._form()
+    if (!form) return
+
+    try {
+      const data = {
+        title: form.querySelector('[name="post[title]"]')?.value || "",
+        subtitle: form.querySelector('[name="post[subtitle]"]')?.value || "",
+        tldr: form.querySelector('[name="post[structured_content][tldr]"]')?.value || "",
+        body: form.querySelector('[name="post[structured_content][body]"]')?.value || "",
+        timestamp: Date.now()
+      }
+      localStorage.setItem(this._storageKey(), JSON.stringify(data))
+    } catch (_) {
+      // quota exceeded or private mode — silently continue
+    }
+  }
+
+  _restoreFromLocalStorage() {
+    if (!this.postIdValue) return
+
+    try {
+      const raw = localStorage.getItem(this._storageKey())
+      if (!raw) return
+
+      const data = JSON.parse(raw)
+
+      // 24-hour expiry
+      if (Date.now() - data.timestamp > 24 * 60 * 60 * 1000) {
+        this._clearLocalStorage()
+        return
+      }
+
+      // Only show recovery if there's actual content to restore
+      const hasContent = data.title || data.subtitle || data.tldr || data.body
+      if (!hasContent) return
+
+      // Check if current form already has content (server-rendered)
+      const form = this._form()
+      if (!form) return
+
+      const currentBody = form.querySelector('[name="post[structured_content][body]"]')?.value || ""
+      const currentTitle = form.querySelector('[name="post[title]"]')?.value || ""
+
+      // Only offer recovery if the form is emptier than the backup
+      if (currentBody.length >= data.body.length && currentTitle.length >= data.title.length) {
+        this._clearLocalStorage()
+        return
+      }
+
+      // Show recovery banner
+      const banner = document.createElement("div")
+      banner.style.cssText = "position:fixed;bottom:60px;right:20px;z-index:9999;background:var(--earth-dark,#2F2C27);color:white;padding:10px 16px;border-radius:6px;font-size:13px;font-family:'Source Sans 3',sans-serif;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.2);transition:opacity 0.3s;"
+      banner.textContent = "Unsaved draft found — click to restore"
+      banner.addEventListener("click", () => {
+        if (data.title) {
+          const el = form.querySelector('[name="post[title]"]')
+          if (el) el.value = data.title
+        }
+        if (data.subtitle) {
+          const el = form.querySelector('[name="post[subtitle]"]')
+          if (el) el.value = data.subtitle
+        }
+        if (data.tldr) {
+          const el = form.querySelector('[name="post[structured_content][tldr]"]')
+          if (el) el.value = data.tldr
+        }
+        if (data.body) {
+          const el = form.querySelector('[name="post[structured_content][body]"]')
+          if (el) el.value = data.body
+        }
+        this._markDirty()
+        banner.remove()
+        this._showToast("Draft restored")
+      })
+      document.body.appendChild(banner)
+
+      // Auto-dismiss after 10s
+      setTimeout(() => {
+        banner.style.opacity = "0"
+        setTimeout(() => banner.remove(), 300)
+      }, 10000)
+    } catch (_) {
+      // Corrupt JSON or other error — remove and continue
+      this._clearLocalStorage()
+    }
+  }
+
+  _clearLocalStorage() {
+    if (!this.postIdValue) return
+    try {
+      localStorage.removeItem(this._storageKey())
+    } catch (_) {}
   }
 
   // ─── Scroll Sync (editor → preview, proportional) ───

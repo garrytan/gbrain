@@ -1,0 +1,172 @@
+<%# Renders a post's outline as formatted HTML for the preview pane.
+    Defensive: every field uses dig() with conditional guards.
+    Works for ALL posts with an outline, not just outline_only posts. %>
+
+<% outline = post.outline&.deep_symbolize_keys %>
+<% if outline.blank? %>
+  <div style="text-align: center; color: var(--hills, #7A7570); padding: 40px 20px; font-size: 13px;">
+    No outline available for this post.
+  </div>
+<% else %>
+  <div class="outline-preview">
+    <%# ── Hook ── %>
+    <% if outline.dig(:hook).present? %>
+      <div class="outline-hook">
+        <div class="outline-section-label">Hook</div>
+        <p><%= outline[:hook] %></p>
+      </div>
+    <% end %>
+
+    <%# ── Sections ── %>
+    <% if outline.dig(:sections).present? %>
+      <% outline[:sections].each_with_index do |section, i| %>
+        <% next unless section.is_a?(Hash) %>
+        <div class="outline-section">
+          <h2><%= i + 1 %>. <%= section.dig(:header) %></h2>
+          <% if section.dig(:theme).present? %>
+            <p class="outline-theme"><%= section[:theme] %></p>
+          <% end %>
+          <% if section.dig(:key_points).present? %>
+            <ul>
+              <% section[:key_points].each do |point| %>
+                <li><%= point %></li>
+              <% end %>
+            </ul>
+          <% end %>
+        </div>
+      <% end %>
+    <% end %>
+
+    <%# ── Closing ── %>
+    <% if outline.dig(:closing).present? %>
+      <div class="outline-closing">
+        <hr>
+        <div class="outline-section-label">Closing</div>
+        <p><%= outline[:closing] %></p>
+      </div>
+    <% end %>
+
+    <%# ── CTA Recommendation ── %>
+    <% if outline.dig(:cta_recommendation).present? %>
+      <div class="outline-cta">
+        <div class="outline-section-label">CTA</div>
+        <p><%= outline[:cta_recommendation] %></p>
+      </div>
+    <% end %>
+
+    <%# ── Tweet Embeds ── %>
+    <% if outline.dig(:tweet_embeds).present? %>
+      <div class="outline-tweets">
+        <div class="outline-section-label">Tweet Embeds</div>
+        <ul>
+          <% outline[:tweet_embeds].each do |embed| %>
+            <% if embed.is_a?(Hash) %>
+              <li>
+                <a href="<%= embed.dig(:url) %>" target="_blank" rel="noopener" style="color: var(--bridge, #B04A32); word-break: break-all;"><%= embed.dig(:url) %></a>
+                <% if embed.dig(:mode).present? %>
+                  <span class="outline-badge"><%= embed[:mode] %></span>
+                <% end %>
+              </li>
+            <% end %>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <%# ── Featured Media ── %>
+    <% if outline.dig(:featured_media_id).present? %>
+      <div class="outline-featured">
+        <div class="outline-section-label">Featured Media</div>
+        <p>Media ID: <%= outline[:featured_media_id] %>
+          <% if outline.dig(:featured_media_caption).present? %>
+            &mdash; <em><%= outline[:featured_media_caption] %></em>
+          <% end %>
+        </p>
+      </div>
+    <% end %>
+  </div>
+
+  <style>
+    .outline-preview {
+      font-family: 'Source Sans 3', -apple-system, sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--earth-dark, #2F2C27);
+      max-width: 600px;
+    }
+    .outline-section-label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--hills, #7A7570);
+      margin-bottom: 4px;
+    }
+    .outline-hook {
+      border-left: 3px solid var(--bridge, #B04A32);
+      background: var(--fog, #E2DFDA);
+      padding: 12px 16px;
+      border-radius: 0 4px 4px 0;
+      margin-bottom: 20px;
+    }
+    .outline-hook p { margin: 0; }
+    .outline-section {
+      margin-bottom: 20px;
+    }
+    .outline-section h2 {
+      font-family: 'Fraunces', Georgia, serif;
+      font-size: 16px;
+      font-weight: 600;
+      margin: 0 0 4px 0;
+      color: var(--earth-dark, #2F2C27);
+    }
+    .outline-theme {
+      font-style: italic;
+      color: var(--hills, #7A7570);
+      margin: 0 0 8px 0;
+      font-size: 13px;
+    }
+    .outline-section ul {
+      margin: 0;
+      padding-left: 20px;
+    }
+    .outline-section li {
+      margin-bottom: 4px;
+    }
+    .outline-closing {
+      margin-bottom: 20px;
+    }
+    .outline-closing hr {
+      border: none;
+      border-top: 1px solid var(--fog-dark, #C9C5C0);
+      margin: 0 0 12px 0;
+    }
+    .outline-closing p { margin: 0; }
+    .outline-cta {
+      background: #FFF3E0;
+      border: 1px solid #FFE0B2;
+      border-radius: 4px;
+      padding: 10px 14px;
+      margin-bottom: 20px;
+    }
+    .outline-cta p { margin: 0; }
+    .outline-tweets { margin-bottom: 20px; }
+    .outline-tweets ul { margin: 4px 0 0; padding-left: 20px; }
+    .outline-tweets li { margin-bottom: 6px; }
+    .outline-badge {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: var(--fog, #E2DFDA);
+      color: var(--earth-mid, #4A4840);
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    .outline-featured {
+      margin-bottom: 20px;
+    }
+    .outline-featured p { margin: 0; }
+  </style>
+<% end %>

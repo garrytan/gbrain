@@ -131,14 +131,59 @@
         display: none;
         border-left: 1px solid var(--fog-dark);
         overflow: hidden;
+        flex-direction: column;
       }
       .editor-layout-wrap.preview-active .preview-pane {
-        display: block;
+        display: flex;
       }
       .preview-pane iframe {
         width: 100%;
-        height: 100%;
+        flex: 1;
         border: none;
+      }
+
+      /* ═══ Preview Tabs ═══ */
+      .preview-tabs {
+        display: flex;
+        gap: 0;
+        border-bottom: 1px solid var(--fog-dark);
+        background: var(--fog);
+        flex-shrink: 0;
+      }
+      .preview-tab {
+        padding: 8px 16px;
+        font-size: 12px;
+        font-weight: 500;
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+        color: var(--hills);
+        background: none;
+        border: none;
+        border-bottom: 2px solid transparent;
+        cursor: pointer;
+        transition: all 0.15s;
+      }
+      .preview-tab:hover { color: var(--earth-dark); }
+      .preview-tab.active {
+        color: var(--bridge);
+        border-bottom-color: var(--bridge);
+      }
+      .preview-tab-content {
+        flex: 1;
+        overflow: hidden;
+        display: none;
+      }
+      .preview-tab-content.active {
+        display: flex;
+        flex-direction: column;
+      }
+      .preview-tab-content iframe {
+        flex: 1;
+      }
+      .outline-scroll {
+        flex: 1;
+        overflow-y: auto;
+        padding: 20px;
+        background: white;
       }
 
       /* ═══ Mobile preview overlay ═══ */
@@ -196,7 +241,8 @@
     <div class="editor-app"
          data-controller="editor-toolbar"
          data-editor-toolbar-preview-url-value="<%= @post ? preview_admin_post_path(@post) : '' %>"
-         data-editor-toolbar-post-id-value="<%= @post&.id %>">
+         data-editor-toolbar-post-id-value="<%= @post&.id %>"
+         data-editor-toolbar-outline-only-value="<%= @post&.outline_only? %>">
 
       <%# ═══ Top Bar ═══ %>
       <div class="editor-topbar">
@@ -244,7 +290,23 @@
           </div>
         </div>
         <div class="preview-pane" data-editor-toolbar-target="previewPane">
-          <iframe data-editor-toolbar-target="previewFrame" sandbox="allow-same-origin allow-scripts allow-popups"></iframe>
+          <% has_outline = @post&.outline.present? %>
+          <% if has_outline %>
+            <div class="preview-tabs">
+              <button type="button" class="preview-tab active" data-action="click->editor-toolbar#switchPreviewTab" data-editor-toolbar-tab-param="preview">Preview</button>
+              <button type="button" class="preview-tab" data-action="click->editor-toolbar#switchPreviewTab" data-editor-toolbar-tab-param="outline">Outline</button>
+            </div>
+            <div class="preview-tab-content active" data-editor-toolbar-target="previewTabContent" data-tab="preview">
+              <iframe data-editor-toolbar-target="previewFrame" sandbox="allow-same-origin allow-scripts allow-popups"></iframe>
+            </div>
+            <div class="preview-tab-content" data-editor-toolbar-target="previewTabContent" data-tab="outline">
+              <div class="outline-scroll">
+                <%= render "admin/posts/outline_preview", post: @post %>
+              </div>
+            </div>
+          <% else %>
+            <iframe data-editor-toolbar-target="previewFrame" sandbox="allow-same-origin allow-scripts allow-popups"></iframe>
+          <% end %>
         </div>
       </div>
 

@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.11.11.0] - 2026-03-03
 
 ### Added
+- **Outline-only mode (Sanjana mode)** — new "Outline only" checkbox on the generate form creates posts that run Phase 1 (research + outline) only, skipping body writing; allows URL-less prompts; stays on edit page after generation completes
+- **Tabbed preview pane** — editor preview pane now has Preview and Outline tabs; Outline tab shows formatted outline (hook, sections, closing, CTA, tweet embeds, featured media) for any post with an outline; tab state persists via localStorage
+- **localStorage editor backup** — debounced save of title/subtitle/tldr/body on input with 24hr expiry; recovery banner on page load when backup exists; clears after successful save
+- **Overwrite warning on regenerate/reingest** — shows explicit "OVERWRITE" confirmation when the body textarea has user-written content; generic confirm otherwise
+- **New post page redesign** — segmented control (pill-shaped toggle) replaces radio buttons; pipeline visualization with 4 connected steps; Sanjana mode checkbox with description; crossfade animation between Write/Generate modes
+- **E2E tests for new post page** — Playwright tests for segmented control, pipeline visualization, and outline-only form submission
 - **Content media admin panel** — full admin UI for browsing, filtering, and managing content media (photos, videos, YouTube, PDFs) at `/admin/content_media` with stats, type/status filters, text search, and Pagy pagination
 - **Media URL ingestion** — paste YouTube, article, or PDF URLs to ingest media with optional research instructions that guide AI analysis focus
 - **MediaAnalysisService** — Sonnet-powered investigative analysis extracts key beats, statistics, sources, direct quotes, story angles, and notable claims from transcripts; results stored in metadata JSONB
@@ -18,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Content source show page now displays AI-readable content (cleaned for embedding) above collapsible raw content, with generated summary prominently shown when available
 - Content chunks grouped into text chunks and media chunks with token counts and embedded status in header
+
+### Fixed
+- **Stuck generating on enqueue failure** — PostCreationService now rescues ActiveJob::EnqueueError and Errno::ECONNREFUSED, marking post as failed instead of leaving it permanently in "generating" status
 
 ## [1.11.10.1] - 2026-03-03
 

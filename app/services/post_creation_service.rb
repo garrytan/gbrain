@@ -23,11 +23,12 @@
 #   post = PostCreationService.new(prompt: "An idea without URLs", author: user, article_idea: idea, tier: "lfg").create!
 #
 class PostCreationService
-  def initialize(prompt:, author:, article_idea: nil, tier: "quick")
+  def initialize(prompt:, author:, article_idea: nil, tier: "quick", outline_only: false)
     @prompt = prompt.to_s.strip
     @author = author
     @article_idea = article_idea
     @tier = tier.to_s
+    @outline_only = outline_only
   end
 
   def create!
@@ -70,7 +71,8 @@ class PostCreationService
         display_date: Time.current,
         async_job_type: "generating",
         async_job_started_at: Time.current,
-        article_idea: @article_idea
+        article_idea: @article_idea,
+        outline_only: @outline_only
       )
       post.post_authors.create!(user_id: @author.id, position: 0)
 
@@ -79,12 +81,18 @@ class PostCreationService
     end
 
     # Enqueue job outside transaction so it only runs if commit succeeds
-    urls = post.extract_urls_from_instructions
-    if urls.any?
-      PostReingestJob.perform_later(post.id)
-    else
-      thinking_mode = @tier == "lfg" ? "max_thinking" : "standard"
-      PostRegenerationJob.perform_later(post.id, thinking_mode: thinking_mode)
+    begin
+      urls = post.extract_urls_from_instructions
+      if urls.any?
+        PostReingestJob.perform_later(post.id)
+      else
+        thinking_mode = @tier == "lfg" ? "max_thinking" : "standard"
+        PostRegenerationJob.perform_later(post.id, thinking_mode: thinking_mode)
+      end
+    rescue ActiveJob::EnqueueError, Errno::ECONNREFUSED => e
+      Rails.logger.error("[PostCreationService] Job enqueue failed for Post##{post.id}: #{e.class}: #{e.message}")
+      post.update!(generation_status: "failed", async_job_type: nil, async_job_started_at: nil)
+      Sentry.capture_exception(e, extra: { post_id: post.id }) if defined?(Sentry)
     end
 
     post

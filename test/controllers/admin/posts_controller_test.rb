@@ -3052,4 +3052,56 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Errors", response.body
     assert_match "Needs Review", response.body
   end
+
+  # ─── Outline-Only (Sanjana Mode) ──────────────────────────
+
+  test "generate_from_urls with outline_only creates post and redirects to edit" do
+    PostCreationService.any_instance.stubs(:create!).returns(
+      Post.create!(
+        title: "Generating...",
+        status: "draft",
+        generation_status: "generating",
+        visibility: "public",
+        author: @admin,
+        outline_only: true
+      )
+    )
+
+    post generate_from_urls_admin_posts_path, params: {
+      prompt: "Write about housing policy",
+      outline_only: "1"
+    }
+
+    assert_response :redirect
+    assert_match %r{/admin/posts/.+/edit}, response.location
+  end
+
+  test "generate_from_urls with outline_only works without URLs" do
+    PostCreationService.any_instance.stubs(:create!).returns(
+      Post.create!(
+        title: "Generating...",
+        status: "draft",
+        generation_status: "generating",
+        visibility: "public",
+        author: @admin,
+        outline_only: true
+      )
+    )
+
+    post generate_from_urls_admin_posts_path, params: {
+      prompt: "Write an analysis of SF housing zoning reform",
+      outline_only: "1"
+    }
+
+    assert_response :redirect
+  end
+
+  test "generate_from_urls without outline_only still requires URLs via PostFromUrlsService" do
+    post generate_from_urls_admin_posts_path, params: {
+      prompt: ""
+    }
+
+    assert_response :redirect
+    assert_match "alert", flash.keys.join
+  end
 end

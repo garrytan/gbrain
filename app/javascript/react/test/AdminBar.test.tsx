@@ -1646,4 +1646,103 @@ describe('AdminBar', () => {
       expect(link).toHaveTextContent('3Y');
     });
   });
+
+  // ─── Overwrite Warning (Sanjana Mode) ────────────────────────────
+
+  describe('Overwrite warning', () => {
+    it('shows OVERWRITE message when body has content', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_regenerate: true, generation_status: 'generated' });
+
+      // Create a textarea that mimics the body field
+      const textarea = document.createElement('textarea');
+      textarea.setAttribute('name', 'post[structured_content][body]');
+      textarea.value = 'Some existing body content that the user wrote';
+      document.body.appendChild(textarea);
+
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      const regenerateBtn = screen.getByRole('button', { name: /Regenerate/i });
+      await act(async () => {
+        regenerateBtn.click();
+      });
+
+      expect(confirmSpy).toHaveBeenCalledWith(
+        expect.stringContaining('OVERWRITE')
+      );
+
+      confirmSpy.mockRestore();
+      textarea.remove();
+    });
+
+    it('shows default message when body is empty', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_regenerate: true, generation_status: 'generated' });
+
+      // Create an empty textarea
+      const textarea = document.createElement('textarea');
+      textarea.setAttribute('name', 'post[structured_content][body]');
+      textarea.value = '';
+      document.body.appendChild(textarea);
+
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      const regenerateBtn = screen.getByRole('button', { name: /Regenerate/i });
+      await act(async () => {
+        regenerateBtn.click();
+      });
+
+      expect(confirmSpy).toHaveBeenCalledWith(
+        expect.stringContaining('URLs preserved')
+      );
+
+      confirmSpy.mockRestore();
+      textarea.remove();
+    });
+  });
+
+  // ─── Outline-Only Polling ────────────────────────────────────────
+
+  describe('Outline-only polling', () => {
+    it('reloads page instead of redirecting for outline_only posts', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_status: 'generating',
+        outline_only: true,
+        generation_started_at: new Date().toISOString()
+      });
+
+      const reloadMock = vi.fn();
+
+      // Mock window.location using same pattern as other polling tests
+      const originalLocation = window.location;
+      delete (window as any).location;
+      window.location = { ...originalLocation, reload: reloadMock } as any;
+
+      // Mock fetch to return generated status (matches generation_status endpoint shape)
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ status: 'generating' }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ status: 'generated' }),
+        } as Response);
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      // Wait for polling to trigger reload (not redirect, because outline_only)
+      await waitFor(() => {
+        expect(reloadMock).toHaveBeenCalled();
+      }, { timeout: 5000 });
+
+      // Restore window.location
+      window.location = originalLocation;
+    });
+  });
 });

@@ -135,6 +135,30 @@ module PostGenerationCore
     end
 
     # ─────────────────────────────────────────────────────────────
+    # OUTLINE-ONLY MODE: Skip Phase 2 (Write) and Phase 3 (Audit)
+    # ─────────────────────────────────────────────────────────────
+    if @post&.outline_only?
+      if outline.nil?
+        raise PostResearchService::ResearchFailedError,
+          "Outline-only mode requires an outline but Phase 1 did not produce one"
+      end
+
+      log_info "Outline-only mode: skipping Phase 2 and Phase 3"
+
+      stub_title = outline.dig(:hook).to_s.truncate(80, omission: "...").presence || "Outline Draft"
+      structured = {
+        title: stub_title, subtitle: nil, tldr: nil, body: nil,
+        channels: [], related_links: [],
+        meta: { confidence: "n/a", confidence_reason: "outline_only mode" }
+      }
+
+      return {
+        research: research, outline: outline, structured: structured,
+        raw_response: nil, generation_prompt: nil
+      }
+    end
+
+    # ─────────────────────────────────────────────────────────────
     # PHASE 2: WRITE (Single call with structured tool)
     # ─────────────────────────────────────────────────────────────
     log_info "Phase 2: Write for bundle #{bundle_id}"

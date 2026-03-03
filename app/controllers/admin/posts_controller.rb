@@ -122,7 +122,15 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def generate_from_urls
-    post = PostFromUrlsService.new(prompt: params[:prompt].to_s, author: current_user).create!
+    outline_only = params[:outline_only] == "1"
+    prompt = params[:prompt].to_s
+
+    if outline_only
+      post = PostCreationService.new(prompt: prompt, author: current_user, outline_only: true).create!
+    else
+      post = PostFromUrlsService.new(prompt: prompt, author: current_user).create!
+    end
+
     redirect_to edit_admin_post_path(post), notice: "Generation started — you'll see progress below."
   rescue ArgumentError => e
     redirect_back fallback_location: new_admin_post_path, alert: e.message
@@ -1218,6 +1226,7 @@ class Admin::PostsController < Admin::BaseController
         }
       end,
       fact_check_summary: fact_check_summary(post),
+      outline_only: post.outline_only?,
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
     }

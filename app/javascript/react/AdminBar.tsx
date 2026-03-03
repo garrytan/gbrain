@@ -47,6 +47,7 @@ interface Post {
   can_design_thread: boolean;
   versions_url?: string;
   versions_count?: number;
+  outline_only?: boolean;
   fact_check_url?: string;
   generation_tier?: Tier | null;
   fact_check_summary?: {
@@ -464,7 +465,10 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           if (isChainInProgress) return;
 
           // Generation complete - redirect or reload based on context
-          if (context === 'edit') {
+          if (post.outline_only) {
+            // Outline-only: stay on edit page, reload to show outline tab
+            window.location.reload();
+          } else if (context === 'edit') {
             window.location.href = post.view_url;
           } else {
             window.location.reload();
@@ -523,8 +527,18 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     }
   }, [post.id, csrfToken]);
 
+  const confirmOverwrite = useCallback((defaultMsg: string): boolean => {
+    const bodyEl = document.querySelector('#post-body-textarea, [name="post[structured_content][body]"]') as HTMLTextAreaElement | null;
+    const hasContent = (bodyEl?.value?.trim()?.length ?? 0) > 0;
+
+    const msg = hasContent
+      ? 'This will OVERWRITE your current post content (title, body, etc.) with a new AI generation. This cannot be undone.\n\nProceed?'
+      : defaultMsg;
+    return window.confirm(msg);
+  }, []);
+
   const handleRegenerate = useCallback(async () => {
-    if (!window.confirm('Regenerate post content with AI? URL preserved.')) return;
+    if (!confirmOverwrite('Regenerate post content with AI? URLs preserved.')) return;
 
     setLoading('regenerate');
     setError(null);
@@ -552,10 +566,10 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery]);
+  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery, confirmOverwrite]);
 
   const handleReingest = useCallback(async () => {
-    if (!window.confirm('Re-download all source content and regenerate? Full refresh.')) return;
+    if (!confirmOverwrite('Re-download all source content and regenerate? Full refresh.')) return;
 
     setLoading('reingest');
     setError(null);
@@ -583,7 +597,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery]);
+  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery, confirmOverwrite]);
 
   const handleDesignThread = useCallback(async () => {
     setLoading('design_thread');

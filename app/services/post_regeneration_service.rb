@@ -78,7 +78,7 @@ class PostRegenerationService
       # Research phase incomplete
       @post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
       Rails.logger.error("[PostRegeneration] Research failed for post #{@post.id}: #{e.message}")
-      Sentry.capture_exception(e, extra: { post_id: @post.id, bundle_id: @bundle&.id, phase: "research" }) if defined?(Sentry)
+      Sentry.capture_exception(e, extra: { post_id: @post.id, bundle_id: @bundle&.id, phase: "research", outline_only: @post.outline_only? }) if defined?(Sentry)
       raise
     rescue => e
       # Classify error type for logging
@@ -96,7 +96,7 @@ class PostRegenerationService
 
       # Report non-transient errors to Sentry
       if error_type != "transient" && defined?(Sentry)
-        Sentry.capture_exception(e, extra: { post_id: @post.id, bundle_id: @bundle&.id, phase: "generation", error_type: error_type })
+        Sentry.capture_exception(e, extra: { post_id: @post.id, bundle_id: @bundle&.id, phase: "generation", error_type: error_type, outline_only: @post.outline_only? })
       end
 
       raise
