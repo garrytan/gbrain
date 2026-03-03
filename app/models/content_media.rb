@@ -150,6 +150,37 @@ class ContentMedia < ApplicationRecord
   end
 
   # ─────────────────────────────────────────────────────────
+  # Analysis
+  # ─────────────────────────────────────────────────────────
+
+  def analysis_completed?
+    analysis_completed_at.present?
+  end
+
+  def needs_analysis?
+    !analysis_completed? && (extracted_text.present? || generated_summary.present? || visual_description.present?)
+  end
+
+  # Read/write analysis data from metadata JSONB
+  def analysis_data
+    metadata&.dig("analysis")
+  end
+
+  def analysis_data=(data)
+    self.metadata = (metadata || {}).merge("analysis" => data)
+  end
+
+  # Full un-truncated transcript for admin display
+  def full_transcript
+    extracted_text
+  end
+
+  # Source URL from parent content source
+  def source_url
+    content_source&.source_url
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Status Transitions
   # ─────────────────────────────────────────────────────────
 

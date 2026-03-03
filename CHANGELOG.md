@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.11.0] - 2026-03-03
+
+### Added
+- **Content media admin panel** — full admin UI for browsing, filtering, and managing content media (photos, videos, YouTube, PDFs) at `/admin/content_media` with stats, type/status filters, text search, and Pagy pagination
+- **Media URL ingestion** — paste YouTube, article, or PDF URLs to ingest media with optional research instructions that guide AI analysis focus
+- **MediaAnalysisService** — Sonnet-powered investigative analysis extracts key beats, statistics, sources, direct quotes, story angles, and notable claims from transcripts; results stored in metadata JSONB
+- **MediaAnalysisPromptBuilder** — investigative journalism persona prompt with 180K token capacity, research instruction integration, and structured JSON output
+- **MediaIngestService + jobs** — URL-based ingestion pipeline (fetch → process → analyze) using ProcessingRunnable with outcome tracking
+- **Media analysis eval suite** — YAML-driven eval cases (city council meeting, press conference) with LLM-as-judge scoring on completeness, accuracy, relevance, and specificity
+- **Content source show page enrichment** — content media previews with thumbnails, AI-readable content display, generated summary section, and chunk grouping by text vs media origin
+
+### Changed
+- Content source show page now displays AI-readable content (cleaned for embedding) above collapsible raw content, with generated summary prominently shown when available
+- Content chunks grouped into text chunks and media chunks with token counts and embedded status in header
+
 ## [1.11.10.1] - 2026-03-03
 
 ### Fixed

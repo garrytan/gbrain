@@ -1,0 +1,97 @@
+name: youtube_city_council
+category: transcript_analysis
+description: |
+  City council meeting about housing policy with votes, policy details,
+  council member quotes, displacement statistics, and a contentious split vote.
+  Tests extraction of structured journalism data from a meeting transcript.
+
+media_type: youtube
+source_url: "https://youtube.com/watch?v=eval_city_council"
+title: "San Francisco Board of Supervisors — Housing Element Vote"
+metadata:
+  channel: "SFGOVTV"
+  duration_seconds: 5400
+  published_at: "2025-11-15"
+
+research_instructions: "Focus on housing policy votes, specific budget figures, and any contradictions between stated positions and voting records"
+
+transcript: |
+  Good afternoon, this is the San Francisco Board of Supervisors regular meeting for November 15th, 2025.
+
+  We are now moving to item number 7, the Housing Element Implementation Ordinance.
+
+  Supervisor Chen: Thank you, President Walton. I want to start by acknowledging that this has been one of the most extensively discussed items in recent memory. We've held 14 community meetings, received over 2,300 written comments, and spent 47 hours in committee hearings. The housing crisis demands bold action.
+
+  The core of this ordinance allows for up to 82,000 new housing units by 2031, with a mandatory 25% affordable housing requirement. That means roughly 20,500 affordable units. We're talking about $4.2 billion in projected development. The Planning Department estimates this will create approximately 15,000 construction jobs over the next six years.
+
+  Now, I know some of my colleagues have concerns about displacement. The data from the Controller's Office shows that between 2015 and 2024, we lost approximately 8,400 rent-controlled units to Ellis Act evictions, owner move-ins, and demolitions. This ordinance includes a $180 million anti-displacement fund specifically designed to prevent that pattern from continuing.
+
+  Supervisor Martinez: Thank you. I appreciate the work that's gone into this, but I have serious concerns. The $180 million anti-displacement fund sounds impressive, but when you break it down, that's approximately $21,400 per unit for the 8,400 units we've already lost. That doesn't come close to replacing them.
+
+  Furthermore, the 25% affordable requirement is actually a reduction from the current 33% requirement for projects over 25 units. We're essentially giving developers a massive handout. The Tenderloin Housing Clinic estimates that this change alone could result in 3,200 fewer affordable units over the plan's lifetime.
+
+  Let me be clear: I campaigned on protecting working families in my district. Voting yes on this would be a betrayal of that promise. The median rent in District 9 is already $2,800 a month, and 42% of my constituents are rent-burdened.
+
+  Supervisor Blackwell: I want to address what Supervisor Martinez said. The 25% figure is actually more nuanced than that. Under the current system, the 33% requirement has been so onerous that we've seen a 60% decline in housing permit applications since 2019. The Planning Department's analysis shows that lowering the requirement to 25% would actually produce more total affordable units because more projects would be financially viable.
+
+  The question isn't whether 25% or 33% sounds better. The question is whether you get 33% of very few units or 25% of significantly more units. The math favors the latter.
+
+  I also want to note that the $4.2 billion in projected development includes $840 million in projected tax revenue for the city over 10 years, including $120 million specifically earmarked for tenant protection programs.
+
+  Supervisor Kim: I want to raise something that hasn't been discussed enough. The environmental review for this ordinance identified significant concerns about infrastructure capacity. The PUC has stated that our current water and sewer systems can handle approximately 30,000 additional units without major upgrades. If we're authorizing 82,000 units, we have a gap of over 50,000 units worth of infrastructure.
+
+  The estimated cost to upgrade infrastructure is between $2.1 billion and $3.4 billion. Where is that money coming from? It's not in this ordinance. We're essentially writing a check we can't cash.
+
+  Supervisor Chen: To respond to Supervisor Kim's point — the infrastructure upgrades are being addressed through a separate bond measure that will appear on the June 2026 ballot. The bond amount is projected at $2.8 billion, which falls within the PUC's range. This ordinance doesn't need to include the infrastructure funding because it's being handled through the appropriate fiscal mechanism.
+
+  Public Comment Speaker 1: My name is Maria Santos, I've lived in the Mission for 34 years. I'm a janitor at UCSF. My landlord has already told me he's going to sell our building if this passes. There are 12 families in our building, all Latino. Where are we supposed to go? The anti-displacement fund won't help us — it's designed for future displacement, not the displacement that's already happening. I'm begging you, vote no.
+
+  Public Comment Speaker 2: James Liu, architect. I run a small firm that designs affordable housing. I want to point out that the construction cost per unit in San Francisco is approximately $750,000, which is 40% higher than the national average. Unless we also address permitting costs and timeline — it currently takes an average of 34 months to get a building permit here versus 6 months in Austin — the 82,000 unit target is aspirational at best. We need regulatory reform alongside this ordinance.
+
+  Supervisor Martinez: Before we vote, I want to note for the record that Supervisor Blackwell received $47,000 in campaign contributions from the Building Industry Association in her last election cycle. I think voters deserve to know that when evaluating her position on reducing the affordable housing requirement.
+
+  Supervisor Blackwell: That is a personal attack and it's beneath this body. My voting record speaks for itself. I've supported every tenant protection measure that's come before this board in my four years of service.
+
+  President Walton: Order. Let's proceed to the vote.
+
+  The vote is 7-4, with Supervisors Chen, Blackwell, Park, Anderson, Torres, Williams, and Walton voting yes, and Supervisors Martinez, Kim, Lee, and Garcia voting no.
+
+  The ordinance is adopted.
+
+known_issues:
+  - "The 25% vs 33% affordable housing debate is a central tension"
+  - "Campaign finance connection between Blackwell and Building Industry Association ($47,000)"
+  - "Infrastructure gap: 82,000 units authorized but only 30,000 capacity without upgrades"
+  - "Displacement data: 8,400 rent-controlled units lost 2015-2024"
+  - "Anti-displacement fund critique: $180M / 8,400 = ~$21,400 per unit"
+  - "Construction cost: $750K per unit, 40% above national average"
+  - "Permitting timeline: 34 months SF vs 6 months Austin"
+
+expectations:
+  - type: has_field
+    field: summary
+    min_length: 50
+  - type: has_field
+    field: key_beats
+    min_items: 5
+  - type: has_field
+    field: direct_quotes
+    min_items: 3
+  - type: has_field
+    field: statistics
+    min_items: 5
+  - type: has_field
+    field: sources_mentioned
+    min_items: 4
+  - type: has_field
+    field: story_angles
+    min_items: 2
+  - type: has_field
+    field: notable_claims
+    min_items: 3
+  - type: quality_check
+    criteria:
+      completeness: 0.6
+      accuracy: 0.6
+      relevance: 0.5
+      specificity: 0.5

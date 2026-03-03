@@ -108,6 +108,107 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # index
+  # ─────────────────────────────────────────────────────────
+
+  test "index renders successfully" do
+    get admin_content_media_path
+    assert_response :success
+  end
+
+  test "index filters by media_type" do
+    get admin_content_media_path, params: { media_type: "youtube" }
+    assert_response :success
+  end
+
+  test "index filters by status" do
+    get admin_content_media_path, params: { status: "complete" }
+    assert_response :success
+  end
+
+  test "index filters by search" do
+    get admin_content_media_path, params: { search: "video" }
+    assert_response :success
+  end
+
+  test "index requires admin" do
+    delete session_path
+    sign_in_as(users(:verified_user))
+
+    get admin_content_media_path
+    assert_response :redirect
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # show
+  # ─────────────────────────────────────────────────────────
+
+  test "show renders successfully" do
+    get admin_content_medium_path(@photo)
+    assert_response :success
+  end
+
+  test "show displays media with analysis" do
+    @youtube.update!(
+      extracted_text: "Full transcript here",
+      analysis_completed_at: Time.current,
+      metadata: { "analysis" => { "summary" => "Key findings" } }
+    )
+
+    get admin_content_medium_path(@youtube)
+    assert_response :success
+  end
+
+  test "show requires admin" do
+    delete session_path
+    sign_in_as(users(:verified_user))
+
+    get admin_content_medium_path(@photo)
+    assert_response :redirect
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # edit
+  # ─────────────────────────────────────────────────────────
+
+  test "edit renders successfully" do
+    get edit_admin_content_medium_path(@photo)
+    assert_response :success
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # update
+  # ─────────────────────────────────────────────────────────
+
+  test "update saves research_instructions" do
+    patch admin_content_medium_path(@youtube), params: {
+      content_media: { research_instructions: "Look for budget claims" }
+    }
+
+    assert_redirected_to admin_content_medium_path(@youtube)
+    assert_equal "Look for budget claims", @youtube.reload.research_instructions
+  end
+
+  test "update saves visual_description" do
+    patch admin_content_medium_path(@photo), params: {
+      content_media: { visual_description: "Updated description" }
+    }
+
+    assert_redirected_to admin_content_medium_path(@photo)
+    assert_equal "Updated description", @photo.reload.visual_description
+  end
+
+  test "update requires admin" do
+    delete session_path
+    sign_in_as(users(:verified_user))
+
+    patch admin_content_medium_path(@photo), params: {
+      content_media: { visual_description: "Hacked" }
+    }
+    assert_response :redirect
+  end
+
+  # ─────────────────────────────────────────────────────────
   # toggle_takedown
   # ─────────────────────────────────────────────────────────
 

@@ -2140,4 +2140,162 @@ class ContentMediaTest < ActiveSupport::TestCase
     # Hash ban removed
     assert_not TakedownHash.exists?(content_hash: "sibling_hash_002")
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Analysis Helpers
+  # ─────────────────────────────────────────────────────────
+
+  test "analysis_completed? returns true when analysis_completed_at is set" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      analysis_completed_at: Time.current
+    )
+
+    assert media.analysis_completed?
+  end
+
+  test "analysis_completed? returns false when analysis_completed_at is nil" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0
+    )
+
+    assert_not media.analysis_completed?
+  end
+
+  test "needs_analysis? returns true when has text but no analysis" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      extracted_text: "Some transcript content"
+    )
+
+    assert media.needs_analysis?
+  end
+
+  test "needs_analysis? returns true when has summary but no analysis" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0
+    )
+    media.update_column(:generated_summary, "A summary of the video")
+
+    assert media.needs_analysis?
+  end
+
+  test "needs_analysis? returns true when has visual_description but no analysis" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      visual_description: "A photo of city hall"
+    )
+
+    assert media.needs_analysis?
+  end
+
+  test "needs_analysis? returns false when analysis already completed" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      extracted_text: "Some transcript content",
+      analysis_completed_at: Time.current
+    )
+
+    assert_not media.needs_analysis?
+  end
+
+  test "needs_analysis? returns false when no text content at all" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0
+    )
+
+    assert_not media.needs_analysis?
+  end
+
+  test "analysis_data reads from metadata" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      metadata: { "analysis" => { "summary" => "Key findings from the meeting" } }
+    )
+
+    assert_equal({ "summary" => "Key findings from the meeting" }, media.analysis_data)
+  end
+
+  test "analysis_data returns nil when no analysis in metadata" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      metadata: {}
+    )
+
+    assert_nil media.analysis_data
+  end
+
+  test "analysis_data= writes to metadata preserving other keys" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      metadata: { "source" => "youtube", "channel" => "City Hall TV" }
+    )
+
+    media.analysis_data = { "summary" => "Budget discussion", "key_beats" => [] }
+    media.save!
+    media.reload
+
+    assert_equal "youtube", media.metadata["source"]
+    assert_equal "City Hall TV", media.metadata["channel"]
+    assert_equal({ "summary" => "Budget discussion", "key_beats" => [] }, media.metadata["analysis"])
+  end
+
+  test "full_transcript returns extracted_text without truncation" do
+    long_text = "word " * 5000
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      extracted_text: long_text
+    )
+
+    assert_equal long_text, media.full_transcript
+  end
+
+  test "source_url delegates to content_source" do
+    source = ContentSource.create!(
+      source_type: :youtube_video,
+      source_url: "https://youtube.com/watch?v=abc123",
+      crawl_status: :crawl_complete
+    )
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: :youtube,
+      position: 0
+    )
+
+    assert_equal "https://youtube.com/watch?v=abc123", media.source_url
+  end
+
+  test "research_instructions is persisted" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :youtube,
+      position: 0,
+      research_instructions: "Look for campaign finance connections"
+    )
+    media.reload
+
+    assert_equal "Look for campaign finance connections", media.research_instructions
+  end
 end

@@ -1,0 +1,91 @@
+name: press_conference
+category: transcript_analysis
+description: |
+  Mayor press conference with budget claims, policy announcements, and
+  reporter Q&A. Tests extraction from a more informal, conversational format
+  with back-and-forth dialogue and on-the-spot claims.
+
+media_type: youtube
+source_url: "https://youtube.com/watch?v=eval_press_conf"
+title: "Mayor Thompson Press Conference — FY2026 Budget Proposal"
+metadata:
+  channel: "City Hall Press Room"
+  duration_seconds: 2700
+  published_at: "2025-12-03"
+
+transcript: |
+  Mayor Thompson: Good morning. Thank you all for being here. Today I'm proud to present the city's Fiscal Year 2026 budget proposal, which I believe represents a turning point for our city.
+
+  The total budget is $14.6 billion, an increase of $800 million over the current fiscal year. Now, I know the first question will be: where is the money coming from? Let me address that head-on.
+
+  First, we're projecting a 12% increase in property tax revenue due to new construction coming online. Second, we secured a $340 million federal infrastructure grant — the largest in the city's history. And third, we're implementing a new commercial vacancy tax that we project will generate $95 million annually.
+
+  The key investments in this budget are: $2.1 billion for public safety — that's a 15% increase. We're hiring 400 new police officers, bringing our total force to 2,200. We're also investing $180 million in mental health crisis response teams, because we know that policing alone isn't the answer to our public safety challenges.
+
+  For housing, we're allocating $1.8 billion, including $500 million for a new affordable housing trust fund. This trust fund will finance the construction of approximately 5,000 new affordable units over the next three years.
+
+  On homelessness, we're investing $780 million — I want to repeat that number — $780 million. That's more per capita than any city in America. We currently have 4,200 people experiencing homelessness, and our goal is to reduce that number by 40% within 18 months through a combination of permanent supportive housing, rapid rehousing, and our new Navigation Center model.
+
+  Education gets $1.2 billion, including $200 million for universal pre-K expansion and $150 million for school facility upgrades.
+
+  Reporter 1: Mayor Thompson, your critics say the 12% property tax increase projection is wildly optimistic given the current commercial real estate downturn. The city's own economist projected only 4% growth in a memo last month. How do you reconcile those numbers?
+
+  Mayor Thompson: Look, projections are just that — projections. Our 12% figure is based on residential construction that's already permitted and underway. The 4% figure from the economist's office was looking at commercial property exclusively, which is a different market entirely. Residential is booming.
+
+  Reporter 2: On the homelessness numbers — you said 4,200 people are currently unhoused. But the Point-in-Time count from January showed 7,800. Which number are you using?
+
+  Mayor Thompson: The Point-in-Time count includes people who are in temporary shelter and transitional housing. Our 4,200 figure refers to people who are unsheltered — living on the streets, in encampments, in vehicles. Those are the people in the most acute crisis. Both numbers are accurate, they just measure different things.
+
+  Reporter 3: The $500 million affordable housing trust fund — can you tell us where that money is coming from specifically? Is it general fund, is it bonds?
+
+  Mayor Thompson: It's a combination. $200 million from general fund reserves, $150 million from the new commercial vacancy tax revenue over three years, and $150 million from an anticipated state housing grant that we've applied for but haven't received yet.
+
+  Reporter 3: So a third of the trust fund is contingent on a state grant you haven't received?
+
+  Mayor Thompson: We have every confidence we'll receive it. We've been working closely with the Governor's office. But yes, if the grant doesn't come through, we'd need to identify alternative funding sources.
+
+  Reporter 4: On public safety — you're hiring 400 new officers. The Police Officers Association has said you actually need 800 to reach adequate staffing levels. And with current attrition rates of about 150 officers per year, the net increase would only be about 250. Is 400 enough?
+
+  Mayor Thompson: I respectfully disagree with the POA's assessment. The 800 figure assumes we'd return to 2015 staffing levels, which were based on a very different policing model. Our approach emphasizes technology, community policing, and the mental health crisis teams I mentioned. We don't need to police the way we did a decade ago.
+
+  And yes, attrition is a factor, but we've also implemented new retention bonuses and housing stipends that we believe will reduce attrition from 150 to approximately 100 per year.
+
+  Reporter 1: One more question — the commercial vacancy tax. Downtown vacancy rates are at 34%. Won't a new tax on vacant commercial space actually discourage investment and make the problem worse?
+
+  Mayor Thompson: The tax is designed to encourage owners to either lease at market rates, convert to residential, or sell to someone who will put the space to productive use. The alternative is buildings sitting empty for years while their owners wait for a market recovery. We've modeled this extensively. Cities like Vancouver that implemented similar taxes saw vacancy rates drop by 15-20% within two years.
+
+  Thank you everyone. We'll have the full budget document posted online by 5 PM today.
+
+known_issues:
+  - "Discrepancy between 4,200 (unsheltered) and 7,800 (Point-in-Time count) homelessness figures"
+  - "12% property tax projection vs 4% city economist projection — different bases (residential vs commercial)"
+  - "$500M trust fund includes $150M from unconfirmed state grant"
+  - "Police hiring: 400 new - 150 attrition = 250 net, not 400"
+  - "Downtown vacancy at 34% — tension with commercial vacancy tax"
+  - "$14.6B total budget, $800M increase year-over-year"
+
+expectations:
+  - type: has_field
+    field: summary
+    min_length: 50
+  - type: has_field
+    field: key_beats
+    min_items: 4
+  - type: has_field
+    field: direct_quotes
+    min_items: 2
+  - type: has_field
+    field: statistics
+    min_items: 5
+  - type: has_field
+    field: story_angles
+    min_items: 2
+  - type: has_field
+    field: notable_claims
+    min_items: 2
+  - type: quality_check
+    criteria:
+      completeness: 0.6
+      accuracy: 0.6
+      relevance: 0.5
+      specificity: 0.5

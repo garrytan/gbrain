@@ -1,4 +1,83 @@
 class Admin::ContentMediaController < Admin::BaseController
+  def index
+    scope = ContentMedia.unscoped.where(deleted_at: nil)
+                        .includes(:content_source)
+                        .order(created_at: :desc)
+
+    # Filters
+    scope = scope.where(media_type: params[:media_type]) if params[:media_type].present?
+    scope = scope.where(processing_status: params[:status]) if params[:status].present?
+    if params[:search].present?
+      term = "%#{params[:search]}%"
+      scope = scope.left_joins(:content_source)
+                   .where("content_sources.title ILIKE :term OR content_sources.source_url ILIKE :term OR content_media.extracted_text ILIKE :term", term: term)
+    end
+
+    @pagy, @media_items = pagy(scope, limit: 25)
+
+    @stats = Rails.cache.fetch("admin/content_media_stats", expires_in: 5.minutes) do
+      unscoped = ContentMedia.unscoped.where(deleted_at: nil)
+      {
+        total: unscoped.count,
+        by_type: unscoped.group(:media_type).count,
+        by_status: unscoped.group(:processing_status).count,
+        with_analysis: unscoped.where.not(analysis_completed_at: nil).count
+      }
+    end
+  end
+
+  def show
+    @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+    @content_source = @media.content_source
+  end
+
+  def edit
+    @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+  end
+
+  def update
+    @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+
+    if @media.update(media_params)
+      # Update title on content source if provided
+      if params.dig(:content_media, :title).present? && @media.content_source
+        @media.content_source.update(title: params[:content_media][:title])
+      end
+      redirect_to admin_content_medium_path(@media), notice: "Media updated."
+    else
+      render :edit, status: :unprocessable_entity
+    end
+  end
+
+  def ingest_url
+    url = params[:url]&.strip
+    if url.blank?
+      redirect_to admin_content_media_path, alert: "URL is required."
+      return
+    end
+
+    result = MediaIngestService.ingest_from_url(url, research_instructions: params[:research_instructions])
+
+    if result[:success]
+      redirect_to admin_content_medium_path(result[:content_media]), notice: "Media ingestion started."
+    else
+      redirect_to admin_content_media_path, alert: result[:error]
+    end
+  end
+
+  def analyze
+    @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+    MediaAnalysisJob.perform_later(@media.id)
+    redirect_to admin_content_medium_path(@media), notice: "Analysis queued."
+  end
+
+  def reprocess
+    @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+    @media.reset_for_retry!
+    MediaIngestJob.perform_later(@media.content_source_id)
+    redirect_to admin_content_medium_path(@media), notice: "Reprocessing queued."
+  end
+
   def toggle_takedown
     @media = ContentMedia.unscoped.find(params[:id])
 
@@ -23,7 +102,6 @@ class Admin::ContentMediaController < Admin::BaseController
       return render json: { error: "Not a video" }, status: :unprocessable_entity
     end
 
-    # YouTube videos don't have direct URLs we can process
     if @media.youtube?
       return render json: { error: "Cannot extract frames from YouTube videos" }, status: :unprocessable_entity
     end
@@ -45,6 +123,10 @@ class Admin::ContentMediaController < Admin::BaseController
   end
 
   private
+
+  def media_params
+    params.require(:content_media).permit(:research_instructions, :visual_description, :extracted_text, :media_type)
+  end
 
   def takedown_sibling_ids(media)
     return [] if media.content_hash.blank?

@@ -6,7 +6,7 @@ class ProcessingOutcome < ApplicationRecord
   belongs_to :content_media, optional: true
 
   OUTCOMES = %w[success api_error timeout code_error rate_limited client_error server_error auth_error unknown_failure].freeze
-  OPERATION_TYPES = %w[crawl youtube_transcript video_transcribe image_ocr llm_call x_api classify linkedin_enrichment block_list_check].freeze
+  OPERATION_TYPES = %w[crawl youtube_transcript video_transcribe image_ocr llm_call x_api classify linkedin_enrichment block_list_check url_fetch media_processing analysis].freeze
   STATUSES = %w[running success failed].freeze
 
   validates :outcome, inclusion: { in: OUTCOMES }

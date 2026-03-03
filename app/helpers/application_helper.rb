@@ -622,6 +622,20 @@ module ApplicationHelper
 
   # Lightweight user agent parser — extracts browser + OS without a gem dependency.
   # Order matters: Edge contains "Chrome", so check Edge first.
+  # Format seconds into human-readable duration (e.g. "1h 23m" or "5m 30s")
+  def format_duration(seconds)
+    return nil unless seconds
+    seconds = seconds.to_i
+    hours = seconds / 3600
+    minutes = (seconds % 3600) / 60
+    secs = seconds % 60
+    if hours > 0
+      "#{hours}h #{minutes}m"
+    else
+      "#{minutes}m #{secs}s"
+    end
+  end
+
   def parse_user_agent(ua)
     return content_tag(:span, "\u2014", class: "text-light") if ua.blank?
 

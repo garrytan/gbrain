@@ -16,7 +16,7 @@ class Admin::ContentSourcesController < Admin::BaseController
   end
 
   def show
-    @content_source = ContentSource.includes(:content_chunks).find(params[:id])
+    @content_source = ContentSource.includes(:content_chunks, :content_media).find(params[:id])
   end
 
   def destroy

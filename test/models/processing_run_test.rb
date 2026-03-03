@@ -240,4 +240,43 @@ class ProcessingRunTest < ActiveSupport::TestCase
 
     assert_nil run.phase_1_duration
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # content_source association
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "start! accepts content_source parameter" do
+    source = content_sources(:garry_tweet)
+    run = ProcessingRun.start!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      content_source: source,
+      job_type: "MediaIngestJob"
+    )
+
+    assert_equal source, run.content_source
+    assert_equal "running", run.status
+  end
+
+  test "target returns content_source when no x_post or post" do
+    source = content_sources(:garry_tweet)
+    run = ProcessingRun.start!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      content_source: source,
+      job_type: "MediaIngestJob"
+    )
+
+    assert_equal source, run.target
+  end
+
+  test "target prefers post over content_source" do
+    source = content_sources(:garry_tweet)
+    run = ProcessingRun.start!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      post: @post,
+      content_source: source,
+      job_type: "ProcessJob"
+    )
+
+    assert_equal @post, run.target
+  end
 end

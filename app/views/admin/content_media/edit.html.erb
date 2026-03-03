@@ -1,0 +1,143 @@
+<% content_for :title, "Edit Media ##{@media.id}" %>
+
+<style>
+  .admin-panel .form-group { margin-bottom: 16px; }
+  .admin-panel .form-label { display: block; font-weight: 600; color: var(--earth-dark); margin-bottom: 4px; font-size: 13px; }
+  .admin-panel .form-hint { font-size: 11px; color: var(--hills); margin-top: 4px; }
+  .admin-panel .form-input { width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; }
+  .admin-panel .form-input:focus { outline: none; border-color: var(--bridge); box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1); }
+  .admin-panel .form-textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; resize: vertical; }
+  .admin-panel .form-textarea:focus { outline: none; border-color: var(--bridge); box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1); }
+  .admin-panel .form-textarea--mono { font-family: 'Source Code Pro', 'SF Mono', monospace; font-size: 12px; line-height: 1.6; }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 640px) { .form-row { grid-template-columns: 1fr; } }
+  .section-rule { border: none; border-top: 1px solid var(--fog-dark); margin: 20px 0; opacity: 0.6; }
+  .json-block { background: var(--earth-dark); color: #C9C5C0; border-radius: 4px; padding: 14px; font-family: 'Source Code Pro', 'SF Mono', monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-wrap: break-word; max-height: 400px; overflow-y: auto; }
+  .transcript-meta { font-size: 12px; color: var(--hills); margin-bottom: 6px; display: flex; gap: 12px; align-items: center; }
+</style>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <div class="flex items-center gap-3">
+        <%= link_to "Media", admin_content_media_path, class: "text-muted hover:text-primary", style: "font-size: 13px;" %>
+        <span class="text-muted">/</span>
+        <%= link_to "##{@media.id}", admin_content_medium_path(@media), class: "text-muted hover:text-primary", style: "font-size: 13px;" %>
+        <span class="text-muted">/</span>
+        <span style="font-size: 13px; color: var(--earth-dark);">Edit</span>
+      </div>
+      <h1 class="text-xl font-semibold mt-1" style="font-family: var(--font-display);">
+        Edit: <%= @media.content_source&.title.presence || "Media ##{@media.id}" %>
+      </h1>
+      <div class="flex gap-4 mt-2">
+        <%
+          type_badge_class = case @media.media_type
+            when "youtube" then "badge-danger"
+            when "video", "animated_gif" then "badge-purple"
+            when "pdf_page", "pdf_chart" then "badge-orange"
+            else "badge-blue"
+          end
+          status_badge_class = case @media.processing_status
+            when "complete" then "badge-success"
+            when "error" then "badge-danger"
+            when "pending" then "badge-info"
+            else "badge-warning"
+          end
+        %>
+        <span class="badge <%= type_badge_class %>"><%= @media.media_type.titleize %></span>
+        <span class="badge <%= status_badge_class %>"><%= @media.processing_status.titleize %></span>
+        <span class="badge badge-neutral">ID: <%= @media.id %></span>
+      </div>
+    </div>
+    <div class="flex gap-2">
+      <%= link_to "Cancel", admin_content_medium_path(@media), class: "btn btn-secondary" %>
+    </div>
+  </div>
+
+  <div style="max-width: 800px;">
+    <%= form_with(model: @media, url: admin_content_medium_path(@media), method: :patch, local: true) do |f| %>
+      <%# Title %>
+      <div class="form-group">
+        <label class="form-label" for="content_media_title">Title</label>
+        <input type="text" name="content_media[title]" id="content_media_title" value="<%= @media.content_source&.title %>" class="form-input" />
+        <div class="form-hint">Updates the title on the parent Content Source</div>
+      </div>
+
+      <%# Research Instructions %>
+      <div class="form-group">
+        <label class="form-label" for="content_media_research_instructions">Research Instructions</label>
+        <%= f.text_area :research_instructions, rows: 3, class: "form-textarea", placeholder: "What should the analysis focus on? e.g. 'Look for campaign finance connections'..." %>
+        <div class="form-hint">Guides the AI analysis to prioritize specific angles or topics</div>
+      </div>
+
+      <%# Type + Status row %>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Media Type</label>
+          <%= f.select :media_type, ContentMedia.media_types.keys.map { |t| [t.titleize, t] }, {}, class: "form-input" %>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Processing Status</label>
+          <div style="padding: 8px 0;">
+            <%
+              status_badge_class = case @media.processing_status
+                when "complete" then "badge-success"
+                when "error" then "badge-danger"
+                when "pending" then "badge-info"
+                else "badge-warning"
+              end
+            %>
+            <span class="badge <%= status_badge_class %>"><%= @media.processing_status.titleize %></span>
+            <span class="text-muted" style="font-size: 11px; margin-left: 8px;">(read-only)</span>
+          </div>
+        </div>
+      </div>
+
+      <hr class="section-rule">
+
+      <%# Visual Description %>
+      <div class="form-group">
+        <label class="form-label" for="content_media_visual_description">Visual Description</label>
+        <%= f.text_area :visual_description, rows: 4, class: "form-textarea", placeholder: "AI-generated description of the visual content..." %>
+      </div>
+
+      <%# Transcript %>
+      <div class="form-group">
+        <label class="form-label" for="content_media_extracted_text">Transcript / Extracted Text</label>
+        <% if @media.extracted_text.present? %>
+          <div class="transcript-meta">
+            <span><%= @media.extracted_text.split(/\s+/).size %> words</span>
+          </div>
+        <% end %>
+        <%= f.text_area :extracted_text, rows: 12, class: "form-textarea form-textarea--mono" %>
+      </div>
+
+      <hr class="section-rule">
+
+      <%# Analysis data (read-only) %>
+      <div class="form-group">
+        <div class="flex justify-between items-center mb-2">
+          <label class="form-label" style="margin-bottom: 0;">Analysis Data</label>
+          <% if @media.extracted_text.present? || @media.visual_description.present? %>
+            <%= button_to @media.analysis_completed? ? "Re-analyze" : "Analyze", analyze_admin_content_medium_path(@media), method: :post, class: "btn btn-primary", style: "font-size: 11px; padding: 4px 10px;" %>
+          <% end %>
+        </div>
+        <div class="form-hint" style="margin-top: 0; margin-bottom: 8px;">Read-only. Use the Analyze button to regenerate.</div>
+        <% if @media.analysis_data.present? %>
+          <div class="json-block"><%= JSON.pretty_generate(@media.analysis_data) %></div>
+        <% else %>
+          <div class="json-block" style="color: var(--water);">No analysis data</div>
+        <% end %>
+      </div>
+
+      <hr class="section-rule">
+
+      <%# Form actions %>
+      <div class="flex justify-end gap-3">
+        <%= link_to "Cancel", admin_content_medium_path(@media), class: "btn btn-secondary" %>
+        <%= f.submit "Save Changes", class: "btn btn-primary" %>
+      </div>
+    <% end %>
+  </div>
+</div>

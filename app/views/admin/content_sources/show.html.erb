@@ -13,59 +13,166 @@
   <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
     <%# Main content %>
     <div class="lg:col-span-2">
-      <%# Raw Content %>
-      <div class="card p-4">
-        <h2 class="text-sm font-semibold mb-3">Raw Content</h2>
-        <div class="max-h-72 overflow-y-auto p-3 rounded" style="background: var(--fog);">
-          <pre class="whitespace-pre-wrap text-xs" style="color: var(--earth-dark);"><%= @content_source.raw_content %></pre>
-        </div>
-      </div>
+      <%# Content Media %>
+      <% media_items = @content_source.content_media.unscope(where: [:deleted_at, :taken_down_at]) %>
+      <% if media_items.any? %>
+        <div class="card p-4">
+          <div class="flex justify-between items-center mb-3">
+            <h2 class="text-sm font-semibold">Content Media</h2>
+            <span class="badge badge-neutral"><%= media_items.count %></span>
+          </div>
 
-      <%# Summary Section %>
-      <div class="card p-4">
-        <h2 class="text-sm font-semibold mb-3">Summary</h2>
-        <div class="row">
-          <span class="row-label">Word Count</span>
-          <span class="row-value"><%= @content_source.word_count || 'N/A' %></span>
+          <% media_items.each do |media| %>
+            <div style="margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--fog);">
+              <div class="flex gap-3 items-start">
+                <%# Preview %>
+                <div style="flex-shrink: 0;">
+                  <% if media.youtube? && @content_source.source_url.present? %>
+                    <% video_id = YoutubeUrlDetector.extract_video_id(@content_source.source_url) %>
+                    <% if video_id %>
+                      <div style="width: 160px; aspect-ratio: 16/9; border-radius: 4px; overflow: hidden; background: #000;">
+                        <img src="<%= YoutubeUrlDetector.thumbnail_url(video_id) %>" alt="" style="width: 100%; height: 100%; object-fit: cover;" loading="lazy" />
+                      </div>
+                    <% end %>
+                  <% elsif media.photo? && media.display_image_url.present? %>
+                    <div style="width: 160px; max-height: 120px; border-radius: 4px; overflow: hidden; background: var(--fog);">
+                      <img src="<%= media.display_image_url %>" alt="" style="width: 100%; height: 100%; object-fit: cover;" loading="lazy" />
+                    </div>
+                  <% elsif media.video? && media.display_image_url.present? %>
+                    <div style="width: 160px; aspect-ratio: 16/9; border-radius: 4px; overflow: hidden; background: #000; position: relative;">
+                      <img src="<%= media.display_image_url %>" alt="" style="width: 100%; height: 100%; object-fit: cover;" loading="lazy" />
+                      <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;">
+                        <svg width="32" height="32" viewBox="0 0 24 24" fill="rgba(255,255,255,0.8)"><path d="M8 5v14l11-7z"/></svg>
+                      </div>
+                    </div>
+                  <% else %>
+                    <div style="width: 80px; height: 60px; border-radius: 4px; background: var(--fog); display: flex; align-items: center; justify-content: center;">
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="var(--water)"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
+                    </div>
+                  <% end %>
+                </div>
+
+                <%# Details %>
+                <div style="flex: 1; min-width: 0;">
+                  <div class="flex items-center gap-2 mb-1">
+                    <%
+                      type_badge = case media.media_type
+                        when "youtube" then "badge-danger"
+                        when "video", "animated_gif" then "badge-purple"
+                        when "pdf_page", "pdf_chart" then "badge-orange"
+                        else "badge-blue"
+                      end
+                      status_badge = case media.processing_status
+                        when "complete" then "badge-success"
+                        when "error" then "badge-danger"
+                        when "pending" then "badge-info"
+                        else "badge-warning"
+                      end
+                    %>
+                    <span class="badge <%= type_badge %>"><%= media.media_type.titleize %></span>
+                    <span class="badge <%= status_badge %>"><%= media.processing_status.titleize %></span>
+                    <% if media.analysis_completed? %>
+                      <span class="badge badge-success">Analyzed</span>
+                    <% end %>
+                  </div>
+                  <% if media.extracted_text.present? %>
+                    <p class="text-xs text-muted" style="margin-bottom: 4px;"><%= truncate(media.extracted_text, length: 120) %></p>
+                  <% end %>
+                  <div class="flex items-center gap-3">
+                    <%= link_to "View Media", admin_content_medium_path(media), class: "link text-xs" %>
+                    <span class="text-xs text-light">ID: <%= media.id %></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          <% end %>
         </div>
-        <div class="row">
-          <span class="row-label">Needs Summary?</span>
-          <span class="row-value">
-            <% if @content_source.needs_summary? %>
-              <span class="badge badge-warning">Yes</span>
-            <% elsif @content_source.generated_summary.present? %>
-              <span class="badge badge-success">Has Summary</span>
-            <% else %>
-              <span class="badge badge-neutral">No (under threshold)</span>
-            <% end %>
-          </span>
+      <% end %>
+
+      <%# Generated Summary %>
+      <% if @content_source.generated_summary.present? %>
+        <div class="card p-4">
+          <div class="flex justify-between items-center mb-3">
+            <h2 class="text-sm font-semibold">Generated Summary</h2>
+            <span class="badge badge-success">Has Summary</span>
+          </div>
+          <div class="max-h-72 overflow-y-auto p-3 rounded" style="background: var(--fog);">
+            <pre class="whitespace-pre-wrap text-xs" style="color: var(--earth-dark); user-select: all;"><%= @content_source.generated_summary %></pre>
+          </div>
         </div>
-        <% if @content_source.generated_summary.present? %>
-          <div class="row" style="flex-direction: column; align-items: flex-start;">
-            <span class="row-label">Generated Summary</span>
-            <div class="max-h-48 overflow-y-auto p-3 rounded mt-2 w-full" style="background: var(--fog);">
-              <pre class="whitespace-pre-wrap text-xs"><%= @content_source.generated_summary %></pre>
+      <% end %>
+
+      <%# AI-Readable Content (what gets chunked/embedded) %>
+      <% ai_content = @content_source.ai_readable_content %>
+      <% if ai_content.present? %>
+        <div class="card p-4">
+          <div class="flex justify-between items-center mb-3">
+            <h2 class="text-sm font-semibold">AI-Readable Content</h2>
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-light"><%= @content_source.word_count || 'N/A' %> words</span>
+              <% if @content_source.needs_summary? %>
+                <span class="badge badge-warning">Needs Summary</span>
+              <% end %>
             </div>
           </div>
-        <% else %>
-          <div class="row">
-            <span class="row-label">Generated Summary</span>
-            <span class="row-value text-muted">(empty)</span>
+          <div class="max-h-96 overflow-y-auto p-3 rounded" style="background: var(--fog);">
+            <pre class="whitespace-pre-wrap text-xs" style="color: var(--earth-dark); user-select: all;"><%= ai_content %></pre>
           </div>
-        <% end %>
-      </div>
+        </div>
+      <% end %>
+
+      <%# Raw Content (collapsible if AI-readable content exists) %>
+      <% if @content_source.raw_content.present? %>
+        <div class="card p-4">
+          <% if ai_content.present? && ai_content != @content_source.raw_content %>
+            <details>
+              <summary class="text-sm font-semibold cursor-pointer" style="list-style: none;">
+                <span class="flex items-center gap-2">
+                  Raw Content
+                  <span class="text-xs text-light font-normal"><%= number_with_delimiter(@content_source.raw_content.length) %> chars</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="var(--water)" style="transition: transform 0.2s;"><path d="M7 10l5 5 5-5z"/></svg>
+                </span>
+              </summary>
+              <div class="max-h-72 overflow-y-auto p-3 rounded mt-3" style="background: var(--fog);">
+                <pre class="whitespace-pre-wrap text-xs" style="color: var(--earth-dark); user-select: all;"><%= @content_source.raw_content %></pre>
+              </div>
+            </details>
+          <% else %>
+            <h2 class="text-sm font-semibold mb-3">Raw Content</h2>
+            <div class="max-h-72 overflow-y-auto p-3 rounded" style="background: var(--fog);">
+              <pre class="whitespace-pre-wrap text-xs" style="color: var(--earth-dark); user-select: all;"><%= @content_source.raw_content %></pre>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
 
       <%# Content Chunks %>
+      <%
+        all_chunks = @content_source.content_chunks.ordered
+        text_chunks = all_chunks.select { |c| c.content_media_id.nil? }
+        media_chunks = all_chunks.select { |c| c.content_media_id.present? }
+        total_tokens = all_chunks.sum { |c| c.token_count || 0 }
+        embedded_count = all_chunks.count { |c| c.embedding.present? }
+      %>
       <div class="card p-4">
         <div class="flex justify-between items-center mb-3">
           <h2 class="text-sm font-semibold">Content Chunks</h2>
-          <span class="badge badge-neutral"><%= @content_source.content_chunks.count %></span>
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-light"><%= number_with_delimiter(total_tokens) %> tokens</span>
+            <span class="badge badge-neutral"><%= embedded_count %>/<%= all_chunks.size %> embedded</span>
+          </div>
         </div>
-        <div class="max-h-96 overflow-y-auto">
-          <% @content_source.content_chunks.ordered.each_with_index do |chunk, i| %>
+
+        <% if text_chunks.any? %>
+          <div style="margin-bottom: 8px;">
+            <span class="text-xs font-medium text-muted">Text chunks (<%= text_chunks.size %>)</span>
+          </div>
+        <% end %>
+        <div class="max-h-96 overflow-y-auto" style="margin-bottom: 12px;">
+          <% text_chunks.each_with_index do |chunk, i| %>
             <div class="chiclet">
               <div class="flex justify-between items-start mb-2">
-                <span class="text-xs font-medium text-muted">Chunk #<%= i + 1 %></span>
+                <span class="text-xs font-medium text-muted">Chunk #<%= i + 1 %> <span class="text-light">pos:<%= chunk.chunk_position %></span></span>
                 <div class="flex gap-2">
                   <span class="text-xs text-light"><%= chunk.token_count || 'N/A' %> tokens</span>
                   <% if chunk.embedding.present? %>
@@ -79,6 +186,38 @@
             </div>
           <% end %>
         </div>
+
+        <% if media_chunks.any? %>
+          <div style="margin-bottom: 8px;">
+            <span class="text-xs font-medium text-muted">Media chunks (<%= media_chunks.size %>)</span>
+          </div>
+          <div class="max-h-96 overflow-y-auto">
+            <% media_chunks.group_by(&:content_media_id).each do |media_id, chunks| %>
+              <div style="margin-bottom: 8px; padding: 8px; border-radius: 4px; background: var(--fog);">
+                <div class="flex items-center gap-2 mb-2">
+                  <span class="badge badge-blue" style="font-size: 10px; padding: 2px 6px;">Media #<%= media_id %></span>
+                  <%= link_to "View", admin_content_medium_path(media_id), class: "link text-xs" %>
+                </div>
+                <% chunks.each_with_index do |chunk, i| %>
+                  <div class="chiclet" style="margin-bottom: 4px;">
+                    <div class="flex justify-between items-start mb-2">
+                      <span class="text-xs font-medium text-muted">Chunk #<%= i + 1 %> <span class="text-light">pos:<%= chunk.chunk_position %></span></span>
+                      <div class="flex gap-2">
+                        <span class="text-xs text-light"><%= chunk.token_count || 'N/A' %> tokens</span>
+                        <% if chunk.embedding.present? %>
+                          <span class="badge badge-success" style="font-size: 10px; padding: 2px 6px;">Embedded</span>
+                        <% else %>
+                          <span class="badge badge-warning" style="font-size: 10px; padding: 2px 6px;">Pending</span>
+                        <% end %>
+                      </div>
+                    </div>
+                    <p class="text-xs whitespace-pre-wrap"><%= chunk.chunk_text %></p>
+                  </div>
+                <% end %>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
       </div>
     </div>
 

@@ -1,0 +1,420 @@
+<% content_for :title, @content_source&.title.presence || "Media ##{@media.id}" %>
+
+<style>
+  .media-show-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 20px; }
+  .media-show-header h1 { font-family: var(--font-display); font-size: 1.35rem; color: var(--earth-dark); margin-bottom: 4px; }
+  .media-show-header .badges { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; align-items: center; }
+  .media-show-header .source-link { font-size: 12px; color: var(--hills); word-break: break-all; }
+  .media-show-header .source-link a { color: var(--bridge); }
+  .header-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+
+  .two-col { display: grid; grid-template-columns: 1fr; gap: 20px; }
+  @media (min-width: 1024px) { .two-col { grid-template-columns: 3fr 2fr; } }
+
+  .media-preview { background: var(--earth-dark); border-radius: 6px; overflow: hidden; margin-bottom: 20px; }
+  .media-preview--yt { position: relative; width: 100%; max-width: 720px; }
+  .media-preview--yt .yt-wrapper { position: relative; padding-bottom: 56.25%; height: 0; }
+  .media-preview--yt iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+  .media-preview img { max-width: 100%; height: auto; display: block; }
+
+  .detail-grid { display: grid; grid-template-columns: 100px 1fr; gap: 4px 12px; font-size: 13px; }
+  .detail-label { color: var(--hills); font-weight: 500; padding: 3px 0; }
+  .detail-value { color: var(--earth-dark); word-break: break-word; padding: 3px 0; }
+
+  .transcript-section { margin-top: 20px; }
+  .transcript-section h2 { font-size: 14px; font-weight: 600; color: var(--earth-dark); margin-bottom: 8px; }
+  .transcript-meta { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; font-size: 12px; color: var(--hills); }
+  .transcript-block { background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; padding: 16px; font-family: 'Source Code Pro', 'SF Mono', monospace; font-size: 13px; line-height: 1.7; max-height: 500px; overflow-y: auto; white-space: pre-wrap; word-wrap: break-word; user-select: all; -webkit-user-select: all; }
+  .transcript-block::-webkit-scrollbar { width: 6px; }
+  .transcript-block::-webkit-scrollbar-thumb { background: var(--fog-dark); border-radius: 3px; }
+
+  .copy-btn { background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; padding: 3px 10px; font-size: 11px; color: var(--hills); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+  .copy-btn:hover { background: var(--fog-dark); color: var(--earth-dark); }
+  .copy-btn.copied { background: #E8F2EA; color: #3D7A47; border-color: #3D7A47; }
+
+  .research-banner { background: #FDF8F0; border: 1px solid #E8D5BF; border-left: 3px solid #9A7B2F; border-radius: 4px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; }
+  .research-banner-label { font-weight: 700; color: #9A7B2F; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px; }
+
+  .notes-section { margin-bottom: 24px; }
+  .notes-section:last-child { margin-bottom: 0; }
+  .notes-section h3 { font-size: 13px; font-weight: 700; color: var(--earth-dark); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px; }
+  .notes-summary { font-size: 15px; line-height: 1.65; color: var(--earth-dark); padding-bottom: 16px; border-bottom: 1px solid var(--fog-dark); margin-bottom: 20px; }
+
+  .angle-item { display: flex; gap: 10px; padding: 6px 0; font-size: 14px; }
+  .angle-marker { color: var(--bridge); font-size: 10px; margin-top: 5px; flex-shrink: 0; }
+  .angle-headline { font-weight: 600; color: var(--earth-dark); }
+  .angle-why { color: var(--earth-mid); font-size: 13px; margin-top: 2px; }
+  .angle-followup { color: var(--hills); font-size: 12px; margin-top: 2px; font-style: italic; }
+
+  .beat-list { list-style: none; counter-reset: beats; padding: 0; }
+  .beat-list li { counter-increment: beats; display: flex; gap: 8px; font-size: 13px; padding: 4px 0; color: var(--earth-mid); }
+  .beat-list li::before { content: counter(beats); display: flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; border-radius: 50%; background: var(--fog); color: var(--hills); font-size: 11px; font-weight: 700; flex-shrink: 0; margin-top: 1px; }
+
+  .claim-card { padding: 10px 0; border-bottom: 1px solid var(--fog); }
+  .claim-card:last-child { border-bottom: none; }
+  .claim-text { font-size: 14px; color: var(--earth-dark); }
+  .claim-meta { margin-top: 4px; font-size: 12px; color: var(--hills); display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .verifiable-tag { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; }
+  .verifiable-tag--yes { color: #3D7A47; }
+  .verifiable-tag--no { color: var(--water); }
+  .claim-significance { color: var(--bridge); font-size: 12px; margin-top: 4px; }
+
+  blockquote.quote { border-left: 3px solid var(--fog-dark); padding: 6px 0 6px 14px; margin: 8px 0; font-style: italic; color: var(--earth-mid); font-size: 14px; }
+  .quote-speaker { font-size: 12px; color: var(--hills); font-style: normal; margin-top: 2px; }
+  .quote-context { font-size: 11px; color: var(--water); font-style: normal; }
+
+  .data-list { list-style: none; padding: 0; }
+  .data-list li { padding: 4px 0; font-size: 13px; display: flex; align-items: baseline; gap: 8px; }
+  .data-list li::before { content: ''; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--fog-dark); flex-shrink: 0; margin-top: 6px; }
+
+  .section-rule { border: none; border-top: 1px solid var(--fog-dark); margin: 16px 0; opacity: 0.6; }
+
+  .visual-desc-block { background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; padding: 14px; font-size: 13px; line-height: 1.6; color: var(--earth-mid); }
+
+  .no-analysis { text-align: center; padding: 32px 16px; color: var(--hills); }
+  .no-analysis p { margin-bottom: 12px; }
+</style>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="media-show-header">
+    <div>
+      <h1><%= @content_source&.title.presence || "Media ##{@media.id}" %></h1>
+      <div class="badges">
+        <%
+          type_badge_class = case @media.media_type
+            when "youtube" then "badge-danger"
+            when "video", "animated_gif" then "badge-purple"
+            when "pdf_page", "pdf_chart" then "badge-orange"
+            else "badge-blue"
+          end
+          status_badge_class = case @media.processing_status
+            when "complete" then "badge-success"
+            when "error" then "badge-danger"
+            when "pending" then "badge-info"
+            else "badge-warning"
+          end
+        %>
+        <span class="badge <%= type_badge_class %>"><%= @media.media_type.titleize %></span>
+        <span class="badge <%= status_badge_class %>"><%= @media.processing_status.titleize %></span>
+        <% if @media.analysis_completed? %>
+          <span class="badge badge-success">Analyzed</span>
+        <% end %>
+      </div>
+      <% if @media.source_url.present? %>
+        <div class="source-link" style="margin-top: 4px;">
+          <a href="<%= @media.source_url %>" target="_blank" rel="noopener"><%= truncate(@media.source_url, length: 80) %></a>
+        </div>
+      <% end %>
+    </div>
+    <div class="header-actions">
+      <%= link_to "Edit", edit_admin_content_medium_path(@media), class: "btn btn-secondary" %>
+      <%= button_to "Reprocess", reprocess_admin_content_medium_path(@media), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "Reprocess this media?" } %>
+      <% if @media.extracted_text.present? || @media.visual_description.present? %>
+        <%= button_to @media.analysis_completed? ? "Re-analyze" : "Analyze", analyze_admin_content_medium_path(@media), method: :post, class: "btn btn-primary" %>
+      <% end %>
+      <%= link_to "Back", admin_content_media_path, class: "btn btn-secondary" %>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <%# Left column: media + details + transcript %>
+    <div>
+      <%# Media preview %>
+      <% if @media.youtube? && @media.source_url.present? %>
+        <% video_id = YoutubeUrlDetector.extract_video_id(@media.source_url) %>
+        <% if video_id %>
+          <div class="media-preview media-preview--yt">
+            <div class="yt-wrapper">
+              <iframe src="<%= YoutubeUrlDetector.embed_url(video_id) %>" title="<%= @content_source&.title %>" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+            </div>
+          </div>
+        <% end %>
+      <% elsif @media.photo? && @media.display_image_url.present? %>
+        <div class="media-preview" style="background: var(--fog); text-align: center; padding: 8px;">
+          <img src="<%= @media.display_image_url %>" alt="<%= @content_source&.title %>" style="max-height: 500px;" />
+        </div>
+      <% elsif @media.video? && @media.public_url.present? %>
+        <div class="media-preview">
+          <video controls style="width: 100%; max-height: 500px;">
+            <source src="<%= @media.public_url %>" type="<%= @media.content_type %>">
+          </video>
+        </div>
+      <% end %>
+
+      <%# Details card %>
+      <div class="card p-4 mb-4">
+        <h2 class="text-sm font-semibold mb-3">Details</h2>
+        <div class="detail-grid">
+          <span class="detail-label">ID</span>
+          <span class="detail-value"><%= @media.id %></span>
+
+          <% if @content_source %>
+            <span class="detail-label">Source ID</span>
+            <span class="detail-value"><%= @content_source.id %></span>
+
+            <span class="detail-label">Source</span>
+            <span class="detail-value">
+              <%= link_to @content_source.title.presence || "Content Source ##{@content_source.id}", admin_content_source_path(@content_source), class: "link" %>
+            </span>
+          <% end %>
+
+          <span class="detail-label">Created</span>
+          <span class="detail-value"><%= @media.created_at.strftime("%b %-d, %Y at %-I:%M %p") %></span>
+
+          <% meta = @content_source&.metadata || {} %>
+          <% if meta["channel"].present? %>
+            <span class="detail-label">Channel</span>
+            <span class="detail-value"><%= meta["channel"] %></span>
+          <% end %>
+
+          <% if meta["duration_seconds"].present? %>
+            <span class="detail-label">Duration</span>
+            <span class="detail-value"><%= format_duration(meta["duration_seconds"]) %></span>
+          <% end %>
+
+          <% if meta["published_at"].present? %>
+            <span class="detail-label">Published</span>
+            <span class="detail-value"><%= meta["published_at"] %></span>
+          <% end %>
+        </div>
+      </div>
+
+      <%# Transcript %>
+      <% if @media.full_transcript.present? %>
+        <div class="transcript-section">
+          <h2>Transcript</h2>
+          <div class="transcript-meta">
+            <span><%= @media.full_transcript.split(/\s+/).size %> words</span>
+            <button class="copy-btn" onclick="copyText(this, 'transcript-block')">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+              Copy
+            </button>
+          </div>
+          <div class="transcript-block" id="transcript-block"><%= @media.full_transcript %></div>
+        </div>
+      <% end %>
+
+      <%# Visual description %>
+      <% if @media.visual_description.present? %>
+        <div class="transcript-section">
+          <h2>Visual Description</h2>
+          <div class="visual-desc-block"><%= @media.visual_description %></div>
+        </div>
+      <% end %>
+
+      <%# Error info %>
+      <% if @media.status_error? %>
+        <div class="transcript-section">
+          <h2>Error</h2>
+          <div class="admin-error-box">
+            <p><strong>Status:</strong> Error (attempt <%= @media.error_count %>)</p>
+            <% if @media.last_error.present? %>
+              <pre class="whitespace-pre-wrap text-xs mt-2"><%= @media.last_error %></pre>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Right column: analysis %>
+    <div>
+      <% if @media.research_instructions.present? %>
+        <div class="research-banner">
+          <div class="research-banner-label">Research Focus</div>
+          <%= @media.research_instructions %>
+        </div>
+      <% end %>
+
+      <% analysis = @media.analysis_data %>
+      <% if analysis.present? && analysis["error"].blank? %>
+        <h2 class="text-sm font-semibold mb-3" style="color: var(--earth-dark);">Investigative Notes</h2>
+        <% if @media.analysis_completed_at %>
+          <div class="text-muted" style="font-size: 11px; margin-top: -8px; margin-bottom: 12px;">
+            Analyzed <%= time_ago_in_words(@media.analysis_completed_at) %> ago
+          </div>
+        <% end %>
+
+        <%# Summary %>
+        <% if analysis["summary"].present? %>
+          <div class="notes-section">
+            <div class="notes-summary"><%= analysis["summary"] %></div>
+          </div>
+        <% end %>
+
+        <%# Story Angles %>
+        <% if analysis["story_angles"].present? && analysis["story_angles"].any? %>
+          <div class="notes-section">
+            <h3>Story Angles</h3>
+            <% analysis["story_angles"].each do |angle| %>
+              <div class="angle-item">
+                <span class="angle-marker">&#9654;</span>
+                <div>
+                  <div class="angle-headline"><%= angle["angle"] %></div>
+                  <% if angle["why"].present? %>
+                    <div class="angle-why"><%= angle["why"] %></div>
+                  <% end %>
+                  <% if angle["follow_up"].present? %>
+                    <div class="angle-followup">Follow up: <%= angle["follow_up"] %></div>
+                  <% end %>
+                </div>
+              </div>
+            <% end %>
+          </div>
+          <hr class="section-rule">
+        <% end %>
+
+        <%# Key Beats %>
+        <% if analysis["key_beats"].present? && analysis["key_beats"].any? %>
+          <div class="notes-section">
+            <h3>Key Beats</h3>
+            <ol class="beat-list">
+              <% analysis["key_beats"].each do |beat| %>
+                <li>
+                  <span>
+                    <%= beat["beat"] %>
+                    <% if beat["speaker"].present? %>
+                      <span style="color: var(--hills);"> &mdash; <%= beat["speaker"] %></span>
+                    <% end %>
+                    <% if beat["timestamp"].present? %>
+                      <span style="color: var(--water); font-size: 11px;"> [<%= beat["timestamp"] %>]</span>
+                    <% end %>
+                  </span>
+                </li>
+              <% end %>
+            </ol>
+          </div>
+          <hr class="section-rule">
+        <% end %>
+
+        <%# Notable Claims %>
+        <% if analysis["notable_claims"].present? && analysis["notable_claims"].any? %>
+          <div class="notes-section">
+            <h3>Notable Claims</h3>
+            <% analysis["notable_claims"].each do |claim| %>
+              <div class="claim-card">
+                <div class="claim-text"><%= claim["claim"] %></div>
+                <div class="claim-meta">
+                  <% if claim["speaker"].present? %>
+                    <span><%= claim["speaker"] %></span>
+                  <% end %>
+                  <% if claim.key?("verifiable") %>
+                    <span class="verifiable-tag <%= claim["verifiable"] ? 'verifiable-tag--yes' : 'verifiable-tag--no' %>">
+                      <%= claim["verifiable"] ? "Verifiable" : "Unverifiable" %>
+                    </span>
+                  <% end %>
+                </div>
+                <% if claim["significance"].present? %>
+                  <div class="claim-significance"><%= claim["significance"] %></div>
+                <% end %>
+              </div>
+            <% end %>
+          </div>
+          <hr class="section-rule">
+        <% end %>
+
+        <%# Direct Quotes %>
+        <% if analysis["direct_quotes"].present? && analysis["direct_quotes"].any? %>
+          <div class="notes-section">
+            <h3>Direct Quotes</h3>
+            <% analysis["direct_quotes"].each do |q| %>
+              <blockquote class="quote">
+                "<%= q["quote"] %>"
+                <div class="quote-speaker">&mdash; <%= q["speaker"] %></div>
+                <% if q["context"].present? %>
+                  <div class="quote-context"><%= q["context"] %></div>
+                <% end %>
+              </blockquote>
+            <% end %>
+          </div>
+          <hr class="section-rule">
+        <% end %>
+
+        <%# Statistics %>
+        <% if analysis["statistics"].present? && analysis["statistics"].any? %>
+          <div class="notes-section">
+            <h3>Statistics & Data Points</h3>
+            <ul class="data-list">
+              <% analysis["statistics"].each do |stat| %>
+                <li>
+                  <span>
+                    <strong><%= stat["stat"] %></strong> &mdash; <%= stat["context"] %>
+                    <% if stat["source"].present? %>
+                      <span style="color: var(--hills);"> (cited by <%= stat["source"] %>)</span>
+                    <% end %>
+                  </span>
+                </li>
+              <% end %>
+            </ul>
+          </div>
+          <hr class="section-rule">
+        <% end %>
+
+        <%# Sources & References %>
+        <% if analysis["sources_mentioned"].present? && analysis["sources_mentioned"].any? %>
+          <div class="notes-section">
+            <h3>Sources & References</h3>
+            <ul class="data-list">
+              <% analysis["sources_mentioned"].each do |src| %>
+                <li>
+                  <span>
+                    <strong><%= src["name"] %></strong>
+                    <% if src["role"].present? %>
+                      &mdash; <%= src["role"] %>
+                    <% end %>
+                    <% if src["affiliation"].present? %>
+                      <span style="color: var(--hills);">(<%= src["affiliation"] %>)</span>
+                    <% end %>
+                  </span>
+                </li>
+              <% end %>
+            </ul>
+          </div>
+        <% end %>
+
+      <% elsif analysis.present? && analysis["error"].present? %>
+        <%# Analysis error state %>
+        <div class="card p-4">
+          <h2 class="text-sm font-semibold mb-3">Analysis</h2>
+          <div class="admin-error-box">
+            <p><strong>Error:</strong> <%= analysis["error"] %></p>
+            <% if analysis["message"].present? %>
+              <p class="text-xs mt-1"><%= analysis["message"] %></p>
+            <% end %>
+          </div>
+          <div style="margin-top: 12px;">
+            <%= button_to "Retry Analysis", analyze_admin_content_medium_path(@media), method: :post, class: "btn btn-primary" %>
+          </div>
+        </div>
+
+      <% else %>
+        <%# No analysis yet %>
+        <div class="card p-4">
+          <div class="no-analysis">
+            <p>No analysis yet</p>
+            <% if @media.extracted_text.present? || @media.visual_description.present? %>
+              <%= button_to "Analyze", analyze_admin_content_medium_path(@media), method: :post, class: "btn btn-primary" %>
+            <% else %>
+              <p class="text-xs">No text content available for analysis.</p>
+            <% end %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  </div>
+</div>
+
+<script>
+  function copyText(btn, blockId) {
+    var block = document.getElementById(blockId);
+    if (!block) return;
+    navigator.clipboard.writeText(block.textContent).then(function() {
+      btn.classList.add('copied');
+      btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg> Copied';
+      setTimeout(function() {
+        btn.classList.remove('copied');
+        btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg> Copy';
+      }, 2000);
+    });
+  }
+</script>

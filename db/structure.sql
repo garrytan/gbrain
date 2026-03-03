@@ -1319,7 +1319,9 @@ CREATE TABLE public.content_media (
     updated_at timestamp(6) without time zone NOT NULL,
     visual_description text,
     generated_summary text,
-    taken_down_at timestamp(6) without time zone
+    taken_down_at timestamp(6) without time zone,
+    analysis_completed_at timestamp(6) without time zone,
+    research_instructions text
 );
 
 
@@ -2825,7 +2827,8 @@ CREATE TABLE public.processing_runs (
     user_id bigint,
     phase_3_started_at timestamp(6) without time zone,
     phase_3_completed_at timestamp(6) without time zone,
-    metadata jsonb DEFAULT '{}'::jsonb
+    metadata jsonb DEFAULT '{}'::jsonb,
+    content_source_id bigint
 );
 
 
@@ -7077,6 +7080,13 @@ CREATE INDEX index_processing_runs_on_content_bundle_id ON public.processing_run
 
 
 --
+-- Name: index_processing_runs_on_content_source_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_processing_runs_on_content_source_id ON public.processing_runs USING btree (content_source_id);
+
+
+--
 -- Name: index_processing_runs_on_job_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8951,6 +8961,14 @@ ALTER TABLE ONLY public.highlight_sets
 
 
 --
+-- Name: processing_runs fk_rails_f6be7f2d8b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.processing_runs
+    ADD CONSTRAINT fk_rails_f6be7f2d8b FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
 -- Name: news_scan_articles fk_rails_f749512830; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9029,6 +9047,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260303065801'),
 ('20260303013821'),
 ('20260303011039'),
 ('20260302235624'),

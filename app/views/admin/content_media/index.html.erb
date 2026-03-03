@@ -1,0 +1,224 @@
+<% content_for :title, "Media" %>
+
+<style>
+  .ingest-card { background: white; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px; margin-bottom: 16px; }
+  .ingest-form { display: flex; gap: 8px; align-items: flex-start; }
+  .ingest-form input[type="text"] { flex: 1; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 14px; }
+  .ingest-form input[type="text"]:focus { outline: none; border-color: var(--bridge); box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1); }
+  .ingest-form textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; margin-top: 8px; resize: vertical; }
+  .ingest-form textarea:focus { outline: none; border-color: var(--bridge); box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1); }
+  .collapsible-toggle { background: none; border: none; font-size: 12px; color: var(--hills); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; padding: 0; }
+  .collapsible-toggle:hover { color: var(--earth-dark); }
+  .collapsible-toggle svg { transition: transform 0.2s; }
+  .collapsible-toggle.open svg { transform: rotate(90deg); }
+  .collapsible-content { overflow: hidden; max-height: 0; transition: max-height 0.25s ease; }
+  .collapsible-content.open { max-height: 200px; }
+  .media-thumb { width: 48px; height: 48px; border-radius: 4px; object-fit: cover; background: var(--fog); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+  .media-thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .media-thumb--yt { background: #FEE2E2; color: #CC0000; }
+  .media-thumb--pdf { background: #FEF3C7; color: #92400E; }
+  .media-thumb--video { background: #E0E7FF; color: #3730A3; }
+  .transcript-snippet { color: var(--hills); font-size: 12px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .source-url { font-size: 11px; color: var(--water); word-break: break-all; }
+  @media (max-width: 768px) {
+    .ingest-form { flex-direction: column; }
+    .ingest-form input[type="text"] { width: 100%; }
+  }
+</style>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold" style="font-family: var(--font-display);">Content Media</h1>
+  </div>
+
+  <%# Ingest form %>
+  <div class="ingest-card">
+    <%= form_with url: ingest_url_admin_content_media_path, method: :post, local: true do |f| %>
+      <div class="ingest-form">
+        <input type="text" name="url" placeholder="Paste YouTube, article, or PDF URL..." required />
+        <button type="submit" class="btn btn-primary" data-turbo-submits-with="Ingesting...">Ingest</button>
+      </div>
+      <button type="button" class="collapsible-toggle" onclick="toggleCollapsible(this)">
+        <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"><path d="M2 0l4 4-4 4z"/></svg>
+        Research Instructions (optional)
+      </button>
+      <div class="collapsible-content">
+        <textarea name="research_instructions" rows="3" placeholder="What are you looking for? e.g. 'Look for campaign finance connections', 'Extract all budget numbers'..."></textarea>
+      </div>
+    <% end %>
+  </div>
+
+  <%# Stats %>
+  <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mb-4">
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Total</div>
+      <div class="stat-value"><%= @stats[:total] %></div>
+    </div>
+    <% %w[photo video youtube pdf_page].each do |type| %>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1"><%= type.titleize %></div>
+        <div class="stat-value"><%= @stats[:by_type][type] || 0 %></div>
+      </div>
+    <% end %>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Complete</div>
+      <div class="stat-value-green stat-value"><%= @stats[:by_status]["complete"] || 0 %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Errors</div>
+      <div class="stat-value-yellow stat-value"><%= @stats[:by_status]["error"] || 0 %></div>
+    </div>
+  </div>
+
+  <%# Filters %>
+  <div class="flex flex-wrap gap-3 mb-4">
+    <%= form_with url: admin_content_media_path, method: :get, local: true, class: "flex flex-wrap gap-3 items-end" do %>
+      <select name="media_type" onchange="this.form.submit()" class="btn btn-secondary" style="padding: 5px 10px; font-size: 13px; min-width: 130px;">
+        <option value="">All Types</option>
+        <% ContentMedia.media_types.keys.each do |type| %>
+          <option value="<%= type %>" <%= params[:media_type] == type ? "selected" : "" %>><%= type.titleize %></option>
+        <% end %>
+      </select>
+      <select name="status" onchange="this.form.submit()" class="btn btn-secondary" style="padding: 5px 10px; font-size: 13px; min-width: 130px;">
+        <option value="">All Statuses</option>
+        <% ContentMedia.processing_statuses.keys.each do |status| %>
+          <option value="<%= status %>" <%= params[:status] == status ? "selected" : "" %>><%= status.titleize %></option>
+        <% end %>
+      </select>
+      <div class="flex gap-2">
+        <input type="text" name="search" value="<%= params[:search] %>" placeholder="Search title, URL, transcript..." style="padding: 5px 10px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; min-width: 200px;" />
+        <button type="submit" class="btn btn-secondary">Search</button>
+      </div>
+      <% if params[:media_type].present? || params[:status].present? || params[:search].present? %>
+        <%= link_to "Clear", admin_content_media_path, class: "link text-xs" %>
+      <% end %>
+    <% end %>
+  </div>
+
+  <%# Table %>
+  <div class="card">
+    <% if @media_items.any? %>
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>Type</th>
+            <th>Source</th>
+            <th>Status</th>
+            <th>Transcript</th>
+            <th>Analysis</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @media_items.each do |media| %>
+            <tr>
+              <%# Thumbnail %>
+              <td style="width: 60px;">
+                <% if media.youtube? %>
+                  <div class="media-thumb media-thumb--yt">
+                    <svg width="20" height="14" viewBox="0 0 20 14" fill="currentColor"><path d="M19.6 2.2c-.2-.8-.8-1.4-1.6-1.6C16.4.2 10 .2 10 .2S3.6.2 2 .6C1.2.8.6 1.4.4 2.2.2 3.8.2 7 .2 7s0 3.2.2 4.8c.2.8.8 1.4 1.6 1.6 1.6.4 8 .4 8 .4s6.4 0 8-.4c.8-.2 1.4-.8 1.6-1.6.2-1.6.2-4.8.2-4.8s0-3.2-.2-4.8zM8 10V4l5.3 3L8 10z"/></svg>
+                  </div>
+                <% elsif media.pdf_page? || media.pdf_chart? %>
+                  <div class="media-thumb media-thumb--pdf">
+                    <svg width="16" height="20" viewBox="0 0 16 20" fill="currentColor"><path d="M10 0H2C.9 0 0 .9 0 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V6l-6-6zm-1 7V1.5L14.5 7H9zM4 14h8v1H4v-1zm0-2h8v1H4v-1zm0-2h5v1H4v-1z"/></svg>
+                  </div>
+                <% elsif media.video? %>
+                  <div class="media-thumb media-thumb--video">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+                  </div>
+                <% elsif media.display_image_url.present? %>
+                  <div class="media-thumb">
+                    <img src="<%= media.display_image_url %>" alt="" loading="lazy" />
+                  </div>
+                <% else %>
+                  <div class="media-thumb">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="var(--water)"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
+                  </div>
+                <% end %>
+              </td>
+
+              <%# Type badge %>
+              <td>
+                <%
+                  type_badge_class = case media.media_type
+                    when "youtube" then "badge-danger"
+                    when "video", "animated_gif" then "badge-purple"
+                    when "pdf_page", "pdf_chart" then "badge-orange"
+                    else "badge-blue"
+                  end
+                %>
+                <span class="badge <%= type_badge_class %>"><%= media.media_type.titleize %></span>
+              </td>
+
+              <%# Source %>
+              <td>
+                <%= link_to admin_content_medium_path(media), class: "link" do %>
+                  <%= media.content_source&.title.presence || "Untitled" %>
+                <% end %>
+                <% if media.source_url.present? %>
+                  <div class="source-url"><%= truncate(media.source_url, length: 60) %></div>
+                <% end %>
+              </td>
+
+              <%# Status badge %>
+              <td>
+                <%
+                  status_badge_class = case media.processing_status
+                    when "complete" then "badge-success"
+                    when "error" then "badge-danger"
+                    when "pending" then "badge-info"
+                    else "badge-warning"
+                  end
+                %>
+                <span class="badge <%= status_badge_class %>"><%= media.processing_status.titleize %></span>
+              </td>
+
+              <%# Transcript preview %>
+              <td>
+                <% if media.extracted_text.present? %>
+                  <span class="transcript-snippet"><%= truncate(media.extracted_text, length: 80) %></span>
+                <% else %>
+                  <span class="text-light">--</span>
+                <% end %>
+              </td>
+
+              <%# Analysis status %>
+              <td>
+                <% if media.analysis_completed? %>
+                  <span class="badge badge-success">Done</span>
+                <% else %>
+                  <span class="text-light">--</span>
+                <% end %>
+              </td>
+
+              <%# Date %>
+              <td class="text-muted" style="font-size: 12px; white-space: nowrap;">
+                <%= media.created_at.strftime("%b %-d, %Y") %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    <% else %>
+      <div class="text-center py-12 text-hills">
+        <p class="text-lg mb-2">No media found</p>
+        <p class="text-sm">Paste a URL above to ingest media, or adjust your filters.</p>
+      </div>
+    <% end %>
+  </div>
+
+  <%# Pagination %>
+  <% if @pagy.last > 1 %>
+    <div class="mt-4"><%== @pagy.series_nav %></div>
+  <% end %>
+</div>
+
+<script>
+  function toggleCollapsible(btn) {
+    btn.classList.toggle('open');
+    var content = btn.nextElementSibling;
+    content.classList.toggle('open');
+  }
+</script>

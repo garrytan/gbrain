@@ -384,10 +384,15 @@ Rails.application.routes.draw do
         post :retry_all_failed
       end
     end
-    resources :content_media, only: [] do
+    resources :content_media, only: [:index, :show, :edit, :update] do
       member do
         post :set_thumbnail
         post :toggle_takedown
+        post :analyze
+        post :reprocess
+      end
+      collection do
+        post :ingest_url
       end
     end
     resources :takedowns, only: [:index, :destroy]

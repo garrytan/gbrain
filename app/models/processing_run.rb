@@ -5,6 +5,7 @@ class ProcessingRun < ApplicationRecord
   belongs_to :post, optional: true
   belongs_to :content_bundle, optional: true
   belongs_to :user, optional: true
+  belongs_to :content_source, optional: true
   has_many :outcomes, class_name: "ProcessingOutcome", dependent: :delete_all
   has_many :superseded_versions, class_name: "PostVersion",
            foreign_key: :superseded_by_processing_run_id, dependent: :nullify
@@ -21,7 +22,7 @@ class ProcessingRun < ApplicationRecord
   scope :successful, -> { where(status: "complete") }
 
   # Create a new run tracking record
-  def self.start!(job_id:, x_post: nil, post: nil, content_bundle: nil, user: nil, estimated_duration_ms: nil, job_type: "ProcessJob", metadata: nil)
+  def self.start!(job_id:, x_post: nil, post: nil, content_bundle: nil, user: nil, content_source: nil, estimated_duration_ms: nil, job_type: "ProcessJob", metadata: nil)
     create!(
       job_id: job_id,
       job_type: job_type,
@@ -29,6 +30,7 @@ class ProcessingRun < ApplicationRecord
       post: post,
       content_bundle: content_bundle,
       user: user,
+      content_source: content_source,
       status: "running",
       started_at: Time.current,
       estimated_duration_ms: estimated_duration_ms,
@@ -102,7 +104,7 @@ class ProcessingRun < ApplicationRecord
 
   # Get the primary target (XPost or Post) for this run
   def target
-    x_post || post || user
+    x_post || post || content_source || user
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
