@@ -1213,7 +1213,7 @@ describe('AdminBar', () => {
       });
     });
 
-    it('cluster card renders evidence items with domain', async () => {
+    it('cluster card renders evidence items with domain or newspaper badge', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createSourceFinderPost();
 
@@ -1223,7 +1223,9 @@ describe('AdminBar', () => {
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       await searchAndWaitForResults(post, mockCompleteResponse);
 
-      expect(screen.getByText('sfchronicle.com')).toBeInTheDocument();
+      // sfchronicle.com shows newspaper badge instead of plain domain
+      expect(screen.getByText('SF Chron')).toBeInTheDocument();
+      // sfgov.org is not a newspaper — shows plain domain
       expect(screen.getByText('sfgov.org')).toBeInTheDocument();
     });
   });

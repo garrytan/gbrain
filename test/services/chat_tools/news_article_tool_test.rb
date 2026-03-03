@@ -150,7 +150,7 @@ class ChatTools::NewsArticleToolTest < ActiveSupport::TestCase
   # --- search ---
 
   test "searches single source" do
-    CaptainService.stubs(:search).with("washpost", "housing", limit: 5).returns({
+    CaptainService.stubs(:search).returns({
       results: [
         { title: "Housing Article", url: "https://washingtonpost.com/housing", snippet: "About housing...", date: "2026-02-01", source: "washpost" }
       ],
@@ -165,7 +165,7 @@ class ChatTools::NewsArticleToolTest < ActiveSupport::TestCase
   end
 
   test "searches all sources when no source specified" do
-    CaptainService.stubs(:search_all).with("housing", limit_per_dataset: 5).returns({
+    CaptainService.stubs(:search_all).returns({
       results: [
         { title: "WaPo Article", url: "https://washingtonpost.com/1", snippet: "...", date: "2026-02-01" },
         { title: "NYT Article", url: "https://nytimes.com/1", snippet: "...", date: "2026-02-01" }

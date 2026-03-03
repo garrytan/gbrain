@@ -5,10 +5,11 @@ module ChatTools
     end
 
     def self.description
-      "Search and retrieve full articles from the Washington Post, NY Times, and SF Standard. " \
+      "Search and retrieve full articles from major newspapers: Washington Post, NY Times, " \
+      "SF Standard, New Yorker, Atlantic, LA Times, Sacramento Bee, SF Chronicle, and SJ Mercury News. " \
       "Use when the user asks about a specific article from these publishers, or wants to find " \
       "coverage on a topic from major newspapers. Can fetch a specific article by URL or search " \
-      "by topic across all three publishers."
+      "by topic across all publishers."
     end
 
     def self.input_schema
@@ -21,12 +22,12 @@ module ChatTools
           },
           source: {
             type: "string",
-            enum: %w[washpost nytimes sfstandard],
-            description: "Limit search to one publisher: washpost (Washington Post), nytimes (NY Times), sfstandard (SF Standard). Omit to search all three."
+            enum: CaptainService::DATASETS.values,
+            description: "Limit search to one publisher. Omit to search all publishers."
           },
           article_url: {
             type: "string",
-            description: "Fetch a specific article by URL (must be from washingtonpost.com, nytimes.com, or sfstandard.com)"
+            description: "Fetch a specific article by URL (must be from a supported newspaper domain)"
           },
           limit: {
             type: "integer",
@@ -68,10 +69,10 @@ module ChatTools
 
     def fetch_specific_article(url)
       unless CaptainService.supported_url?(url)
-        return "URL not supported. This tool works with washingtonpost.com, nytimes.com, and sfstandard.com articles only."
+        return "URL not supported. This tool works with articles from supported newspaper domains only."
       end
 
-      result = CaptainService.fetch_article(url)
+      result = CaptainService.fetch_article(url, caller_name: "chat", caller_context: "user_#{@user.id}")
 
       # Background persist to RAG — chat discoveries grow the knowledge base
       if result[:content].present?
@@ -112,11 +113,14 @@ module ChatTools
     end
 
     def search_articles(query, source, limit)
+      caller_ctx = "user_#{@user.id}"
       if source.present?
-        result = CaptainService.search(source, query, limit: limit)
+        result = CaptainService.search(source, query, limit: limit,
+          caller_name: "chat", caller_context: caller_ctx)
         format_search_results(result[:results], query, source)
       else
-        result = CaptainService.search_all(query, limit_per_dataset: limit)
+        result = CaptainService.search_all(query, limit_per_dataset: limit,
+          caller_name: "chat", caller_context: caller_ctx)
         output = format_search_results(result[:results], query, "all publishers")
         if result[:errors].any?
           output += "\n\n(Some sources had errors: #{result[:errors].join('; ')})"

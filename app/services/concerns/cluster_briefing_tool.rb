@@ -66,7 +66,8 @@ module ClusterBriefingTool
                     title: { type: "string" },
                     url: { type: "string" },
                     date: { type: "string" },
-                    key_quote: { type: "string", description: "Most telling quote from this article" }
+                    key_quote: { type: "string", description: "Most telling quote from this article" },
+                    source: { type: "string", description: "Source type: 'exa' or 'captain'" }
                   },
                   required: %w[title url]
                 },

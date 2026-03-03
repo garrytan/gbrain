@@ -992,6 +992,48 @@ ALTER SEQUENCE public.candidates_id_seq OWNED BY public.candidates.id;
 
 
 --
+-- Name: captain_api_logs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.captain_api_logs (
+    id bigint NOT NULL,
+    endpoint character varying NOT NULL,
+    dataset character varying NOT NULL,
+    query text,
+    url character varying,
+    caller_name character varying NOT NULL,
+    caller_context character varying,
+    result_count integer,
+    response_time_ms integer,
+    cache_hit boolean DEFAULT false NOT NULL,
+    error boolean DEFAULT false NOT NULL,
+    error_message character varying,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: captain_api_logs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.captain_api_logs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: captain_api_logs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.captain_api_logs_id_seq OWNED BY public.captain_api_logs.id;
+
+
+--
 -- Name: channels; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3716,6 +3758,7 @@ CREATE TABLE public.users (
     sign_in_count integer DEFAULT 0 NOT NULL,
     last_sign_in_at timestamp(6) without time zone,
     profile_embedding public.vector(1536),
+    likely_real_name character varying,
     event_notifications boolean DEFAULT true NOT NULL
 );
 
@@ -4051,6 +4094,13 @@ ALTER TABLE ONLY public.candidacies ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.candidates ALTER COLUMN id SET DEFAULT nextval('public.candidates_id_seq'::regclass);
+
+
+--
+-- Name: captain_api_logs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.captain_api_logs ALTER COLUMN id SET DEFAULT nextval('public.captain_api_logs_id_seq'::regclass);
 
 
 --
@@ -4722,6 +4772,14 @@ ALTER TABLE ONLY public.candidacies
 
 ALTER TABLE ONLY public.candidates
     ADD CONSTRAINT candidates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: captain_api_logs captain_api_logs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.captain_api_logs
+    ADD CONSTRAINT captain_api_logs_pkey PRIMARY KEY (id);
 
 
 --
@@ -5797,6 +5855,34 @@ CREATE UNIQUE INDEX index_candidacies_on_race_id_and_person_id ON public.candida
 --
 
 CREATE INDEX index_candidates_on_race_id ON public.candidates USING btree (race_id);
+
+
+--
+-- Name: index_captain_api_logs_on_caller_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_captain_api_logs_on_caller_name ON public.captain_api_logs USING btree (caller_name);
+
+
+--
+-- Name: index_captain_api_logs_on_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_captain_api_logs_on_created_at ON public.captain_api_logs USING btree (created_at);
+
+
+--
+-- Name: index_captain_api_logs_on_created_at_and_caller_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_captain_api_logs_on_created_at_and_caller_name ON public.captain_api_logs USING btree (created_at, caller_name);
+
+
+--
+-- Name: index_captain_api_logs_on_dataset_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_captain_api_logs_on_dataset_and_created_at ON public.captain_api_logs USING btree (dataset, created_at);
 
 
 --
@@ -7974,7 +8060,7 @@ ALTER TABLE ONLY public.districts
 --
 
 ALTER TABLE ONLY public.article_ideas
-    ADD CONSTRAINT fk_rails_12a4f70ccd FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE SET NULL;
+    ADD CONSTRAINT fk_rails_12a4f70ccd FOREIGN KEY (post_id) REFERENCES public.posts(id);
 
 
 --
@@ -9048,6 +9134,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260303085621'),
 ('20260303072406'),
 ('20260303065801'),
 ('20260303013821'),
@@ -9055,6 +9142,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260302235624'),
 ('20260302213121'),
 ('20260302044827'),
+('20260301200939'),
 ('20260301144613'),
 ('20260301140756'),
 ('20260301060054'),

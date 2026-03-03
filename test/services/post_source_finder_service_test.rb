@@ -136,7 +136,7 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
   test "search! appends Captain results to Exa results" do
     ExaService.any_instance.stubs(:search).returns(few_exa_results(2))
     CaptainService.stubs(:available?).returns(true)
-    CaptainService.stubs(:search_all).with("housing query", limit_per_dataset: 3).returns({
+    CaptainService.stubs(:search_all).returns({
       results: [
         { title: "WaPo Housing", url: "https://washingtonpost.com/housing", snippet: "Policy details.", date: "2026-02-19", source: "washpost" },
         { title: "NYT Housing", url: "https://nytimes.com/housing", snippet: "NY perspective.", date: "2026-02-18", source: "nytimes" }

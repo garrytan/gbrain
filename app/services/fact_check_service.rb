@@ -470,11 +470,19 @@ class FactCheckService
           end
         end
 
-        # Captain search
-        if CaptainService.available?
+        # Captain search — only for high-value factual claim categories, national outlets only
+        captain_categories = %w[attribution statistic date_timeline entity]
+        if CaptainService.available? && CaptainService.within_daily_limit? && captain_categories.include?(claim[:category].to_s)
           captain_searched = true
           begin
-            captain_result = CaptainService.search_all(build_search_query(claim), limit_per_dataset: 2)
+            optimized_query = CaptainQueryOptimizer.optimize(build_search_query(claim))
+            captain_result = CaptainService.search_all(
+              optimized_query,
+              limit_per_dataset: 1,
+              datasets: CaptainService.datasets_for_group(:national),
+              caller_name: "fact_check",
+              caller_context: "post_#{@post&.id}"
+            )
             captain_sources = (captain_result[:results] || []).map do |r|
               { title: r[:title], url: r[:url], content: r[:snippet], score: 0.0, source: "captain" }
             end

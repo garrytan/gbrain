@@ -4,6 +4,27 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.13.0] - 2026-03-03
+
+### Added
+- **Captain API observability** — `CaptainApiLog` model logs every Captain API call with endpoint, dataset, query, caller, result count, response time, cache hit, and error status; DB-backed budget tracking with daily rate projection
+- **6 new Captain datasets** — New Yorker, Atlantic, LA Times, Sacramento Bee, SF Chronicle, SJ Mercury News (total: 9 newspaper outlets)
+- **Captain dataset groups** — `national`, `california`, `bay_area` groupings for targeted searches; FactCheckService uses national-only to reduce waste
+- **CaptainQueryOptimizer** — keyword extraction (stop-word removal, proper noun boosting, URL/site: stripping) fixes zero-result queries from full-sentence searches
+- **Captain admin dashboard** — `/admin/captain` with budget gauge, usage KPIs, per-dataset hit rates, per-caller breakdown, filterable paginated API log, and query playground
+- **Captain in NewsScanService** — daily news scans now supplement Exa with Captain newspaper archives across all 9 outlets
+- **Captain source attribution in Find Sources** — newspaper badges (NYT, WaPo, SF Chron, etc.) on evidence items; hybrid source recovery (LLM field + URL-match fallback); article count summary shows web vs newspaper archive breakdown
+
+### Changed
+- **FactCheckService ~85% Captain reduction** — filters to high-value claim types only (attribution, statistic, date_timeline, entity), national datasets only, optimized queries, limit_per_dataset: 1
+- **Captain result caching** — search results cached 1hr, fetch results cached 24hr via Rails.cache; cache hits logged for budget accuracy
+- **Global daily limit** — 500 Captain API calls/day hard cap (DB-backed via CaptainApiLog, cached 5min); callers check `within_daily_limit?` before searching
+- All Captain callers now pass `caller_name` + `caller_context` for full attribution in logs
+
+### Fixed
+- **JSON::ParserError in CaptainService** — malformed API responses now caught and wrapped as `ServerError` instead of unhandled crash
+- **Deploy-safe daily limit check** — `within_daily_limit?` rescues `StatementInvalid` and returns `true` if migration hasn't run yet
+
 ## [1.11.12.0] - 2026-03-03
 
 ### Added

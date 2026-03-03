@@ -1151,7 +1151,8 @@ class PostResearchService
   def search_newspaper_archives_tool
     {
       name: "search_newspaper_archives",
-      description: "Search newspaper archives (NY Times, Washington Post, SF Standard) " \
+      description: "Search newspaper archives (NY Times, Washington Post, SF Standard, " \
+                   "New Yorker, Atlantic, LA Times, Sacramento Bee, SF Chronicle, SJ Mercury News) " \
                    "for coverage of this topic. ESPECIALLY useful for finding HETERODOX " \
                    "and CENTRIST takes from mainstream outlets. When NYT or WaPo publishes " \
                    "something pro-housing, pro-growth, or critical of progressive orthodoxy " \
@@ -1168,8 +1169,8 @@ class PostResearchService
           },
           outlet: {
             type: "string",
-            enum: %w[nytimes washpost sfstandard],
-            description: "Search a specific outlet. Omit to search all three in parallel."
+            enum: CaptainService::DATASETS.values,
+            description: "Search a specific outlet. Omit to search all outlets in parallel."
           }
         },
         required: ["query"]
@@ -1675,12 +1676,18 @@ class PostResearchService
     end
     @newspaper_search_count += 1
 
+    # Optimize query for better Captain hit rates
+    optimized_query = CaptainQueryOptimizer.optimize(query)
+
     # Single outlet or parallel search all
+    caller_context = "bundle_#{@bundle&.id}"
     all_results = if outlet.present?
-      result = CaptainService.search(outlet, query, limit: 5)
+      result = CaptainService.search(outlet, optimized_query, limit: 5,
+        caller_name: "post_research", caller_context: caller_context)
       result[:results]
     else
-      result = CaptainService.search_all(query, limit_per_dataset: 3)
+      result = CaptainService.search_all(optimized_query, limit_per_dataset: 3,
+        caller_name: "post_research", caller_context: caller_context)
       result[:results]
     end
 

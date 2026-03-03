@@ -1,0 +1,302 @@
+<% content_for(:title, "Captain API") %>
+
+<div class="admin-panel p-4 md:p-6">
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold">Captain API</h1>
+    <p class="text-sm text-muted mt-1">Newspaper archive search — 9 outlets, <%= number_with_delimiter(@budget[:budget]) %> calls/month budget</p>
+  </div>
+
+  <%# ═══ BUDGET GAUGE ═══ %>
+  <div class="mb-8">
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">API Calls Used</div>
+        <div class="stat-value"><%= number_with_delimiter(@budget[:used]) %></div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Remaining</div>
+        <div class="stat-value <%= @budget[:remaining] < 3000 ? 'stat-value-red' : @budget[:remaining] < 7000 ? 'stat-value-yellow' : '' %>">
+          <%= number_with_delimiter(@budget[:remaining]) %>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Daily Rate</div>
+        <div class="stat-value"><%= @budget[:daily_rate] %>/day</div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Projected Total</div>
+        <div class="stat-value <%= @budget[:on_track] ? '' : 'stat-value-red' %>">
+          <%= number_with_delimiter(@budget[:projected]) %>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="text-muted text-xs mb-1">Status</div>
+        <div class="stat-value <%= @budget[:on_track] ? 'stat-value-green' : 'stat-value-red' %>">
+          <%= @budget[:on_track] ? "On Track" : "Over Budget" %>
+        </div>
+      </div>
+    </div>
+
+    <%# Progress bar %>
+    <% pct = [(@budget[:used].to_f / @budget[:budget] * 100).round(1), 100].min %>
+    <div class="h-2 bg-slate-700 rounded-full overflow-hidden">
+      <div class="h-full rounded-full transition-all <%= pct > 80 ? 'bg-red-500' : pct > 50 ? 'bg-yellow-500' : 'bg-green-500' %>" style="width: <%= pct %>%"></div>
+    </div>
+    <div class="flex justify-between text-xs text-muted mt-1">
+      <span>0</span>
+      <span><%= pct %>% used (day <%= @budget[:days_elapsed] %>/<%= @budget[:days_in_month] %>)</span>
+      <span><%= number_with_delimiter(@budget[:budget]) %></span>
+    </div>
+  </div>
+
+  <%# ═══ PERIOD FILTER ═══ %>
+  <div class="flex gap-2 mb-6">
+    <% [["today", "Today"], ["week", "This Week"], ["month", "This Month"]].each do |period, label| %>
+      <% current = params[:period] || "month" %>
+      <%= link_to label, admin_captain_path(period: period),
+        class: "btn #{current == period ? 'btn-tab-active' : 'btn-tab'}" %>
+    <% end %>
+  </div>
+
+  <%# ═══ USAGE STATS ═══ %>
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Total Calls</div>
+      <div class="stat-value"><%= number_with_delimiter(@stats[:total]) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Cache Hits</div>
+      <div class="stat-value"><%= number_with_delimiter(@stats[:cache_hits]) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Errors</div>
+      <div class="stat-value <%= @stats[:errors] > 0 ? 'stat-value-red' : '' %>"><%= number_with_delimiter(@stats[:errors]) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Zero Results</div>
+      <div class="stat-value <%= @stats[:zero_results] > 0 ? 'stat-value-yellow' : '' %>"><%= number_with_delimiter(@stats[:zero_results]) %></div>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+    <%# ═══ PER-DATASET HIT RATES ═══ %>
+    <div>
+      <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Hit Rate by Dataset</h2>
+      <div class="overflow-x-auto">
+        <table class="admin-table w-full text-sm">
+          <thead>
+            <tr>
+              <th class="text-left">Dataset</th>
+              <th class="text-right">Searches</th>
+              <th class="text-right">Zero Results</th>
+              <th class="text-right">Hit Rate</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @hit_rates.each do |hr| %>
+              <tr>
+                <td><%= CaptainService::DATASET_LABELS[hr[:dataset]] || hr[:dataset] %></td>
+                <td class="text-right"><%= hr[:total] %></td>
+                <td class="text-right <%= hr[:zero_results] > 0 ? 'text-yellow-400' : '' %>"><%= hr[:zero_results] %></td>
+                <td class="text-right <%= hr[:hit_rate] < 50 ? 'text-red-400' : hr[:hit_rate] < 80 ? 'text-yellow-400' : 'text-green-400' %>">
+                  <%= hr[:hit_rate] %>%
+                </td>
+              </tr>
+            <% end %>
+            <% if @hit_rates.empty? %>
+              <tr><td colspan="4" class="text-muted text-center py-4">No search data yet</td></tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <%# ═══ PER-CALLER BREAKDOWN ═══ %>
+    <div>
+      <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Calls by Feature</h2>
+      <div class="overflow-x-auto">
+        <table class="admin-table w-full text-sm">
+          <thead>
+            <tr>
+              <th class="text-left">Caller</th>
+              <th class="text-right">Count</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% (@stats[:by_caller] || {}).sort_by { |_, v| -v }.each do |caller_name, count| %>
+              <tr>
+                <td><%= caller_name.humanize %></td>
+                <td class="text-right"><%= number_with_delimiter(count) %></td>
+              </tr>
+            <% end %>
+            <% if @stats[:by_caller].blank? %>
+              <tr><td colspan="2" class="text-muted text-center py-4">No data yet</td></tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <%# ═══ QUERY PLAYGROUND ═══ %>
+  <div class="mb-8">
+    <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Query Playground</h2>
+    <div data-controller="captain-playground">
+      <div class="flex flex-col sm:flex-row gap-3 mb-3">
+        <input type="text" data-captain-playground-target="query" placeholder="Enter search query..."
+               class="flex-1 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-bridge">
+        <label class="flex items-center gap-2 text-sm text-muted shrink-0">
+          <input type="checkbox" data-captain-playground-target="optimize" checked class="rounded">
+          Optimize query
+        </label>
+        <button data-action="click->captain-playground#search" data-captain-playground-target="searchBtn"
+                class="btn btn-primary shrink-0 px-4 py-2">
+          Search
+        </button>
+      </div>
+      <div class="flex flex-wrap gap-2 mb-3">
+        <% CaptainService::DATASETS.values.each do |ds| %>
+          <label class="flex items-center gap-1 text-xs text-muted">
+            <input type="checkbox" value="<%= ds %>" data-captain-playground-target="dataset" checked class="rounded">
+            <%= CaptainService::DATASET_LABELS[ds] || ds %>
+          </label>
+        <% end %>
+      </div>
+      <div data-captain-playground-target="results" class="hidden">
+        <div data-captain-playground-target="meta" class="text-xs text-muted mb-2"></div>
+        <div data-captain-playground-target="output" class="space-y-2 text-sm"></div>
+      </div>
+      <div data-captain-playground-target="error" class="hidden text-red-400 text-sm"></div>
+    </div>
+  </div>
+
+  <%# ═══ API LOG TABLE ═══ %>
+  <div>
+    <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">API Log</h2>
+
+    <%# Filters %>
+    <div class="flex flex-wrap gap-2 mb-3">
+      <%= link_to "All", admin_captain_path(period: params[:period]),
+        class: "btn #{params[:caller].blank? && params[:zero_results].blank? && params[:errors].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
+      <% %w[fact_check post_research post_source_finder chat url_fetcher news_scan admin_playground].each do |cn| %>
+        <%= link_to cn.humanize, admin_captain_path(caller: cn, period: params[:period]),
+          class: "btn #{params[:caller] == cn ? 'btn-tab-active' : 'btn-tab'}" %>
+      <% end %>
+      <%= link_to "Zero Results", admin_captain_path(zero_results: "1", period: params[:period]),
+        class: "btn #{params[:zero_results] == '1' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Errors", admin_captain_path(errors: "1", period: params[:period]),
+        class: "btn #{params[:errors] == '1' ? 'btn-tab-active' : 'btn-tab'}" %>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="admin-table w-full text-sm">
+        <thead>
+          <tr>
+            <th class="text-left">Time</th>
+            <th class="text-left">Endpoint</th>
+            <th class="text-left">Dataset</th>
+            <th class="text-left">Query/URL</th>
+            <th class="text-left">Caller</th>
+            <th class="text-left">Context</th>
+            <th class="text-right">Results</th>
+            <th class="text-right">Time (ms)</th>
+            <th class="text-center">Cache</th>
+            <th class="text-center">Error</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @logs.each do |log| %>
+            <tr class="<%= log.error? ? 'bg-red-900/20' : log.result_count == 0 ? 'bg-yellow-900/10' : '' %>">
+              <td class="whitespace-nowrap"><%= log.created_at.strftime("%m/%d %H:%M") %></td>
+              <td><%= log.endpoint %></td>
+              <td><%= CaptainService::DATASET_LABELS[log.dataset] || log.dataset %></td>
+              <td class="max-w-xs"><%= (log.query || log.url).to_s.truncate(80) %></td>
+              <td><%= log.caller_name %></td>
+              <td class="text-muted"><%= log.caller_context %></td>
+              <td class="text-right"><%= log.result_count %></td>
+              <td class="text-right"><%= log.response_time_ms %></td>
+              <td class="text-center"><%= log.cache_hit? ? "HIT" : "" %></td>
+              <td class="text-center"><%= log.error? ? content_tag(:span, "ERR", class: "text-red-400", title: log.error_message) : "" %></td>
+            </tr>
+          <% end %>
+          <% if @logs.empty? %>
+            <tr><td colspan="10" class="text-muted text-center py-8">No API calls logged yet</td></tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <% if @pagy.pages > 1 %>
+      <div class="mt-4">
+        <%== pagy_nav(@pagy) %>
+      </div>
+    <% end %>
+  </div>
+</div>
+
+<%# ═══ QUERY PLAYGROUND CONTROLLER ═══ %>
+<script>
+  document.addEventListener("turbo:load", function() {
+    const controller = {
+      search: async function() {
+        const query = document.querySelector('[data-captain-playground-target="query"]').value.trim();
+        if (!query) return;
+
+        const optimize = document.querySelector('[data-captain-playground-target="optimize"]').checked;
+        const datasets = Array.from(document.querySelectorAll('[data-captain-playground-target="dataset"]:checked')).map(cb => cb.value);
+        const btn = document.querySelector('[data-captain-playground-target="searchBtn"]');
+        const resultsDiv = document.querySelector('[data-captain-playground-target="results"]');
+        const metaDiv = document.querySelector('[data-captain-playground-target="meta"]');
+        const outputDiv = document.querySelector('[data-captain-playground-target="output"]');
+        const errorDiv = document.querySelector('[data-captain-playground-target="error"]');
+
+        btn.disabled = true;
+        btn.textContent = 'Searching...';
+        errorDiv.classList.add('hidden');
+        resultsDiv.classList.add('hidden');
+
+        try {
+          const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+          const resp = await fetch('<%= test_query_admin_captain_path %>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+            body: JSON.stringify({ query, optimize: optimize ? '1' : '0', datasets })
+          });
+          const data = await resp.json();
+
+          if (data.error) {
+            errorDiv.textContent = data.error;
+            errorDiv.classList.remove('hidden');
+            return;
+          }
+
+          let meta = `${data.result_count} results in ${data.response_time_ms}ms`;
+          if (data.optimized_query) meta += ` | Optimized: "${data.optimized_query}"`;
+          metaDiv.textContent = meta;
+
+          outputDiv.innerHTML = data.results.map(r =>
+            `<div class="p-2 bg-slate-800 rounded">
+              <a href="${r.url}" target="_blank" class="text-blue-300 hover:text-blue-200">${r.title || 'Untitled'}</a>
+              <span class="text-muted text-xs ml-2">${r.source || ''}</span>
+              ${r.date ? `<span class="text-muted text-xs ml-2">${r.date}</span>` : ''}
+              ${r.snippet ? `<p class="text-xs text-muted mt-1">${r.snippet}</p>` : ''}
+            </div>`
+          ).join('') || '<p class="text-muted">No results</p>';
+
+          resultsDiv.classList.remove('hidden');
+        } catch (e) {
+          errorDiv.textContent = 'Request failed: ' + e.message;
+          errorDiv.classList.remove('hidden');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Search';
+        }
+      }
+    };
+
+    document.querySelector('[data-action="click->captain-playground#search"]')?.addEventListener('click', () => controller.search());
+    document.querySelector('[data-captain-playground-target="query"]')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') controller.search();
+    });
+  });
+</script>

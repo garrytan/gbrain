@@ -23,7 +23,32 @@ class CaptainService
   DATASETS = {
     "washingtonpost.com" => "washpost",
     "nytimes.com" => "nytimes",
-    "sfstandard.com" => "sfstandard"
+    "sfstandard.com" => "sfstandard",
+    "newyorker.com" => "newyorker",
+    "theatlantic.com" => "theatlantic",
+    "latimes.com" => "latimes",
+    "sacbee.com" => "sacbee",
+    "sfchronicle.com" => "sfchronicle",
+    "mercurynews.com" => "sjmercury"
+  }.freeze
+
+  DATASET_GROUPS = {
+    national: %w[washpost nytimes newyorker theatlantic],
+    california: %w[latimes sacbee],
+    bay_area: %w[sfstandard sfchronicle sjmercury]
+  }.freeze
+
+  # Human-readable short labels for datasets (used in admin UI and badges)
+  DATASET_LABELS = {
+    "washpost" => "WaPo",
+    "nytimes" => "NYT",
+    "sfstandard" => "SF Std",
+    "newyorker" => "New Yorker",
+    "theatlantic" => "Atlantic",
+    "latimes" => "LA Times",
+    "sacbee" => "Sac Bee",
+    "sfchronicle" => "SF Chron",
+    "sjmercury" => "Mercury"
   }.freeze
 
   TRANSIENT_ERRORS = [
@@ -51,17 +76,41 @@ class CaptainService
       nil
     end
 
+    # Returns dataset names for a group (e.g. :national, :california, :bay_area).
+    def datasets_for_group(group)
+      DATASET_GROUPS.fetch(group.to_sym)
+    end
+
+    # Check if we're within the daily API call limit.
+    # Delegates to CaptainApiLog with deploy-safe fallback.
+    def within_daily_limit?
+      CaptainApiLog.within_daily_limit?
+    end
+
     # Fetch a specific article by URL.
     # Returns: { title:, author:, date:, content:, chars:, url:, dataset: }
-    def fetch_article(url)
+    def fetch_article(url, caller_name: "unknown", caller_context: nil)
       dataset = dataset_for_url(url)
       raise ClientError.new("Unsupported URL domain: #{url}", status_code: 400) unless dataset
 
+      # Check cache first
+      cache_key = fetch_cache_key(url)
+      cached = Rails.cache.read(cache_key)
+      if cached
+        log_api_call(endpoint: "fetch_article", dataset: dataset, url: url,
+                     caller_name: caller_name, caller_context: caller_context,
+                     result_count: 1, response_time_ms: 0, cache_hit: true)
+        return cached
+      end
+
+      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       encoded_url = ERB::Util.url_encode(url)
       response = with_retry { connection.get("v2/datasets/#{dataset}/#{encoded_url}") }
       handle_errors(response)
+      elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
+
       body = response.body
-      {
+      result = {
         title: body["title"],
         author: body["author"],
         date: body["date"],
@@ -70,18 +119,46 @@ class CaptainService
         url: body["url"],
         dataset: body["dataset"]
       }
+
+      # Cache the result
+      cache_ttl = AppConstants.captain[:cache_ttl_fetch] || 86_400
+      Rails.cache.write(cache_key, result, expires_in: cache_ttl.seconds)
+
+      log_api_call(endpoint: "fetch_article", dataset: dataset, url: url,
+                   caller_name: caller_name, caller_context: caller_context,
+                   result_count: 1, response_time_ms: elapsed_ms, cache_hit: false)
+      result
+    rescue Error => e
+      elapsed_ms ||= 0
+      log_api_call(endpoint: "fetch_article", dataset: dataset || "unknown", url: url,
+                   caller_name: caller_name, caller_context: caller_context,
+                   response_time_ms: elapsed_ms, cache_hit: false,
+                   error: true, error_message: e.message)
+      raise
     end
 
     # Search a dataset by query.
-    # dataset: "washpost", "nytimes", or "sfstandard"
     # Returns: { results: [{ title:, url:, snippet:, date:, source: }], total_results:, query: }
-    def search(dataset, query, limit: 10)
+    def search(dataset, query, limit: 10, caller_name: "unknown", caller_context: nil)
       unless DATASETS.values.include?(dataset)
         raise ClientError.new("Unknown dataset: #{dataset}", status_code: 400)
       end
 
+      # Check cache first
+      cache_key = search_cache_key(dataset, query, limit)
+      cached = Rails.cache.read(cache_key)
+      if cached
+        log_api_call(endpoint: "search", dataset: dataset, query: query,
+                     caller_name: caller_name, caller_context: caller_context,
+                     result_count: cached[:results]&.size || 0, response_time_ms: 0, cache_hit: true)
+        return cached
+      end
+
+      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       response = with_retry { connection.get("v2/datasets/#{dataset}/search", { q: query, limit: limit }) }
       handle_errors(response)
+      elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
+
       body = response.body
       results = (body["results"] || []).map do |r|
         {
@@ -92,20 +169,38 @@ class CaptainService
           source: r["source"]
         }
       end
-      {
+      result = {
         results: results,
         total_results: body["total_results"],
         query: body["query"]
       }
+
+      # Cache the result
+      cache_ttl = AppConstants.captain[:cache_ttl_search] || 3600
+      Rails.cache.write(cache_key, result, expires_in: cache_ttl.seconds)
+
+      log_api_call(endpoint: "search", dataset: dataset, query: query,
+                   caller_name: caller_name, caller_context: caller_context,
+                   result_count: results.size, response_time_ms: elapsed_ms, cache_hit: false)
+      result
+    rescue Error => e
+      elapsed_ms ||= 0
+      log_api_call(endpoint: "search", dataset: dataset || "unknown", query: query,
+                   caller_name: caller_name, caller_context: caller_context,
+                   response_time_ms: elapsed_ms, cache_hit: false,
+                   error: true, error_message: e.message)
+      raise
     end
 
-    # Search all supported datasets for a query in parallel.
-    # Makes 3 parallel HTTP calls (one per dataset). Wall-clock time ≈ slowest single call.
+    # Search specified datasets (or all) for a query in parallel.
+    # datasets: Array of dataset names, defaults to all DATASETS.values
     # Returns combined results across all publishers.
-    def search_all(query, limit_per_dataset: 5)
-      futures = DATASETS.each_value.map do |dataset|
+    def search_all(query, limit_per_dataset: 5, datasets: nil, caller_name: "unknown", caller_context: nil)
+      target_datasets = datasets || DATASETS.values
+
+      futures = target_datasets.map do |dataset|
         Concurrent::Promises.future do
-          { dataset: dataset, result: search(dataset, query, limit: limit_per_dataset) }
+          { dataset: dataset, result: search(dataset, query, limit: limit_per_dataset, caller_name: caller_name, caller_context: caller_context) }
         rescue Error => e
           Rails.logger.warn("[CaptainService] search_all error for #{dataset}: #{e.message}")
           { dataset: dataset, error: "#{dataset}: #{e.message}" }
@@ -172,6 +267,8 @@ class CaptainService
           retry
         end
         raise ServerError.new("Network error after #{MAX_RETRIES} attempts: #{e.class} - #{e.message}", status_code: 0)
+      rescue JSON::ParserError => e
+        raise ServerError.new("Malformed JSON response: #{e.message}", status_code: 0)
       end
     end
 
@@ -194,6 +291,37 @@ class CaptainService
       else
         raise Error, "Captain API error (#{response.status}): #{response.body}"
       end
+    end
+
+    # Log an API call to CaptainApiLog. Never raises — logging failures are silent.
+    def log_api_call(endpoint:, dataset:, caller_name:, caller_context: nil,
+                     query: nil, url: nil, result_count: nil, response_time_ms: nil,
+                     cache_hit: false, error: false, error_message: nil)
+      CaptainApiLog.create!(
+        endpoint: endpoint,
+        dataset: dataset,
+        query: query,
+        url: url,
+        caller_name: caller_name,
+        caller_context: caller_context,
+        result_count: result_count,
+        response_time_ms: response_time_ms,
+        cache_hit: cache_hit,
+        error: error,
+        error_message: error_message
+      )
+    rescue => e
+      Rails.logger.error("[CaptainService] Failed to log API call: #{e.message}")
+    end
+
+    def search_cache_key(dataset, query, limit)
+      digest = Digest::SHA256.hexdigest("#{query}|#{limit}")
+      "captain/search/#{dataset}/#{digest}"
+    end
+
+    def fetch_cache_key(url)
+      normalized = url.to_s.strip.sub(%r{/\z}, "").downcase
+      "captain/fetch/#{Digest::SHA256.hexdigest(normalized)}"
     end
   end
 end

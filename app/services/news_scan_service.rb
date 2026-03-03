@@ -185,8 +185,44 @@ class NewsScanService
       next
     end
 
+    # Captain supplement: search newspaper archives for this channel
+    captain_added = 0
+    if CaptainService.available? && CaptainService.within_daily_limit?
+      begin
+        optimized_query = CaptainQueryOptimizer.optimize(query)
+        captain_result = CaptainService.search_all(
+          optimized_query,
+          limit_per_dataset: (AppConstants.captain[:news_scan_limit_per_dataset] || 2),
+          caller_name: "news_scan",
+          caller_context: "news_scan_#{scan.id}/#{channel.slug}"
+        )
+        captain_result[:results].each do |r|
+          next if r[:url].blank?
+          next if NewsScanArticle.url_seen_recently?(r[:url])
+          next if articles.any? { |a| a.url == r[:url] }
+
+          article = scan.news_scan_articles.create!(
+            channel: channel,
+            url: r[:url],
+            title: r[:title],
+            author: nil,
+            published_date: r[:date],
+            exa_summary: r[:snippet],
+            exa_text: nil
+          )
+          articles << article
+          captain_added += 1
+        rescue ActiveRecord::RecordNotUnique
+          next
+        end
+      rescue CaptainService::Error => e
+        indent { log "Captain supplement failed: #{e.message}" }
+      end
+    end
+
     indent do
-      log "#{channel.display_name}: #{results.length} results → #{articles.length} new articles"
+      captain_note = captain_added > 0 ? " + #{captain_added} Captain" : ""
+      log "#{channel.display_name}: #{results.length} Exa#{captain_note} → #{articles.length} new articles"
     end
 
     articles

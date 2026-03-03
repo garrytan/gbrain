@@ -5,6 +5,7 @@ export interface EvidenceItem {
   url: string;
   date?: string;
   key_quote?: string;
+  source?: string;
 }
 
 export interface Cluster {
@@ -20,7 +21,21 @@ export interface SearchResult {
   clusters: Cluster[];
   query: string;
   article_count: number;
+  source_counts?: { exa: number; captain: number };
 }
+
+// Map Captain dataset domains to short newspaper labels
+const NEWSPAPER_LABELS: Record<string, string> = {
+  'washingtonpost.com': 'WaPo',
+  'nytimes.com': 'NYT',
+  'sfstandard.com': 'SF Std',
+  'newyorker.com': 'New Yorker',
+  'theatlantic.com': 'Atlantic',
+  'latimes.com': 'LA Times',
+  'sacbee.com': 'Sac Bee',
+  'sfchronicle.com': 'SF Chron',
+  'mercurynews.com': 'Mercury',
+};
 
 export function scoreBadgeColor(score: number): string {
   if (score >= 80) return 'bg-green-600';
@@ -34,6 +49,21 @@ export function domainFromUrl(url: string): string {
   } catch {
     return url;
   }
+}
+
+export function newspaperLabel(url: string): string | null {
+  const domain = domainFromUrl(url);
+  return NEWSPAPER_LABELS[domain] || null;
+}
+
+export function sourceCountsSummary(articleCount: number, sourceCounts?: { exa: number; captain: number }): string {
+  if (!sourceCounts || (sourceCounts.exa === 0 && sourceCounts.captain === 0)) {
+    return `${articleCount} articles`;
+  }
+  const parts: string[] = [];
+  if (sourceCounts.exa > 0) parts.push(`${sourceCounts.exa} web`);
+  if (sourceCounts.captain > 0) parts.push(`${sourceCounts.captain} newspaper archives`);
+  return `${articleCount} articles (${parts.join(', ')})`;
 }
 
 export function ClusterCard({ cluster, onAddCluster, onAddUrl }: {
@@ -91,25 +121,33 @@ export function ClusterCard({ cluster, onAddCluster, onAddUrl }: {
       )}
 
       <div className="space-y-1">
-        {cluster.evidence_preview.map((ev, i) => (
-          <div key={i} className="flex items-center gap-2 text-xs" data-testid="evidence-item">
-            {onAddUrl && (
-              <button
-                onClick={() => handleAddUrl(ev.url)}
-                className={`shrink-0 px-1.5 py-0.5 rounded transition-colors ${flashedUrls.has(ev.url) ? 'bg-green-500' : 'bg-white/10 hover:bg-white/20'}`}
-                data-testid="add-url-btn"
-                title="Add this URL"
-              >
-                +
-              </button>
-            )}
-            <a href={ev.url} target="_blank" rel="noopener noreferrer" className="text-blue-300 hover:text-blue-200 truncate">
-              {ev.title || domainFromUrl(ev.url)}
-            </a>
-            <span className="shrink-0 opacity-50">{domainFromUrl(ev.url)}</span>
-            {ev.date && <span className="shrink-0 opacity-40">{ev.date}</span>}
-          </div>
-        ))}
+        {cluster.evidence_preview.map((ev, i) => {
+          const label = newspaperLabel(ev.url);
+          return (
+            <div key={i} className="flex items-center gap-2 text-xs" data-testid="evidence-item">
+              {onAddUrl && (
+                <button
+                  onClick={() => handleAddUrl(ev.url)}
+                  className={`shrink-0 px-1.5 py-0.5 rounded transition-colors ${flashedUrls.has(ev.url) ? 'bg-green-500' : 'bg-white/10 hover:bg-white/20'}`}
+                  data-testid="add-url-btn"
+                  title="Add this URL"
+                >
+                  +
+                </button>
+              )}
+              {label && (
+                <span className="shrink-0 px-1 py-0.5 text-[10px] font-medium rounded bg-blue-500/20 text-blue-300" data-testid="newspaper-badge">
+                  {label}
+                </span>
+              )}
+              <a href={ev.url} target="_blank" rel="noopener noreferrer" className="text-blue-300 hover:text-blue-200 truncate">
+                {ev.title || domainFromUrl(ev.url)}
+              </a>
+              {!label && <span className="shrink-0 opacity-50">{domainFromUrl(ev.url)}</span>}
+              {ev.date && <span className="shrink-0 opacity-40">{ev.date}</span>}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

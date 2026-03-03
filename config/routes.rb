@@ -452,6 +452,10 @@ Rails.application.routes.draw do
     end
     resources :feature_flags, only: [:index, :update]
 
+    resource :captain, only: [:show], controller: "captain" do
+      post :test_query, on: :member
+    end
+
     resource :deliverability, only: [:show], controller: "deliverability" do
       post :run_spam_test, on: :member
       post :cancel_spam_test, on: :member

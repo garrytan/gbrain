@@ -212,6 +212,12 @@ default: &default
   captain:
     chat_rate_limit_per_hour: 100
     max_searches_per_research: 2
+    monthly_budget: 15000
+    global_daily_limit: 500
+    cache_ttl_search: 3600
+    cache_ttl_fetch: 86400
+    news_scan_limit_per_dataset: 2
+    playground_rate_limit_per_hour: 20
 
   rag:
     distance_threshold: 1.0

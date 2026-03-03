@@ -927,7 +927,7 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   end
 
   test "execute_search_newspaper_archives returns formatted results for single outlet" do
-    CaptainService.stubs(:search).with("washpost", "housing reform", limit: 5).returns(
+    CaptainService.stubs(:search).returns(
       results: [
         { title: "Housing Reform Needed", url: "https://washingtonpost.com/1", snippet: "A surprising take...", date: "2026-02-01", source: "washpost" }
       ],
@@ -946,7 +946,7 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   end
 
   test "execute_search_newspaper_archives searches all outlets when no outlet specified" do
-    CaptainService.stubs(:search_all).with("rent control", limit_per_dataset: 3).returns(
+    CaptainService.stubs(:search_all).returns(
       results: [
         { title: "NYT Article", url: "https://nytimes.com/1", snippet: "Rethinking...", source: "nytimes" },
         { title: "WaPo Article", url: "https://washingtonpost.com/1", snippet: "Critical...", source: "washpost" }

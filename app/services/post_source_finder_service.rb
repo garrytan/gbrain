@@ -64,15 +64,22 @@ class PostSourceFinderService
 
     log "[PostSourceFinderService].search! - Exa returned #{articles.length} articles"
 
-    # Supplement with Captain newspaper archives (WaPo, NYT, SF Standard)
+    # Tag Exa articles with source
+    articles.each { |a| a[:source] = "exa" }
+
+    # Supplement with Captain newspaper archives (all 9 outlets)
+    captain_count = 0
     if CaptainService.available?
       begin
-        captain = CaptainService.search_all(query, limit_per_dataset: 3)
+        optimized_query = CaptainQueryOptimizer.optimize(query)
+        captain = CaptainService.search_all(optimized_query, limit_per_dataset: 2,
+          caller_name: "post_source_finder", caller_context: "post_#{@post.id}")
         captain[:results].each do |r|
           articles << { title: r[:title], url: r[:url], published_date: r[:date],
-                        summary: r[:snippet], author: nil, image: nil }
+                        summary: r[:snippet], author: nil, image: nil, source: "captain" }
         end
-        log "[PostSourceFinderService].search! - Captain added #{captain[:results].length} articles"
+        captain_count = captain[:results].length
+        log "[PostSourceFinderService].search! - Captain added #{captain_count} articles"
       rescue CaptainService::Error => e
         log "[PostSourceFinderService].search! - Captain supplement failed: #{e.message}"
       end
@@ -80,7 +87,7 @@ class PostSourceFinderService
 
     if articles.length < MIN_ARTICLES_FOR_CLUSTERING
       log "[PostSourceFinderService].search! - too few articles for clustering (#{articles.length} < #{MIN_ARTICLES_FOR_CLUSTERING})"
-      return { clusters: [], query: query, article_count: articles.length }
+      return { clusters: [], query: query, article_count: articles.length, source_counts: { exa: articles.count { |a| a[:source] == "exa" }, captain: captain_count } }
     end
 
     prompt = build_prompt(articles)
@@ -92,7 +99,8 @@ class PostSourceFinderService
       []
     end
 
-    { clusters: clusters, query: query, article_count: articles.length }
+    exa_count = articles.count { |a| a[:source] == "exa" }
+    { clusters: clusters, query: query, article_count: articles.length, source_counts: { exa: exa_count, captain: captain_count } }
   end
 
   # Normalize a URL to domain + path for dedup comparison.
@@ -111,6 +119,11 @@ class PostSourceFinderService
   private
 
   def normalize_clusters(clusters_data, articles)
+    # Build URL → source lookup for hybrid source recovery
+    @article_source_map = articles.each_with_object({}) do |a, map|
+      map[a[:url].to_s.strip] = a[:source].to_s if a[:url].present?
+    end
+
     clusters_data.filter_map do |data|
       data = data.is_a?(Hash) ? data.with_indifferent_access : data.to_h.with_indifferent_access
 
@@ -135,11 +148,17 @@ class PostSourceFinderService
       ev = ev.is_a?(Hash) ? ev.with_indifferent_access : ev.to_h.with_indifferent_access
       next unless ev[:url].present?
 
+      url = ev[:url].to_s.strip
+
+      # Hybrid source recovery: try LLM's source field first, fall back to URL-matching
+      source = ev[:source].to_s.strip.presence || @article_source_map&.dig(url)
+
       {
         title: ev[:title].to_s.strip,
-        url: ev[:url].to_s.strip,
+        url: url,
         date: ev[:date].to_s.strip.presence,
-        key_quote: ev[:key_quote].to_s.strip.presence
+        key_quote: ev[:key_quote].to_s.strip.presence,
+        source: source
       }
     end
   end
@@ -228,14 +247,21 @@ class PostSourceFinderService
 
     log "[PostSourceFinderService].standalone_search! - Exa returned #{articles.length} articles"
 
+    # Tag Exa articles with source
+    articles.each { |a| a[:source] = "exa" }
+
+    captain_count = 0
     if CaptainService.available?
       begin
-        captain = CaptainService.search_all(query, limit_per_dataset: 3)
+        optimized_query = CaptainQueryOptimizer.optimize(query)
+        captain = CaptainService.search_all(optimized_query, limit_per_dataset: 2,
+          caller_name: "post_source_finder", caller_context: "standalone")
         captain[:results].each do |r|
           articles << { title: r[:title], url: r[:url], published_date: r[:date],
-                        summary: r[:snippet], author: nil, image: nil }
+                        summary: r[:snippet], author: nil, image: nil, source: "captain" }
         end
-        log "[PostSourceFinderService].standalone_search! - Captain added #{captain[:results].length} articles"
+        captain_count = captain[:results].length
+        log "[PostSourceFinderService].standalone_search! - Captain added #{captain_count} articles"
       rescue CaptainService::Error => e
         log "[PostSourceFinderService].standalone_search! - Captain supplement failed: #{e.message}"
       end
@@ -243,7 +269,7 @@ class PostSourceFinderService
 
     if articles.length < MIN_ARTICLES_FOR_CLUSTERING
       log "[PostSourceFinderService].standalone_search! - too few articles (#{articles.length} < #{MIN_ARTICLES_FOR_CLUSTERING})"
-      return { clusters: [], query: query, article_count: articles.length }
+      return { clusters: [], query: query, article_count: articles.length, source_counts: { exa: articles.count { |a| a[:source] == "exa" }, captain: captain_count } }
     end
 
     prompt = build_standalone_prompt(query, articles)
@@ -251,7 +277,8 @@ class PostSourceFinderService
 
     clusters = clusters_data ? normalize_clusters(clusters_data, articles) : []
 
-    { clusters: clusters, query: query, article_count: articles.length }
+    exa_count = articles.count { |a| a[:source] == "exa" }
+    { clusters: clusters, query: query, article_count: articles.length, source_counts: { exa: exa_count, captain: captain_count } }
   end
 
   def build_standalone_prompt(query, articles)
@@ -293,11 +320,12 @@ class PostSourceFinderService
     PROMPT
   end
 
-  # Format Exa result hashes for the LLM prompt.
-  # Exa results have: title, url, published_date, author, summary, text
+  # Format article hashes for the LLM prompt.
+  # Articles have: title, url, published_date, author, summary, text, source
   def format_articles(articles)
     articles.map.with_index(1) do |article, i|
-      lines = ["[Article #{i} — ID: #{i}]"]
+      source_label = article[:source] == "captain" ? " (newspaper archive)" : ""
+      lines = ["[Article #{i} — ID: #{i}#{source_label}]"]
       lines << "Title: #{article[:title]}" if article[:title].present?
       lines << "URL: #{article[:url]}"
       lines << "Published: #{article[:published_date].respond_to?(:strftime) ? article[:published_date].strftime('%Y-%m-%d') : article[:published_date]}" if article[:published_date]

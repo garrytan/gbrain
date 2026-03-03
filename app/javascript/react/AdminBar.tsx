@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PostStatus, GenerationStatus, StepInfo, Tier } from './types';
 import { PROCESSING_STATUSES } from './types';
-import { ClusterCard, scoreBadgeColor, domainFromUrl } from './shared/SourceClusters';
+import { ClusterCard, scoreBadgeColor, domainFromUrl, sourceCountsSummary } from './shared/SourceClusters';
 import type { Cluster, SearchResult, EvidenceItem } from './shared/SourceClusters';
 
 interface Channel {
@@ -371,11 +371,11 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
       {status === 'complete' && result && (
         <div data-testid="source-finder-results">
           {result.clusters.length === 0 ? (
-            <p className="text-xs opacity-60">No supplementary sources found ({result.article_count} articles searched).</p>
+            <p className="text-xs opacity-60">No supplementary sources found ({sourceCountsSummary(result.article_count, result.source_counts)} searched).</p>
           ) : (
             <>
               <p className="text-xs opacity-60 mb-2">
-                {result.clusters.length} cluster{result.clusters.length !== 1 ? 's' : ''} from {result.article_count} articles
+                {result.clusters.length} cluster{result.clusters.length !== 1 ? 's' : ''} from {sourceCountsSummary(result.article_count, result.source_counts)}
               </p>
               {result.clusters.map((cluster, i) => (
                 <ClusterCard

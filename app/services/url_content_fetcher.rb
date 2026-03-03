@@ -264,7 +264,7 @@ class UrlContentFetcher
       log "[UrlContentFetcher].fetch_via_captain - #{@url.truncate(60)}"
     end
 
-    result = CaptainService.fetch_article(@url)
+    result = CaptainService.fetch_article(@url, caller_name: "url_fetcher", caller_context: "source_#{@source&.id}")
 
     # Guard: Captain returned no content — treat as failure, fall through to Firecrawl
     if result[:content].blank?

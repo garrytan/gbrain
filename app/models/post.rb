@@ -39,6 +39,7 @@ class Post < ApplicationRecord
   has_many :post_versions, dependent: :destroy
   has_many :story_posts, dependent: :destroy
   belongs_to :article_idea, optional: true
+  has_many :article_ideas, dependent: :nullify
   has_many :stories, through: :story_posts
   has_many :x_threads, dependent: :destroy
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
