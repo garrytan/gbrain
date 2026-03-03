@@ -1,65 +1,29 @@
 namespace :geoip do
-  desc "Download MaxMind GeoLite2-City database"
+  desc "Download GeoLite2-City database (S3 cache first, MaxMind fallback)"
   task download: :environment do
-    require "net/http"
-    require "fileutils"
+    service = GeoipRefreshService.new
+    source = service.download!
+    puts "GeoIP database downloaded from #{source}."
+  end
 
-    license_key = Rails.application.credentials.dig(:maxmind, :license_key)
-    unless license_key
-      puts "ERROR: MaxMind license key not found in credentials."
-      puts "Add it with: bin/rails credentials:edit"
-      puts "  maxmind:"
-      puts "    license_key: YOUR_KEY"
-      exit 1
-    end
+  desc "Download GeoLite2-City database directly from MaxMind"
+  task download_from_maxmind: :environment do
+    GeoipRefreshService.new.download_from_maxmind!
+    puts "GeoIP database downloaded from MaxMind."
+  end
 
-    dest = Rails.root.join("db/data")
-    FileUtils.mkdir_p(dest)
+  desc "Upload local GeoLite2-City.mmdb to S3 cache"
+  task upload_to_s3: :environment do
+    cdn_url = GeoipRefreshService.new.upload_to_s3!
+    puts "GeoIP database uploaded. CDN: #{cdn_url}"
+  end
 
-    url = "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-City&license_key=#{license_key}&suffix=tar.gz"
-    tar_path = dest.join("GeoLite2-City.tar.gz")
-
-    puts "Downloading GeoLite2-City database..."
-    download_uri = URI(url)
-    max_redirects = 5
-    max_redirects.times do
-      Net::HTTP.start(download_uri.host, download_uri.port, use_ssl: download_uri.scheme == "https") do |http|
-        request = Net::HTTP::Get.new(download_uri)
-        http.request(request) do |response|
-          case response
-          when Net::HTTPSuccess
-            File.open(tar_path, "wb") do |file|
-              response.read_body { |chunk| file.write(chunk) }
-            end
-            download_uri = nil # signal success
-          when Net::HTTPRedirection
-            download_uri = URI(response["location"])
-            puts "Following redirect to #{download_uri.host}..."
-          else
-            puts "ERROR: Download failed with HTTP #{response.code}"
-            puts response.body
-            exit 1
-          end
-        end
-      end
-      break if download_uri.nil?
-    end
-    if download_uri
-      puts "ERROR: Too many redirects"
-      exit 1
-    end
-
-    puts "Extracting..."
-    system("tar", "-xzf", tar_path.to_s, "-C", dest.to_s, "--strip-components=1", "--include=*.mmdb")
-    File.delete(tar_path) if File.exist?(tar_path)
-
-    if File.exist?(dest.join("GeoLite2-City.mmdb"))
-      puts "Done. Database saved to #{dest.join('GeoLite2-City.mmdb')}"
-      GeoipService.reset!
-    else
-      puts "ERROR: .mmdb file not found after extraction"
-      exit 1
-    end
+  desc "Download from MaxMind and upload to S3 (full refresh)"
+  task refresh: :environment do
+    service = GeoipRefreshService.new
+    service.download_from_maxmind!
+    cdn_url = service.upload_to_s3!
+    puts "GeoIP database refreshed. CDN: #{cdn_url}"
   end
 
   desc "Backfill GeoIP lat/lng/city/country on existing sessions"

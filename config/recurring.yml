@@ -128,6 +128,13 @@ production:
     queue: bulk
     schedule: at 4am every day
 
+  # GeoIP database refresh - download from MaxMind and upload to S3 weekly
+  # MaxMind updates Tuesdays, so Wednesday gives a day buffer
+  geoip_refresh_weekly:
+    class: GeoipRefreshJob
+    queue: low
+    schedule: every Wednesday at 2am
+
   # Story Finder news scan - 3x/day (6am, noon, 6pm PT)
   # Searches Exa per channel, clusters with Sonnet, scores story pitches
   news_scan_morning:
