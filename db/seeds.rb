@@ -3,9 +3,15 @@ admin = User.find_or_create_by!(email_address: "admin@garryslist.org") do |user|
   user.name = "Admin"
   user.password = "password123"
   user.admin = true
-  user.verification_status = "verified"
 end
 puts "Admin user created: admin@garryslist.org / password123"
+
+User.find_or_create_by!(email_address: "sanjana@garryslist.org") do |user|
+  user.name = "Sanjana Friedman"
+  user.password = "C0mmonS3nse1776"
+  user.admin = true
+end
+puts "Admin user created: sanjana@garryslist.org"
 
 # Create a sample team member
 if TeamMember.count == 0
