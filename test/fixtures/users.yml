@@ -38,6 +38,7 @@ garry_tan:
   password_digest: <%= password_digest %>
   name: Garry Tan
   admin: true
+  contributing_writer: true
   accepted_tos_at: <%= Time.current %>
 
 passwordless_user:

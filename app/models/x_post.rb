@@ -206,12 +206,13 @@ class XPost < ApplicationRecord
     end
   end
 
-  # Eligible = from Garry's timeline (has x_account), not a thread continuation
+  # Eligible = from a contributing writer's timeline (x_account linked to a writer), not a thread continuation
   scope :eligible, -> {
     joins(:x_account)
-      .where(x_accounts: { is_garry: true })
+      .where.not(x_accounts: { writer_id: nil })
       .where(in_reply_to_id: nil)
   }
+  scope :for_user, ->(user) { joins(:x_account).where(x_accounts: { writer_id: user.id }) }
   scope :discovered, -> { where(x_account_id: nil) }
 
   scope :unclassified, -> { eligible.where(classified_at: nil) }
@@ -236,7 +237,7 @@ class XPost < ApplicationRecord
   end
 
   def eligible?
-    x_account&.is_garry? && in_reply_to_id.nil?
+    x_account&.writer_id.present? && in_reply_to_id.nil?
   end
 
   def repost?

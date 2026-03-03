@@ -602,4 +602,118 @@ class XPostTest < ActiveSupport::TestCase
     assert_nil XPost.extract_tweet_id(nil)
     assert_nil XPost.extract_tweet_id("")
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Multi-user eligible scope regression
+  # ─────────────────────────────────────────────────────────
+
+  test "eligible scope includes x_posts from x_accounts with a writer" do
+    garry = users(:garry_tan)
+    garry_account = x_accounts(:garrytan)
+    assert_equal garry.id, garry_account.writer_id, "Fixture: garrytan x_account should have writer_id set"
+
+    eligible_post = XPost.create!(
+      tweet_id: "eligible_writer_test",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Writer's tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: garry_account,
+      in_reply_to_id: nil
+    )
+
+    assert XPost.eligible.include?(eligible_post), "Tweet from x_account with writer should be eligible"
+  end
+
+  test "eligible scope excludes x_posts from x_accounts without a writer" do
+    non_writer_account = x_accounts(:growsf)
+    assert_nil non_writer_account.writer_id, "Fixture: growsf x_account should have no writer"
+
+    ineligible_post = XPost.create!(
+      tweet_id: "ineligible_no_writer",
+      author_username: "growsf",
+      author_id: "222",
+      text: "Org tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: non_writer_account
+    )
+
+    assert_not XPost.eligible.include?(ineligible_post), "Tweet from x_account without writer should not be eligible"
+  end
+
+  test "eligible scope excludes replies even from writer accounts" do
+    garry_account = x_accounts(:garrytan)
+
+    # Create parent tweet first (in_reply_to_id is a FK)
+    parent = XPost.create!(
+      tweet_id: "parent_for_reply_test",
+      author_username: "someone",
+      author_id: "999",
+      text: "Parent tweet",
+      tweeted_at: 2.days.ago,
+      raw_api_response: {}
+    )
+
+    reply_post = XPost.create!(
+      tweet_id: "reply_from_writer",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "This is a reply",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: garry_account,
+      in_reply_to: parent
+    )
+
+    assert_not XPost.eligible.include?(reply_post), "Replies should not be eligible even from writer accounts"
+  end
+
+  test "eligible? instance method matches eligible scope" do
+    garry_account = x_accounts(:garrytan)
+
+    eligible_post = XPost.create!(
+      tweet_id: "eligible_instance_test",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Test",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: garry_account,
+      in_reply_to_id: nil
+    )
+
+    assert eligible_post.eligible?, "Instance method should agree with scope"
+    assert XPost.eligible.include?(eligible_post), "Scope should include this post"
+  end
+
+  test "for_user scope returns tweets from user's x_accounts" do
+    garry = users(:garry_tan)
+    garry_account = x_accounts(:garrytan)
+
+    garry_post = XPost.create!(
+      tweet_id: "for_user_test",
+      author_username: "garrytan",
+      author_id: "111",
+      text: "Garry's tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: garry_account
+    )
+
+    other_post = XPost.create!(
+      tweet_id: "for_user_other",
+      author_username: "growsf",
+      author_id: "222",
+      text: "Other tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: x_accounts(:growsf)
+    )
+
+    results = XPost.for_user(garry)
+    assert results.include?(garry_post), "for_user should include tweets from user's x_accounts"
+    assert_not results.include?(other_post), "for_user should exclude tweets from other x_accounts"
+  end
 end

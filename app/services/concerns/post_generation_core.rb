@@ -409,9 +409,11 @@ module PostGenerationCore
   #   priority queries           prompt appendix
   #
   def prior_generation_insights
-    return nil unless @post&.structured_content&.dig("meta").present?
+    return nil unless @post&.structured_content.is_a?(Hash)
 
     meta = @post.structured_content["meta"]
+    meta = JSON.parse(meta) rescue nil if meta.is_a?(String)
+    return nil unless meta.is_a?(Hash)
     outline = @post.outline || {}
     {
       prior_title: @post.title,
@@ -677,6 +679,16 @@ module PostGenerationCore
 
     input = tool_use[:input]
     structured = input.is_a?(Hash) ? input.deep_symbolize_keys : input.to_h.deep_symbolize_keys
+
+    # Normalize nested object fields that LLMs sometimes return as JSON strings
+    %i[meta call_to_action].each do |key|
+      next unless structured[key].is_a?(String)
+      structured[key] = begin
+        JSON.parse(structured[key]).deep_symbolize_keys
+      rescue JSON::ParserError
+        nil
+      end
+    end
 
     # Format the raw response as JSON for storage
     raw_response = JSON.pretty_generate(tool_use[:input])

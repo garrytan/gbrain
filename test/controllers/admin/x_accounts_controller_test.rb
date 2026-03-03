@@ -57,7 +57,7 @@ class Admin::XAccountsControllerTest < ActionDispatch::IntegrationTest
       }
     }
     account = XAccount.last
-    assert_equal "999888777", account.user_id
+    assert_equal "999888777", account.user_id.to_s
     assert_equal "Looked Up User", account.display_name
   end
 

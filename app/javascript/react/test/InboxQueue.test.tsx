@@ -220,7 +220,7 @@ describe('InboxQueue', () => {
   });
 
   afterEach(() => {
-    apiFetchMock.mockReset();
+    apiFetchMock.mockClear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     window.location.hash = '';

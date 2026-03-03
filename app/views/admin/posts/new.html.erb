@@ -144,9 +144,9 @@
         <div class="post-form">
           <%= form_with url: generate_from_urls_admin_posts_path, method: :post do |form| %>
             <div style="margin-bottom: 20px;">
-              <%= form.label :prompt, "Instructions & URLs", class: "form-label" %>
+              <%= form.label :prompt, "Instructions (+ optional URLs)", class: "form-label" %>
               <%= form.text_area :prompt, rows: 8, class: "form-input", style: "font-family: 'Source Sans 3', monospace; line-height: 1.6;", placeholder: "Write about the new housing policy. Focus on the zoning\nreform angle and compare with last week's Board vote.\n\nhttps://x.com/garrytan/status/1234567890\nhttps://sfchronicle.com/housing/article/new-zoning-law.html\nhttps://youtube.com/watch?v=abc123", data: { controller: "autoresize" } %>
-              <p class="form-hint">Describe what you want. Paste URLs for source material — tweets, articles, YouTube, PDFs.</p>
+              <p class="form-hint">Describe what you want to write about. Optionally paste URLs — tweets, articles, YouTube, PDFs. No URLs? AI will research via search.</p>
             </div>
 
             <%# ── Sanjana Mode (Outline Only) ── %>

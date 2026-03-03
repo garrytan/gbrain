@@ -10,9 +10,17 @@
       <span class="text-water text-[11px] mr-1"><%= current_user.email_address %></span>
     <% end %>
 
-    <%= button_to "Admin", dev_login_path(role: "admin"), method: :post,
-        class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.admin? ? 'bg-white text-earth-dark' : 'text-water-light hover:text-white hover:bg-hills/30'}",
-        data: { turbo_submits_with: "..." } %>
+    <% admin_users = User.where(admin: true).where.not(email_address: "admin@garryslist.org").order(:email_address) %>
+    <form action="<%= dev_login_path %>" method="post" style="display:inline-flex; align-items:center;">
+      <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
+      <input type="hidden" name="role" value="admin">
+      <select name="email" onchange="this.form.submit()" class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer <%= current_user&.admin? ? 'text-white' : 'text-water-light' %>">
+        <option value="" disabled <%= current_user&.admin? ? '' : 'selected' %>>Admin...</option>
+        <% admin_users.each do |u| %>
+          <option value="<%= u.email_address %>" <%= current_user&.email_address == u.email_address ? 'selected' : '' %>><%= u.name.presence || u.email_address.split('@').first.capitalize %></option>
+        <% end %>
+      </select>
+    </form>
 
     <%= button_to "Member", dev_login_path(role: "approved"), method: :post,
         class: "px-2 py-0.5 rounded text-[11px] font-medium transition-colors #{current_user&.member? && !current_user&.admin? ? 'bg-white text-earth-dark' : 'text-water-light hover:text-white hover:bg-hills/30'}",

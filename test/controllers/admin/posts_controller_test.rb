@@ -1893,13 +1893,15 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal @admin, created_post.author
   end
 
-  test "generate_from_urls with no urls shows error" do
-    assert_no_difference "Post.count" do
+  test "generate_from_urls without urls creates post using search" do
+    assert_difference "Post.count", 1 do
       post generate_from_urls_admin_posts_path, params: { prompt: "Just write about housing" }
     end
 
-    assert_redirected_to new_admin_post_path
-    assert_match /at least one URL/i, flash[:alert]
+    created_post = Post.order(:created_at).last
+    assert_redirected_to edit_admin_post_path(created_post)
+    assert_equal "generating", created_post.generation_status
+    assert_equal "Just write about housing", created_post.user_prompt
   end
 
   test "generate_from_urls with empty prompt shows error" do

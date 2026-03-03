@@ -14,6 +14,13 @@ class AdminMailer < ApplicationMailer
     )
   end
 
+  def post_draft_ready(post)
+    @post = post
+    @author = post.author
+    @review_url = edit_admin_post_url(post)
+    mail(to: @author.email_address, subject: "Draft ready: #{post.title.truncate(60)}")
+  end
+
   def weekly_knowledge_gaps(gaps, period_start:, period_end:)
     @gaps = gaps
     @period_start = period_start

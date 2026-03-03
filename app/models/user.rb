@@ -41,6 +41,7 @@ class User < ApplicationRecord
   has_many :user_notes, dependent: :destroy
   has_many :authored_notes, class_name: "UserNote", foreign_key: :author_id, dependent: :nullify
   has_many :article_ideas, dependent: :destroy
+  has_many :x_accounts, foreign_key: :writer_id
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days
@@ -54,6 +55,7 @@ class User < ApplicationRecord
   validates :email_frequency, inclusion: { in: EMAIL_FREQUENCIES }, allow_nil: true
 
   scope :admins, -> { where(admin: true) }
+  scope :contributing_writers, -> { where(contributing_writer: true) }
   scope :verified, -> { joins(:membership).where(memberships: { status: "active" }) }
   scope :pending_review, -> { joins(:membership).where(memberships: { status: "applied" }) }
   scope :legacy_subscribers, -> { where("signup_metadata->>'signup_source' = ?", "legacy_subscriber") }

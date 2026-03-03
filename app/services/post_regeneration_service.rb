@@ -74,6 +74,9 @@ class PostRegenerationService
       # Update channel classifications (replace old ones)
       save_channel_classifications(@post, result[:structured][:channels], replace: true)
 
+      # Email author when generation completes (skip Part A of LFG→MEGA chain)
+      AdminMailer.post_draft_ready(@post).deliver_later unless @preserve_async_fields
+
     rescue PostResearchService::ResearchFailedError => e
       # Research phase incomplete
       @post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)

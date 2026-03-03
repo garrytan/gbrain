@@ -11,6 +11,11 @@ class Admin::PostsController < Admin::BaseController
 
   def pending
     posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
+    if params[:author_id].present?
+      @author_filter = User.find_by(id: params[:author_id].to_i)
+      posts = posts.where(author_id: @author_filter.id) if @author_filter
+    end
+    @writer_x_account = (@author_filter || User.garry_tan)&.x_accounts&.active&.first
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -21,6 +26,10 @@ class Admin::PostsController < Admin::BaseController
 
   def rejected
     posts = Post.rejected.newest_first.includes(:author, :content_bundle, post_authors: :user)
+    if params[:author_id].present?
+      @author_filter = User.find_by(id: params[:author_id].to_i)
+      posts = posts.where(author_id: @author_filter.id) if @author_filter
+    end
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -56,6 +65,19 @@ class Admin::PostsController < Admin::BaseController
         format.html { redirect_back fallback_location: pending_admin_posts_path, alert: "Garry's X account not found" }
       end
     end
+  end
+
+  def sync_x_account
+    user = User.find(params[:user_id])
+    accounts = user.x_accounts.active
+    if accounts.any?
+      accounts.each { |xa| XIngestionJob.perform_later(xa.id) }
+      redirect_back fallback_location: pending_admin_posts_path, notice: "Sync started for #{user.display_name}"
+    else
+      redirect_back fallback_location: pending_admin_posts_path, alert: "No active X accounts for #{user.display_name}"
+    end
+  rescue ActiveRecord::RecordNotFound
+    redirect_back fallback_location: pending_admin_posts_path, alert: "User not found"
   end
 
   def show
@@ -123,14 +145,7 @@ class Admin::PostsController < Admin::BaseController
 
   def generate_from_urls
     outline_only = params[:outline_only] == "1"
-    prompt = params[:prompt].to_s
-
-    if outline_only
-      post = PostCreationService.new(prompt: prompt, author: current_user, outline_only: true).create!
-    else
-      post = PostFromUrlsService.new(prompt: prompt, author: current_user).create!
-    end
-
+    post = PostCreationService.new(prompt: params[:prompt].to_s, author: current_user, outline_only: outline_only).create!
     redirect_to edit_admin_post_path(post), notice: "Generation started — you'll see progress below."
   rescue ArgumentError => e
     redirect_back fallback_location: new_admin_post_path, alert: e.message

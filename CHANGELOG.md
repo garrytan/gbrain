@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.12.1.0] - 2026-03-03
+
+### Added
+- **Multi-user content pipeline** — `XAccount.writer_id` FK links X accounts to contributing writers; `PostGenerationService` derives author from X pipeline chain (`bundle → content_source → x_post → x_account → writer`) instead of hardcoding Garry; Sentry alert on author fallback
+- **Admin AuthorQueue nav** — "Pending Posts" top-level nav section with per-author sub-items showing pending counts, per-author filtering on pending/rejected views, per-author sync buttons
+- **Writer portal** — new `Writer::` namespace at `/writer/` where contributing writers can view their posts (pending/published/rejected), self-manage content; all queries scoped to `current_user.posts` (IDOR-proof)
+- **Contributing writer role** — `users.contributing_writer` boolean, `User.contributing_writers` scope; Garry and Sanjana seeded as contributing writers in migration
+- **Draft ready email notification** — `AdminMailer#post_draft_ready` emails the post's author when generation completes; fires on X pipeline first-gen, manual regen, reingest, and PostCreationService; LFG→MEGA Part A skipped (guard on `preserve_async_fields`)
+- **Dev toolbar admin dropdown** — select-based admin quick-login replaces individual buttons; dynamic X sync/connect buttons per writer
+
+### Changed
+- **XPost.eligible scope** — `is_garry: true` → `writer_id IS NOT NULL`; any X account linked to a contributing writer now feeds the content pipeline
+- **Admin nav structure** — split into "Pending Posts" (per-author queues + rejected) and "Posts" (published + archived) top-level sections
+- **Generate form accepts optional URLs** — `PostCreationService` used directly instead of `PostFromUrlsService`; no-URL prompts use AI search instead of erroring
+
+### Fixed
+- **LLM tool-use JSON string fields** — `meta` and `call_to_action` returned as serialized JSON strings now normalized to Hashes; guards `.dig` calls to prevent `NoMethodError` on String (root cause of Post #898 failure)
+
 ## [1.11.13.0] - 2026-03-03
 
 ### Added

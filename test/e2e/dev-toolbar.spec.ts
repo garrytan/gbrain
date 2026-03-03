@@ -1,8 +1,15 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, Page } from '@playwright/test';
 
 // Fixture data — must match test/fixtures/*.yml
 const ADMIN_EMAIL = 'garry@garryslist.org';
 const MEMBER_EMAIL = 'verified@example.com';
+
+// Helper: select an admin from the dev toolbar dropdown and wait for reload
+async function selectAdmin(page: Page, email: string) {
+  const toolbar = page.locator('[data-testid="dev-toolbar"]');
+  await toolbar.locator('select[name="email"]').selectOption(email);
+  await page.waitForURL('/');
+}
 
 test.describe('Dev toolbar', () => {
   test('toolbar is visible with DEV badge', async ({ page }) => {
@@ -12,15 +19,14 @@ test.describe('Dev toolbar', () => {
     await expect(toolbar).toContainText('DEV');
   });
 
-  test('quick login as admin and see Admin nav link', async ({ page }) => {
+  test('quick login as Garry via admin dropdown and see Admin nav link', async ({ page }) => {
     await page.goto('/');
 
-    // Click the Admin button in the dev toolbar
-    const toolbar = page.locator('[data-testid="dev-toolbar"]');
-    await toolbar.getByRole('button', { name: 'Admin' }).click();
+    // Select Garry from the admin dropdown
+    await selectAdmin(page, ADMIN_EMAIL);
 
     // Should reload and now show admin link in navbar
-    await page.waitForURL('/');
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
     await expect(page.locator('nav').getByRole('link', { name: 'Admin' })).toBeVisible({ timeout: 5000 });
     // Toolbar should show the admin email
     await expect(toolbar).toContainText(ADMIN_EMAIL);
@@ -53,10 +59,9 @@ test.describe('Dev toolbar', () => {
   test('logout clears session', async ({ page }) => {
     await page.goto('/');
 
-    // First login as admin
+    // First login as Garry via dropdown
+    await selectAdmin(page, ADMIN_EMAIL);
     const toolbar = page.locator('[data-testid="dev-toolbar"]');
-    await toolbar.getByRole('button', { name: 'Admin' }).click();
-    await page.waitForURL('/');
     await expect(toolbar).toContainText(ADMIN_EMAIL);
 
     // Now logout
@@ -100,9 +105,8 @@ test.describe('Dev toolbar', () => {
     await page.goto('/');
     const toolbar = page.locator('[data-testid="dev-toolbar"]');
 
-    // Login as admin
-    await toolbar.getByRole('button', { name: 'Admin' }).click();
-    await page.waitForURL('/');
+    // Login as Garry via dropdown
+    await selectAdmin(page, ADMIN_EMAIL);
     await expect(toolbar).toContainText(ADMIN_EMAIL);
 
     // Switch to member (no logout needed)

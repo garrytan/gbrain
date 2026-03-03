@@ -6,6 +6,7 @@ garrytan:
   display_name: Garry Tan
   organization: null
   is_garry: true
+  writer: garry_tan
   active: true
   last_tweet_id: null
   last_synced_at: null

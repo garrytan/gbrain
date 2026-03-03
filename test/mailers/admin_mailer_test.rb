@@ -136,6 +136,77 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_not_includes html, "Flags"
   end
 
+  # Post draft ready email tests
+  test "post_draft_ready sends to post author only" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "SF Housing Crisis Deepens",
+      subtitle: "New data shows alarming trends",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+
+    assert_equal [author.email_address], email.to
+  end
+
+  test "post_draft_ready subject includes truncated title" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "A Very Long Title That Should Be Truncated Because It Exceeds Sixty Characters In Length",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+
+    assert_includes email.subject, "Draft ready:"
+    assert email.subject.length <= 80, "Subject too long: #{email.subject.length} chars"
+  end
+
+  test "post_draft_ready HTML body includes title and review link" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      subtitle: "BART extends to San Jose",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+    html = email.html_part.body.to_s
+
+    assert_includes html, "Bay Area Transit Expansion"
+    assert_includes html, "BART extends to San Jose"
+    assert_includes html, author.name
+    assert_includes html, "Review Draft"
+  end
+
+  test "post_draft_ready text part includes title and review URL" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+    text = email.text_part.body.to_s
+
+    assert_includes text, "Bay Area Transit Expansion"
+    assert_includes text, author.name
+    assert_includes text, "Review:"
+  end
+
   # Knowledge gaps email tests
   test "weekly_knowledge_gaps sends to admins" do
     gaps = [

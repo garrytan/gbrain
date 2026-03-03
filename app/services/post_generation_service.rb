@@ -21,19 +21,19 @@ class PostGenerationService
     # Create or reuse draft post (race safety: another job may have created one)
     draft_title = "Draft: #{@bundle.display_headline || @bundle.root_content_source.raw_content.to_s.truncate(50)}"
     post = nil
+    author = derive_author
     begin
       Post.transaction(requires_new: true) do
-        garry = User.garry_tan
         post = Post.create!(
           content_bundle: @bundle,
-          author: garry,
+          author: author,
           title: draft_title,
           status: :draft,
           generation_status: :generating,
           visibility: :public,
           display_date: @bundle.root_content_source&.published_at
         )
-        post.post_authors.create!(user_id: garry.id, position: 0)
+        post.post_authors.create!(user_id: author.id, position: 0)
       end
     rescue ActiveRecord::RecordNotUnique
       # Another job already created a post for this bundle — reuse it
@@ -75,6 +75,9 @@ class PostGenerationService
       # Save channel classifications
       save_channel_classifications(post, result[:structured][:channels])
 
+      # Notify author that their draft is ready for review
+      AdminMailer.post_draft_ready(post).deliver_later
+
     rescue PostResearchService::ResearchFailedError => e
       # Research phase incomplete
       post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
@@ -104,5 +107,20 @@ class PostGenerationService
     end
 
     post
+  end
+
+  private
+
+  # Derive author from the bundle's X pipeline chain.
+  # Falls back to Garry with Sentry alert if chain is broken.
+  def derive_author
+    author = @bundle.root_content_source&.x_post&.x_account&.writer
+    unless author
+      Rails.logger.warn "[PostGeneration] Bundle #{@bundle.id}: no x_account writer, falling back to Garry"
+      Sentry.capture_message("PostGeneration author fallback", extra: { bundle_id: @bundle.id }) if defined?(Sentry)
+      author = User.garry_tan
+    end
+    raise "Cannot determine post author for bundle #{@bundle.id}" unless author
+    author
   end
 end

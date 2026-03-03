@@ -1,0 +1,41 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex items-center gap-3 mb-4">
+    <%= link_to "← My Posts", writer_posts_path, class: "link text-sm" %>
+  </div>
+
+  <div class="card p-6">
+    <h1 class="text-xl font-semibold mb-2"><%= @post.title %></h1>
+    <% if @post.subtitle.present? %>
+      <p style="color: var(--hills); font-size: 14px; margin-bottom: 16px;"><%= @post.subtitle %></p>
+    <% end %>
+
+    <div class="flex items-center gap-3 mb-4">
+      <% case @post.status %>
+      <% when "pending_review" %>
+        <span class="badge badge-warning">Pending Review</span>
+      <% when "published" %>
+        <span class="badge badge-success">Published</span>
+      <% when "rejected" %>
+        <span class="badge badge-danger">Rejected</span>
+      <% else %>
+        <span class="badge badge-neutral"><%= @post.status.humanize %></span>
+      <% end %>
+      <span style="color: var(--hills); font-size: 12px;"><%= (@post.display_date || @post.created_at)&.strftime("%b %d, %Y") %></span>
+    </div>
+
+    <% if @post.tldr.present? %>
+      <div style="padding: 12px; background: var(--fog); border-radius: 6px; margin-bottom: 16px; font-size: 13px;">
+        <strong>TL;DR:</strong> <%= @post.tldr %>
+      </div>
+    <% end %>
+
+    <div class="flex gap-2">
+      <% if @post.pending_review? || @post.draft? %>
+        <%= link_to "Edit in Admin", edit_admin_post_path(@post), class: "btn btn-primary", target: "_blank" %>
+      <% end %>
+      <% if @post.published? %>
+        <%= link_to "View on Site", post_path(@post), class: "btn btn-secondary", target: "_blank" %>
+      <% end %>
+    </div>
+  </div>
+</div>

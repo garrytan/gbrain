@@ -6,7 +6,7 @@ class Dev::SessionsController < ApplicationController
   def create
     user = case params[:role]
     when "admin"
-      User.find_by(email_address: "garry@garryslist.org")
+      User.find_by(email_address: params[:email]) if params[:email].present?
     when "approved"
       # Membership statuses are plain strings: draft/applied/approved/active/expired/rejected
       # "member?" = active? || approved?

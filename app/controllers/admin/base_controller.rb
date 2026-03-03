@@ -11,6 +11,10 @@ class Admin::BaseController < ApplicationController
 
   def set_nav_counts
     counts = Rails.cache.fetch("admin/nav_counts", expires_in: 5.minutes) do
+      writers = User.contributing_writers.select(:id, :name, :email_address).to_a
+      pending_by_author = Post.pending_review.group(:author_id).count
+      rejected_by_author = Post.rejected.group(:author_id).count
+
       {
         pending: Post.pending_review.count,
         generating_failed: Post.generating_or_failed.count,
@@ -18,7 +22,10 @@ class Admin::BaseController < ApplicationController
         needs_review_replies: Admin::InboxController.needs_review_count,
         draft_stories: Story.draft.count,
         scheduled_threads: XThread.scheduled.count,
-        pending_comments: Comment.pending_approval.count
+        pending_comments: Comment.pending_approval.count,
+        pending_by_author: pending_by_author,
+        rejected_by_author: rejected_by_author,
+        contributing_writers: writers.map { |w| { id: w.id, name: w.display_name, email: w.email_address } }
       }
     end || {}
 
@@ -29,5 +36,8 @@ class Admin::BaseController < ApplicationController
     @draft_stories_count = counts[:draft_stories]
     @scheduled_threads_count = counts[:scheduled_threads]
     @pending_comments_count = counts[:pending_comments]
+    @pending_by_author = counts[:pending_by_author] || {}
+    @rejected_by_author = counts[:rejected_by_author] || {}
+    @contributing_writers = counts[:contributing_writers] || []
   end
 end

@@ -1,0 +1,15 @@
+Draft Ready for Review
+=====================
+
+Title: <%= @post.title %>
+<% if @post.subtitle.present? %>
+Subtitle: <%= @post.subtitle %>
+<% end %>
+Author: <%= @author.name %>
+
+<% if @post.tldr.present? %>
+TL;DR:
+<%= @post.tldr.truncate(300) %>
+<% end %>
+
+Review: <%= @review_url %>

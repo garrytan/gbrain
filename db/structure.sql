@@ -3758,7 +3758,7 @@ CREATE TABLE public.users (
     sign_in_count integer DEFAULT 0 NOT NULL,
     last_sign_in_at timestamp(6) without time zone,
     profile_embedding public.vector(1536),
-    likely_real_name character varying,
+    contributing_writer boolean DEFAULT false NOT NULL,
     event_notifications boolean DEFAULT true NOT NULL
 );
 
@@ -3832,8 +3832,9 @@ CREATE TABLE public.x_accounts (
     metadata jsonb DEFAULT '{}'::jsonb,
     organization_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
-    user_id character varying,
-    username character varying NOT NULL
+    username character varying NOT NULL,
+    user_id bigint,
+    writer_id bigint
 );
 
 
@@ -7790,6 +7791,13 @@ CREATE UNIQUE INDEX index_x_accounts_on_username ON public.x_accounts USING btre
 
 
 --
+-- Name: index_x_accounts_on_writer_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_accounts_on_writer_id ON public.x_accounts USING btree (writer_id);
+
+
+--
 -- Name: index_x_posts_on_author_username_and_tweeted_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8060,7 +8068,7 @@ ALTER TABLE ONLY public.districts
 --
 
 ALTER TABLE ONLY public.article_ideas
-    ADD CONSTRAINT fk_rails_12a4f70ccd FOREIGN KEY (post_id) REFERENCES public.posts(id);
+    ADD CONSTRAINT fk_rails_12a4f70ccd FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE SET NULL;
 
 
 --
@@ -8389,6 +8397,14 @@ ALTER TABLE ONLY public.post_versions
 
 ALTER TABLE ONLY public.article_analyses
     ADD CONSTRAINT fk_rails_60f02c6969 FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
+
+--
+-- Name: x_accounts fk_rails_615fe42775; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_accounts
+    ADD CONSTRAINT fk_rails_615fe42775 FOREIGN KEY (writer_id) REFERENCES public.users(id);
 
 
 --
@@ -9135,6 +9151,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260303085621'),
+('20260303072921'),
 ('20260303072406'),
 ('20260303065801'),
 ('20260303013821'),
@@ -9142,7 +9159,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260302235624'),
 ('20260302213121'),
 ('20260302044827'),
-('20260301200939'),
 ('20260301144613'),
 ('20260301140756'),
 ('20260301060054'),

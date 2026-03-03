@@ -151,6 +151,20 @@ Rails.application.routes.draw do
     mount MissionControl::Jobs::Engine, at: "/jobs"
   end
 
+  # Writer portal
+  namespace :writer do
+    root "posts#index"
+    resources :posts, only: [:index, :show, :edit, :update] do
+      member do
+        post :approve
+        post :reject
+      end
+      collection do
+        post :sync
+      end
+    end
+  end
+
   # Admin panel
   namespace :admin do
     root "dashboard#index"
@@ -237,6 +251,7 @@ Rails.application.routes.draw do
         get :rejected
         get :generating_failed
         post :sync_garry
+        post :sync_x_account
         post :reingest_all_failed
         post :generate_from_urls
       end

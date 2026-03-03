@@ -1,5 +1,6 @@
 class XAccount < ApplicationRecord
   belongs_to :organization, optional: true
+  belongs_to :writer, class_name: "User", optional: true  # contributing writer whose pipeline this feeds
   has_many :tweet_links, dependent: :destroy
   has_many :x_posts, dependent: :destroy
 

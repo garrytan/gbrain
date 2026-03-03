@@ -550,8 +550,138 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # generate_with_tool_use: LLM string-as-object normalization
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_with_tool_use normalizes meta returned as JSON string" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    meta_hash = { "confidence" => "high", "confidence_reason" => "Great sources" }
+    tool_input = {
+      title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body",
+      channels: ["Housing"], meta: JSON.generate(meta_hash)
+    }
+    tool_response = {
+      content: "",
+      tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
+    }
+    mock_llm.expects(:chat).returns(tool_response)
+
+    structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
+
+    assert_instance_of Hash, structured[:meta], "meta should be normalized from JSON string to Hash"
+    assert_equal "high", structured[:meta][:confidence]
+    assert_equal "Great sources", structured[:meta][:confidence_reason]
+  end
+
+  test "generate_with_tool_use normalizes call_to_action returned as JSON string" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    cta_hash = { "type" => "read", "text" => "Read more", "url" => "https://example.com" }
+    tool_input = {
+      title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body",
+      channels: ["Housing"], call_to_action: JSON.generate(cta_hash)
+    }
+    tool_response = {
+      content: "",
+      tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
+    }
+    mock_llm.expects(:chat).returns(tool_response)
+
+    structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
+
+    assert_instance_of Hash, structured[:call_to_action], "call_to_action should be normalized from JSON string to Hash"
+    assert_equal "read", structured[:call_to_action][:type]
+  end
+
+  test "generate_with_tool_use sets unparseable string fields to nil" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    tool_input = {
+      title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body",
+      channels: ["Housing"], meta: "not valid json"
+    }
+    tool_response = {
+      content: "",
+      tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
+    }
+    mock_llm.expects(:chat).returns(tool_response)
+
+    structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
+
+    assert_nil structured[:meta], "Unparseable JSON string should become nil"
+  end
+
+  test "generate_with_tool_use leaves Hash meta untouched" do
+    mock_llm = mock("llm")
+    harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
+    harness.instance_variable_set(:@thinking_mode, :standard)
+
+    tool_input = {
+      title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body",
+      channels: ["Housing"], meta: { confidence: "high", confidence_reason: "Good" }
+    }
+    tool_response = {
+      content: "",
+      tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
+    }
+    mock_llm.expects(:chat).returns(tool_response)
+
+    structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
+
+    assert_instance_of Hash, structured[:meta]
+    assert_equal "high", structured[:meta][:confidence]
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Multi-pass improvement: prior_generation_insights
   # ─────────────────────────────────────────────────────────
+
+  test "prior_generation_insights parses stringified meta from structured_content" do
+    meta_hash = {
+      "confidence" => "low",
+      "confidence_reason" => "thin sources",
+      "confusion" => ["ambiguous timeline"]
+    }
+    post_with_string_meta = Post.new(
+      title: "String Meta Post",
+      status: :draft,
+      structured_content: { "meta" => JSON.generate(meta_hash) }
+    )
+    harness = TestHarness.new(bundle: @bundle, post: post_with_string_meta, llm: stub("llm"))
+
+    insights = harness.send(:prior_generation_insights)
+
+    assert_not_nil insights
+    assert_equal "low", insights[:confidence]
+    assert_equal "thin sources", insights[:confidence_reason]
+    assert_equal ["ambiguous timeline"], insights[:confusion]
+  end
+
+  test "prior_generation_insights returns nil for unparseable string meta" do
+    post_with_bad_meta = Post.new(
+      title: "Bad Meta Post",
+      status: :draft,
+      structured_content: { "meta" => "not json at all" }
+    )
+    harness = TestHarness.new(bundle: @bundle, post: post_with_bad_meta, llm: stub("llm"))
+
+    assert_nil harness.send(:prior_generation_insights)
+  end
 
   test "prior_generation_insights returns nil when post has no structured_content" do
     fresh_post = Post.new(title: "Fresh", status: :draft)

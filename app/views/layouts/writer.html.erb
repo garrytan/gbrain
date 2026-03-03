@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Writer - <%= content_for(:title) || "Garry's List" %></title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
+
+    <link rel="icon" href="/icon.png" type="image/png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+    <%= javascript_importmap_tags %>
+
+    <style>
+      :root {
+        --bridge: #B04A32; --bridge-dark: #8A3A28;
+        --fog: #E2DFDA; --fog-dark: #C9C5C0;
+        --water: #9E9A94; --earth-dark: #2F2C27;
+        --earth-mid: #4A4840; --hills: #7A7570;
+      }
+      .writer-topbar { background: var(--earth-dark); font-family: 'Source Sans 3', -apple-system, sans-serif; }
+      .writer-topbar a { color: var(--fog-dark); font-size: 13px; text-decoration: none; transition: color 0.15s; }
+      .writer-topbar a:hover { color: white; }
+      .writer-topbar a.active { color: white; }
+      .writer-main { background: var(--fog); font-family: 'Source Sans 3', -apple-system, sans-serif; min-height: calc(100dvh - 48px); }
+      .admin-panel { background: var(--fog); font-family: 'Source Sans 3', -apple-system, sans-serif; font-size: 13px; line-height: 1.5; color: var(--earth-mid); }
+      .admin-panel h1, .admin-panel h2, .admin-panel h3 { font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark); }
+      .admin-panel .card { background: white; border: 1px solid var(--fog-dark); border-radius: 6px; overflow: hidden; }
+      .admin-panel .btn { display: inline-flex; align-items: center; justify-content: center; padding: 6px 12px; font-size: 12px; font-weight: 500; border-radius: 4px; border: 1px solid transparent; cursor: pointer; transition: all 0.15s; line-height: 1.4; }
+      .admin-panel .btn-primary { background: var(--bridge); color: white; border-color: var(--bridge); }
+      .admin-panel .btn-primary:hover { background: var(--bridge-dark); border-color: var(--bridge-dark); }
+      .admin-panel .btn-secondary { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+      .admin-panel .btn-secondary:hover { background: var(--fog-dark); }
+      .admin-panel .btn-tab { background: var(--fog); color: var(--earth-mid); border-color: var(--fog-dark); }
+      .admin-panel .btn-tab-active { background: var(--earth-dark); color: white; border-color: var(--earth-dark); }
+      .admin-panel .badge { display: inline-block; padding: 3px 8px; font-size: 11px; font-weight: 500; border-radius: 3px; }
+      .admin-panel .badge-success { background: #E8F5E9; color: #2E7D32; }
+      .admin-panel .badge-warning { background: #FFF3E0; color: #E65100; }
+      .admin-panel .badge-danger { background: #FFEBEE; color: #C62828; }
+      .admin-panel .badge-neutral { background: var(--fog); color: var(--earth-mid); }
+      .admin-panel a.link { color: var(--bridge); }
+      .admin-panel a.link:hover { color: var(--bridge-dark); }
+      .admin-panel .empty-state { text-align: center; padding: 48px 24px; color: var(--hills); }
+      .admin-panel td { padding: 10px 12px; border-bottom: 1px solid var(--fog); vertical-align: top; }
+      .admin-panel th { padding: 8px 12px; text-align: left; font-size: 11px; font-weight: 500; color: var(--hills); text-transform: uppercase; letter-spacing: 0.5px; background: var(--fog); border-bottom: 1px solid var(--fog-dark); }
+      .admin-panel table { width: 100%; border-collapse: collapse; }
+    </style>
+  </head>
+
+  <body style="background: var(--fog);">
+    <%= render "shared/dev_toolbar" if dev_toolbar? %>
+    <div class="writer-topbar flex items-center justify-between px-4 py-3">
+      <div class="flex items-center gap-6">
+        <%= link_to root_path do %>
+          <span style="font-family: 'Fraunces', Georgia, serif; font-weight: 600; color: white; font-size: 16px;">Garry's List</span>
+          <span style="color: var(--water); font-size: 11px; margin-left: 6px;">Writer</span>
+        <% end %>
+        <%= link_to "My Posts", writer_posts_path, class: "#{controller_name == 'posts' ? 'active' : ''}" %>
+      </div>
+      <div class="flex items-center gap-4">
+        <span style="color: var(--water); font-size: 12px;"><%= current_user.display_name %></span>
+        <% if current_user.admin? %>
+          <%= link_to "Admin", admin_root_path %>
+        <% end %>
+        <%= link_to "Back to Site", root_path %>
+      </div>
+    </div>
+
+    <% if flash[:alert] || flash[:notice] %>
+      <div style="padding: 8px 16px; background: white; border-bottom: 1px solid var(--fog-dark); font-size: 13px; color: var(--earth-mid);">
+        <%= flash[:alert] || flash[:notice] %>
+      </div>
+    <% end %>
+
+    <main class="writer-main">
+      <%= yield %>
+    </main>
+  </body>
+</html>

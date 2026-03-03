@@ -6,13 +6,15 @@
       <p class="text-muted text-sm"><%= @pagy.count %> AI-generated posts awaiting approval</p>
     </div>
     <div class="flex items-center gap-2 flex-wrap">
-      <% garry = XAccount.garry_account %>
-      <% if garry&.last_synced_at %>
-        <span class="text-muted text-sm">Last sync: <%= time_ago_in_words(garry.last_synced_at) %> ago</span>
+      <% if @writer_x_account %>
+        <% if @writer_x_account.last_synced_at %>
+          <span class="text-muted text-sm">Last sync: <%= time_ago_in_words(@writer_x_account.last_synced_at) %> ago</span>
+        <% end %>
+        <%= button_to "Resync @#{@writer_x_account.username}", sync_x_account_admin_posts_path(user_id: @writer_x_account.writer_id), method: :post, class: "btn btn-secondary", data: { turbo_submits_with: "Syncing..." } %>
+      <% elsif @author_filter %>
+        <%= link_to "Connect X Account", social_auth_x_path, class: "btn btn-secondary", title: "#{@author_filter.display_name} has no X account linked" %>
       <% end %>
-      <div id="sync-garry-container">
-        <%= button_to "Resync @garrytan", sync_garry_admin_posts_path, method: :post, class: "btn btn-primary", data: { turbo_submits_with: "Syncing..." } %>
-      </div>
+      <%= link_to "New Post", new_admin_post_path, class: "btn btn-primary" %>
       <%= link_to "All Posts", admin_posts_path, class: "btn btn-secondary" %>
     </div>
   </div>

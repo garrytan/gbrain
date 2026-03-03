@@ -1,0 +1,86 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">My Posts</h1>
+      <p class="text-muted text-sm">Manage your content pipeline</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <% if @writer_x_account %>
+        <% if @writer_x_account.last_synced_at %>
+          <span class="text-muted text-sm">Last sync: <%= time_ago_in_words(@writer_x_account.last_synced_at) %> ago</span>
+        <% end %>
+        <%= button_to "Resync @#{@writer_x_account.username}", sync_writer_posts_path, method: :post, class: "btn btn-secondary", data: { turbo_submits_with: "Syncing..." } %>
+      <% else %>
+        <%= link_to "Connect X Account", social_auth_x_path, class: "btn btn-secondary" %>
+      <% end %>
+      <%= link_to "New Post", new_admin_post_path, class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <%# Filter tabs %>
+  <div class="flex gap-2 mb-4">
+    <%= link_to "Pending (#{@counts[:pending]})", writer_posts_path(filter: "pending"), class: "btn #{@filter == 'pending' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Published (#{@counts[:published]})", writer_posts_path(filter: "published"), class: "btn #{@filter == 'published' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Rejected (#{@counts[:rejected]})", writer_posts_path(filter: "rejected"), class: "btn #{@filter == 'rejected' ? 'btn-tab-active' : 'btn-tab'}" %>
+  </div>
+
+  <% if @posts.any? %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Status</th>
+            <th>Date</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @posts.each do |post| %>
+            <tr>
+              <td>
+                <%= link_to post.title.presence || "Untitled", writer_post_path(post), class: "link" %>
+                <% post.channels.each do |ch| %>
+                  <span class="badge badge-neutral" style="margin-left: 4px;"><%= ch.name %></span>
+                <% end %>
+              </td>
+              <td>
+                <% case post.status %>
+                <% when "pending_review" %>
+                  <span class="badge badge-warning">Pending</span>
+                <% when "published" %>
+                  <span class="badge badge-success">Published</span>
+                <% when "rejected" %>
+                  <span class="badge badge-danger">Rejected</span>
+                <% when "draft" %>
+                  <span class="badge badge-neutral">Draft</span>
+                <% else %>
+                  <span class="badge badge-neutral"><%= post.status.humanize %></span>
+                <% end %>
+              </td>
+              <td style="color: var(--hills); font-size: 12px;">
+                <%= (post.display_date || post.created_at)&.strftime("%b %d, %Y") %>
+              </td>
+              <td>
+                <% if post.pending_review? %>
+                  <%= link_to "Edit", edit_admin_post_path(post), class: "btn btn-secondary", target: "_blank" %>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <% if @pagy.last > 1 %>
+      <div class="mt-6"><%== @pagy.series_nav %></div>
+    <% end %>
+  <% else %>
+    <div class="card p-4">
+      <div class="empty-state">
+        <p class="text-lg mb-2">No posts found</p>
+        <p class="text-sm">Your content will appear here as it's generated from your X account.</p>
+      </div>
+    </div>
+  <% end %>
+</div>
