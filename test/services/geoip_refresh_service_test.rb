@@ -27,12 +27,7 @@ class GeoipRefreshServiceTest < ActiveSupport::TestCase
   test "download_from_cache! writes .mmdb from CloudFront and resets GeoipService" do
     CdnUrlService.stubs(:url).with(GeoipRefreshService::S3_KEY).returns("https://cdn.example.com/geoip/GeoLite2-City.mmdb")
 
-    # Stub download_streaming to simulate writing the file
-    @service.stubs(:download_streaming).with("https://cdn.example.com/geoip/GeoLite2-City.mmdb", @tmp_mmdb_path).returns(true).then.with do |_url, path|
-      File.write(path, "fake mmdb data")
-      true
-    end
-    # Use a block to write the file when download_streaming is called
+    # Override download_streaming to simulate writing the file
     @service.define_singleton_method(:download_streaming) do |_url, path, **_opts|
       File.write(path, "fake mmdb data")
       true
@@ -81,9 +76,7 @@ class GeoipRefreshServiceTest < ActiveSupport::TestCase
     end
 
     # Stub system() for tar extraction — simulate writing the .mmdb
-    @service.stubs(:system).with { |*_args| true }.returns(true)
-    # Actually write the .mmdb so the existence check passes
-    @service.stubs(:system).with do |*args|
+    @service.stubs(:system).with do |*_args|
       File.write(mmdb_path, "extracted mmdb data")
       true
     end
