@@ -376,4 +376,27 @@ class XThreadTest < ActiveSupport::TestCase
     post.destroy
     assert_equal 0, XThread.where(id: thread_ids).count
   end
+
+  # ─── weighted_char_count ─────────────────────────────────────
+
+  test "weighted_char_count counts plain text as 1 char each" do
+    assert_equal 5, XThread.weighted_char_count("hello")
+    assert_equal 11, XThread.weighted_char_count("hello world")
+  end
+
+  test "weighted_char_count counts URLs as 23 chars" do
+    assert_equal 23, XThread.weighted_char_count("https://garryslist.org/posts/long-slug-here")
+    assert_equal 23, XThread.weighted_char_count("http://example.com")
+  end
+
+  test "weighted_char_count counts text + URL correctly" do
+    text = "Check this out https://garryslist.org/posts/test"
+    # "Check this out " = 15 chars + URL = 23 chars = 38
+    assert_equal 38, XThread.weighted_char_count(text)
+  end
+
+  test "weighted_char_count returns 0 for blank text" do
+    assert_equal 0, XThread.weighted_char_count("")
+    assert_equal 0, XThread.weighted_char_count(nil)
+  end
 end

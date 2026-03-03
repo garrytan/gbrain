@@ -40,6 +40,30 @@ class Admin::XThreadsController < Admin::BaseController
     end
   end
 
+  # Quick-compose: generate a single tweet for a post using LLM, create an XThread.
+  # Used by the "Post to X" button on the admin edit page.
+  def quick_compose
+    post = find_post_from_params
+    return render json: { error: "Post not found" }, status: :not_found unless post
+
+    tweet_text = XTweetComposerService.new(post).compose!
+    full_text = "#{tweet_text}\n\n#{post.article_url}"
+
+    x_thread = XThread.create!(
+      post: post,
+      created_by: current_user,
+      tweets: [{ "position" => 0, "text" => full_text }],
+      auto_approve_post: !post.published?,
+      generation_status: "generated"
+    )
+
+    render_thread_json(x_thread, status: :created)
+  rescue => e
+    Rails.logger.error "[quick_compose] Failed for Post##{params[:post_id]}: #{e.class}: #{e.message}"
+    Sentry.capture_exception(e) unless e.is_a?(JSON::ParserError)
+    render json: { error: "Could not generate tweet. Try again or write one manually." }, status: :unprocessable_entity
+  end
+
   # Auto-save from React (debounced PATCH)
   def update
     @x_thread.update!(x_thread_params)

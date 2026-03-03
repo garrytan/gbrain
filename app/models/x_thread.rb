@@ -56,6 +56,21 @@ class XThread < ApplicationRecord
     - Emojis count as 2 characters each
   VOICE
 
+  # Weighted character count matching X/Twitter's t.co rules:
+  #   - URLs (http/https) → 23 chars (t.co wrapping)
+  #   - Emoji (presentation sequences) → 2 chars each
+  #   - Everything else → 1 char
+  def self.weighted_char_count(text)
+    return 0 if text.blank?
+    # Replace URLs with 23-char placeholder
+    normalized = text.gsub(%r{https?://\S+}, "x" * 23)
+    count = 0
+    normalized.each_char do |c|
+      count += c.match?(/\p{Emoji_Presentation}|\p{Emoji}\uFE0F/) ? 2 : 1
+    end
+    count
+  end
+
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }, allow_nil: true
   validates :tweets, presence: true, unless: -> { draft? && tweets == [] }

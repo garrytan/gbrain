@@ -537,4 +537,115 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert upload_kwargs.present?, "upload_media should have been called"
     assert_includes ["image/jpeg", "image/png", cm.content_type].compact, upload_kwargs[:media_type]
   end
+
+  # ─── Auto-approve: publishes draft posts before posting ──────────
+
+  test "auto_approve_post publishes draft post before posting" do
+    draft_post = posts(:draft_post)
+    thread = XThread.create!(
+      post: draft_post,
+      created_by: users(:admin_user),
+      tweets: [{ "position" => 0, "text" => "Test tweet\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: true,
+      generation_status: "generated"
+    )
+    thread.update_column(:status, "draft")
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "auto_001", "text" => "posted" } }
+    )
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    draft_post.reload
+    assert_equal "published", draft_post.status
+    assert draft_post.published_at.present?
+    assert draft_post.approved_at.present?
+  end
+
+  test "auto_approve_post sets approved_by from created_by" do
+    draft_post = posts(:draft_post)
+    admin = users(:admin_user)
+    thread = XThread.create!(
+      post: draft_post,
+      created_by: admin,
+      tweets: [{ "position" => 0, "text" => "Test tweet\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: true,
+      generation_status: "generated"
+    )
+    thread.update_column(:status, "draft")
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "auto_002", "text" => "posted" } }
+    )
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    draft_post.reload
+    assert_equal admin, draft_post.approved_by
+  end
+
+  test "auto_approve_post skips already published posts" do
+    # published_post is already published
+    thread = x_threads(:draft_thread)
+    thread.update_column(:auto_approve_post, true)
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "skip_001", "text" => "posted" } }
+    )
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    # Should not raise, should not change published_at
+    original_published_at = thread.post.published_at
+    service.post!
+
+    thread.post.reload
+    assert_equal original_published_at.to_i, thread.post.published_at.to_i
+  end
+
+  test "auto_approve_post skips rejected posts" do
+    rejected_post = posts(:rejected_post)
+    thread = XThread.create!(
+      post: rejected_post,
+      created_by: users(:admin_user),
+      tweets: [{ "position" => 0, "text" => "Test tweet\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: true,
+      generation_status: "generated"
+    )
+    thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    # Should fail because post is not published after auto-approve (rejected posts are skipped)
+    result = service.post!
+    assert_equal "failed", result.status
+    assert_match(/not published/, result.last_error)
+  end
+
+  test "raises if post not published after auto-approve attempt" do
+    # hidden post: not draft, not published
+    hidden_post = posts(:hidden_post) rescue posts(:archived_post)
+    thread = XThread.create!(
+      post: hidden_post,
+      created_by: users(:admin_user),
+      tweets: [{ "position" => 0, "text" => "Test\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: true,
+      generation_status: "generated"
+    )
+    thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+    assert_equal "failed", result.status
+    assert_match(/not published/, result.last_error)
+  end
 end

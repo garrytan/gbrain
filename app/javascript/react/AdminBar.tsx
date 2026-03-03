@@ -45,6 +45,8 @@ interface Post {
   generation_started_at?: string;
   latest_x_thread?: { id: number; url: string; status: string } | null;
   can_design_thread: boolean;
+  quick_compose_url?: string;
+  article_url?: string;
   versions_url?: string;
   versions_count?: number;
   outline_only?: boolean;
@@ -393,6 +395,184 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
   );
 }
 
+// Weighted character count matching X/Twitter's t.co rules
+function weightedCharCount(text: string): number {
+  // Replace URLs with 23-char placeholder
+  const normalized = text.replace(/https?:\/\/\S+/g, 'x'.repeat(23));
+  let count = 0;
+  for (const char of normalized) {
+    // Emoji detection: code points above 0x1F000 or specific ranges
+    const code = char.codePointAt(0) || 0;
+    const isEmoji = code >= 0x1F000 || (code >= 0x2600 && code <= 0x27BF) || (code >= 0xFE00 && code <= 0xFE0F);
+    count += isEmoji ? 2 : 1;
+  }
+  return count;
+}
+
+interface PostToXModalProps {
+  threadId: number;
+  initialText: string;
+  articleUrl: string;
+  csrfToken: string;
+  onClose: () => void;
+  onSuccess: () => void;
+}
+
+function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, onSuccess }: PostToXModalProps) {
+  const [tweetText, setTweetText] = useState(initialText);
+  const [scheduledAt, setScheduledAt] = useState('');
+  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Auto-resize textarea to fit content
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${ta.scrollHeight}px`;
+  }, [tweetText]);
+
+  // Full tweet = text + \n\n + URL (URL counts as 23 chars)
+  const fullTweet = `${tweetText}\n\n${articleUrl}`;
+  const charCount = weightedCharCount(fullTweet);
+  const isOverLimit = charCount > 280;
+
+  const charColor = charCount > 260 ? 'text-red-400' : charCount > 220 ? 'text-amber-400' : 'text-green-400';
+
+  const handleBackdropClick = useCallback((e: React.MouseEvent) => {
+    if (e.target === e.currentTarget) onClose();
+  }, [onClose]);
+
+  const saveTweetsAndAct = useCallback(async (action: 'post_now' | 'schedule') => {
+    setActionLoading(action);
+    setActionError(null);
+
+    try {
+      // First: update the tweet text on the XThread
+      const updateRes = await fetch(`/admin/x_threads/${threadId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+        body: JSON.stringify({ x_thread: { tweets: [{ position: 0, text: fullTweet }] } }),
+      });
+      if (!updateRes.ok) throw new Error('Failed to save tweet text');
+
+      // Then: post now or schedule
+      if (action === 'post_now') {
+        const res = await fetch(`/admin/x_threads/${threadId}/post_now`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+        });
+        if (!res.ok) throw new Error('Failed to post');
+      } else {
+        if (!scheduledAt) throw new Error('Pick a date and time first');
+        const res = await fetch(`/admin/x_threads/${threadId}/schedule`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+          body: JSON.stringify({ scheduled_at: scheduledAt }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || 'Failed to schedule');
+        }
+      }
+
+      onSuccess();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Something went wrong');
+    } finally {
+      setActionLoading(null);
+    }
+  }, [threadId, fullTweet, scheduledAt, csrfToken, onSuccess]);
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
+      onClick={handleBackdropClick}
+    >
+      <div
+        className="bg-earth-dark text-white rounded-lg shadow-2xl w-full max-w-lg"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+          <h3 className="text-sm font-medium opacity-90">Post to X</h3>
+          <button
+            onClick={onClose}
+            className="text-lg leading-none px-2 py-1 rounded hover:bg-white/10 opacity-60 hover:opacity-100 transition-opacity"
+          >
+            &times;
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="px-5 py-4 space-y-4">
+          {/* Tweet text editor */}
+          <div>
+            <textarea
+              ref={textareaRef}
+              value={tweetText}
+              onChange={(e) => setTweetText(e.target.value)}
+              className="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40 resize-none focus:outline-none focus:border-white/40 transition-colors overflow-hidden"
+              rows={2}
+              placeholder="Write your tweet..."
+            />
+            <div className={`text-xs font-mono mt-1 ${charColor}`}>
+              {charCount}/280
+            </div>
+          </div>
+
+          {/* Article URL (always included) */}
+          <div className="text-xs text-blue-300/70">
+            <span className="opacity-60">Link included:</span>{' '}
+            {articleUrl.replace('https://', '')}
+            <span className="opacity-40 ml-2">· 23 chars</span>
+          </div>
+
+          {/* Schedule picker */}
+          <div className="border-t border-white/10 pt-4">
+            <label className="text-xs opacity-60 block mb-1.5">Schedule for (optional)</label>
+            <input
+              type="datetime-local"
+              value={scheduledAt}
+              onChange={(e) => setScheduledAt(e.target.value)}
+              className="text-sm px-3 py-2 rounded bg-white/10 border border-white/20 text-white w-full focus:outline-none focus:border-white/40 transition-colors"
+              min={new Date().toISOString().slice(0, 16)}
+            />
+          </div>
+
+          {/* Error */}
+          {actionError && (
+            <div className="text-xs text-red-400">{actionError}</div>
+          )}
+
+          {/* Actions */}
+          <div className="flex items-center gap-3 pt-1">
+            <ActionButton
+              onClick={() => saveTweetsAndAct('post_now')}
+              loading={actionLoading === 'post_now'}
+              loadingText="Posting..."
+              className="px-4 py-2 font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors text-sm"
+              disabled={isOverLimit}
+            >
+              Post Now
+            </ActionButton>
+            <ActionButton
+              onClick={() => saveTweetsAndAct('schedule')}
+              loading={actionLoading === 'schedule'}
+              loadingText="Scheduling..."
+              className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
+              disabled={!scheduledAt || isOverLimit}
+            >
+              Schedule
+            </ActionButton>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
@@ -410,6 +590,9 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   );
   const pollingRef = useRef<number | null>(null);
   const revisionRef = useRef<HTMLTextAreaElement>(null);
+
+  // Post to X modal state
+  const [postToXModal, setPostToXModal] = useState<{ threadId: number; tweetText: string } | null>(null);
 
   // Auto-resize revision textarea
   useEffect(() => {
@@ -627,6 +810,44 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       setLoading(null);
     }
   }, [post.id, csrfToken, revisionInstructions]);
+
+  const handleQuickCompose = useCallback(async () => {
+    if (!post.quick_compose_url) return;
+    setLoading('quick_compose');
+    setError(null);
+
+    try {
+      const response = await fetch(post.quick_compose_url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify({ post_id: post.id }),
+      });
+
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to compose tweet');
+      }
+
+      const data = await response.json();
+      if (data.thread?.id) {
+        // Extract just the text portion (before the article URL)
+        const fullText = data.thread.tweets?.[0]?.text || '';
+        // Split off the article URL that was appended
+        const urlPattern = /\n\nhttps?:\/\/\S+$/;
+        const tweetText = fullText.replace(urlPattern, '');
+        setPostToXModal({ threadId: data.thread.id, tweetText });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to compose tweet');
+      setTimeout(() => setError(null), 5000);
+    } finally {
+      setLoading(null);
+    }
+  }, [post.id, post.quick_compose_url, csrfToken]);
 
   const handleGenerateFactCheck = useCallback(async () => {
     setLoading('fact_check');
@@ -1005,6 +1226,17 @@ Make the tone more measured`}
                       >
                         Design X Thread
                       </ActionButton>
+                      {post.quick_compose_url && (
+                        <ActionButton
+                          onClick={handleQuickCompose}
+                          loading={loading === 'quick_compose'}
+                          loadingText="Composing..."
+                          className="px-4 py-2 font-medium bg-sky-700 hover:bg-sky-800 rounded transition-colors"
+                          disabled={isGenerating}
+                        >
+                          Post to X
+                        </ActionButton>
+                      )}
                       {post.latest_x_thread && (
                         <a
                           href={post.latest_x_thread.url}
@@ -1094,6 +1326,22 @@ Make the tone more measured`}
           </div>
         </details>
       </div>
+
+      {/* Post to X modal */}
+      {postToXModal && post.article_url && (
+        <PostToXModal
+          threadId={postToXModal.threadId}
+          initialText={postToXModal.tweetText}
+          articleUrl={post.article_url}
+          csrfToken={csrfToken}
+          onClose={() => setPostToXModal(null)}
+          onSuccess={() => {
+            setPostToXModal(null);
+            // Reload to update latest_x_thread status
+            window.location.reload();
+          }}
+        />
+      )}
     </div>
   );
 }

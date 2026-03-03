@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.12.3.0] - 2026-03-03
+
+### Added
+- **Post to X (single tweet)** — "Post to X" button on admin post page composes a single tweet via Sonnet LLM (picks best of TLDR, title, or custom mashup), shows inline modal with editable text, live 280-char counter, and Post Now / Schedule options
+- **XTweetComposerService** — sync Sonnet call to compose optimal single-tweet text from post title, TLDR, and subtitle (255 char budget + 23 for t.co URL)
+- **Auto-approve on post** — `auto_approve_post` flag on XThread; posting service auto-publishes draft posts before tweeting (skips rejected/archived, guards against posting links to unpublished posts)
+- **XThread.weighted_char_count** — shared utility for X/Twitter character counting (URLs=23 via t.co, emoji=2, plain=1)
+
 ## [1.12.2.0] - 2026-03-03
 
 ### Added

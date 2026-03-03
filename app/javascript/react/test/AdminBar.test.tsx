@@ -1747,4 +1747,96 @@ describe('AdminBar', () => {
       window.location = originalLocation;
     });
   });
+
+  describe('Post to X', () => {
+    it('shows Post to X button when can_design_thread and quick_compose_url are set', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        can_design_thread: true,
+        quick_compose_url: '/admin/x_threads/quick_compose',
+        article_url: 'https://garryslist.org/posts/test',
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Post to X')).toBeInTheDocument();
+      });
+    });
+
+    it('hides Post to X button when quick_compose_url is not set', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_design_thread: true });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Design X Thread')).toBeInTheDocument();
+        expect(screen.queryByText('Post to X')).not.toBeInTheDocument();
+      });
+    });
+
+    it('opens modal after successful quick_compose', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        can_design_thread: true,
+        quick_compose_url: '/admin/x_threads/quick_compose',
+        article_url: 'https://garryslist.org/posts/test',
+      });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          thread: {
+            id: 99,
+            tweets: [{ position: 0, text: 'Great tweet here\n\nhttps://garryslist.org/posts/test' }],
+            generation_status: 'generated',
+          },
+          x_connection: {},
+        }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Post to X'));
+
+      fireEvent.click(screen.getByText('Post to X'));
+
+      await waitFor(() => {
+        // Modal should be open with the tweet text
+        expect(screen.getByText('Post Now')).toBeInTheDocument();
+        expect(screen.getByText('Schedule')).toBeInTheDocument();
+      });
+    });
+
+    it('shows error when quick_compose fails', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        can_design_thread: true,
+        quick_compose_url: '/admin/x_threads/quick_compose',
+        article_url: 'https://garryslist.org/posts/test',
+      });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ error: 'Could not generate tweet' }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByText('Revise Post'));
+      await waitFor(() => screen.getByText('Post to X'));
+
+      fireEvent.click(screen.getByText('Post to X'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Could not generate tweet')).toBeInTheDocument();
+      });
+    });
+  });
 });

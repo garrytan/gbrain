@@ -546,6 +546,77 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_includes json["text"], "older cached tweet"
   end
 
+  # ─── Quick Compose ────────────────────────────────────────────
+
+  test "quick_compose creates single-tweet XThread" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Breaking: test tweet", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    post_record = posts(:published_post)
+
+    assert_difference("XThread.count", 1) do
+      post quick_compose_admin_x_threads_path, params: { post_id: post_record.id }, as: :json
+    end
+
+    assert_response :created
+    json = JSON.parse(response.body)
+    assert json["thread"].present?
+    assert_equal 1, json["thread"]["tweets"].length
+    assert_includes json["thread"]["tweets"][0]["text"], "Breaking: test tweet"
+    assert_equal "generated", json["thread"]["generation_status"]
+  end
+
+  test "quick_compose sets auto_approve_post for draft posts" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Draft post tweet", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    draft_post = posts(:draft_post)
+    post quick_compose_admin_x_threads_path, params: { post_id: draft_post.id }, as: :json
+
+    assert_response :created
+    thread = XThread.last
+    assert thread.auto_approve_post, "auto_approve_post should be true for draft posts"
+  end
+
+  test "quick_compose does not set auto_approve for published posts" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Published post tweet", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    published_post = posts(:published_post)
+    post quick_compose_admin_x_threads_path, params: { post_id: published_post.id }, as: :json
+
+    assert_response :created
+    thread = XThread.last
+    assert_not thread.auto_approve_post, "auto_approve_post should be false for published posts"
+  end
+
+  test "quick_compose returns 422 on LLM failure" do
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("API timeout"))
+
+    post quick_compose_admin_x_threads_path, params: { post_id: posts(:published_post).id }, as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "Could not generate tweet"
+  end
+
+  test "quick_compose returns 404 for missing post" do
+    post quick_compose_admin_x_threads_path, params: { post_id: 999999 }, as: :json
+
+    assert_response :not_found
+    json = JSON.parse(response.body)
+    assert_equal "Post not found", json["error"]
+  end
+
   private
 
   def sign_in_as(user)

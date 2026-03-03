@@ -374,6 +374,7 @@ Rails.application.routes.draw do
     end
     resources :x_threads do
       collection do
+        post :quick_compose
         get :quote_tweet_preview
       end
       member do

@@ -13,11 +13,13 @@
 #                 │                          │
 #                 ▼                          ▼
 #   XThreadPostJob#perform ─► XThreadPostingService#post!
+#                              ├─ auto_approve_post! (if flagged)
 #                              ├─ fetch_oauth_token!
 #                              ├─ transition_to_posting!
 #                              │  ├─ posting? → noop (already transitioned)
 #                              │  ├─ draft/scheduled? → post_now!
 #                              │  └─ failed? → retry!
+#                              ├─ guard: post must be published (auto-approve only)
 #                              └─ post tweets...
 #
 # ─── Per-Tweet Pipeline ─────────────────────────────────────
@@ -66,8 +68,18 @@ class XThreadPostingService
   def post!
     log "[XThreadPostingService:#{@x_thread.id}].post! - starting (#{@x_thread.tweets.length} tweets)"
 
+    # Auto-approve the post if flagged (single-tweet "Post to X" flow)
+    auto_approve_post! if @x_thread.auto_approve_post
+
     token = fetch_oauth_token!
     transition_to_posting!
+
+    # Guard: never post a tweet linking to an unpublished post (auto-approve flow only).
+    # Only checked when auto_approve_post is set — existing thread designer flow assumes
+    # posts are already published (threads are only created for published posts).
+    if @x_thread.auto_approve_post && !@x_thread.post.reload.published?
+      raise "Post##{@x_thread.post.id} is not published — cannot post to X"
+    end
 
     previous_tweet_id = nil
     tweets = @x_thread.tweets.deep_dup
@@ -106,6 +118,21 @@ class XThreadPostingService
   private
 
   MAX_RATE_LIMIT_RETRIES = 3
+
+  # Auto-approve a draft post before posting to X.
+  # Only approves drafts — rejected/archived/hidden posts are intentionally skipped.
+  def auto_approve_post!
+    post = @x_thread.post
+    return unless post.draft?
+
+    post.update!(
+      status: "published",
+      published_at: Time.current,
+      approved_at: Time.current,
+      approved_by: @x_thread.posted_by || @x_thread.created_by
+    )
+    log "[XThreadPostingService:#{@x_thread.id}] Auto-approved Post##{post.id}"
+  end
 
   # Posts a single tweet with rate limit retry. Returns the posted tweet ID.
   def post_single_tweet_with_retry!(tweet, previous_tweet_id, tweets, token)

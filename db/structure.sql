@@ -3941,7 +3941,8 @@ CREATE TABLE public.x_threads (
     updated_at timestamp(6) without time zone NOT NULL,
     atoms jsonb DEFAULT '[]'::jsonb,
     tool_call_log jsonb DEFAULT '{}'::jsonb,
-    posted_by_id bigint
+    posted_by_id bigint,
+    auto_approve_post boolean DEFAULT false
 );
 
 
@@ -9150,6 +9151,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260303105059'),
 ('20260303085621'),
 ('20260303072921'),
 ('20260303072406'),
