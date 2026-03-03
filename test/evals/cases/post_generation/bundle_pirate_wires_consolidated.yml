@@ -249,3 +249,4 @@ expectations:
       pg_approval: 0.5
       concept_richness: 0.5
       excerpt_speaker_attribution: 0.5
+      berkeley_reader: 0.5

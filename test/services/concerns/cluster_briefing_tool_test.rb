@@ -115,7 +115,7 @@ class ClusterBriefingToolTest < ActiveSupport::TestCase
         messages: [{ role: :user, content: "test prompt" }],
         tools: [expected_tool],
         tool_choice: expected_tool_choice,
-        max_tokens: 8192
+        max_tokens: 16384
       )
     ).returns(build_tool_response([{ "headline" => "Test", "worthiness_score" => 80, "article_ids" => [1] }]))
 

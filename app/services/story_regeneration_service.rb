@@ -46,7 +46,7 @@ class StoryRegenerationService
       messages: [{ role: :user, content: prompt }],
       tools: [regeneration_tool(posts)],
       tool_choice: { type: "tool", name: "regenerate_story" },
-      max_tokens: 8192
+      max_tokens: 16384
     )
 
     tool_use = response[:tool_use]&.first

@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.12.2.0] - 2026-03-03
+
+### Added
+- **PERSONA_JUDGES eval framework** — persona-based eval criteria (`berkeley_reader`, `pg_approval`) with structured rubric scoring; judges return per-dimension scores aggregated into composite; `persona_critiques` stored in eval results for traceability
+- **`berkeley_reader` eval criterion** — scores posts on evidence-first argumentation, intellectual honesty, and lack of AI tells; applied to 11 test cases with skip list for non-applicable bundles
+- **`LlmOutputValidator` concern** — reusable template-method concern for detecting LLM output truncation and retrying missing fields; `validate_tool_output` (pure validation) + `retry_for_missing_fields` (selective merge, only fills missing keys); Sentry alerting on persistent failures
+- **Truncation detection + retry in PostResearchService** — post-loop validation detects missing `complete_research` fields on `max_tokens` truncation; makes one retry call for missing fields only and selectively merges; fixes silent 100% outline loss on evidence-rich bundles
+
+### Changed
+- **`max_tokens` 8192→16384 across all LLM services** — prevents output truncation for evidence-rich content; updated in PostResearchService, FactCheckService (3 sites), StoryClusteringService, YouShouldMeetService (2 sites), ClusterBriefingTool, StoryRegenerationService
+- **Three-act article structure** — post generation prompt restructured into Act 1 (common sense ~30%), Act 2 (connect dots ~40%), Act 3 (earned crescendo ~30%); tweet embeds guided to Act 1-2 as evidence
+- **Closing discipline softened** — "EVIDENCE, not advocacy" reworded to "compelling fact OR evidence-backed conviction" to preserve optimistic voice while banning generic campaign pitches; fixes voice_traits eval regressions
+
+### Fixed
+- **Silent JSON parse in PostResearchService** — `rescue nil` replaced with explicit `JSON::ParserError` logging
+- **EvalLogger.llm_complete** — accepts new telemetry kwargs (`output_tokens`, `max_tokens`, `stop_reason`) from enhanced PostResearchService logging
+
 ## [1.12.1.0] - 2026-03-03
 
 ### Added

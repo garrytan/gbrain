@@ -112,6 +112,7 @@ expectations:
       - no_vague_attributions
       - no_embed_repetition
       - pg_approval
+      - berkeley_reader
 
 tags:
   - voice

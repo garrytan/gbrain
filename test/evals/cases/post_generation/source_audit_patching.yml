@@ -17,3 +17,4 @@ expectations:
       source_linking: 0.6
       attribution_accuracy: 0.7
       pg_approval: 0.5
+      berkeley_reader: 0.5

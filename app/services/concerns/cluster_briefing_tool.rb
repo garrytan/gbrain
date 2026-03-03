@@ -91,7 +91,7 @@ module ClusterBriefingTool
   #
   # The prompt must be a complete string containing all context (channel/post info,
   # formatted articles, instructions). This method handles only the LLM mechanics.
-  def call_clustering_llm(prompt:, max_tokens: 8192)
+  def call_clustering_llm(prompt:, max_tokens: 16384)
     response = Timeout.timeout(120, Timeout::Error, "LLM clustering call timed out after 120s") do
       @llm.chat(
         messages: [{ role: :user, content: prompt }],

@@ -57,3 +57,4 @@ expectations:
       attribution_accuracy: 0.5  # Relaxed - video transcripts don't have traditional attribution
       voice_fidelity: 0.7
       valid_structure: 0.9
+      berkeley_reader: 0.5

@@ -454,7 +454,7 @@ class EvalCacheTest < ActiveSupport::TestCase
       structured_content: { body: "Article body here" },
       _judge_scores: { voice_fidelity: 0.85, no_ai_tells: 0.9 },
       _judge_sha: current_sha,
-      _pg_critique: "Clear thinking, good use of evidence."
+      _persona_critiques: { pg_approval: "Clear thinking, good use of evidence." }
     }
 
     EvalCache.write(@test_suite, "integration_key", data)
@@ -468,7 +468,7 @@ class EvalCacheTest < ActiveSupport::TestCase
 
     # Judge scores available
     assert_equal 0.85, cached[:_judge_scores][:voice_fidelity]
-    assert_equal "Clear thinking, good use of evidence.", cached[:_pg_critique]
+    assert_equal "Clear thinking, good use of evidence.", cached[:_persona_critiques][:pg_approval]
 
     # Judge SHA matches current → runner should skip judge
     assert_equal current_sha, cached[:_judge_sha]

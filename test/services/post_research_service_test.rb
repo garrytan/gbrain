@@ -153,6 +153,56 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert_includes required, "outline"
   end
 
+  test "uses 16384 max_tokens for standard mode" do
+    # Standard mode should use 16384 (previously 8192, caused truncation on evidence-rich bundles)
+    service = PostResearchService.new(@bundle, thinking_mode: :standard)
+    # The max_tokens is set inside the agentic loop — verify via the code constant
+    # by checking that the service is configured for standard mode
+    assert_equal :standard, service.instance_variable_get(:@thinking_mode)
+    # Verify the actual value is no longer 8192 by checking the source
+    source = File.read(Rails.root.join("app/services/post_research_service.rb"))
+    refute_includes source, "max_tokens: 8192", "PostResearchService still uses 8192 — must be 16384"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Truncation detection + retry (LlmOutputValidator integration)
+  # ─────────────────────────────────────────────────────────
+
+  test "retries for outline when complete_research truncated" do
+    # Simulate a truncated research result (outline missing) and verify retry recovers it
+    truncated_result = {
+      prior_takes: ["take1"],
+      related_context: ["ctx1"],
+      key_facts: ["fact1"],
+      evidence_inventory: ["ev1"],
+      source_density: "rich",
+      weakest_point: "none",
+      outline: nil  # Missing due to truncation
+    }
+
+    retry_outline = { sections: [{ header: "Test Section", theme: "Test", key_points: ["point1"] }] }
+    retry_response = {
+      prior_takes: [],
+      outline: retry_outline
+    }
+
+    # Stub perform_truncation_retry to return the outline
+    @service.stubs(:perform_truncation_retry).with([:outline], has_key(:bundle_id)).returns(retry_response)
+
+    # Use retry_for_missing_fields directly (the post-loop validation flow)
+    result = @service.retry_for_missing_fields(
+      truncated_result,
+      [:outline],
+      stop_reason: "max_tokens",
+      context: { bundle_id: @bundle.id }
+    )
+
+    # Outline was recovered via selective merge
+    assert_equal retry_outline, result[:outline]
+    # Existing fields were preserved (not overwritten by retry)
+    assert_equal ["take1"], result[:prior_takes]
+  end
+
   # ─────────────────────────────────────────────────────────
   # Tool execution
   # ─────────────────────────────────────────────────────────
@@ -828,11 +878,11 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     mock_llm = mock("llm")
     service = PostResearchService.new(@bundle, llm: mock_llm, thinking_mode: :standard)
 
-    # Standard mode: no thinking, max_tokens 8192
+    # Standard mode: no thinking, max_tokens 16384
     captured_params = nil
     mock_llm.expects(:chat).with { |params|
       captured_params = params
-      params[:max_tokens] == 8192
+      params[:max_tokens] == 16384
     }.returns({
       content: "",
       tool_use: [{

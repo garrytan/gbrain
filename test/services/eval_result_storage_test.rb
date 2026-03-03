@@ -72,7 +72,7 @@ class EvalResultStorageTest < ActiveSupport::TestCase
       all_results: [
         { judge_scores: { pg_approval: 0.7, voice_fidelity: 0.8 }, thresholds: { pg_approval: 0.5 } }
       ],
-      pg_critiques: { "pirate_wires" => "Strong voice but could be punchier." }
+      persona_critiques: { "pirate_wires" => "Strong voice but could be punchier." }
     }
     md = EvalResultStorage.send(:generate_markdown, results, "test", "2026-02-20")
 

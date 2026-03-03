@@ -8,6 +8,7 @@ class PostResearchService
   include TokenBudgetEnforcement
   include AntiAiWritingConcern
   include GarryVoiceConcern
+  include LlmOutputValidator
 
   class ResearchFailedError < StandardError; end
 
@@ -95,7 +96,7 @@ class PostResearchService
 
       start_time = Time.current
       # Branch LLM params on thinking_mode:
-      #   :standard     → no thinking, max_tokens 8192 (fast triage)
+      #   :standard     → no thinking, max_tokens 16384 (fast triage)
       #   :max_thinking → adaptive thinking + effort high (default), max_tokens 32768
       #     Research uses high effort (not max) — tool-heavy agentic loop benefits
       #     from thinking but doesn't need unbounded depth. Max effort is reserved
@@ -104,7 +105,7 @@ class PostResearchService
         messages: messages,
         system: sys_prompt,
         tools: tool_definitions,
-        max_tokens: 8192
+        max_tokens: 16384
       }
       if @thinking_mode == :max_thinking
         llm_params[:thinking] = { type: "adaptive" }
@@ -147,6 +148,8 @@ class PostResearchService
           messages << { role: "user", content: tool_result_content }
           research_result = final_result[:parsed_input]
           raw_response_json = final_result[:raw_json]
+          # Save messages for potential truncation retry (performed outside the loop)
+          @retry_messages = messages.dup
           break
         end
 
@@ -178,6 +181,30 @@ class PostResearchService
       # No tool calls - should not happen, but break anyway
       Rails.logger.warn "[PostResearchService] No tool calls in iteration #{iterations}"
       break
+    end
+
+    # ─────────────────────────────────────────────────────────────
+    # POST-LOOP VALIDATION: Check all required fields are present.
+    # If truncated (stop_reason == "max_tokens"), retry for missing fields.
+    # ─────────────────────────────────────────────────────────────
+    if research_result
+      required_fields = %w[prior_takes related_context key_facts evidence_inventory source_density weakest_point outline]
+      validation = validate_tool_output(research_result, required_fields: required_fields)
+
+      Rails.logger.info "[PostResearchService] Research validation: " \
+        "valid=#{validation[:valid]}, missing=#{validation[:missing_fields].inspect}, " \
+        "output_tokens=#{last_response&.dig(:metadata, :output_tokens)}, " \
+        "max_tokens=#{@thinking_mode == :max_thinking ? 32768 : 16384}, " \
+        "stop_reason=#{last_response&.dig(:stop_reason)}"
+
+      unless validation[:valid]
+        research_result = retry_for_missing_fields(
+          research_result,
+          validation[:missing_fields],
+          stop_reason: last_response&.dig(:stop_reason),
+          context: { bundle_id: @bundle.id, post_id: @post&.id }
+        )
+      end
     end
 
     # If we didn't get a structured result, raise an error - don't use stub outlines
@@ -1514,7 +1541,12 @@ class PostResearchService
       parsed = if input.is_a?(Hash)
         input.deep_symbolize_keys
       elsif input.is_a?(String)
-        JSON.parse(input, symbolize_names: true) rescue nil
+        begin
+          JSON.parse(input, symbolize_names: true)
+        rescue JSON::ParserError => e
+          Rails.logger.warn "[PostResearchService] Failed to parse complete_research input as JSON: #{e.message}"
+          nil
+        end
       end
       { id: tool_use[:id], name: name, result: result_text, parsed_input: parsed, raw_json: JSON.pretty_generate(input) }
     else
@@ -1526,6 +1558,42 @@ class PostResearchService
     return 0 if text.nil? || text.include?("No results") || text.include?("No prior")
     # Count "Result N:" or similar patterns, or count result blocks
     text.scan(/\*\*.*?\*\*/).count
+  end
+
+  # LlmOutputValidator template method: retry for missing fields after truncation.
+  # Makes a direct LLM call (outside the agentic loop) asking for just the missing fields.
+  # Uses forced tool_choice to guarantee complete_research is called.
+  def perform_truncation_retry(missing_fields, context)
+    Rails.logger.info "[PostResearchService] Attempting truncation retry for: #{missing_fields.join(', ')}"
+
+    retry_prompt = "Your previous complete_research response was truncated at max_tokens. " \
+      "The following required fields are missing: #{missing_fields.join(', ')}. " \
+      "Please call complete_research again with ONLY these fields filled in. " \
+      "All other fields can be empty arrays or empty strings — we already have them."
+
+    response = @llm.chat(
+      messages: @retry_messages + [{ role: "user", content: [{ type: "text", text: retry_prompt }] }],
+      tools: [complete_research_tool],
+      tool_choice: { type: "tool", name: "complete_research" },
+      max_tokens: 16384
+    )
+
+    tool_use = response[:tool_use]&.find { |t| t[:name] == "complete_research" }
+    unless tool_use
+      Rails.logger.warn "[PostResearchService] Truncation retry: LLM did not call complete_research"
+      return nil
+    end
+
+    input = tool_use[:input]
+    return nil unless input.is_a?(Hash)
+
+    result = input.deep_symbolize_keys
+    Rails.logger.info "[PostResearchService] Truncation retry returned fields: #{result.keys.join(', ')}"
+    result
+  rescue => e
+    Rails.logger.error "[PostResearchService] Truncation retry failed: #{e.class}: #{e.message}"
+    Sentry.capture_exception(e, extra: context) if defined?(Sentry)
+    nil
   end
 
   def execute_search_knowledge(input)
@@ -1911,7 +1979,10 @@ class PostResearchService
     EvalLogger.llm_complete(
       "PostResearchService iteration #{iteration}",
       duration_s: duration,
-      tokens: response.dig(:usage, :input_tokens).to_i + response.dig(:usage, :output_tokens).to_i,
+      tokens: response.dig(:metadata, :input_tokens).to_i + response.dig(:metadata, :output_tokens).to_i,
+      output_tokens: response.dig(:metadata, :output_tokens),
+      max_tokens: @thinking_mode == :max_thinking ? 32768 : 16384,
+      stop_reason: response[:stop_reason],
       success: true
     )
   end

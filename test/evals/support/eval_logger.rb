@@ -217,7 +217,8 @@ module EvalLogger
     end
 
     # Log the completion of an LLM call
-    def llm_complete(service_name, duration_s: nil, tokens: nil, success: true)
+    def llm_complete(service_name, duration_s: nil, tokens: nil, success: true,
+                     output_tokens: nil, max_tokens: nil, stop_reason: nil)
       return unless enabled?
 
       status = success ? "✓" : "✗"
@@ -225,6 +226,8 @@ module EvalLogger
 
       stats = []
       stats << "tokens=#{tokens}" if tokens
+      stats << "out=#{output_tokens}/#{max_tokens}" if output_tokens && max_tokens
+      stats << "stop=#{stop_reason}" if stop_reason
       stats << "(#{format_duration(duration_s)})" if duration_s
 
       log_output(DOUBLE_LINE)

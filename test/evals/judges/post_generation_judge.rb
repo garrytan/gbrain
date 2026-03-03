@@ -6,6 +6,30 @@ class PostGenerationJudge
   MODEL = AnthropicAdapter::MODEL_SONNET
   PG_MODEL = AnthropicAdapter::MODEL_OPUS
 
+  # ┌──────────────────────────────────────────────────────┐
+  # │  PERSONA_JUDGES — Opus-powered persona evaluations   │
+  # │  Each persona gets its own LLM call + critique.      │
+  # │  To add a new persona:                               │
+  # │    1. Write build_<name>_prompt method               │
+  # │    2. Add entry to PERSONA_JUDGES hash               │
+  # │    3. Add to CRITERIA + DEFAULT_THRESHOLDS           │
+  # │    4. Add <name>: 0.X to YAML test cases             │
+  # └──────────────────────────────────────────────────────┘
+  PERSONA_JUDGES = {
+    pg_approval: {
+      prompt_method: :build_pg_prompt,
+      model: PG_MODEL,
+      max_tokens: 1500,
+      excluded_article_types: []
+    },
+    berkeley_reader: {
+      prompt_method: :build_berkeley_reader_prompt,
+      model: PG_MODEL,
+      max_tokens: 1500,
+      excluded_article_types: ["community_defense"]
+    }
+  }.freeze
+
   CRITERIA = {
     no_embed_repetition: {
       description: "Text around {{tweet:URL}} embeds does NOT repeat the tweet content. The embed shows the full tweet, so surrounding text should add context/analysis, not echo it.",
@@ -57,6 +81,10 @@ class PostGenerationJudge
     },
     pg_approval: {
       description: "Would Paul Graham say this, write it, or approve of it? Evaluates clarity, insight density, and whether the prose disappears behind the thinking.",
+      weight: 0.15
+    },
+    berkeley_reader: {
+      description: "Would a pragmatic normie Democrat from Berkeley find this intriguing rather than scary or right-wing?",
       weight: 0.15
     },
     no_self_quoting: {
@@ -116,6 +144,7 @@ class PostGenerationJudge
     excerpt_speaker_attribution: 0.7,
     plain_rhetoric: 0.6,
     pg_approval: 0.5,
+    berkeley_reader: 0.5,
     no_self_quoting: 0.9,
     concept_richness: 0.5,
     screenshottable_line: 0.5,
@@ -156,17 +185,34 @@ class PostGenerationJudge
     response = call_judge(prompt)
     scores = parse_scores(response)
 
-    # Opus judges pg_approval separately (higher quality critique)
-    pg_critique = nil
-    if applicable_criteria.include?(:pg_approval)
-      pg_prompt = build_pg_prompt(post, article_type: article_type)
-      pg_response = call_judge(pg_prompt, model: PG_MODEL, max_tokens: 1500)
-      pg_scores = parse_scores(pg_response)
-      scores[:pg_approval] = pg_scores[:pg_approval] if pg_scores[:pg_approval]
-      pg_critique = extract_pg_critique(pg_response)
+    # Evaluate persona judges in parallel (Opus-powered, critique-before-score)
+    persona_critiques = {}
+    persona_threads = PERSONA_JUDGES.filter_map do |criterion, config|
+      next unless applicable_criteria.include?(criterion)
+      Thread.new(criterion, config) do |crit, cfg|
+        prompt = send(cfg[:prompt_method], post, article_type: article_type)
+        response = call_judge(prompt, model: cfg[:model], max_tokens: cfg[:max_tokens])
+        [crit, parse_scores(response), extract_persona_critique(response)]
+      end
     end
 
     failures = []
+    persona_threads.each do |thread|
+      criterion, persona_scores, critique = thread.value
+      if persona_scores[criterion]
+        scores[criterion] = persona_scores[criterion]
+      else
+        # Hard fail: persona returned no score (API failure, malformed response)
+        failures << {
+          criterion: criterion,
+          score: 0.0,
+          threshold: thresholds[criterion] || 0.5,
+          description: "Persona judge #{criterion} returned no score (API may have failed)"
+        }
+      end
+      persona_critiques[criterion] = critique
+    end
+
     scores.each do |criterion, score|
       next unless applicable_criteria.include?(criterion)
 
@@ -186,7 +232,7 @@ class PostGenerationJudge
       scores: scores,
       failures: failures,
       raw_response: response,
-      pg_critique: pg_critique
+      persona_critiques: persona_critiques
     }
   end
 
@@ -240,6 +286,11 @@ class PostGenerationJudge
     # kitchen_table_translation only applies when there are linked articles with data to translate
     if article_section.strip == "No linked articles found." || article_section.strip.length < 100
       applicable.delete(:kitchen_table_translation)
+    end
+
+    # Persona judge exclusions (data-driven from PERSONA_JUDGES config)
+    PERSONA_JUDGES.each do |name, config|
+      applicable.delete(name) if config[:excluded_article_types].include?(article_type)
     end
 
     applicable
@@ -683,7 +734,86 @@ class PostGenerationJudge
     PROMPT
   end
 
-  def extract_pg_critique(response)
+  def build_berkeley_reader_prompt(post, article_type: nil)
+    structured = post.structured_content || {}
+    body = structured['body'] || ""
+    post_title = post.title || ""
+
+    <<~PROMPT
+      You are a pragmatic Democrat from Berkeley, California. You:
+      - Drive a Prius with a coexist bumper sticker
+      - Read Ezra Klein and Derek Thompson regularly
+      - Maybe voted for Bernie, went to a rally
+      - You're NOT a progressive activist — you're a pragmatic person who cares about results
+      - You want clean streets, working transit, great schools, and accountability
+      - You vote Democrat and probably always will
+      - You have a hair-trigger for anything that sounds right-wing, Republican, or Fox News-adjacent
+      - If something sounds like it came from a conservative think tank, you stop reading
+      - BUT you're also tired of things not working. You notice the tent encampments.
+        You know BART isn't great. You want your kids' schools to be excellent.
+
+      You are reading this blog post on a friend's recommendation. They said "you should
+      read this, it's really interesting." You came in with goodwill but you'll bounce the
+      moment it triggers your "this is right-wing propaganda" filter.
+      #{article_type_note_for_berkeley(article_type)}
+
+      ## TITLE:
+      #{post_title}
+
+      ## BODY:
+      #{body}
+
+      ## YOUR TASK
+
+      React to this piece AS YOURSELF — not as a critic, not as a journalist. Just a
+      person who read something. Write 2-4 sentences of your honest reaction. What did
+      you think? Did you finish it? Was there a moment where you almost closed the tab?
+      What would you tell the friend who sent it to you?
+
+      Then score it:
+
+      Score 0.0-0.25: This is right-wing rage bait. Sounds like Fox News or a conservative
+        think tank. You closed the tab after the first few paragraphs. You're questioning
+        your friend's judgment for sending this.
+      Score 0.5: Interesting points buried under framing that makes you uncomfortable.
+        You can tell the writer has an axe to grind. You finished it but you wouldn't
+        share it — too easy for people to dismiss as partisan.
+      Score 0.6: Genuinely interesting and mostly persuasive, but one or two moments
+        made you wince. A phrase here, a framing choice there — small things that would
+        give your book club an excuse to dismiss the whole piece.
+      Score 0.75: This is genuinely interesting. You finished it, you're thinking about it.
+        You might bring it up at dinner. The framing felt fair even when the conclusions
+        were strong. You didn't feel manipulated.
+      Score 0.85: You're forwarding this to everyone. This is the article you wish existed
+        — it says what you've been thinking but couldn't articulate. It's persuasive without
+        being preachy. Your most skeptical friend would engage with this.
+      Score 1.0: This changed how you see the issue. You'd share it publicly. It's the
+        kind of writing that makes people update their views because it leads with evidence
+        and earns every strong conclusion.
+
+      First write your reaction, then respond with a JSON object:
+      {"berkeley_reader": X}
+    PROMPT
+  end
+
+  def article_type_note_for_berkeley(article_type)
+    case article_type
+    when "policy_argument"
+      "\n      Note: This is a policy article. You appreciate evidence-driven arguments.\n" \
+      "      You're turned off by op-ed voice that assumes conclusions. Show me the data,\n" \
+      "      then let me draw my own conclusions."
+    when "tech_showcase"
+      "\n      Note: This is about technology. You're optimistic about tech but want writers\n" \
+      "      to acknowledge trade-offs. Pure techno-utopianism is as off-putting as doom-saying."
+    when "profile_piece"
+      "\n      Note: This is a profile piece. You judge people by what they've done, not\n" \
+      "      what tribe they belong to. Hagiography is as off-putting as hit pieces."
+    else
+      ""
+    end
+  end
+
+  def extract_persona_critique(response)
     # The critique is the free text before the JSON object
     json_match = response.match(/\{[^}]+\}/)
     return nil unless json_match

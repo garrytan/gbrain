@@ -50,7 +50,7 @@ class PostGenerationEvalRunner
   SUITE_NAME = "post_generation"
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :post, :judge_scores, :duration
-    attr_accessor :comparator_output
+    attr_accessor :comparator_output, :persona_critiques
 
     def initialize(name:, category:, passed:, failures: [], post: nil, judge_scores: nil, duration: 0)
       @name = name
@@ -83,6 +83,7 @@ class PostGenerationEvalRunner
         h[:post_synthesis_context] = post.try(:synthesis_context)
       end
       h[:comparator_output] = comparator_output if comparator_output
+      h[:persona_critiques] = persona_critiques if persona_critiques&.any?
       h
     end
 
@@ -280,11 +281,14 @@ class PostGenerationEvalRunner
       duration: duration
     )
     result.comparator_output = @comparator_output if @comparator_output
+    result.persona_critiques = @persona_critiques if @persona_critiques&.any?
 
     # Close persistent log with result summary
     EvalLogger.step("Title: #{post&.title}")
     EvalLogger.step("Judge scores: #{@judge_scores}") if @judge_scores
-    EvalLogger.step("PG Critique: #{@pg_critique}") if @pg_critique
+    @persona_critiques&.each do |name, critique|
+      EvalLogger.step("#{name}: #{critique}") if critique.present?
+    end
     EvalLogger.close_persistent_log(passed: result.passed, failures: result.failures)
 
     result
@@ -1356,10 +1360,11 @@ class PostGenerationEvalRunner
 
     result = judge.evaluate(post, source_context, criteria, article_type: article_type)
     @judge_scores = result[:scores]
-    @pg_critique = result[:pg_critique]
-
-    if @pg_critique.present?
-      puts "\n    [PG CRITIQUE] #{@pg_critique}\n"
+    @persona_critiques = result[:persona_critiques] || {}
+    @persona_critiques.each do |name, critique|
+      next unless critique.present?
+      label = name.to_s.upcase.tr('_', ' ')
+      puts "\n    [#{label}] #{critique}\n"
     end
 
     return nil if result[:passed]
@@ -1399,10 +1404,14 @@ class PostGenerationEvalRunner
 
       retry_result = judge.evaluate(post, source_context, criteria, article_type: article_type)
       @judge_scores = retry_result[:scores]
-      @pg_critique = retry_result[:pg_critique] if retry_result[:pg_critique].present?
-
-      if @pg_critique.present?
-        puts "\n    [PG CRITIQUE (retry)] #{@pg_critique}\n"
+      retry_critiques = retry_result[:persona_critiques] || {}
+      retry_critiques.each do |name, critique|
+        @persona_critiques[name] = critique if critique.present?
+      end
+      @persona_critiques.each do |name, critique|
+        next unless critique.present?
+        label = name.to_s.upcase.tr('_', ' ')
+        puts "\n    [#{label} (retry)] #{critique}\n"
       end
 
       if retry_result[:passed]

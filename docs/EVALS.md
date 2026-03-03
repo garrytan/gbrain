@@ -247,7 +247,7 @@ Any change to prompts, writing guides, or LLM instructions MUST:
 1. Check the latest eval results for the relevant suite (`bin/rails "eval:list[main]"`)
 2. Note current scores as baseline
 3. After making changes, run evals and compare (`bin/rails "eval:compare[main,<branch>]"`)
-4. Verify no regressions on existing criteria (especially pg_approval, no_ai_tells, plain_rhetoric)
+4. Verify no regressions on existing criteria (especially pg_approval, berkeley_reader, no_ai_tells, plain_rhetoric)
 5. If a new criterion was added, verify it scores above threshold
 
 This prevents the pattern of "fix one thing, break another" that caused the terseness overcorrection.
@@ -304,19 +304,49 @@ This prevents the pattern of "fix one thing, break another" that caused the ters
 - Use `define_singleton_method` for fixture data mocks
 - Error tests: `Service.unstub(:method); Service.stubs(:method).raises(Error)`
 
-## PG Approval Score (Writing Quality Driver)
+## Persona Judges Framework
 
-The `pg_approval` eval criterion scores generated posts on a "Would Paul Graham approve?" scale (0.0-1.0), judged by **Opus** (not Sonnet). It evaluates clarity of THINKING, not temperature — strong activist rhetoric is fine when it illuminates; it's bad when it substitutes for argument. Dual purpose:
+Persona judges are Opus-powered evaluations where the LLM role-plays a specific reader persona,
+writes a critique (2-4 sentences), then scores. Each persona gets its own API call, run in
+parallel via `Thread.new`. Configured in the `PERSONA_JUDGES` constant in `PostGenerationJudge`.
+
+**To add a new persona (4 steps):**
+1. Write `build_<name>_prompt` method in `PostGenerationJudge`
+2. Add entry to `PERSONA_JUDGES` hash (prompt_method, model, max_tokens, excluded_article_types)
+3. Add to `CRITERIA` + `DEFAULT_THRESHOLDS`
+4. Add `<name>: 0.X` to relevant YAML test cases
+
+### PG Approval (`pg_approval`)
+
+Scores on a "Would Paul Graham approve?" scale. Evaluates clarity of THINKING, not
+temperature — strong activist rhetoric is fine when it illuminates; it's bad when it
+substitutes for argument. Dual purpose:
 1. **Quality gate** — threshold 0.5, catches corporate/AI slop
-2. **Improvement driver** — the Opus judge writes a 2-4 sentence critique from PG's perspective before scoring. Use this critique to identify specific writing patterns to fix in the prompt.
+2. **Improvement driver** — the critique tells you what to fix next
 
-**Score guide:** 0.25 = AI slop/pablum, 0.5 = good idea bad presentation, 0.75 = he'd favorite it, 0.85 = Altman/Collison tier, 1.0 = PG banger.
+**Score guide:** 0.25 = AI slop/pablum, 0.5 = good idea bad presentation, 0.75 = he'd
+favorite it, 0.85 = Altman/Collison tier, 1.0 = PG banger.
 
-**Improvement workflow:**
-1. Run eval → read PG critique in output (`[PG CRITIQUE]` line)
-2. Identify specific patterns the critique calls out
-3. Add anti-patterns to `AntiAiWritingConcern` with BAD/GOOD examples
-4. Re-run eval → compare score and read new critique
-5. Repeat until score plateaus
+### Berkeley Reader (`berkeley_reader`)
+
+Scores on "Would a pragmatic normie Democrat from Berkeley find this intriguing rather than
+scary or right-wing?" The persona: Prius, coexist bumper sticker, reads Ezra Klein and Derek
+Thompson, maybe voted for Bernie. NOT a progressive activist — pragmatic, wants clean streets,
+working transit, great schools. Hair-trigger for anything that sounds right-wing or Fox News.
+
+**Score guide:** 0.25 = Fox News rage bait, 0.5 = interesting but off-putting framing,
+0.6 = mostly persuasive with a wince moment, 0.75 = genuinely interesting, 0.85 = forwarding
+to everyone, 1.0 = changed how they see the issue.
+
+**Excluded from:** `community_defense` (manifesto register would trigger the partisan filter
+by design — that's the archetype's purpose).
+
+### Persona Improvement Workflow
+
+1. Run eval → read persona critiques in output (`[PG APPROVAL]`, `[BERKELEY READER]` lines)
+2. Identify specific patterns each critique calls out
+3. Fix patterns in prompt builder (often `AntiAiWritingConcern` or article structure)
+4. Re-run eval → compare scores and read new critiques
+5. Repeat until scores plateau
 
 The critique is the most valuable output — it tells you exactly what to fix next.

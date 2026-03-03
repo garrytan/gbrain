@@ -64,3 +64,4 @@ expectations:
       headline_quality: 0.6
       kitchen_table_translation: 0.5
       closing_appropriate_to_type: 0.6
+      berkeley_reader: 0.5

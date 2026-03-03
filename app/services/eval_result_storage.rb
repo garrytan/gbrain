@@ -160,10 +160,10 @@ class EvalResultStorage
       end
     end
 
-    pg_critiques = val(results, :pg_critiques)
-    if pg_critiques.present?
-      md += "\n## PG Critiques\n\n"
-      pg_critiques.each do |name, critique|
+    persona_critiques = val(results, :persona_critiques) || val(results, :pg_critiques)
+    if persona_critiques.present?
+      md += "\n## Persona Critiques\n\n"
+      persona_critiques.each do |name, critique|
         md += "### #{name}\n> #{critique}\n\n"
       end
     end

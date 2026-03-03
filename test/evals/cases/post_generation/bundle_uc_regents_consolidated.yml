@@ -111,5 +111,6 @@ expectations:
       valid_structure: 0.9
       pg_approval: 0.5
       headline_quality: 0.6
+      berkeley_reader: 0.5
 
   - type: outline_has_featured_media

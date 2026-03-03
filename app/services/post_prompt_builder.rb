@@ -93,6 +93,13 @@ class PostPromptBuilder
   # Token budget enforcement only trims linked article raw_content,
   # never the Instructions block. Reordering is safe.
   #
+  # NOTE: The closing discipline wording is a deliberate compromise between two eval
+  # personas: berkeley_reader (wants evidence-first, no campaign pitches) and voice_traits
+  # (wants optimistic energy preserved from source material). "EVIDENCE, not advocacy"
+  # caused the LLM to drop ALL optimistic language. The current wording threads this
+  # needle by banning generic advocacy while explicitly allowing evidence-backed conviction.
+  # See eval results from 2026-03-03 for the tradeoff analysis.
+  #
   def build_full_prompt
     <<~PROMPT
       Generate a blog post from this political content for Garry's List, a civic engagement platform for the Bay Area.
@@ -128,7 +135,9 @@ class PostPromptBuilder
 
       ## Instructions
 
-      Create a PUNCHY, INCENDIARY post. This is activism, not journalism. We're trying to get people fired up and taking action.
+      Create a COMPELLING, EVIDENCE-DRIVEN post that builds to a powerful conclusion.
+      The reader should nod along through facts before arriving at your thesis.
+      This is persuasion through proof — earn every strong opinion with undeniable evidence first.
 
       **IMPORTANT: The body MUST be valid Markdown. Do NOT use horizontal rules (---) in the body.**
 
@@ -430,12 +439,47 @@ class PostPromptBuilder
       - Don't use more than 3 excerpts per post (1-2 is ideal)
       - Don't excerpt generic background that could be summarized in a sentence
 
-      **STRUCTURE:**
-      - Open with the hook - the most outrageous part
-      - **For article-based posts: USE 2-3 HEADERS (## Header) to organize by theme**
-      - Add context and depth FROM THE ARTICLES (with citations)
-      - Name names - call out specific politicians, orgs
-      - Explain why this matters to regular Bay Area residents
+      **STRUCTURE (THREE-ACT ARC):**
+
+      Act 1 — COMMON SENSE OPENING (first ~30%):
+      Open with facts a thoughtful person of ANY political persuasion would nod along to.
+      No opinions yet. No villains yet. Just undeniable evidence: numbers, comparisons,
+      outcomes. The reader should think "huh, I didn't know that" — not "oh, this is one
+      of those articles." A pragmatic Democrat from Berkeley should feel intrigued, not
+      defensive. If the opening could appear in an Ezra Klein column, you're on track.
+
+      Act 2 — CONNECT THE DOTS (middle ~40%):
+      Now introduce your frame. Show what the facts mean. Cross-domain connections,
+      named actors, mechanisms. The reader has the evidence — help them see the pattern.
+      Voice gets stronger here. This is where sounds_like_garry energy belongs.
+      Tweet embeds go in Act 1-2 where they serve as evidence or context.
+
+      Act 3 — EARNED CRESCENDO (final ~30%):
+      Now you've earned the strong opinion. The call to action, the spicy take, the
+      manifesto moment. The reader followed the facts, sees the pattern, and your
+      conclusion feels like the only logical one. This is where the gut-punch lines go.
+
+      **CLOSING DISCIPLINE:** Your final paragraph should land on a COMPELLING FACT or
+      EVIDENCE-BACKED CONVICTION — not a generic rally cry or campaign pitch. The strongest
+      closings combine evidence WITH voice: "San Jose's sheltered rate climbed 160% — that's
+      the case for Matt Mahan in one sentence" is evidence + opinion fused. "Go vote for X"
+      is a campaign email. The reader should close the tab convinced by data, not pressured
+      by rhetoric.
+
+      BUT: Optimistic energy, bold declarations, and "we're going to win" language are NOT
+      campaign pitches — they're Garry's voice. If the source has that energy, it belongs in
+      Act 3. The closing discipline prohibits GENERIC advocacy (campaign URLs, "sign up now"),
+      not authentic voice backed by evidence.
+
+      NEVER end with a campaign URL or website as a call-to-action. If the source includes
+      one, cite it mid-article as a reference. Position people as "what Democrats should be
+      doing" — not "not like other Democrats." One sentence of honest caveat about limitations
+      or criticism INCREASES credibility.
+
+      **For article-based posts: USE 2-3 HEADERS (## Header) to organize by theme**
+      Add context and depth FROM THE ARTICLES (with citations).
+      Name names — but in Act 2-3, after evidence establishes the problem.
+      Explain why this matters to regular Bay Area residents.
 
       ### Featured Image (REQUIRED)
 
@@ -501,18 +545,22 @@ class PostPromptBuilder
 
       ### USE SOUNDS_LIKE_GARRY ELEMENTS (CRITICAL)
 
-      Your opening paragraph is your AUDITION. If a reader sees a generic news summary, they
-      bounce. The opening MUST contain the energy of a high-scoring (75+) sounds_like_garry
-      element — a bold claim, a shocking number, a spicy take, or a cross-domain connection.
-      If the opening reads like a news article lead, you missed the assignment.
+      Your opening paragraph must HOOK the reader — but with a COMPELLING FACT, not an opinion.
+      The strongest openings are evidence so striking that a skeptic leans in: a number, a
+      comparison, a concrete outcome. "San Jose reduced homelessness by a third. Here's how."
+      NOT "Matt Mahan is the real deal." The reader should discover your thesis, not be told it.
+
+      If the opening reads like an op-ed thesis statement, you missed the assignment.
+      If the opening reads like an Ezra Klein lede with a striking fact, you nailed it.
 
       For ALL voice elements: capture the ENERGY and IDEAS, but restate in your own plain
       words. These are sparks to build from, not sentences to paste. NEVER copy an element
       verbatim as a thesis statement. Absorb the idea, write it fresh.
 
-      - Weave the BEST element's idea into your OPENING — rephrase naturally
-      - Put another strong element's energy in your CLOSING
-      - Cross-domain connections should be visible, not buried
+      - The OPENING should be a striking fact or evidence (Act 1 — common sense)
+      - Weave the BEST sounds_like_garry element into your MIDDLE section (Act 2 — connect dots)
+      - Put another strong element's energy in your CLOSING (Act 3 — earned crescendo)
+      - Cross-domain connections go in Act 2 where they explain patterns
       - Exception: if you see a first_person_proposal trait, preserve its substance in the
         closing. "I think there's a pathway via ballot measure" IS the voice — don't rephrase
         it into third-person or cut it for tightness.

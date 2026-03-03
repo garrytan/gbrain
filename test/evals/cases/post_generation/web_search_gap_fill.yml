@@ -41,3 +41,4 @@ expectations:
     criteria:
       voice_fidelity: 0.7
       pg_approval: 0.5
+      berkeley_reader: 0.5

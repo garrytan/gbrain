@@ -71,7 +71,7 @@ class StoryClusteringService
       messages: [{ role: :user, content: build_prompt(post_context, story_context, revision_instructions) }],
       tools: [clustering_tool],
       tool_choice: { type: "tool", name: "cluster_stories" },
-      max_tokens: 8192
+      max_tokens: 16384
     )
 
     tool_use = response[:tool_use]&.first

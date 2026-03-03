@@ -268,7 +268,7 @@ class FactCheckService
       messages: messages,
       tools: tools,
       tool_choice: { type: "tool", name: "report_claims" },
-      max_tokens: 8192
+      max_tokens: 16384
     )
     extraction_duration_ms = ((Time.current - llm_start) * 1000).round
 
@@ -325,7 +325,7 @@ class FactCheckService
       messages: messages,
       tools: tools,
       tool_choice: { type: "tool", name: "report_claims" },
-      max_tokens: 8192
+      max_tokens: 16384
     )
     retry_duration_ms = ((Time.current - llm_start) * 1000).round
 

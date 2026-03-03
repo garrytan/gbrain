@@ -334,7 +334,7 @@ class YouShouldMeetService
         system: theme_system_prompt(group_size: @group_size),
         tools: [THEME_TOOL],
         tool_choice: { type: "tool", name: "define_groups" },
-        max_tokens: 8192,
+        max_tokens: 16384,
         stream: true
       ) { |_chunk| }
 
@@ -366,7 +366,7 @@ class YouShouldMeetService
       system: theme_system_prompt(group_size: @group_size),
       tools: [THEME_TOOL],
       tool_choice: { type: "tool", name: "define_groups" },
-      max_tokens: 8192,
+      max_tokens: 16384,
       stream: true
     ) { |_chunk| }
     tool_use = response[:tool_use]&.first
