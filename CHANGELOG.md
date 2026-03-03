@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.11.6.0] - 2026-03-02
 
+### Added
+- **Admin RSVP status dropdown** — admins can manually change event invitation status (confirmed/declined/awaiting reply) via inline dropdown on admin events page, bypassing broken Resend click tracking links
+- **Confirmation email on admin confirm** — when an admin manually confirms a user, the confirmation email is sent automatically (same as self-service RSVP flow)
+
 ### Changed
 - **JSON parsing: replace fragile cascade with `extract_json_object`** — consolidated 5-stage special-case JSON extraction in `parse_outline_string` into a single robust method on `LlmResponseParser`; two-pass strategy (direct parse, then delimiter-to-end with progressive trimming) handles markdown fences, text prefixes, and trailing delimiters
 - **Eval: use `grounding_check` instead of hardcoded `response_contains`** — `search_then_ignore_trap` eval now uses the existing LLM-as-judge `grounding_check` type to verify responses are grounded in search results, replacing brittle regex pattern matching
@@ -32,6 +36,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Embed-time contextual headers** — `ContentIngestionService`, `BlogPostRagService`, and `ContentMediaIndexer` all prepend `chunk_header` to chunk text before embedding (not stored in DB)
 - **Index-time dedup** — `ContentIngestionService` now deduplicates near-identical chunks at index time (0.95 cosine threshold) before storage
 - **SearchKnowledgeTool wiring** — uses `expanded_hybrid_search` when multi-query enabled, applies `ChunkRerankingService` when reranking enabled
+- **Status badges → interactive selects** — replaced static status badges with color-coded `<select>` dropdowns (green/orange/red) on both desktop and mobile admin event views
+- **DRY status partial** — extracted `_invitation_status_select.html.erb` shared partial for desktop and mobile
 
 ### Added
 - **`extract_json_object` method** — reusable JSON extraction for LLM responses with surrounding text, supports both objects and arrays, with 13 unit tests

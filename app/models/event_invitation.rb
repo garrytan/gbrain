@@ -38,6 +38,16 @@ class EventInvitation < ApplicationRecord
     )
   end
 
+  def reopen!
+    update!(
+      status: "awaiting_reply",
+      responded_at: nil,
+      confirmed_at: nil,
+      declined_at: nil,
+      next_drip_at: nil
+    )
+  end
+
   def start_drip!(interval_days)
     update!(
       drip_step: 1,

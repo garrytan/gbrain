@@ -1,5 +1,5 @@
 class Admin::EventsController < Admin::BaseController
-  before_action :set_event, only: %i[show edit update destroy invite reset_invitation campaign_settings update_drip_templates batch_invite_above_threshold retry_failed backfill_invitations]
+  before_action :set_event, only: %i[show edit update destroy invite reset_invitation campaign_settings update_drip_templates batch_invite_above_threshold retry_failed backfill_invitations update_invitation_status]
 
   def index
     @events = Event.order(event_date: :desc)
@@ -118,6 +118,31 @@ class Admin::EventsController < Admin::BaseController
     parts << "#{results[:resent][:failed]} failed to re-send" if results[:resent][:failed] > 0
     notice = parts.any? ? "Backfill complete: #{parts.join(', ')}." : "No untracked invitations to backfill."
     redirect_to admin_event_path(@event), notice: notice
+  end
+
+  def update_invitation_status
+    invitation = EventInvitation.find_by!(event: @event, id: params[:invitation_id])
+    new_status = params[:status]
+
+    case new_status
+    when "confirmed"
+      # Intentionally no capacity check — admins can override event capacity
+      was_confirmed = invitation.status == "confirmed"
+      invitation.confirm!
+      EventMailer.confirmation(invitation).deliver_later unless was_confirmed
+    when "declined"
+      invitation.decline!
+    when "awaiting_reply"
+      invitation.reopen!
+    else
+      redirect_back fallback_location: admin_event_path(@event), alert: "Invalid status."
+      return
+    end
+
+    redirect_back fallback_location: admin_event_path(@event),
+      notice: "Status updated to #{new_status.humanize} for #{invitation.user.name || invitation.user.email_address}."
+  rescue ActiveRecord::RecordInvalid => e
+    redirect_back fallback_location: admin_event_path(@event), alert: "Failed: #{e.message}"
   end
 
   private

@@ -249,16 +249,14 @@
                 <% status = member.try(:invitation_status) %>
                 <% if status.nil? %>
                   <span class="badge badge-neutral">Not Invited</span>
-                <% elsif status == "awaiting_reply" %>
-                  <span class="badge badge-warning">Awaiting Reply</span>
-                  <% drip = member.try(:invitation_drip_step).to_i %>
-                  <% if drip > 0 %>
-                    <span class="text-xs text-muted ml-1">drip <%= drip %>/3</span>
+                <% else %>
+                  <%= render "invitation_status_select", event: @event, invitation_id: member.try(:invitation_id), status: status %>
+                  <% if status == "awaiting_reply" %>
+                    <% drip = member.try(:invitation_drip_step).to_i %>
+                    <% if drip > 0 %>
+                      <span class="text-xs text-muted ml-1">drip <%= drip %>/3</span>
+                    <% end %>
                   <% end %>
-                <% elsif status == "confirmed" %>
-                  <span class="badge badge-success">Confirmed</span>
-                <% elsif status == "declined" %>
-                  <span class="badge badge-danger">Declined</span>
                 <% end %>
               </td>
               <td>
@@ -319,12 +317,8 @@
               <% status = member.try(:invitation_status) %>
               <% if status.nil? %>
                 <span class="badge badge-neutral">Not Invited</span>
-              <% elsif status == "awaiting_reply" %>
-                <span class="badge badge-warning">Awaiting</span>
-              <% elsif status == "confirmed" %>
-                <span class="badge badge-success">Confirmed</span>
-              <% elsif status == "declined" %>
-                <span class="badge badge-danger">Declined</span>
+              <% else %>
+                <%= render "invitation_status_select", event: @event, invitation_id: member.try(:invitation_id), status: status %>
               <% end %>
               <% mobile_inv_id = member.try(:invitation_id) %>
               <% if mobile_inv_id %>

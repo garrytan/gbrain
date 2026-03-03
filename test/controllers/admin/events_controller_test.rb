@@ -36,7 +36,7 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
   test "show displays active members with invitation status" do
     get admin_event_path(@event)
     assert_response :success
-    assert_select ".badge-success", text: "Confirmed"
+    assert_select "select[name='status'] option[selected][value='confirmed']"
   end
 
   test "show filters by not_invited" do
@@ -376,5 +376,135 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     get admin_event_path(event)
     assert_response :success
     assert_select ".badge-neutral", minimum: 1
+  end
+
+  # ─── Update Invitation Status ──────────────────────────
+
+  test "update_invitation_status confirms awaiting_reply invitation and sends confirmation email" do
+    invitation = event_invitations(:verified_user_launch)
+    assert_equal "awaiting_reply", invitation.status
+
+    assert_enqueued_emails 1 do
+      patch update_invitation_status_admin_event_path(@event), params: {
+        invitation_id: invitation.id, status: "confirmed"
+      }
+    end
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "Confirmed", flash[:notice]
+
+    invitation.reload
+    assert_equal "confirmed", invitation.status
+    assert_not_nil invitation.confirmed_at
+    assert_not_nil invitation.responded_at
+  end
+
+  test "update_invitation_status declines awaiting_reply invitation" do
+    invitation = event_invitations(:verified_user_launch)
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "declined"
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    invitation.reload
+    assert_equal "declined", invitation.status
+    assert_not_nil invitation.declined_at
+    assert_not_nil invitation.responded_at
+  end
+
+  test "update_invitation_status reopens confirmed invitation to awaiting_reply" do
+    invitation = event_invitations(:admin_user_launch)
+    assert_equal "confirmed", invitation.status
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "awaiting_reply"
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    invitation.reload
+    assert_equal "awaiting_reply", invitation.status
+    assert_nil invitation.responded_at
+    assert_nil invitation.confirmed_at
+    assert_nil invitation.declined_at
+    assert_nil invitation.next_drip_at
+  end
+
+  test "update_invitation_status rejects invalid status" do
+    invitation = event_invitations(:verified_user_launch)
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "garbage"
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "Invalid status", flash[:alert]
+    assert_equal "awaiting_reply", invitation.reload.status
+  end
+
+  test "update_invitation_status returns 404 for invalid invitation_id" do
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: 999999, status: "confirmed"
+    }
+    assert_response :not_found
+  end
+
+  test "update_invitation_status requires admin" do
+    sign_out
+    sign_in_as users(:verified_user)
+    invitation = event_invitations(:verified_user_launch)
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "confirmed"
+    }
+
+    assert_redirected_to root_path
+    assert_equal "awaiting_reply", invitation.reload.status
+  end
+
+  test "show renders select dropdown with correct options for invited members" do
+    get admin_event_path(@event)
+    assert_response :success
+    selects = css_select("select[name='status']")
+    assert selects.size >= 1, "Expected at least one status select"
+    # Verify first select has all 3 options
+    first_select = selects.first
+    options = css_select(first_select, "option")
+    assert_equal 3, options.size
+    assert_equal %w[awaiting_reply confirmed declined], options.map { |o| o["value"] }.sort
+  end
+
+  test "update_invitation_status does not send duplicate email for already-confirmed" do
+    invitation = event_invitations(:admin_user_launch)
+    assert_equal "confirmed", invitation.status
+
+    assert_no_enqueued_emails do
+      patch update_invitation_status_admin_event_path(@event), params: {
+        invitation_id: invitation.id, status: "confirmed"
+      }
+    end
+    assert_redirected_to admin_event_path(@event)
+  end
+
+  test "update_invitation_status reopen does not send email" do
+    invitation = event_invitations(:admin_user_launch)
+
+    assert_no_enqueued_emails do
+      patch update_invitation_status_admin_event_path(@event), params: {
+        invitation_id: invitation.id, status: "awaiting_reply"
+      }
+    end
+    assert_redirected_to admin_event_path(@event)
+  end
+
+  test "update_invitation_status handles RecordInvalid gracefully" do
+    invitation = event_invitations(:verified_user_launch)
+    EventInvitation.any_instance.stubs(:confirm!).raises(ActiveRecord::RecordInvalid.new(invitation))
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "confirmed"
+    }
+    assert_redirected_to admin_event_path(@event)
+    assert_match "Failed", flash[:alert]
   end
 end

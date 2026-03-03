@@ -398,6 +398,7 @@ Rails.application.routes.draw do
         post :batch_invite_above_threshold
         post :retry_failed
         post :backfill_invitations
+        patch :update_invitation_status
       end
       resource :you_should_meet, controller: "events/you_should_meet", only: [:show] do
         post :generate
