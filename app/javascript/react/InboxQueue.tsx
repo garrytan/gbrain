@@ -921,7 +921,10 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
         .then(r => r.json())
         .then((conv: Conversation) => {
           const newStatus = conv.status || deriveStatus(conv);
-          if (newStatus !== detail?.status) {
+          // Don't regress from 'generating' to 'pending' — the old draft was
+          // destroyed but the generation job hasn't created the new one yet.
+          // Keep the spinner until we get a real terminal status.
+          if (newStatus !== detail?.status && !(detail?.status === 'generating' && newStatus === 'pending')) {
             setDetail({ ...conv, status: newStatus });
             // Remove sent items from needs_review filter; keep in other filters
             if (newStatus === 'sent' && activeFilterRef.current === 'needs_review') {

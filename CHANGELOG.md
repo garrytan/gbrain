@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.10.1] - 2026-03-03
+
+### Fixed
+- **Inbox regenerate spinner race condition** — polling no longer overwrites optimistic 'generating' status with 'pending' when the old draft is destroyed but the new one hasn't been created yet; spinner now persists until the new draft is ready
+- **Drop migration crash on missing table** — `drop_table :postmaster_snapshots` now uses `if_exists: true` so it doesn't fail on DBs that never had the table
+
 ## [1.11.10.0] - 2026-03-03
 
 ### Added
