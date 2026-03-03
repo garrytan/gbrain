@@ -134,6 +134,13 @@ echo "▶ Running migrations (bring restored DB to current branch)..."
 bin/rails db:migrate
 echo ""
 
+# ─── Step 12: Reset structure.sql ─────────────────────────────
+# pg_dump column ordering depends on internal OIDs, which differ between
+# a fresh db:migrate and a restored prod backup. Discard the noise.
+git checkout -- db/structure.sql
+echo "▶ Reset db/structure.sql to match committed version"
+echo ""
+
 # ─── Done ─────────────────────────────────────────────────────
 echo "═══════════════════════════════════════════════"
 echo "✓ Workspace '$WORKSPACE_NAME' ready!"
