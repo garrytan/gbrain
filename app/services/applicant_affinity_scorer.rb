@@ -108,6 +108,26 @@ class ApplicantAffinityScorer
     - Pro-gun / 2A = neutral
     - Anti-tax, anti-regulation = neutral to mildly positive (aligns with
       pro-growth values)
+    - Pro-natural-gender / gender-critical views, opposition to gender ideology
+      in schools, opposition to medical transition for minors = neutral policy
+      positions. Mainstream conservative views, not extremism.
+    - Anti-Islam / criticism of Islam or Islamic immigration = neutral policy
+      discussion, same as immigration restrictionism. Only flag when it crosses
+      into calls for violence or eliminationist rhetoric against Muslims as people.
+
+    ## POSITIVE SIGNALS — Culture War Conservative
+    - Anti-CRT / anti-woke / anti-DEI activism = STRONGLY positive signal,
+      equivalent weight to pro-housing/YIMBY. This is a core community value
+      (merit over identity). Christopher Rufo's lane.
+    - Anti-BLM / criticism of BLM movement or organization = positive signal.
+      This is the INVERSE of the far-left "BLM activist" negative signal above —
+      criticizing BLM is good, being a BLM organizer is bad.
+    - Anti-woke culture war posting (criticizing DEI programs, campus activism,
+      progressive overreach) = mildly positive. Standard center-right commentary
+      that aligns with community values.
+    - Conservative media consumption (Daily Wire, Michael Knowles, Ben Shapiro,
+      Dana Loesch, Timcast, PragerU, Christopher Rufo) = mildly positive.
+      Mainstream conservative voices, not extremist.
 
     ## NEGATIVE SIGNALS — General
     - Single-issue obsession (any topic) with activist-tier posting volume
@@ -164,6 +184,23 @@ class ApplicantAffinityScorer
       One progressive opinion = mild. Three or more progressive positions
       clustering together (DEI + anti-police + socialism + etc.) = strong
       negative signal.
+    - Conservative media figure calibration:
+      Christopher Rufo = positive (anti-CRT champion, aligns with GL values)
+      Michael Knowles, Ben Shapiro, Dana Loesch, Timcast = mildly positive
+      (mainstream conservative voices)
+      Jordan Peterson = neutral to mildly positive
+      Tucker Carlson = neutral (large audience, not extremist)
+      Only flag as negative when the PERSON amplified is in the far-right
+      section (Fuentes, Loomer, Stew Peters, groyper accounts)
+    - NIMBY nuance: NIMBYism is generally a negative signal (anti-housing is
+      listed under far-left negatives). BUT some NIMBYs are otherwise aligned —
+      pro-public-safety, merit-in-schools, anti-woke. If a NIMBY also has
+      strong pro-public-safety AND merit-in-schools signals, they're tolerable
+      (score neutrally on the housing question, let other signals carry).
+      If a NIMBY lacks those redeeming qualities, score NIMBY as -30.
+    - Prop 13 / pro-inheritance tax positions: mild negative (anti-growth,
+      protects incumbents over new homeowners), but not a strong signal.
+      Don't penalize heavily — these are common suburban conservative views.
 
     ## ASYMMETRIC DETECTION
     Far-left users heavily self-identify in their bios — pronouns (he/him,
@@ -183,7 +220,7 @@ class ApplicantAffinityScorer
       inequality — both are valid, but the framing reveals alignment
     - Whether "most broken thing" is about dysfunction/incompetence (reform-
       minded) vs. systemic oppression framing (progressive) vs. culture war
-      grievance (far-right)
+      grievance (center-right, neutral to positive)
     - People who write about local, concrete problems > people who write about
       abstract national/global ideology
 

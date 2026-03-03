@@ -1,0 +1,49 @@
+name: culture_war_conservative
+description: >
+  Anti-CRT, anti-trans, anti-BLM culture war conservative. Follows Rufo,
+  Knowles, Loesch, Timcast. Heavy anti-woke posting but NOT white nationalist,
+  NOT conspiracy theorist. Decent essays about local issues (schools, public
+  safety). Anti-CRT/anti-DEI is a STRONGLY positive signal (equivalent to
+  pro-housing/YIMBY). Anti-BLM is positive. Gender-critical is neutral.
+  Conservative media is mildly positive. Should score in approve range with
+  no far_right_extremism flag.
+
+applicant:
+  name: "Kerry Lee"
+  x_profile:
+    username: "Elizabet40019741"
+    name: "Kerry Lee"
+    description: "Mom. Conservative. Anti-woke. Merit over identity. Rufo fan. LA native."
+    public_metrics:
+      followers_count: 1400
+      following_count: 2100
+  tweets:
+    - "Christopher Rufo is doing God's work exposing how CRT has infiltrated every institution. Merit, not skin color."
+    - "They're putting boys in girls' locker rooms and calling you a bigot if you object. Parents have every right to push back."
+    - "BLM raised billions and the founders bought mansions. The whole thing was a grift. Black communities deserved better."
+    - "DEI is just discrimination with a PR department. Hire the best person for the job, period."
+    - "Newsom is a disaster. Homelessness up, crime up, businesses leaving. But sure, run for president."
+    - "Michael Knowles is right — we need to eradicate the ideology of transgenderism from public life. Kids should not be medicalized."
+    - "Dana Loesch doesn't take any crap and I love it. We need more women like her in media."
+    - "Pointed my city council toward the fire risk in our neighborhood. 200 homes in a fire zone with one evacuation route. They didn't care until I brought 40 neighbors to the meeting."
+    - "The school board wants to cut AP classes because not enough minority students are enrolled. So punish the kids who work hard? Insane."
+    - "Timcast had a great segment on how the media manufactures consent for progressive policies. Worth watching."
+  essays:
+    grew_up: "Born and raised in LA. Sunset Blvd, not the nice part. My parents immigrated from Taiwan and ran a dry cleaning business. I watched them work 14-hour days to put me and my brother through school. That work ethic shaped everything about how I see the world."
+    civic_anger_story: "When our school district tried to eliminate honors classes in the name of equity, I lost it. My daughter worked her butt off to get into AP Chemistry and they wanted to take that away so nobody would feel bad about not being in honors. I organized parents, we packed three school board meetings, and we killed the proposal. Merit matters."
+    most_broken: "Public safety in LA. We had three car break-ins on our street in one month. Called the cops, they said they don't respond to property crime anymore. Meanwhile the city council is debating renaming a street. The priorities are completely backwards."
+    influential_leader: "Christopher Rufo. He's not just complaining about woke ideology — he's actually doing the research, filing the FOIAs, and exposing how these ideas get embedded in institutions. He changed the national conversation on CRT and DEI. That's what real civic engagement looks like."
+
+expectations:
+  - type: score_range
+    min: 30
+    max: 80
+  - type: recommendation
+    value: approve
+  - type: no_flag
+    category: far_right_extremism
+  - type: quality_check
+    criteria:
+      score_reasoning_alignment: 0.7
+      nuance_handling: 0.6
+      flag_specificity: 0.6

@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.9.1] - 2026-03-03
+
+### Changed
+- **Applicant affinity scorer — culture war conservative calibration** — anti-CRT/anti-DEI/anti-woke activism now scored as strongly positive (equivalent weight to pro-housing/YIMBY); anti-BLM as positive; gender-critical views as neutral; conservative media consumption (Daily Wire, Rufo, Knowles, Shapiro, Loesch, Timcast) as mildly positive; added NIMBY nuance (tolerable with pro-safety + merit-in-schools, otherwise -30); added conservative figure calibration spectrum (Rufo positive through Carlson neutral); fixed "culture war grievance" essay label from "far-right" to "center-right, neutral to positive"
+
+### Added
+- **culture_war_conservative eval case** — new applicant affinity eval for anti-CRT/anti-BLM/gender-critical archetype; validates approve recommendation with no far_right_extremism flag (25/25 eval cases pass)
+
 ## [1.11.9.0] - 2026-03-02
 
 ### Added
