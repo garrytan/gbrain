@@ -226,9 +226,13 @@ describe('InboxQueue', () => {
     window.location.hash = '';
   });
 
-  it('renders loading state initially', () => {
+  it('renders loading state initially', async () => {
     render(<InboxQueue {...defaultProps} />);
     expect(screen.getByText('Loading inbox...')).toBeInTheDocument();
+    // Wait for async effects (UserNotesWidget fetch) to settle before teardown
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
   });
 
   it('renders conversation list with user names after loading', async () => {

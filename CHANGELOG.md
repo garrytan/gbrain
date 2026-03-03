@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.11.12.0] - 2026-03-03
+
+### Added
+- **Expertise-aware digest tone** — heuristic expertise level (novice/engaged/operator) controls how much context is given before opinions in digest emails; novice users get a brief "who/what" clause before takes, operators get insider language
+- **Hard word limits for inbox replies** — 75-word max (was qualitative "shorter than you think"), enforced in both prompt guidelines and tool definition
+- **P2 TODO for Political Operator Score** — deferred continuous LLM-scored expertise (0-10) via Llama for future integration across digest, chat, and admin panel
+
+### Changed
+- Digest email word limits cut 35%: 100-250 words → 65-160 words, "under 150" → "under 100"
+- DRYed up `ESSAY_FIELDS` constant shared between `build_essays` and `compute_expertise_level`
+- Memoized `sent_digest_count` to avoid duplicate COUNT queries per user
+
 ## [1.11.11.0] - 2026-03-03
 
 ### Added

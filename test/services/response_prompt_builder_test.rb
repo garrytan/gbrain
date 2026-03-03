@@ -358,12 +358,13 @@ class ResponsePromptBuilderTest < ActiveSupport::TestCase
     assert_includes system_prompt, "NEVER claim to know someone unless the memories section confirms it"
   end
 
-  test "system prompt has length guidance" do
+  test "system prompt has length guidance with hard word limit" do
     result = build
     system_prompt = result[:system]
 
-    assert_includes system_prompt, "Shorter than you think"
-    assert_includes system_prompt, "1-2 short paragraphs"
+    assert_includes system_prompt, "75 words or less"
+    assert_includes system_prompt, "HARD LIMIT: 75 words max"
+    assert_includes system_prompt, "25-50 words"
   end
 
   test "system prompt has first-contact question guidance" do

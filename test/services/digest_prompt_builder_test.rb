@@ -306,7 +306,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
   test "format section specifies 100-250 word count" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
-    assert_includes system, "100-250 words total"
+    assert_includes system, "65-160 words total"
   end
 
   # --- Subscriber pitch ---
@@ -432,5 +432,60 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     system = builder.build[:system]
 
     refute_includes system, "## Engagement Style"
+  end
+
+  # ─── expertise guidance ───────────────────────────────────
+  #
+  # expertise_guidance_section decision tree:
+  #   ├─ "novice" → context clause guidance (BAD/GOOD examples)
+  #   ├─ "operator" → insider tone guidance
+  #   └─ else (engaged/nil) → nil
+
+  test "expertise_guidance_section returns context guidance for novice" do
+    ctx = @user_context.merge(expertise_level: "novice")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    section = builder.send(:expertise_guidance_section)
+
+    assert_not_nil section
+    assert_includes section, "NEW to Bay Area/California politics"
+    assert_includes section, "ONE brief clause of context"
+    assert_includes section, "BAD"
+    assert_includes section, "GOOD"
+  end
+
+  test "expertise_guidance_section returns nil for engaged" do
+    ctx = @user_context.merge(expertise_level: "engaged")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+
+    assert_nil builder.send(:expertise_guidance_section)
+  end
+
+  test "expertise_guidance_section returns insider guidance for operator" do
+    ctx = @user_context.merge(expertise_level: "operator")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    section = builder.send(:expertise_guidance_section)
+
+    assert_not_nil section
+    assert_includes section, "political INSIDER"
+    assert_includes section, "Skip explainers"
+  end
+
+  test "system prompt includes expertise guidance when expertise_level is novice" do
+    ctx = @user_context.merge(expertise_level: "novice")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "## Expertise Guidance"
+    assert_includes system, "NEW to Bay Area/California politics"
+  end
+
+  # ─── word limits ──────────────────────────────────────────
+
+  test "format section specifies reduced word count" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "65-160 words total"
+    assert_includes system, "Under 100 is ideal"
   end
 end

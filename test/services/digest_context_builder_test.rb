@@ -375,4 +375,62 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert_not_nil result
     assert_nil result[:user_context][:engagement_directive]
   end
+
+  # ─── expertise level ──────────────────────────────────────
+  #
+  # compute_expertise_level decision tree:
+  #   ├─ operator: positions && (essays || memories>=10) && profile>=30
+  #   ├─ engaged: positions || essays || digest_count>=10
+  #   └─ novice: else
+
+  test "expertise_level is novice for user with no profile or membership data" do
+    user = users(:one) # no membership, no profile
+    assert_nil user.membership
+    result = DigestContextBuilder.build(user, @post_catalog)
+    assert_equal "novice", result[:user_context][:expertise_level]
+  end
+
+  test "expertise_level is engaged for user with essays only" do
+    # Clear any existing profile data that could push to operator
+    @user.political_profile&.update!(issue_positions: nil, completeness_score: 0)
+    @user.membership.update_columns(why_join: "I care about housing policy",
+      civic_issues: nil, grew_up: nil, civic_anger_story: nil, most_broken: nil, influential_leader: nil)
+    result = DigestContextBuilder.build(@user.reload, @post_catalog)
+    assert_equal "engaged", result[:user_context][:expertise_level]
+  end
+
+  test "expertise_level is engaged for user with issue positions only" do
+    # Clear essays so we don't hit operator tier
+    @user.membership.update_columns(why_join: nil, civic_issues: nil, grew_up: nil,
+      civic_anger_story: nil, most_broken: nil, influential_leader: nil)
+    profile = @user.ensure_political_profile
+    profile.update!(issue_positions: [{ "issue" => "housing", "stance" => "support" }],
+      completeness_score: 0)
+    result = DigestContextBuilder.build(@user.reload, @post_catalog)
+    assert_equal "engaged", result[:user_context][:expertise_level]
+  end
+
+  test "expertise_level is engaged for user with 10+ digests sent" do
+    # Use a clean user with no profile/essays
+    user = users(:one)
+    10.times do |i|
+      run = DigestRun.create!(frequency: "daily", status: "sent",
+        period_start: (12 - i).days.ago, period_end: (11 - i).days.ago)
+      UserEmail.create!(user: user, digest_run: run, email_type: "digest",
+        status: "sent", sent_at: (11 - i).days.ago)
+    end
+    result = DigestContextBuilder.build(user.reload, @post_catalog)
+    assert_equal "engaged", result[:user_context][:expertise_level]
+  end
+
+  test "expertise_level is operator for full profile with essays and completeness >= 30" do
+    profile = @user.ensure_political_profile
+    profile.update!(
+      issue_positions: [{ "issue" => "housing", "stance" => "support" }],
+      completeness_score: 35
+    )
+    @user.membership.update_columns(why_join: "I care about housing policy")
+    result = DigestContextBuilder.build(@user.reload, @post_catalog)
+    assert_equal "operator", result[:user_context][:expertise_level]
+  end
 end

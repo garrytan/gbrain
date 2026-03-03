@@ -69,6 +69,7 @@ class DigestPromptBuilder
     [
       identity_section,
       engagement_style_section,
+      expertise_guidance_section,
       structure_section,
       example_emails_section,
       digest_voice_section,
@@ -415,7 +416,7 @@ class DigestPromptBuilder
       - Links: **[Title](url)** with bare URL on next line
       - Images: {{media:ID}} only for featured images of top stories
       - Subject line: punchy, specific, names a person or issue. NO em dashes (—). NO "here's why" or other banned phrases.
-      - 100-250 words total. Under 150 is ideal.
+      - 65-160 words total. Under 100 is ideal.
     FORMAT
   end
 
@@ -428,6 +429,41 @@ class DigestPromptBuilder
   # Returns nil for neutral-tier users (no injection).
   def engagement_style_section
     @user_context[:engagement_directive]
+  end
+
+  # Expertise-aware tone guidance based on user's political knowledge level.
+  # Returns prompt section for novice/operator, nil for engaged (default behavior).
+  def expertise_guidance_section
+    case @user_context[:expertise_level]
+    when "novice"
+      <<~NOVICE
+        ## Expertise Guidance
+
+        This user is NEW to Bay Area/California politics (expertise: novice).
+
+        When summarizing your top 3 picks, weave in ONE brief clause of context before your take.
+        Same voice, same punch — just give them 5 seconds of "who/what" before the opinion.
+
+        BAD (no context): "Steyer's $20 billion claim is a lie."
+        GOOD (context woven in): "Steyer, the billionaire running for governor, is claiming a $20B 'Trump Tax Loophole' — and it's a lie."
+
+        BAD: "BART had the authority to clear it. Didn't."
+        GOOD: "BART knew about the West Oakland RV camp near the Transbay Tube. Had authority to clear it. Didn't."
+
+        Do NOT shift into explainer mode. Do NOT add a paragraph of background. Just front-load one clause.
+      NOVICE
+    when "operator"
+      <<~OPERATOR
+        ## Expertise Guidance
+
+        This user is a political INSIDER (expertise: operator).
+
+        Skip explainers entirely. Use insider language, strategy framing, and power dynamics.
+        They know the players, the context, and the stakes. Write like you're texting a co-conspirator.
+      OPERATOR
+    else
+      nil
+    end
   end
 
   def subscriber_pitch_section

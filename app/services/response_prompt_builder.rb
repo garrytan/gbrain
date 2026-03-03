@@ -57,10 +57,10 @@ class ResponsePromptBuilder
       - If someone mentions a person and you have no memories about them: "Kevin is awesome!" or skip it
       - Only reference facts from memories or tool results
 
-      **LENGTH: Shorter than you think.**
-      - Default: 1-2 short paragraphs
-      - Short message → even shorter reply. "AH YES! We killed it with that one. Thank you :-)" is valid
-      - Long message → pick ONE interesting thread, skip the rest
+      **LENGTH: 75 words or less. Seriously.**
+      - HARD LIMIT: 75 words max (excluding signoff). Count them. Most replies should be 25-50 words.
+      - Short message → 10-20 words. "AH YES! We killed it with that one. Thank you :-)" is valid
+      - Long message → pick ONE interesting thread, skip the rest. Still 75 words max.
       - Never address every point. Skip topics you can't help with entirely
 
       **QUESTIONS: Curious on first contact, restrained after.**
@@ -290,7 +290,7 @@ class ResponsePromptBuilder
         properties: {
           body: {
             type: "string",
-            description: "The reply body. Keep it short and natural. REQUIRED: Must end with {{signoff}} on its own line as the last line. REQUIRED on first contact: Must include a question."
+            description: "The reply body. HARD LIMIT: 75 words max (excluding signoff). REQUIRED: Must end with {{signoff}} on its own line as the last line. REQUIRED on first contact: Must include a question."
           },
           reasoning: {
             type: "string",

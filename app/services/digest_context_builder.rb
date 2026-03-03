@@ -2,6 +2,8 @@ class DigestContextBuilder
   include VerboseLogging
   include EngagementTierConcern
 
+  ESSAY_FIELDS = %i[why_join civic_issues grew_up civic_anger_story most_broken influential_leader].freeze
+
   # Build user context and enrich post catalog for one user.
   # Returns { user_context:, posts: } or nil if user should be skipped.
   def self.build(user, post_catalog)
@@ -91,7 +93,10 @@ class DigestContextBuilder
       previously_sent_post_ids: previously_sent_post_ids.to_a,
 
       # Engagement directive (string or nil) — passed through to DigestPromptBuilder
-      engagement_directive: engagement_style_directive(@user)
+      engagement_directive: engagement_style_directive(@user),
+
+      # Political expertise level — controls how much context to give before opinions
+      expertise_level: compute_expertise_level
     }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
@@ -142,7 +147,7 @@ class DigestContextBuilder
     return {} unless @membership
 
     essays = {}
-    %i[why_join civic_issues grew_up civic_anger_story most_broken influential_leader].each do |field|
+    ESSAY_FIELDS.each do |field|
       value = @membership.send(field)
       essays[field] = value if value.present?
     end
@@ -248,7 +253,7 @@ class DigestContextBuilder
   end
 
   def sent_digest_count
-    @user.digest_emails.where(status: "sent").count
+    @_sent_digest_count ||= @user.digest_emails.where(status: "sent").count
   end
 
   # Post IDs already emailed to this user in recent digests (7-day lookback).
@@ -272,5 +277,23 @@ class DigestContextBuilder
     @user.channel_preferences.support.any? ||
       @profile&.issue_positions.present? ||
       @user.memories.active.high_confidence.where(category: %w[issue politician]).any?
+  end
+
+  # Heuristic expertise level from existing user data.
+  # "novice" = explain issues before opining, "engaged" = standard, "operator" = insider tone.
+  def compute_expertise_level
+    has_positions = @profile&.issue_positions.present?
+    has_essays = @membership && ESSAY_FIELDS.any? { |f| @membership.send(f).present? }
+    expertise_memories = @user.memories.active.where(category: "expertise").count
+    profile_complete = @profile&.completeness_score.to_i >= 30
+    digest_count = sent_digest_count
+
+    if has_positions && (has_essays || expertise_memories >= 10) && profile_complete
+      "operator"
+    elsif has_positions || has_essays || digest_count >= 10
+      "engaged"
+    else
+      "novice"
+    end
   end
 end

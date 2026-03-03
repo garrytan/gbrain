@@ -35,17 +35,17 @@ export function UserNotesWidget({ userId, csrfToken }: UserNotesWidgetProps) {
     setBody('');
 
     apiFetch(`/admin/users/${userId}/user_notes.json`, csrfToken)
-      .then(res => {
+      ?.then(res => {
         if (!res.ok) throw new Error(`Failed to load notes (${res.status})`);
         return res.json();
       })
-      .then((data: UserNote[]) => {
+      ?.then((data: UserNote[]) => {
         if (!cancelled) {
           setNotes(Array.isArray(data) ? data : []);
           setStatus('ready');
         }
       })
-      .catch(err => {
+      ?.catch(err => {
         if (!cancelled) {
           setErrorMsg(err.message || 'Failed to load notes');
           setStatus('error');
