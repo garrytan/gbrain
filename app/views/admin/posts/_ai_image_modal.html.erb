@@ -20,7 +20,7 @@
       style="display: none; padding: 10px 12px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; margin-bottom: 12px; font-size: 13px; color: #991b1b;">
     </div>
 
-    <%# Progress / loading state %>
+    <%# Progress / loading state (used only for generateDirect flow) %>
     <div data-ai-image-target="progressContainer"
       style="display: none; flex-direction: column; align-items: center; padding: 32px 16px; text-align: center;">
       <svg class="animate-spin" style="width: 32px; height: 32px; color: var(--bridge, #B04A32); margin-bottom: 12px;" fill="none" viewBox="0 0 24 24">
@@ -31,16 +31,58 @@
       <div data-ai-image-target="elapsed" style="font-size: 11px; color: var(--water, #9E9A94); margin-top: 4px;"></div>
     </div>
 
-    <%# Concepts container (populated by JS) %>
-    <div data-ai-image-target="conceptsContainer" style="display: none;">
+    <%# Custom prompt section (shown immediately on modal open) %>
+    <div data-ai-image-target="customPromptSection" style="display: none;">
+      <textarea data-ai-image-target="customTextarea"
+        rows="2"
+        placeholder="Describe the image you want..."
+        style="width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 6px; resize: none; overflow: hidden; max-height: 200px; font-family: 'Source Sans 3', -apple-system, sans-serif; box-sizing: border-box; line-height: 1.5; color: var(--earth, #3C3836);"></textarea>
+      <button type="button"
+        data-ai-image-target="customGenerateBtn"
+        data-action="click->ai-image#generateCustom"
+        disabled
+        style="width: 100%; margin-top: 8px; padding: 8px; background: var(--bridge, #B04A32); color: white; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; opacity: 0.5; font-family: 'Source Sans 3', -apple-system, sans-serif;">
+        Generate
+      </button>
+      <%# Progress indicator for custom generation %>
+      <div data-ai-image-target="customProgressContainer"
+        style="display: none; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--hills, #7A7570);">
+        <svg class="animate-spin" style="width: 14px; height: 14px; flex-shrink: 0;" fill="none" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle>
+          <path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+        </svg>
+        <span>Generating...</span>
+      </div>
     </div>
 
-    <%# Generate Selected button (hidden until concepts loaded) %>
-    <button type="button" data-ai-image-target="generateBtn" data-action="click->ai-image#generateSelected"
-      disabled
-      style="display: none; width: 100%; margin-top: 12px; padding: 10px; background: var(--bridge, #B04A32); color: white; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; opacity: 0.5; font-family: 'Source Sans 3', -apple-system, sans-serif;">
-      Generate Selected (0)
-    </button>
+    <%# Divider %>
+    <div data-ai-image-target="divider" style="display: none; text-align: center; margin: 16px 0; position: relative;">
+      <div style="position: absolute; top: 50%; left: 0; right: 0; height: 1px; background: var(--fog-dark, #C9C5C0); opacity: 0.5;"></div>
+      <span style="position: relative; background: white; padding: 0 12px; font-size: 11px; color: var(--water, #9E9A94);">or choose an AI suggestion</span>
+    </div>
+
+    <%# AI concepts section %>
+    <div data-ai-image-target="aiConceptsSection" style="display: none;">
+      <%# Subtle loading indicator %>
+      <div data-ai-image-target="conceptsLoading"
+        style="display: none; align-items: center; gap: 8px; padding: 12px 0; font-size: 12px; color: var(--hills, #7A7570);">
+        <svg class="animate-spin" style="width: 14px; height: 14px; flex-shrink: 0;" fill="none" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle>
+          <path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+        </svg>
+        <span>Finding image concepts...</span>
+      </div>
+
+      <%# Concepts container (populated by JS) %>
+      <div data-ai-image-target="conceptsContainer" style="display: none;"></div>
+
+      <%# Generate Selected button %>
+      <button type="button" data-ai-image-target="generateBtn" data-action="click->ai-image#generateSelected"
+        disabled
+        style="display: none; width: 100%; margin-top: 12px; padding: 10px; background: var(--bridge, #B04A32); color: white; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; opacity: 0.5; font-family: 'Source Sans 3', -apple-system, sans-serif;">
+        Generate Selected (0)
+      </button>
+    </div>
 
     <%# Footer hint %>
     <div style="margin-top: 12px; font-size: 11px; color: var(--water, #9E9A94); text-align: center;">

@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.4.0] - 2026-03-04
+
+### Changed
+- **"Generate Image with AI" modal redesign** — Modal now opens instantly with an empty auto-resizing textarea at top for custom prompts, a "Generate" button that fires immediately without waiting, and AI-generated concept suggestions that load progressively below a divider. Two independent generation paths with mutual exclusion (only one active at a time). Removed the old flow that forced users to wait 10-20s for concept brainstorming before doing anything.
+
+### Added
+- **AI image controller tests** — 11 new Vitest tests for the redesigned modal covering button enable/disable, custom generation, section mode passthrough, mutual exclusion, and inline error handling.
+- **Vitest `utils` path alias** — Added `utils` resolve alias to `vitest.config.ts` so controller tests can import from `utils/` (matching the Rails asset pipeline alias).
+
 ## [1.13.3.0] - 2026-03-04
 
 ### Fixed

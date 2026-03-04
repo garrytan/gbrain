@@ -1,8 +1,14 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import path from 'path';
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      utils: path.resolve(__dirname, 'app/javascript/utils'),
+    },
+  },
   test: {
     environment: 'jsdom',
     globals: true,

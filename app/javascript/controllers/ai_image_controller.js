@@ -2,8 +2,32 @@ import { Controller } from "@hotwired/stimulus"
 import { ParallelGenerator } from "utils/parallel_generation"
 import { insertAtPosition } from "utils/textarea_insert"
 
+// ─────────────────────────────────────────────────────────────────────
+// AI Image Controller
+//
+// Modal interaction model:
+//
+//   MODAL OPEN (instant)
+//     ├── Custom textarea (top) ── Generate → ParallelGenerator
+//     │     └── Grays out AI concepts section during generation
+//     ├── "or choose an AI suggestion" divider
+//     └── AI concepts (bottom) ── Generate Selected → ParallelGenerator
+//           └── Grays out custom section during generation
+//
+// The two paths are mutually exclusive (only one generator at a time).
+// generateDirect() uses a separate full-modal spinner for {{media_suggestion_prompt}} tags.
+// ─────────────────────────────────────────────────────────────────────
+
 export default class extends Controller {
-  static targets = ["button", "modal", "modalTitle", "sectionPreview", "conceptsContainer", "progressContainer", "progressText", "elapsed", "errorContainer", "generateBtn"]
+  static targets = [
+    "button", "modal", "modalTitle", "sectionPreview",
+    "conceptsContainer", "progressContainer", "progressText", "elapsed",
+    "errorContainer", "generateBtn",
+    // Custom prompt section
+    "customPromptSection", "customTextarea", "customGenerateBtn", "customProgressContainer",
+    // Layout
+    "divider", "aiConceptsSection", "conceptsLoading"
+  ]
   static values = {
     conceptsUrl: String,
     conceptStatusUrl: String,
@@ -20,6 +44,7 @@ export default class extends Controller {
     this.pollTimer = null
     this.sectionText = null
     this.generator = null
+    this._customGenerating = false
 
     // Listen for section-image:generate events from the section image controller
     this._onSectionGenerate = (e) => {
@@ -47,6 +72,14 @@ export default class extends Controller {
     }
   }
 
+  // Wire up auto-resize + button enable when textarea target connects
+  customTextareaTargetConnected() {
+    this.customTextareaTarget.addEventListener("input", () => {
+      this._autoResize(this.customTextareaTarget)
+      this._updateCustomGenerateButton()
+    })
+  }
+
   stopTimers() {
     if (this.elapsedTimer) clearInterval(this.elapsedTimer)
     if (this.pollTimer) clearTimeout(this.pollTimer)
@@ -57,7 +90,17 @@ export default class extends Controller {
   }
 
   // ─────────────────────────────────────────────────────────
-  // Step 1: Generate concepts
+  // Generator guard — prevents two generators running at once
+  // ─────────────────────────────────────────────────────────
+
+  _isGenerating() {
+    if (!this.generator) return false
+    const states = Array.from(this.generator.states.values())
+    return states.some(s => s.status !== "complete" && s.status !== "error")
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // Step 1: Open modal + start concept generation in background
   // ─────────────────────────────────────────────────────────
 
   async generate(event) {
@@ -70,7 +113,7 @@ export default class extends Controller {
     this.buttonTarget.innerHTML = `<svg class="animate-spin w-3 h-3 mr-1" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle><path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> Generating concepts...`
 
     this.openModal()
-    this.showLoading("Brainstorming image concepts...")
+    this._showInitialLayout()
 
     // Update header for section mode
     if (this.sectionText && this.hasModalTitleTarget) {
@@ -97,13 +140,13 @@ export default class extends Controller {
       const data = await res.json()
 
       if (!res.ok) {
-        this.showError(data.error || "Failed to start concept generation")
+        this._showConceptsError(data.error || "Failed to start concept generation")
         return
       }
 
       this.pollConcepts(data.cache_key)
     } catch (e) {
-      this.showError("Network error: " + e.message)
+      this._showConceptsError("Network error: " + e.message)
     }
   }
 
@@ -127,12 +170,7 @@ export default class extends Controller {
       this.modalTitleTarget.textContent = "Generating from Suggestion"
     }
 
-    // Use ParallelGenerator with a single concept
-    this.generator = new ParallelGenerator({
-      generateUrl: this.generateUrlValue,
-      statusUrl: this.statusUrlValue.replace("MEDIA_ID", ":media_id"),
-      csrfToken: this.csrfToken(),
-      renderCardUrl: this.renderCardUrlValue.replace("MEDIA_ID", ":media_id"),
+    this.generator = this._createSingleConceptGenerator(concept, {
       onProgress: (_concept, state) => {
         this.progressTextTarget.textContent = `Generating... ${state.elapsed}s`
       },
@@ -187,6 +225,105 @@ export default class extends Controller {
   }
 
   // ─────────────────────────────────────────────────────────
+  // Custom prompt generation (top textarea → immediate generate)
+  // ─────────────────────────────────────────────────────────
+
+  generateCustom() {
+    if (this._isGenerating()) return
+
+    const text = this.customTextareaTarget.value.trim()
+    if (!text) return
+
+    this._customGenerating = true
+
+    // Disable custom textarea and button
+    this.customTextareaTarget.readOnly = true
+    this.customGenerateBtnTarget.disabled = true
+    this.customGenerateBtnTarget.innerHTML = `<svg class="animate-spin" style="width:14px;height:14px;display:inline-block;vertical-align:middle;margin-right:4px;" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"></circle><path fill="currentColor" class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> Generating...`
+
+    // Show progress below textarea
+    if (this.hasCustomProgressContainerTarget) {
+      this.customProgressContainerTarget.style.display = "flex"
+    }
+
+    // Gray out AI concepts section
+    if (this.hasAiConceptsSectionTarget) {
+      this.aiConceptsSectionTarget.style.opacity = "0.4"
+      this.aiConceptsSectionTarget.style.pointerEvents = "none"
+    }
+
+    this.generator = this._createSingleConceptGenerator(text, {
+      onProgress: (_concept, state) => {
+        if (this.hasCustomProgressContainerTarget) {
+          const span = this.customProgressContainerTarget.querySelector("span")
+          if (span) span.textContent = `Generating... ${state.elapsed}s`
+        }
+      },
+      onComplete: (_concept, state) => {
+        if (state.mediaId) {
+          this._insertMediaCard(state.mediaId)
+          if (this.sectionText && this._sectionInsertPosition != null) {
+            this._pollCaptionAndInsert(state.mediaId, state.cacheKey)
+          }
+        }
+      },
+      onError: (_concept, state) => {
+        this._resetCustomGenerating()
+        this.showError(state.error || "Image generation failed")
+      },
+      onAllDone: () => {
+        const states = this.generator ? Array.from(this.generator.states.values()) : []
+        const completed = states.filter(s => s.status === "complete").length
+        if (completed > 0) {
+          this.showToast("Image generated")
+          setTimeout(() => this.closeModal(), 2000)
+        } else {
+          this._resetCustomGenerating()
+        }
+      }
+    })
+
+    this.generator.generateAll([text], this.sectionText)
+  }
+
+  _resetCustomGenerating() {
+    this._customGenerating = false
+    if (this.hasCustomTextareaTarget) {
+      this.customTextareaTarget.readOnly = false
+    }
+    this._updateCustomGenerateButton()
+    if (this.hasCustomGenerateBtnTarget) {
+      this.customGenerateBtnTarget.textContent = "Generate"
+    }
+    if (this.hasCustomProgressContainerTarget) {
+      this.customProgressContainerTarget.style.display = "none"
+    }
+    // Re-enable AI concepts
+    if (this.hasAiConceptsSectionTarget) {
+      this.aiConceptsSectionTarget.style.opacity = "1"
+      this.aiConceptsSectionTarget.style.pointerEvents = "auto"
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // Shared helper: create a ParallelGenerator for a single concept
+  // Used by both generateDirect() and generateCustom() to DRY callbacks
+  // ─────────────────────────────────────────────────────────
+
+  _createSingleConceptGenerator(concept, { onProgress, onComplete, onError, onAllDone }) {
+    return new ParallelGenerator({
+      generateUrl: this.generateUrlValue,
+      statusUrl: this.statusUrlValue.replace("MEDIA_ID", ":media_id"),
+      csrfToken: this.csrfToken(),
+      renderCardUrl: this.renderCardUrlValue.replace("MEDIA_ID", ":media_id"),
+      onProgress,
+      onComplete,
+      onError,
+      onAllDone
+    })
+  }
+
+  // ─────────────────────────────────────────────────────────
   // Step 2: Poll for concepts
   // ─────────────────────────────────────────────────────────
 
@@ -206,18 +343,18 @@ export default class extends Controller {
           this.showConcepts(data.concepts)
           return
         } else if (data.status === "error") {
-          this.showError(data.error || "Concept generation failed")
+          this._showConceptsError(data.error || "Concept generation failed")
           return
         } else if (attempts < maxAttempts) {
           this.pollTimer = setTimeout(poll, 2000)
         } else {
-          this.showError("Concept generation timed out. Please try again.")
+          this._showConceptsError("Concept generation timed out. Please try again.")
         }
       } catch (e) {
         if (attempts < maxAttempts) {
           this.pollTimer = setTimeout(poll, 2000)
         } else {
-          this.showError("Network error: " + e.message)
+          this._showConceptsError("Network error: " + e.message)
         }
       }
     }
@@ -229,28 +366,37 @@ export default class extends Controller {
   // ─────────────────────────────────────────────────────────
 
   showConcepts(concepts) {
+    // Hide loading indicator
+    if (this.hasConceptsLoadingTarget) this.conceptsLoadingTarget.style.display = "none"
+
     this.conceptsContainerTarget.innerHTML = ""
     this.selectedConcepts.clear()
-    this.hideLoading()
 
-    // Generated concept cards with checkboxes
-    concepts.forEach((concept) => {
+    // Add concept cards with staggered fade-in
+    concepts.forEach((concept, index) => {
       const card = this._createConceptCard(concept)
+      card.style.opacity = "0"
+      card.style.transform = "translateY(8px)"
       this.conceptsContainerTarget.appendChild(card)
+
+      setTimeout(() => {
+        card.style.transition = "opacity 0.2s ease, transform 0.2s ease"
+        card.style.opacity = "1"
+        card.style.transform = "translateY(0)"
+      }, index * 150)
     })
 
-    // Custom prompt textarea card
-    const customCard = this._createCustomPromptCard()
-    this.conceptsContainerTarget.appendChild(customCard)
-
     this.conceptsContainerTarget.style.display = "block"
-    this.progressContainerTarget.style.display = "none"
 
-    // Show generate button
+    // Show generate button after last card animates in
     if (this.hasGenerateBtnTarget) {
-      this.generateBtnTarget.style.display = "block"
-      this._updateGenerateButton()
+      setTimeout(() => {
+        this.generateBtnTarget.style.display = "block"
+        this._updateGenerateButton()
+      }, concepts.length * 150)
     }
+
+    this.resetButton()
   }
 
   _createConceptCard(concept) {
@@ -297,67 +443,6 @@ export default class extends Controller {
     return card
   }
 
-  _createCustomPromptCard() {
-    const card = document.createElement("div")
-    card.style.cssText = "padding: 10px 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 6px; margin-bottom: 8px; display: flex; align-items: flex-start; gap: 10px;"
-
-    const checkbox = document.createElement("input")
-    checkbox.type = "checkbox"
-    checkbox.style.cssText = "accent-color: var(--bridge, #B04A32); margin-top: 2px; flex-shrink: 0; cursor: pointer;"
-
-    const wrapper = document.createElement("div")
-    wrapper.style.cssText = "flex: 1;"
-
-    const label = document.createElement("div")
-    label.style.cssText = "font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;"
-    label.textContent = "Custom prompt"
-
-    const textarea = document.createElement("textarea")
-    textarea.rows = 2
-    textarea.placeholder = "Write your own image concept..."
-    textarea.style.cssText = "width: 100%; padding: 6px 8px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; resize: vertical; font-family: 'Source Sans 3', -apple-system, sans-serif; box-sizing: border-box;"
-
-    wrapper.appendChild(label)
-    wrapper.appendChild(textarea)
-    card.appendChild(checkbox)
-    card.appendChild(wrapper)
-
-    // Auto-check when typing, uncheck when empty
-    textarea.addEventListener("input", () => {
-      const hasText = textarea.value.trim().length > 0
-      checkbox.checked = hasText
-      if (hasText) {
-        this.selectedConcepts.add("__custom__")
-        card.style.borderColor = "var(--bridge, #B04A32)"
-        card.style.background = "rgba(176, 74, 50, 0.04)"
-      } else {
-        this.selectedConcepts.delete("__custom__")
-        card.style.borderColor = "var(--fog-dark, #C9C5C0)"
-        card.style.background = ""
-      }
-      this._updateGenerateButton()
-    })
-
-    checkbox.addEventListener("change", () => {
-      if (checkbox.checked && textarea.value.trim().length > 0) {
-        this.selectedConcepts.add("__custom__")
-        card.style.borderColor = "var(--bridge, #B04A32)"
-        card.style.background = "rgba(176, 74, 50, 0.04)"
-      } else {
-        checkbox.checked = false
-        this.selectedConcepts.delete("__custom__")
-        card.style.borderColor = "var(--fog-dark, #C9C5C0)"
-        card.style.background = ""
-      }
-      this._updateGenerateButton()
-    })
-
-    this._customTextarea = textarea
-    this._customCard = card
-    card._checkbox = checkbox
-    return card
-  }
-
   _onCheckboxChange(concept, checked, card) {
     if (checked) {
       this.selectedConcepts.add(concept)
@@ -385,6 +470,8 @@ export default class extends Controller {
   // ─────────────────────────────────────────────────────────
 
   generateSelected() {
+    if (this._isGenerating()) return
+
     const concepts = this._getSelectedConcepts()
     if (concepts.length === 0) return
 
@@ -392,6 +479,12 @@ export default class extends Controller {
     this.generateBtnTarget.disabled = true
     this.generateBtnTarget.style.opacity = "0.5"
     this.conceptsContainerTarget.querySelectorAll("input[type=checkbox]").forEach(cb => cb.disabled = true)
+
+    // Gray out custom prompt section
+    if (this.hasCustomPromptSectionTarget) {
+      this.customPromptSectionTarget.style.opacity = "0.4"
+      this.customPromptSectionTarget.style.pointerEvents = "none"
+    }
 
     // Create parallel generator
     this.generator = new ParallelGenerator({
@@ -409,16 +502,7 @@ export default class extends Controller {
   }
 
   _getSelectedConcepts() {
-    const concepts = []
-    this.selectedConcepts.forEach(c => {
-      if (c === "__custom__") {
-        const text = this._customTextarea?.value?.trim()
-        if (text) concepts.push(text)
-      } else {
-        concepts.push(c)
-      }
-    })
-    return concepts
+    return Array.from(this.selectedConcepts)
   }
 
   // ─────────────────────────────────────────────────────────
@@ -498,18 +582,18 @@ export default class extends Controller {
       this.generateBtnTarget.disabled = false
       this.generateBtnTarget.style.opacity = "1"
       this.conceptsContainerTarget.querySelectorAll("input[type=checkbox]").forEach(cb => cb.disabled = false)
+      // Re-enable custom prompt section
+      if (this.hasCustomPromptSectionTarget) {
+        this.customPromptSectionTarget.style.opacity = "1"
+        this.customPromptSectionTarget.style.pointerEvents = "auto"
+      }
     }
   }
 
   _findCardForConcept(concept) {
-    // Check generated concept cards (direct children of container)
     const cards = this.conceptsContainerTarget.children
     for (const card of cards) {
       if (card._concept === concept) return card
-    }
-    // Check if this matches the custom prompt text
-    if (this._customTextarea && this._customTextarea.value.trim() === concept) {
-      return this._customCard
     }
     return null
   }
@@ -622,10 +706,39 @@ export default class extends Controller {
     this.failedConcepts.clear()
     this.selectedConcepts.clear()
     this.sectionText = null
-    this._customTextarea = null
-    this._customCard = null
+    this._customGenerating = false
+
+    // Reset custom prompt section
+    if (this.hasCustomTextareaTarget) {
+      this.customTextareaTarget.value = ""
+      this.customTextareaTarget.readOnly = false
+      this.customTextareaTarget.style.height = "auto"
+    }
+    if (this.hasCustomGenerateBtnTarget) {
+      this.customGenerateBtnTarget.textContent = "Generate"
+      this.customGenerateBtnTarget.disabled = true
+      this.customGenerateBtnTarget.style.opacity = "0.5"
+    }
+    if (this.hasCustomProgressContainerTarget) {
+      this.customProgressContainerTarget.style.display = "none"
+    }
+    if (this.hasCustomPromptSectionTarget) {
+      this.customPromptSectionTarget.style.display = "none"
+      this.customPromptSectionTarget.style.opacity = "1"
+      this.customPromptSectionTarget.style.pointerEvents = "auto"
+    }
+
+    // Reset AI concepts section
     this.conceptsContainerTarget.innerHTML = ""
     this.conceptsContainerTarget.style.display = "none"
+    if (this.hasAiConceptsSectionTarget) {
+      this.aiConceptsSectionTarget.style.display = "none"
+      this.aiConceptsSectionTarget.style.opacity = "1"
+      this.aiConceptsSectionTarget.style.pointerEvents = "auto"
+    }
+    if (this.hasConceptsLoadingTarget) this.conceptsLoadingTarget.style.display = "none"
+    if (this.hasDividerTarget) this.dividerTarget.style.display = "none"
+
     this.progressContainerTarget.style.display = "none"
     if (this.hasErrorContainerTarget) this.errorContainerTarget.style.display = "none"
     if (this.hasGenerateBtnTarget) this.generateBtnTarget.style.display = "none"
@@ -639,10 +752,78 @@ export default class extends Controller {
   }
 
   // ─────────────────────────────────────────────────────────
+  // Layout helpers
+  // ─────────────────────────────────────────────────────────
+
+  _showInitialLayout() {
+    // Hide full-modal progress container (used by generateDirect)
+    this.progressContainerTarget.style.display = "none"
+    if (this.hasErrorContainerTarget) this.errorContainerTarget.style.display = "none"
+
+    // Show custom prompt section
+    if (this.hasCustomPromptSectionTarget) {
+      this.customPromptSectionTarget.style.display = "block"
+      this.customTextareaTarget.value = ""
+      this.customTextareaTarget.readOnly = false
+      this.customTextareaTarget.style.height = "auto"
+      this._updateCustomGenerateButton()
+    }
+
+    // Show divider
+    if (this.hasDividerTarget) this.dividerTarget.style.display = "block"
+
+    // Show AI concepts section with loading indicator
+    if (this.hasAiConceptsSectionTarget) this.aiConceptsSectionTarget.style.display = "block"
+    if (this.hasConceptsLoadingTarget) this.conceptsLoadingTarget.style.display = "flex"
+
+    // Hide concepts container and generate button (not ready yet)
+    this.conceptsContainerTarget.style.display = "none"
+    this.conceptsContainerTarget.innerHTML = ""
+    if (this.hasGenerateBtnTarget) this.generateBtnTarget.style.display = "none"
+  }
+
+  _showConceptsError(message) {
+    // Show error inline in concepts area (non-fatal — custom textarea stays functional)
+    if (this.hasConceptsLoadingTarget) this.conceptsLoadingTarget.style.display = "none"
+    this.conceptsContainerTarget.innerHTML = `<div style="font-size: 12px; color: #991b1b; padding: 8px 0;">Could not load AI suggestions: ${this.escapeHtml(message)}</div>`
+    this.conceptsContainerTarget.style.display = "block"
+    this.resetButton()
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // Auto-resize + custom button helpers
+  // ─────────────────────────────────────────────────────────
+
+  _autoResize(textarea) {
+    textarea.style.height = "auto"
+    textarea.style.height = textarea.scrollHeight + "px"
+    // If exceeds max-height, switch to scrollable
+    if (textarea.scrollHeight > 200) {
+      textarea.style.overflowY = "auto"
+    } else {
+      textarea.style.overflowY = "hidden"
+    }
+  }
+
+  _updateCustomGenerateButton() {
+    if (!this.hasCustomGenerateBtnTarget) return
+    const hasText = this.hasCustomTextareaTarget && this.customTextareaTarget.value.trim().length > 0
+    const disabled = !hasText || this._customGenerating
+    this.customGenerateBtnTarget.disabled = disabled
+    this.customGenerateBtnTarget.style.opacity = disabled ? "0.5" : "1"
+    this.customGenerateBtnTarget.style.cursor = disabled ? "default" : "pointer"
+  }
+
+  // ─────────────────────────────────────────────────────────
   // UI helpers
   // ─────────────────────────────────────────────────────────
 
   showLoading(message) {
+    // Hide new layout elements (used when generateDirect takes over the full modal)
+    if (this.hasCustomPromptSectionTarget) this.customPromptSectionTarget.style.display = "none"
+    if (this.hasDividerTarget) this.dividerTarget.style.display = "none"
+    if (this.hasAiConceptsSectionTarget) this.aiConceptsSectionTarget.style.display = "none"
+
     this.conceptsContainerTarget.style.display = "none"
     this.progressContainerTarget.style.display = "flex"
     this.progressTextTarget.textContent = message
