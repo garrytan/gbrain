@@ -99,7 +99,7 @@ export function digestBodyToPreviewHtml(body: string, media: EmbeddableMedia[]):
   html = escapeHtml(html);
 
   // 2. Resolve {{media:ID}} → <img> tags
-  html = html.replace(/\{\{media:(\d+)\}\}/g, (_match, idStr) => {
+  html = html.replace(/\{\{media:(\d+)(?:\|[^}]*)?\}\}/g, (_match, idStr) => {
     const id = parseInt(idStr, 10);
     const m = media.find(x => x.id === id);
     if (m) {

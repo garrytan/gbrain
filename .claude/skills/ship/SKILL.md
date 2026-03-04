@@ -58,13 +58,11 @@ git fetch origin main && git merge origin/main --no-edit
 
 ## Step 3: Run tests (on merged code)
 
-First, migrate the test database to ensure the schema is current:
+**Do NOT run `RAILS_ENV=test bin/rails db:migrate`** — `bin/test-lane` already calls
+`db:test:prepare` internally, which loads the schema into the correct lane database.
+Running bare test migrations without INSTANCE hits an orphan DB and corrupts structure.sql.
 
-```bash
-RAILS_ENV=test bin/rails db:migrate
-```
-
-Then run both test suites in parallel:
+Run both test suites in parallel:
 
 ```bash
 bin/test-lane 2>&1 | tee /tmp/ship_tests.txt &

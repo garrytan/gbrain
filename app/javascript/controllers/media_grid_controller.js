@@ -346,7 +346,7 @@ export default class extends Controller {
     const body = textarea.value || ""
     const usedIds = new Set()
 
-    const regex = /\{\{media:(\d+)\}\}/g
+    const regex = /\{\{media:(\d+)(?:\|[^}]*)?\}\}/g
     let match
     while ((match = regex.exec(body)) !== null) {
       usedIds.add(match[1])

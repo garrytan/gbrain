@@ -184,6 +184,26 @@ echo "▶ Step 5: Running migrations"
 bin/rails db:migrate
 echo ""
 
+# ─── Step 5b: Fix known schema divergence ─────────────────────
+# x_accounts.user_id stores X platform's numeric user ID (string, not FK).
+# Rails sometimes infers bigint from the _id suffix when rebuilding test DBs.
+# This idempotently corrects it across all test databases.
+echo "▶ Step 5b: Fixing x_accounts.user_id type if needed"
+for testdb in garryslist_test garryslist_test_"$WORKSPACE_NAME"; do
+  psql -d "$testdb" -t -c "
+    DO \$\$ BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name='x_accounts' AND column_name='user_id' AND data_type='bigint'
+      ) THEN
+        ALTER TABLE x_accounts ALTER COLUMN user_id TYPE character varying USING user_id::character varying;
+        RAISE NOTICE 'Fixed x_accounts.user_id bigint->varchar in %', current_database();
+      END IF;
+    END \$\$;
+  " 2>/dev/null && true
+done
+echo ""
+
 # ─── Step 6: Setup test lanes ──────────────────────────────────
 echo "▶ Step 6: Setting up test lanes"
 bin/setup-test-lanes

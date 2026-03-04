@@ -130,6 +130,18 @@ describe('digestBodyToPreviewHtml', () => {
     const result = digestBodyToPreviewHtml('Missing: {{media:999}}', []);
     expect(result).not.toContain('{{media:999}}');
   });
+
+  it('resolves captioned media tags to img elements', () => {
+    const media = [{ id: 1, alt: 'test', url: 'https://cdn.example.com/img.jpg' }];
+    const result = digestBodyToPreviewHtml('Check this: {{media:1|A nice caption}}', media);
+    expect(result).toContain('<img src="https://cdn.example.com/img.jpg"');
+    expect(result).not.toContain('{{media:');
+  });
+
+  it('strips unknown captioned media tags', () => {
+    const result = digestBodyToPreviewHtml('Missing: {{media:999|caption text}}', []);
+    expect(result).not.toContain('{{media:999');
+  });
 });
 
 describe('statusIcon', () => {
