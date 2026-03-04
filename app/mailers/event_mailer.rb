@@ -31,6 +31,8 @@ class EventMailer < ApplicationMailer
     @first_name = @user.name&.split&.first || "there"
     @other_members = @group.other_members(@user.id)
     @talking_points = @group.talking_points
+    @is_today = @event.event_date.present? &&
+      Time.use_zone("America/Los_Angeles") { @event.event_date.in_time_zone.to_date == Date.current }
 
     mail(to: @user.email_address, subject: @email.subject)
   end

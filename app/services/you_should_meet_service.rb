@@ -203,7 +203,8 @@ class YouShouldMeetService
         connection_theme: gd["connection_theme"] || gd[:connection_theme],
         talking_points: talking_points,
         member_profiles: member_profiles,
-        position: i
+        position: i,
+        meeting_area: i % 31
       )
 
       member_profiles.each do |mp|

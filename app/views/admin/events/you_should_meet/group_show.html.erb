@@ -126,14 +126,27 @@
   <%# ═══ Hero ═══ %>
   <div class="ysm-group-hero">
     <div class="flex items-start justify-between gap-4">
-      <div style="flex: 1;">
-        <h1><%= @group.name %></h1>
-        <p class="ysm-group-theme">
-          <em>You'll click with this group if...</em>
-          <%= @group.connection_theme.sub(/\A[A-Z]/) { |m| m.downcase }.sub(/\.\z/, '') %>.
-        </p>
+      <div style="display: flex; align-items: flex-start; gap: 16px; flex: 1;">
+        <%# Meeting Area badge %>
+        <div style="flex-shrink: 0; width: 56px; height: 56px; border-radius: 50%; background: var(--earth-dark, #2F2C27); color: white; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 700; margin-top: 4px;"
+             title="Meeting Area <%= @group.meeting_area %>">
+          <%= @group.meeting_area %>
+        </div>
+        <div style="flex: 1;">
+          <h1><%= @group.name %></h1>
+          <p class="ysm-group-theme">
+            <em>You'll click with this group if...</em>
+            <%= @group.connection_theme.sub(/\.\z/, '') %>.
+          </p>
+        </div>
       </div>
       <div class="flex gap-2 flex-shrink-0" style="padding-top: 4px;">
+        <%# Inline meeting area edit %>
+        <%= form_with url: update_meeting_area_admin_event_you_should_meet_path(@event), method: :post, local: true, style: "display: inline-flex; align-items: center; gap: 4px;" do |f| %>
+          <%= hidden_field_tag :group_id, @group.id %>
+          <label style="font-size: 11px; color: var(--hills); white-space: nowrap;">Area</label>
+          <%= number_field_tag :meeting_area, @group.meeting_area, min: 0, max: 30, style: "width: 48px; padding: 2px 4px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; text-align: center;", onchange: "this.form.requestSubmit()" %>
+        <% end %>
         <span class="badge badge-neutral"><%= @group.member_profiles.size %> members</span>
         <%= link_to "Print",
           group_print_admin_event_you_should_meet_path(@event, id: @group.id),

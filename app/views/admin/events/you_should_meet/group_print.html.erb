@@ -94,8 +94,24 @@
     <% end %>
   </div>
 
-  <h2 class="print-group-name"><%= @group.name %></h2>
-  <p class="print-theme"><%= @group.connection_theme %></p>
+  <div style="display: flex; align-items: flex-start; gap: 16px; margin-bottom: 8px;">
+    <% if @group.meeting_area.present? %>
+      <div style="flex-shrink: 0; width: 56px; height: 56px; border-radius: 50%; background: #2F2C27; color: white; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 700;">
+        <%= @group.meeting_area %>
+      </div>
+    <% end %>
+    <div>
+      <h2 class="print-group-name"><%= @group.name %></h2>
+      <p class="print-theme"><%= @group.connection_theme %></p>
+    </div>
+  </div>
+
+  <% if @group.meeting_area.present? %>
+    <div style="background: #F5F3F0; border-radius: 8px; padding: 16px 20px; margin-bottom: 24px; font-size: 14px; line-height: 1.6; color: #4A4840;">
+      <p style="margin: 0 0 10px;">Feel free to find these folks anytime during the event! At the end, we'll have a dedicated meetup time — just head to <strong>Meeting Area <%= @group.meeting_area %></strong> and look for the others in your group.</p>
+      <p style="margin: 0; font-style: italic; color: #7A7570;">Garry's List is not just a website or a news and commentary site — we're a membership community and being in person, getting to know likeminded people, and breaking bread with them and working together on issues is our best and highest purpose here.</p>
+    </div>
+  <% end %>
 
   <% @group.member_profiles.each do |mp| %>
     <div class="print-member">

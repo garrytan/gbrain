@@ -1814,7 +1814,8 @@ CREATE TABLE public.event_meeting_groups (
     member_profiles jsonb DEFAULT '[]'::jsonb,
     "position" integer DEFAULT 0,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    meeting_area integer
 );
 
 
@@ -9259,6 +9260,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260304193054'),
+('20260304175016'),
 ('20260304013944'),
 ('20260303172800'),
 ('20260303105059'),

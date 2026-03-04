@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.1.0] - 2026-03-04
+
+### Added
+- **YSM Meeting Areas** — Each "You Should Meet" group gets a Meeting Area number (0-30), round-robin assigned during generation. Displayed as a prominent badge on admin list, group detail, and print pages. Inline number input for quick edits.
+- **YSM email & print instructions** — Emails and printouts now include friendly instructions about finding your group at the designated Meeting Area, plus a Garry's List community purpose statement. Emails detect if the event is today (Pacific time) and adjust the intro accordingly.
+- **YSM stale job detection** — If YSM generation is stuck for 15+ minutes (worker crash, queue stall), the polling endpoint auto-clears to "failed" with a retry button. Modeled after Post's existing `clear_stale_async_job!` pattern.
+- **Retry refactor design doc** — Comprehensive `docs/designs/RETRY_REFACTOR.md` capturing the full cross-model stale job detection framework (shared concern, `generation_started_at` columns, job catalog, failure modes, test requirements) for the next PR.
+
+### Fixed
+- **YSM theme de-capitalization bug** — "You'll click with this group if..." no longer lowercases the first character of the theme text (was turning "San Francisco" into "san Francisco").
+- **InboxQueue test flake on CI** — Hoisted `vi.fn()` mock now has a safe default Promise factory to prevent `undefined.then` crashes on slower CI runners.
+
+### Changed
+- **Consolidated docs folders** — Moved `docs/design/` contents into `docs/designs/` to eliminate duplicate directory.
+
 ## [1.14.0.0] - 2026-03-04
 
 ### Added

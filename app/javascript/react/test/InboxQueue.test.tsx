@@ -4,7 +4,10 @@ import '@testing-library/jest-dom';
 
 // Mock apiFetch at the module level using vi.hoisted() so the mock fn exists
 // before module evaluation — avoids the globalThis.fetch timing race.
-const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
+// Default factory returns a safe Promise so calls never crash with undefined.then
+const { apiFetchMock } = vi.hoisted(() => ({
+  apiFetchMock: vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({}) })),
+}));
 vi.mock('../shared/helpers', async () => {
   const actual = await vi.importActual<typeof import('../shared/helpers')>('../shared/helpers');
   return { ...actual, apiFetch: apiFetchMock };
@@ -221,7 +224,6 @@ describe('InboxQueue', () => {
 
   afterEach(() => {
     apiFetchMock.mockClear();
-    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     window.location.hash = '';
   });

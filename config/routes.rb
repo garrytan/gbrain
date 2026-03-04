@@ -441,6 +441,7 @@ Rails.application.routes.draw do
         post :suggest_move
         post :move_member
         post :regenerate_talking_points
+        post :update_meeting_area
         get :emails
         get :emails_list
         get :email_detail
