@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.12.5.0] - 2026-03-03
+
+### Added
+- **Admin post bookmarks (PostNote)** — personal bookmark system for admin post triage: toggle bookmark on any post via AdminBar or list views, optional note text (up to 5000 chars) and priority (1-5), resolve/unresolve workflow with timestamps, "Bookmarked (N)" filter pill in list views, post-it note styled notes display, inline note editing in AdminBar
+
 ## [1.12.4.0] - 2026-03-03
 
 ### Fixed

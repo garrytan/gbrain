@@ -42,6 +42,7 @@ class Post < ApplicationRecord
   has_many :article_ideas, dependent: :nullify
   has_many :stories, through: :story_posts
   has_many :x_threads, dependent: :destroy
+  has_many :post_notes, dependent: :destroy
   has_one :primary_permaslug, -> { where(primary: true) }, class_name: "Permaslug"
   has_rich_text :content
 
@@ -421,6 +422,10 @@ class Post < ApplicationRecord
   def can_regenerate?
     content_bundle.present?
   end
+
+  # Admin bookmark helpers
+  def bookmarked_by?(user) = post_notes.exists?(author: user)
+  def bookmark_for(user) = post_notes.find_by(author: user)
 
   # Find the root XPost for this post's bundle (if any)
   def root_xpost

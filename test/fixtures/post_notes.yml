@@ -1,0 +1,17 @@
+bookmark_on_published:
+  post: published_post
+  author: admin_user
+  body: "Needs better sourcing for the housing claims"
+  priority: 3
+  created_at: <%= 1.day.ago.to_fs(:db) %>
+  updated_at: <%= 1.day.ago.to_fs(:db) %>
+
+resolved_bookmark:
+  post: secondary_post
+  author: admin_user
+  body: "Fact-check completed"
+  priority: 1
+  resolved_at: <%= 1.hour.ago.to_fs(:db) %>
+  resolved_by: admin_user
+  created_at: <%= 2.days.ago.to_fs(:db) %>
+  updated_at: <%= 1.hour.ago.to_fs(:db) %>

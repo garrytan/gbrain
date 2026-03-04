@@ -208,6 +208,9 @@ Rails.application.routes.draw do
         patch :pin
         patch :unpin
         get :pinned_positions
+        post :bookmark
+        delete :unbookmark
+        patch :update_bookmark
         post :regenerate
         post :reingest
         get :generation_status

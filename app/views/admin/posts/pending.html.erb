@@ -39,7 +39,9 @@
             pin_url: pin_admin_post_path(p), unpin_url: unpin_admin_post_path(p),
             generation_tier: p.generation_tier, versions_url: admin_post_post_versions_path(p),
             fact_check_summary: fc_summary,
-            fact_check_url: fact_check_admin_post_path(p)
+            fact_check_url: fact_check_admin_post_path(p),
+            bookmarked: p.bookmarked_by?(current_user),
+            bookmark: p.bookmark_for(current_user)&.then { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601 } }
           }
         }.to_json %>"
       ></div>

@@ -2,15 +2,15 @@ class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check]
 
   def index
-    posts = Post.newest_first.includes(:author, post_authors: :user)
+    posts = Post.newest_first.includes(:author, :post_notes, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def pending
-    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
+    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id].to_i)
       posts = posts.where(author_id: @author_filter.id) if @author_filter
@@ -20,12 +20,12 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def archived
-    posts = Post.archived.newest_first.includes(:author, post_authors: :user)
+    posts = Post.archived.newest_first.includes(:author, :post_notes, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def rejected
-    posts = Post.rejected.newest_first.includes(:author, :content_bundle, post_authors: :user)
+    posts = Post.rejected.newest_first.includes(:author, :content_bundle, :post_notes, post_authors: :user)
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id].to_i)
       posts = posts.where(author_id: @author_filter.id) if @author_filter
@@ -34,7 +34,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def generating_failed
-    posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, post_authors: :user)
+    posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
 
     # Preload the latest failed ProcessingRun error for each post
@@ -47,7 +47,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def published
-    posts = Post.publicly_accessible.newest_first.includes(:author, :channels, post_authors: :user)
+    posts = Post.publicly_accessible.newest_first.includes(:author, :channels, :post_notes, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -312,6 +312,59 @@ class Admin::PostsController < Admin::BaseController
       format.json { render json: { post: post_json(@post), pinned_position: nil, notice: notice } }
       format.turbo_stream
       format.html { redirect_back fallback_location: root_path, notice: notice }
+    end
+  end
+
+  # Admin bookmarks (personal post annotations)
+  def bookmark
+    note = @post.post_notes.find_or_initialize_by(author: current_user)
+    note.assign_attributes(bookmark_params)
+    note.save!
+    respond_to do |format|
+      format.json { render json: { bookmarked: true, bookmark: bookmark_json(note), post: post_json(@post) } }
+      format.html { redirect_back fallback_location: admin_posts_path, notice: "Bookmarked" }
+    end
+  rescue ActiveRecord::RecordInvalid => e
+    respond_to do |format|
+      format.json { render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity }
+      format.html { redirect_back fallback_location: admin_posts_path, alert: e.record.errors.full_messages.join(", ") }
+    end
+  end
+
+  def unbookmark
+    @post.bookmark_for(current_user)&.destroy
+    respond_to do |format|
+      format.json { render json: { bookmarked: false, post: post_json(@post) } }
+      format.html { redirect_back fallback_location: admin_posts_path, notice: "Unbookmarked" }
+    end
+  end
+
+  def update_bookmark
+    note = @post.bookmark_for(current_user)
+    unless note
+      respond_to do |format|
+        format.json { render json: { error: "No bookmark found" }, status: :not_found }
+        format.html { redirect_back fallback_location: admin_posts_path, alert: "No bookmark found" }
+      end
+      return
+    end
+
+    if params[:resolved] == true || params[:resolved] == "true"
+      note.resolve!(by: current_user)
+    elsif params[:resolved] == false || params[:resolved] == "false"
+      note.unresolve!
+    end
+    note.assign_attributes(bookmark_params)
+    note.save!
+
+    respond_to do |format|
+      format.json { render json: { bookmarked: true, bookmark: bookmark_json(note), post: post_json(@post) } }
+      format.html { redirect_back fallback_location: admin_posts_path, notice: "Bookmark updated" }
+    end
+  rescue ActiveRecord::RecordInvalid => e
+    respond_to do |format|
+      format.json { render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity }
+      format.html { redirect_back fallback_location: admin_posts_path, alert: e.record.errors.full_messages.join(", ") }
     end
   end
 
@@ -1185,6 +1238,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def post_json(post)
+    note = post.bookmark_for(current_user)
     {
       id: post.id,
       title: post.title,
@@ -1198,6 +1252,8 @@ class Admin::PostsController < Admin::BaseController
       view_count: post.view_count,
       view_count_7d: post.view_count_7d,
       fact_check_summary: fact_check_summary(post),
+      bookmarked: note.present?,
+      bookmark: note ? bookmark_json(note) : nil,
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
     }
@@ -1242,9 +1298,25 @@ class Admin::PostsController < Admin::BaseController
       end,
       fact_check_summary: fact_check_summary(post),
       outline_only: post.outline_only?,
+      bookmarked: post.bookmarked_by?(current_user),
+      bookmark: post.bookmark_for(current_user)&.then { |n| bookmark_json(n) },
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
     }
+  end
+
+  def bookmark_json(note)
+    {
+      id: note.id,
+      body: note.body,
+      priority: note.priority,
+      resolved_at: note.resolved_at&.iso8601,
+      created_at: note.created_at.iso8601
+    }
+  end
+
+  def bookmark_params
+    params.permit(:body, :priority)
   end
 
   def fact_check_summary(post)

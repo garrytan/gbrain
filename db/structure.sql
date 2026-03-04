@@ -2725,6 +2725,42 @@ ALTER SEQUENCE public.post_classifications_id_seq OWNED BY public.post_classific
 
 
 --
+-- Name: post_notes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.post_notes (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    author_id bigint NOT NULL,
+    body text,
+    priority integer,
+    resolved_at timestamp(6) without time zone,
+    resolved_by_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: post_notes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.post_notes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: post_notes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.post_notes_id_seq OWNED BY public.post_notes.id;
+
+
+--
 -- Name: post_versions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4414,6 +4450,13 @@ ALTER TABLE ONLY public.post_classifications ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: post_notes id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_notes ALTER COLUMN id SET DEFAULT nextval('public.post_notes_id_seq'::regclass);
+
+
+--
 -- Name: post_versions id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5134,6 +5177,14 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 ALTER TABLE ONLY public.post_classifications
     ADD CONSTRAINT post_classifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: post_notes post_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_notes
+    ADD CONSTRAINT post_notes_pkey PRIMARY KEY (id);
 
 
 --
@@ -6973,6 +7024,34 @@ CREATE INDEX index_post_classifications_on_post_id ON public.post_classification
 
 
 --
+-- Name: index_post_notes_on_author_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_notes_on_author_id ON public.post_notes USING btree (author_id);
+
+
+--
+-- Name: index_post_notes_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_notes_on_post_id ON public.post_notes USING btree (post_id);
+
+
+--
+-- Name: index_post_notes_on_post_id_and_author_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_post_notes_on_post_id_and_author_id ON public.post_notes USING btree (post_id, author_id);
+
+
+--
+-- Name: index_post_notes_on_resolved_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_notes_on_resolved_by_id ON public.post_notes USING btree (resolved_by_id);
+
+
+--
 -- Name: index_post_versions_on_post_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8137,6 +8216,14 @@ ALTER TABLE ONLY public.email_events
 
 
 --
+-- Name: post_notes fk_rails_24ea1bced5; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_notes
+    ADD CONSTRAINT fk_rails_24ea1bced5 FOREIGN KEY (resolved_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: incumbents fk_rails_29a7079de7; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8753,6 +8840,14 @@ ALTER TABLE ONLY public.article_ideas
 
 
 --
+-- Name: post_notes fk_rails_ae5c22b6dc; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_notes
+    ADD CONSTRAINT fk_rails_ae5c22b6dc FOREIGN KEY (author_id) REFERENCES public.users(id);
+
+
+--
 -- Name: article_crawls fk_rails_b07f3837a0; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8961,6 +9056,14 @@ ALTER TABLE ONLY public.ballotpedia_imports
 
 
 --
+-- Name: post_notes fk_rails_dfc62fb53a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_notes
+    ADD CONSTRAINT fk_rails_dfc62fb53a FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9151,6 +9254,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260304013944'),
 ('20260303105059'),
 ('20260303085621'),
 ('20260303072921'),

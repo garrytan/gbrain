@@ -1,6 +1,62 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PostStatus, GenerationStatus, Tier } from './types';
+
+/** Sticky-note style bookmark note */
+function PostItNote({ body, priority }: { body: string; priority?: number }) {
+  // Stable pseudo-random rotation based on body length
+  const rotation = useMemo(() => {
+    const seed = body.length % 7;
+    return (seed - 3) * 0.4; // range: -1.2 to +1.2 degrees
+  }, [body]);
+
+  return (
+    <div
+      className="relative mt-1.5 mb-0.5 inline-block max-w-[320px]"
+      style={{
+        transform: `rotate(${rotation}deg)`,
+      }}
+    >
+      <div
+        style={{
+          background: 'linear-gradient(135deg, #fef9c3 0%, #fef08a 100%)',
+          borderLeft: '3px solid #eab308',
+          padding: '6px 10px 6px 8px',
+          fontSize: '12px',
+          lineHeight: '1.4',
+          color: '#713f12',
+          borderRadius: '1px 4px 4px 1px',
+          boxShadow: '1px 2px 4px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06)',
+          fontStyle: 'italic',
+          wordBreak: 'break-word' as const,
+        }}
+      >
+        {priority && (
+          <span
+            style={{
+              display: 'inline-block',
+              width: '16px',
+              height: '16px',
+              lineHeight: '16px',
+              textAlign: 'center',
+              fontSize: '10px',
+              fontWeight: 700,
+              fontStyle: 'normal',
+              borderRadius: '50%',
+              background: priority <= 2 ? '#dc2626' : priority <= 3 ? '#ea580c' : '#ca8a04',
+              color: '#fff',
+              marginRight: '5px',
+              verticalAlign: 'middle',
+            }}
+          >
+            {priority}
+          </span>
+        )}
+        {body.length > 120 ? `${body.slice(0, 120)}...` : body}
+      </div>
+    </div>
+  );
+}
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -36,6 +92,8 @@ interface Post {
     red: number;
     yellow: number;
   } | null;
+  bookmarked?: boolean;
+  bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
 }
 
 interface ActionButtonProps {
@@ -256,11 +314,19 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
   return (
     <tr id={`post_row_${currentPost.id}`} style={rowStyle}>
       <td className="px-3 py-2.5 border-b border-fog align-top">
-        <div className="font-medium text-earth-dark">
+        <div className="font-medium text-earth-dark flex items-start gap-1.5">
+          {currentPost.bookmarked && (
+            <svg className="h-3.5 w-3.5 text-amber-500 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+            </svg>
+          )}
           <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className="text-bridge hover:underline">
             {currentPost.title}
           </a>
         </div>
+        {currentPost.bookmark?.body && (
+          <PostItNote body={currentPost.bookmark.body} priority={currentPost.bookmark.priority} />
+        )}
         {currentPost.tldr && (
           <div className="text-xs text-hills mt-1" style={{ maxWidth: '400px' }}>
             {currentPost.tldr.length > 100 ? `${currentPost.tldr.slice(0, 100)}...` : currentPost.tldr}
@@ -361,6 +427,27 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           <span className="text-xs text-red-600 mr-2">{error}</span>
         )}
         <div className="flex items-center justify-end gap-2">
+          <button
+            onClick={() => performAction(
+              currentPost.bookmarked ? 'unbookmark' : 'bookmark',
+              currentPost.bookmarked ? 'DELETE' : 'POST'
+            )}
+            className={`inline-flex items-center justify-center px-2 py-1.5 text-xs rounded transition-colors ${
+              currentPost.bookmarked
+                ? 'bg-amber-100 text-amber-700 border border-amber-200 hover:bg-amber-200'
+                : 'bg-fog text-hills border border-fog-dark hover:bg-fog-dark'
+            }`}
+            title={currentPost.bookmarked ? 'Remove bookmark' : 'Bookmark'}
+            disabled={loading === 'bookmark' || loading === 'unbookmark'}
+          >
+            {loading === 'bookmark' || loading === 'unbookmark' ? (
+              <Spinner />
+            ) : (
+              <svg className="h-3.5 w-3.5" fill={currentPost.bookmarked ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+              </svg>
+            )}
+          </button>
           <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className={btnSecondary}>
             View
           </a>
@@ -621,11 +708,21 @@ function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPo
     <div style={{ ...cardStyle, padding: '10px 14px', borderBottom: '1px solid var(--fog)' }}>
       {/* Row 1: Title + status */}
       <div className="flex items-start justify-between gap-2">
-        <a href={currentPost.edit_url} className="text-bridge hover:underline font-medium text-sm leading-snug" style={{ flex: 1, minWidth: 0 }}>
-          {currentPost.title}
-        </a>
+        <div className="flex items-start gap-1.5" style={{ flex: 1, minWidth: 0 }}>
+          {currentPost.bookmarked && (
+            <svg className="h-3.5 w-3.5 text-amber-500 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+            </svg>
+          )}
+          <a href={currentPost.edit_url} className="text-bridge hover:underline font-medium text-sm leading-snug">
+            {currentPost.title}
+          </a>
+        </div>
         <div className="flex-shrink-0"><StatusBadge post={currentPost} /></div>
       </div>
+      {currentPost.bookmark?.body && (
+        <PostItNote body={currentPost.bookmark.body} priority={currentPost.bookmark.priority} />
+      )}
 
       {/* Error context for failed generation */}
       {currentPost.generation_status === 'failed' && currentPost.last_error && (
@@ -729,6 +826,7 @@ function TierFilterPills({ value, onChange, counts }: { value: TierFilter; onCha
 function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
   const [tierFilter, setTierFilter] = useState<TierFilter>('all');
+  const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
 
   const tierCounts: Record<TierFilter, number> = {
     all: posts.length,
@@ -738,7 +836,10 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
     lfg_mega: posts.filter((p) => p.generation_tier === 'lfg_mega').length,
   };
 
-  const filteredPosts = tierFilter === 'all' ? posts : posts.filter((p) => p.generation_tier === tierFilter);
+  const bookmarkedCount = posts.filter((p) => p.bookmarked).length;
+
+  let filteredPosts = tierFilter === 'all' ? posts : posts.filter((p) => p.generation_tier === tierFilter);
+  if (showBookmarkedOnly) filteredPosts = filteredPosts.filter((p) => p.bookmarked);
 
   const handleRemove = useCallback((postId: number) => {
     setPosts((current) => current.filter((p) => p.id !== postId));
@@ -762,10 +863,29 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
 
   return (
     <>
-      {/* Tier filter */}
-      {context === 'pending' && (
-        <div className="flex justify-end px-3 py-2 border-b border-fog">
-          <TierFilterPills value={tierFilter} onChange={setTierFilter} counts={tierCounts} />
+      {/* Filters */}
+      {(context === 'pending' || bookmarkedCount > 0) && (
+        <div className="flex justify-between items-center px-3 py-2 border-b border-fog">
+          <div>
+            {bookmarkedCount > 0 && (
+              <button
+                onClick={() => setShowBookmarkedOnly(v => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+                  showBookmarkedOnly
+                    ? 'bg-amber-100 text-amber-700 border-amber-200 ring-1 ring-offset-1 ring-amber-400'
+                    : 'bg-white text-hills border-fog hover:bg-fog'
+                }`}
+              >
+                <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+                </svg>
+                Bookmarked ({bookmarkedCount})
+              </button>
+            )}
+          </div>
+          {context === 'pending' && (
+            <TierFilterPills value={tierFilter} onChange={setTierFilter} counts={tierCounts} />
+          )}
         </div>
       )}
 

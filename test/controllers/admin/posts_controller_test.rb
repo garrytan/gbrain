@@ -3106,4 +3106,99 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
     assert_match "alert", flash.keys.join
   end
+
+  # ─── Admin Bookmark (PostNote) Tests ────────────────────────
+
+  test "bookmark creates a PostNote" do
+    assert_difference "PostNote.count", 1 do
+      post bookmark_admin_post_path(@new_post), as: :json
+    end
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["bookmarked"]
+    assert_not_nil json["bookmark"]
+    assert_not_nil json["bookmark"]["id"]
+  end
+
+  test "bookmark is idempotent" do
+    post bookmark_admin_post_path(@new_post), as: :json
+    assert_response :success
+
+    assert_no_difference "PostNote.count" do
+      post bookmark_admin_post_path(@new_post), as: :json
+    end
+    assert_response :success
+  end
+
+  test "bookmark with body and priority" do
+    post bookmark_admin_post_path(@new_post), params: { body: "Needs sourcing", priority: 4 }, as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert_equal "Needs sourcing", json["bookmark"]["body"]
+    assert_equal 4, json["bookmark"]["priority"]
+  end
+
+  test "bookmark with invalid priority returns 422" do
+    post bookmark_admin_post_path(@new_post), params: { priority: 99 }, as: :json
+    assert_response :unprocessable_entity
+
+    json = JSON.parse(response.body)
+    assert json["errors"].any?
+  end
+
+  test "unbookmark destroys PostNote" do
+    PostNote.create!(post: @new_post, author: @admin)
+
+    assert_difference "PostNote.count", -1 do
+      delete unbookmark_admin_post_path(@new_post), as: :json
+    end
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_not json["bookmarked"]
+  end
+
+  test "unbookmark when not bookmarked is idempotent" do
+    assert_no_difference "PostNote.count" do
+      delete unbookmark_admin_post_path(@new_post), as: :json
+    end
+    assert_response :success
+  end
+
+  test "update_bookmark changes body and priority" do
+    PostNote.create!(post: @new_post, author: @admin, body: "Old note")
+
+    patch update_bookmark_admin_post_path(@new_post), params: { body: "New note", priority: 5 }, as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert_equal "New note", json["bookmark"]["body"]
+    assert_equal 5, json["bookmark"]["priority"]
+  end
+
+  test "update_bookmark with resolved sets resolved_at" do
+    PostNote.create!(post: @new_post, author: @admin)
+
+    patch update_bookmark_admin_post_path(@new_post), params: { resolved: true }, as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert_not_nil json["bookmark"]["resolved_at"]
+  end
+
+  test "update_bookmark when no bookmark returns 404" do
+    patch update_bookmark_admin_post_path(@new_post), as: :json
+    assert_response :not_found
+  end
+
+  test "bookmark state appears in post_json via approve" do
+    PostNote.create!(post: @new_post, author: @admin, body: "Check this")
+
+    patch approve_admin_post_path(@new_post), as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert json.dig("post", "bookmarked")
+    assert_equal "Check this", json.dig("post", "bookmark", "body")
+  end
 end

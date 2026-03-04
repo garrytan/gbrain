@@ -59,6 +59,8 @@ interface Post {
     red: number;
     yellow: number;
   } | null;
+  bookmarked?: boolean;
+  bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
 }
 
 type SearchStatus = 'idle' | 'searching' | 'clustering' | 'complete' | 'failed';
@@ -890,6 +892,30 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     performAction('approve');
   }, [post.fact_check_summary, performAction]);
 
+  // Bookmark note editing state
+  const [bookmarkNoteOpen, setBookmarkNoteOpen] = useState(false);
+  const [noteBody, setNoteBody] = useState(post.bookmark?.body || '');
+  const [notePriority, setNotePriority] = useState<number | ''>(post.bookmark?.priority || '');
+  const [noteSaving, setNoteSaving] = useState(false);
+
+  // Sync note state when bookmark data changes (e.g. after toggle)
+  useEffect(() => {
+    setNoteBody(post.bookmark?.body || '');
+    setNotePriority(post.bookmark?.priority || '');
+  }, [post.bookmark?.body, post.bookmark?.priority]);
+
+  const saveBookmarkNote = useCallback(async () => {
+    setNoteSaving(true);
+    try {
+      await performAction('update_bookmark', 'PATCH', {
+        body: noteBody || null,
+        priority: notePriority || null,
+      });
+    } finally {
+      setNoteSaving(false);
+    }
+  }, [performAction, noteBody, notePriority]);
+
   const btnNav = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors";
   const btnGreen = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors";
   const btnRed = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors";
@@ -915,6 +941,41 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-2">
           {error && <span className="text-xs text-red-400 mr-2">{error}</span>}
+
+          {/* Bookmark toggle — always visible */}
+          <button
+            onClick={() => {
+              if (post.bookmarked) {
+                setBookmarkNoteOpen(!bookmarkNoteOpen);
+              } else {
+                performAction('bookmark', 'POST').then(() => setBookmarkNoteOpen(true));
+              }
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 text-sm rounded transition-colors ${
+              post.bookmarked
+                ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                : 'bg-white/20 hover:bg-white/30'
+            }`}
+            title={post.bookmarked ? 'Edit bookmark note' : 'Bookmark this post'}
+            disabled={loading === 'bookmark' || loading === 'unbookmark'}
+          >
+            {loading === 'bookmark' || loading === 'unbookmark' ? (
+              <Spinner className="h-3.5 w-3.5" />
+            ) : (
+              <svg className="h-3.5 w-3.5" fill={post.bookmarked ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+              </svg>
+            )}
+          </button>
+          {post.bookmarked && post.bookmark?.body && !bookmarkNoteOpen && (
+            <button
+              onClick={() => setBookmarkNoteOpen(true)}
+              className="text-xs text-amber-300/70 hover:text-amber-300 max-w-[200px] truncate"
+              title={post.bookmark.body}
+            >
+              {post.bookmark.body}
+            </button>
+          )}
 
           {isGenerating ? null : (
             <>
@@ -1024,6 +1085,58 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           )}
         </div>
       </div>
+
+      {/* Bookmark note panel */}
+      {post.bookmarked && bookmarkNoteOpen && (
+        <div className="mt-2 p-3 bg-amber-900/30 border border-amber-500/30 rounded text-sm">
+          <div className="flex items-center justify-between mb-2">
+            <span className="font-medium text-amber-300 text-xs uppercase tracking-wide">Bookmark Note</span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => performAction('unbookmark', 'DELETE').then(() => setBookmarkNoteOpen(false))}
+                className="text-xs text-red-400 hover:text-red-300"
+                disabled={loading === 'unbookmark'}
+              >
+                Remove bookmark
+              </button>
+              <button onClick={() => setBookmarkNoteOpen(false)} className="text-xs opacity-60 hover:opacity-100">Close</button>
+            </div>
+          </div>
+          <textarea
+            value={noteBody}
+            onChange={(e) => setNoteBody(e.target.value)}
+            placeholder="Add a note about what needs attention..."
+            className="w-full bg-black/30 border border-white/10 rounded px-2 py-1.5 text-sm text-white placeholder-white/30 resize-none focus:outline-none focus:border-amber-500/50"
+            rows={2}
+          />
+          <div className="flex items-center justify-between mt-2">
+            <div className="flex items-center gap-2">
+              <label className="text-xs opacity-60">Priority:</label>
+              {[1, 2, 3, 4, 5].map((p) => (
+                <button
+                  key={p}
+                  onClick={() => setNotePriority(notePriority === p ? '' : p)}
+                  className={`w-6 h-6 rounded text-xs font-medium transition-colors ${
+                    notePriority === p
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-white/10 text-white/50 hover:bg-white/20'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={saveBookmarkNote}
+              disabled={noteSaving}
+              className="inline-flex items-center gap-1 px-3 py-1 text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded transition-colors disabled:opacity-50"
+            >
+              {noteSaving ? <Spinner className="h-3 w-3" /> : null}
+              Save
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bundle info */}
       {post.content_bundle && (
