@@ -96,12 +96,7 @@ module ChatTools
       end
 
       # Layer 2: Strip blocked columns
-      columns = result.columns.reject { |c| BLOCKED_COLUMNS.include?(c) }
-      rows = result.rows.map do |row|
-        result.columns.each_with_index.filter_map do |col, i|
-          row[i] unless BLOCKED_COLUMNS.include?(col)
-        end
-      end
+      columns, rows = strip_blocked_columns(result)
 
       # Layer 4: Audit log
       log_query(sql, rows.length, elapsed_ms)
@@ -163,8 +158,8 @@ module ChatTools
         limit_count = select_stmt.limit_count
         if limit_count
           existing_limit = limit_count.a_const&.ival&.ival
-          if existing_limit && existing_limit > MAX_ROWS
-            return deparsed.sub(/LIMIT\s+\d+/i, "LIMIT #{MAX_ROWS}")
+          if existing_limit && existing_limit > self.class::MAX_ROWS
+            return deparsed.sub(/LIMIT\s+\d+/i, "LIMIT #{self.class::MAX_ROWS}")
           end
           return deparsed
         end
@@ -172,7 +167,7 @@ module ChatTools
 
       # No LIMIT found on a SELECT — inject one (skip for EXPLAIN)
       if stmt_key == :select_stmt
-        "#{deparsed} LIMIT #{MAX_ROWS}"
+        "#{deparsed} LIMIT #{self.class::MAX_ROWS}"
       else
         deparsed
       end
@@ -195,9 +190,9 @@ module ChatTools
 
       # Inject LIMIT if not present
       if first_keyword == "SELECT" && normalized !~ /\bLIMIT\s+\d+/i
-        "#{normalized} LIMIT #{MAX_ROWS}"
-      elsif (match = normalized.match(/\bLIMIT\s+(\d+)/i)) && match[1].to_i > MAX_ROWS
-        normalized.sub(/LIMIT\s+\d+/i, "LIMIT #{MAX_ROWS}")
+        "#{normalized} LIMIT #{self.class::MAX_ROWS}"
+      elsif (match = normalized.match(/\bLIMIT\s+(\d+)/i)) && match[1].to_i > self.class::MAX_ROWS
+        normalized.sub(/LIMIT\s+\d+/i, "LIMIT #{self.class::MAX_ROWS}")
       else
         normalized
       end
@@ -207,15 +202,25 @@ module ChatTools
 
     def execute_with_timeout(sql)
       ActiveRecord::Base.transaction do
-        ActiveRecord::Base.connection.execute("SET LOCAL statement_timeout = '#{QUERY_TIMEOUT}'")
+        ActiveRecord::Base.connection.execute("SET LOCAL statement_timeout = '#{self.class::QUERY_TIMEOUT}'")
         ActiveRecord::Base.connection.exec_query(sql)
       end
     rescue ActiveRecord::QueryCanceled, ActiveRecord::StatementInvalid => e
       if e.message.include?("cancel") || e.message.include?("timeout")
-        "Error: Query timed out after #{QUERY_TIMEOUT}. Try a simpler query or add more specific WHERE conditions."
+        "Error: Query timed out after #{self.class::QUERY_TIMEOUT}. Try a simpler query or add more specific WHERE conditions."
       else
         "Error: #{e.message.split("\n").first}"
       end
+    end
+
+    def strip_blocked_columns(result)
+      columns = result.columns.reject { |c| self.class::BLOCKED_COLUMNS.include?(c) }
+      rows = result.rows.map do |row|
+        result.columns.each_with_index.filter_map do |col, i|
+          row[i] unless self.class::BLOCKED_COLUMNS.include?(col)
+        end
+      end
+      [columns, rows]
     end
 
     def format_as_markdown_table(columns, rows, elapsed_ms)

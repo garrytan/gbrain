@@ -105,6 +105,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ## P3: Nice to Have / Future
 
+### Admin Chat
+- [ ] **S3 lifecycle policy for `chat-exports/` prefix** — CSV exports accumulate in S3 indefinitely. Add a 30-day auto-delete lifecycle rule to the bucket. Low urgency (CSVs are small, ~KB each) but good hygiene.
+
 ### X Thread Posting
 - [ ] **Thread analytics (engagement tracking)** — Fetch engagement metrics from X API post-posting. Dashboard on /admin/x_threads. **Depends on:** enough posted threads.
 - [ ] **Centralized AtomScorer/AtomSelector** — Score content "powerfulness" as first-class concept. **Depends on:** usage data to validate scoring.

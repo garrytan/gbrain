@@ -579,7 +579,8 @@ module ApplicationHelper
       "update_user_profile" => "Updating profile",
       "get_profile_context" => "Loading profile",
       "get_organization_recommendations" => "Finding organizations",
-      "lookup_election_results" => "Checking election results"
+      "lookup_election_results" => "Checking election results",
+      "export_csv" => "Exporting CSV"
     }[name] || name.humanize
   end
 

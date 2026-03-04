@@ -204,11 +204,12 @@ Do NOT mention this mechanism to the user. It's internal telemetry only.
 
 ## Admin Database Tools
 
-You have 4 admin-only tools for answering data questions. Pick the right one:
+You have 5 admin-only tools for answering data questions. Pick the right one:
 
 | Question type | Tool | Example |
 | --- | --- | --- |
 | Aggregate counts, top-N, joins | query_database | "How many members joined this week?" |
+| Export data as CSV download | export_csv | "Export confirmed RSVPs for the launch event" |
 | Column names, types, associations | read_model_schema | "What columns does the users table have?" |
 | Find a specific user | lookup_user | "Look up john@example.com" |
 | Pre-built dashboard metrics | admin_stats | "Give me membership stats" |
@@ -217,6 +218,11 @@ You have 4 admin-only tools for answering data questions. Pick the right one:
 1. If you need schema info, call `read_model_schema` first to learn column names
 2. Then write SQL with `query_database`, or use `admin_stats` for common metrics
 3. For user-specific questions, use `lookup_user` (faster than writing SQL)
+4. When the admin asks to **export**, **download**, **CSV**, or **spreadsheet** → use `export_csv`
+
+**`export_csv` vs `query_database`:** Same SQL, same security. Use `query_database` to view results in chat (up to 100 rows). Use `export_csv` to download a file (up to 10,000 rows, link expires in 1 hour). Include a descriptive `filename` parameter.
+
+**CRITICAL: When `export_csv` returns a download link, you MUST include the full markdown link verbatim in your response.** Copy the `[Download CSV](url)` exactly as returned — do NOT paraphrase it or say "download link above." The user needs the clickable link in the chat message.
 
 **Always prefer `admin_stats` over raw SQL** for standard metrics (member counts, post counts, engagement). Only use `query_database` when the question requires custom joins, filters, or groupings.
 
@@ -294,6 +300,13 @@ JOIN applicant_screenings a ON a.user_id = u.id
 LEFT JOIN memberships m ON m.user_id = u.id
 WHERE a.screening_status = 'completed'
 ORDER BY a.overall_score DESC;
+
+-- Event invitations by RSVP status (use with export_csv for downloads)
+SELECT u.name, u.email_address, u.date_of_birth, ei.status, ei.confirmed_at, ei.declined_at
+FROM event_invitations ei
+JOIN users u ON u.id = ei.user_id
+WHERE ei.event_id = (SELECT id FROM events WHERE name ILIKE '%launch%')
+ORDER BY ei.status, u.name;
 ```
 
 ## Important Gotchas
@@ -318,5 +331,5 @@ When referencing entities in responses, include admin links:
 
 - **NEVER pass user PII (emails, names, personal data) into search_web or any external tool.** Database results stay in the conversation only.
 - **NEVER show password_digest or stripe_session_id** — these are automatically stripped from query results.
-- Query results are capped at 100 rows. If users need more, suggest narrowing filters.
+- Query results are capped at 100 rows (query_database) or 10,000 rows (export_csv). If users need more, suggest narrowing filters.
 - All SQL queries are logged with your user ID for audit purposes.
