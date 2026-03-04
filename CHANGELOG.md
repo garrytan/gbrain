@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.4.1] - 2026-03-04
+
+### Fixed
+- **Event listener leak in AI image modal** — Backdrop-click listener was added in `openModal()` on every open, accumulating duplicate handlers. Moved to `connect()`/`disconnect()` lifecycle so it's bound once and properly cleaned up.
+
 ## [1.13.4.0] - 2026-03-04
 
 ### Changed

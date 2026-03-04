@@ -59,6 +59,12 @@ export default class extends Controller {
       this.generateDirect(e.detail)
     }
     document.addEventListener("section-image:generate-direct", this._onDirectGenerate)
+
+    // Backdrop click to close modal (bind once to avoid listener leak)
+    this._onBackdropClick = (e) => {
+      if (e.target === this.modalTarget) this.closeModal()
+    }
+    this.modalTarget.addEventListener("click", this._onBackdropClick)
   }
 
   disconnect() {
@@ -69,6 +75,9 @@ export default class extends Controller {
     }
     if (this._onDirectGenerate) {
       document.removeEventListener("section-image:generate-direct", this._onDirectGenerate)
+    }
+    if (this._onBackdropClick) {
+      this.modalTarget.removeEventListener("click", this._onBackdropClick)
     }
   }
 
@@ -693,9 +702,6 @@ export default class extends Controller {
 
   openModal() {
     this.modalTarget.showModal()
-    this.modalTarget.addEventListener("click", (e) => {
-      if (e.target === this.modalTarget) this.closeModal()
-    })
   }
 
   closeModal() {
