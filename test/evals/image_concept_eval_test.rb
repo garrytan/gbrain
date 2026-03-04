@@ -87,6 +87,16 @@ class ImageConceptEvalTest < ActiveSupport::TestCase
         puts "  Judge scores: #{format_judge_scores(result.judge_scores)}"
       end
 
+      # Display persona critiques
+      if result.persona_critiques&.any?
+        result.persona_critiques.each do |persona, critique|
+          next unless critique.present?
+          puts "  [#{persona}]:"
+          critique.lines.first(5).each { |line| puts "    #{line.rstrip}" }
+          puts "    ..." if critique.lines.size > 5
+        end
+      end
+
       if result.passed
         puts "  [PASS] #{elapsed}s"
         puts "-" * 70

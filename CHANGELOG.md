@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.0.0] - 2026-03-03
+
+### Added
+- **Auto-generate featured images** — `GenerateFeaturedImageJob` generates conceptual hero images for posts that lack a featured image, triggered automatically after post generation in `ProcessJob`, `PostReingestJob`, and `PostRegenerationJob`
+- **HeroImageSelector service** — LLM-powered selector picks the best featured image from all bundle candidates (existing photos, AI-generated images), preferring evocative photojournalism over charts/screenshots
+- **Art Director persona judge** — Opus-powered critique-then-score eval persona added to `ImageConceptJudge`, following the `PERSONA_JUDGES` pattern; scores concepts on magazine-cover quality (single-metaphor test, thumbnail test, specificity test)
+- **Content policy fallback chain** — image generation tries up to 3 concepts before giving up; failed attempts get new `ContentMedia` records marked as errors
+- **4 new image concept eval cases** — community_defense, news_roundup, short_article, immigration_policy YAML cases with `art_director_approval` threshold
+
+### Changed
+- **ImageConceptService prompt upgrade** — hero-image mode with single-metaphor rule, magazine cover test, tangible materials focus, scale-as-storytelling guidance; concepts now optimized for card (400px) and hero (1536px) display
+- **ImageConceptJudge** — added `art_director_approval` criterion to CRITERIA and DEFAULT_THRESHOLDS; persona critiques returned in eval results
+- **ImageConceptEvalRunner** — captures and logs persona critiques from Art Director judge
+- **ProcessJob, PostReingestJob, PostRegenerationJob** — all three trigger `GenerateFeaturedImageJob.perform_later` after successful post generation (covers X ingestion, admin "Generate with AI", and regeneration flows)
+
 ## [1.12.5.0] - 2026-03-03
 
 ### Added

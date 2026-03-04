@@ -1,0 +1,42 @@
+name: short_article
+
+description: |
+  Tests concept generation for a very short article (< 200 words).
+  Limited input should still produce meaningful, specific concepts.
+  Tests whether the model can extract enough signal from minimal text.
+
+title: "The Last Newspaper Box in the Mission"
+
+article_text: |
+  There's one left. A single San Francisco Chronicle newspaper box on
+  the corner of 24th and Mission, bolted to the sidewalk between a
+  taqueria and a laundromat. It hasn't been stocked in months. Someone
+  taped a "FREE" sign to it. Someone else covered the sign with a
+  sticker for a DJ night at El Rio.
+
+  The Chronicle used to have 2,400 boxes across the city. They pulled
+  the last batch in 2023 — except this one. A Hearst spokesperson
+  said they "have no record of a box at that location." It may have
+  been installed by someone else entirely.
+
+  Neighbors treat it like a little free library now. You can find
+  paperbacks, zines, takeout menus, and occasionally actual newspapers
+  — donated copies of El Tecolote and the Bay Guardian's online
+  relaunch issue, printed on someone's home printer.
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.7
+      emotional_punch: 0.6
+      article_relevance: 0.7
+      renderability: 0.8
+      concept_diversity: 0.5
+
+tags:
+  - media
+  - san_francisco
+  - short_form

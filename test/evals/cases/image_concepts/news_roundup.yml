@@ -1,0 +1,50 @@
+name: news_roundup
+
+description: |
+  Tests concept generation for a multi-topic news roundup. The challenge is
+  finding a unifying visual concept when the article covers several unrelated
+  stories. Should produce a concept that captures the FEEL of Bay Area civic
+  life rather than any single story.
+
+title: "Bay Area Weekly: Transit Cuts, Tech Layoffs, and a Surprise Recall"
+
+article_text: |
+  BART announced it will reduce weekend service by 30% starting in April,
+  cutting late-night trains entirely on the Richmond and Antioch lines.
+  The agency blames a $300 million deficit driven by post-pandemic ridership
+  that remains at 55% of 2019 levels. Riders in the East Bay, who depend
+  on BART for weekend commutes to service jobs in San Francisco, organized
+  a protest at 19th Street station.
+
+  Meanwhile, Stripe laid off another 300 employees this week — its third
+  round of cuts since 2022. The South of Market neighborhood, already
+  hollowed out by remote work, lost its last remaining lunch-only restaurant
+  when Café Venue on 2nd Street closed permanently on Tuesday.
+
+  In San Jose, a surprise recall effort against Councilmember David Cohen
+  gathered 12,000 signatures in two weeks — double the required threshold.
+  Cohen angered residents by voting to approve a 200-unit luxury development
+  on the site of a community garden in Japantown. The recall election will
+  be held in June.
+
+  And in Berkeley, the city council voted 5-4 to ban natural gas hookups
+  in new construction, making it the 47th California city to do so. The
+  lone Republican on the council called it "performative environmentalism."
+  The mayor called it "the floor, not the ceiling."
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.6
+      emotional_punch: 0.5
+      article_relevance: 0.6
+      renderability: 0.7
+      concept_diversity: 0.6
+
+tags:
+  - news_roundup
+  - bay_area
+  - multi_topic

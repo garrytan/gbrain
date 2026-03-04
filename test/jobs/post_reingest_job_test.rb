@@ -92,6 +92,23 @@ class PostReingestJobTest < ActiveJob::TestCase
     assert_equal "generated", @post.generation_status
   end
 
+  test "perform enqueues GenerateFeaturedImageJob when post has no featured image" do
+    assert_nil @post.featured_content_media_id
+
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [@post.id]) do
+      PostReingestJob.perform_now(@post.id)
+    end
+  end
+
+  test "perform does not enqueue GenerateFeaturedImageJob when post already has featured image" do
+    media = @source.content_media.create!(media_type: :photo, processing_status: :complete)
+    @post.update!(featured_content_media_id: media.id)
+
+    assert_no_enqueued_jobs(only: GenerateFeaturedImageJob) do
+      PostReingestJob.perform_now(@post.id)
+    end
+  end
+
   test "perform preserves published status after reingest" do
     @post.update!(status: "published")
 

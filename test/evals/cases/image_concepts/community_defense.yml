@@ -1,0 +1,55 @@
+name: community_defense
+
+description: |
+  Tests concept generation for a manifesto-style article about community
+  self-defense in Oakland. Intense, emotional subject matter that should
+  produce viscerally specific concepts with strong emotional punch.
+
+title: "We Defend This Block"
+
+article_text: |
+  The Fruitvale district doesn't wait for the police anymore. After the
+  third carjacking on International Boulevard in a single week, residents
+  of the 3400 block organized their own patrol.
+
+  They call themselves the Block Watchers. Twelve residents — mostly
+  immigrants from Guatemala and Mexico — take shifts from 6pm to 2am,
+  walking the sidewalks in reflective vests with walkie-talkies and
+  cell phones. No weapons. No confrontation. Just eyes.
+
+  "The police come 45 minutes after you call, if they come," says
+  Jorge Ramirez, 54, who owns the taqueria on the corner. "By then
+  your car is gone, your window is broken, your kid is crying. So
+  we watch. We are always watching."
+
+  The Block Watchers have been patrolling for seven months. In that time,
+  auto break-ins on their stretch of International have dropped 60%
+  compared to the surrounding blocks. The Oakland Police Department
+  won't comment on the group officially, but Officer James Chen, who
+  covers the Fruitvale beat, says simply: "They do what we can't.
+  They're there."
+
+  But the toll is real. Ramirez has lost weight. His wife says he sleeps
+  three hours a night. Two of the original twelve have dropped out —
+  one after being followed home by someone he'd reported, another
+  because his employer wouldn't accommodate the late shifts.
+
+  The remaining ten keep walking. Every night. Rain or not. Because
+  nobody else will.
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.7
+      emotional_punch: 0.7
+      article_relevance: 0.7
+      renderability: 0.7
+      concept_diversity: 0.6
+
+tags:
+  - community
+  - oakland
+  - public_safety

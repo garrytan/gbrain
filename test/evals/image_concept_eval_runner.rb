@@ -28,15 +28,16 @@ class ImageConceptEvalRunner
   class TestDataNotFound < StandardError; end
 
   class EvalResult
-    attr_reader :name, :category, :passed, :failures, :concepts, :judge_scores, :duration
+    attr_reader :name, :category, :passed, :failures, :concepts, :judge_scores, :persona_critiques, :duration
 
-    def initialize(name:, category:, passed:, failures: [], concepts: nil, judge_scores: nil, duration: 0)
+    def initialize(name:, category:, passed:, failures: [], concepts: nil, judge_scores: nil, persona_critiques: nil, duration: 0)
       @name = name
       @category = category
       @passed = passed
       @failures = failures
       @concepts = concepts
       @judge_scores = judge_scores
+      @persona_critiques = persona_critiques
       @duration = duration
     end
 
@@ -48,6 +49,7 @@ class ImageConceptEvalRunner
         failures: failures,
         concepts: concepts,
         judge_scores: judge_scores,
+        persona_critiques: persona_critiques,
         duration_ms: (duration * 1000).round
       }
     end
@@ -131,6 +133,7 @@ class ImageConceptEvalRunner
       failures: failures,
       concepts: concepts,
       judge_scores: @last_judge_scores,
+      persona_critiques: @last_persona_critiques,
       duration: duration
     )
 
@@ -223,6 +226,13 @@ class ImageConceptEvalRunner
     judge = ImageConceptJudge.new
     result = judge.evaluate(concepts, article_text, criteria)
     @last_judge_scores = result[:scores]
+    @last_persona_critiques = result[:persona_critiques]
+
+    if EvalLogger.enabled? && result[:persona_critiques].present?
+      result[:persona_critiques].each do |persona, critique|
+        EvalLogger.step("  [#{persona}] #{critique&.truncate(500)}")
+      end
+    end
 
     return nil if result[:passed]
 

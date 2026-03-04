@@ -83,6 +83,13 @@ class PostRegenerationJob < ApplicationJob
     log "PostRegenerationJob complete for Post##{@post.id}"
     complete_processing_run!(final_step: "complete")
 
+    # Auto-generate featured image if post doesn't have one
+    @post.reload
+    if @post.featured_content_media_id.nil?
+      GenerateFeaturedImageJob.perform_later(@post.id)
+      log "Queued featured image generation for Post##{@post.id}"
+    end
+
     # Chain: enqueue Part B (MEGA) after Part A (LFG) succeeds
     enqueue_chain_part_b! if @chain_next == :mega
 

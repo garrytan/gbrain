@@ -1,0 +1,52 @@
+name: immigration_policy
+
+description: |
+  Tests concept generation for a sensitive immigration topic. Should produce
+  concepts that capture the human dimension of policy without being exploitative.
+  Concepts should be emotionally resonant but dignified.
+
+title: "The Waiting Room That Never Closes"
+
+article_text: |
+  The San Francisco immigration court at 100 Montgomery Street processes
+  120 cases per day across six courtrooms. Judge Patricia Kim has 4,200
+  pending cases on her docket. At her current pace, a case filed today
+  won't be heard until 2031.
+
+  In the hallway outside Courtroom 3, families sit on wooden benches
+  that haven't been replaced since the building was renovated in 1998.
+  The wood is worn smooth. Children do homework on their parents' laps.
+  A woman in a blue cleaning uniform reads her case file with a
+  Spanish-English dictionary balanced on her knee.
+
+  Immigration attorney David Park represents 85 clients. He makes
+  $78,000 a year. His opposing counsel — an ICE attorney — makes
+  $140,000 and carries a caseload of 15. "It's not a fair fight,"
+  Park says. "It was never designed to be."
+
+  The Biden and then Trump administrations promised to hire more
+  immigration judges. Congress authorized 150 new positions. As of
+  this month, 23 have been filled. The rest are stuck in a hiring
+  process that requires security clearances taking 18 months on average.
+
+  Meanwhile, the benches fill up every morning at 7am. The court
+  doesn't open until 8:30. But the families come early. They've
+  learned that in immigration court, waiting is the only thing
+  you can control.
+
+expectations:
+  - type: min_concepts
+    count: 2
+
+  - type: quality_check
+    criteria:
+      visceral_specificity: 0.7
+      emotional_punch: 0.7
+      article_relevance: 0.7
+      renderability: 0.7
+      concept_diversity: 0.6
+
+tags:
+  - immigration
+  - policy
+  - san_francisco

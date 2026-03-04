@@ -48,6 +48,7 @@ expectations:
       article_relevance: 0.7
       renderability: 0.7
       concept_diversity: 0.6
+      art_director_approval: 0.6
 
 tags:
   - housing

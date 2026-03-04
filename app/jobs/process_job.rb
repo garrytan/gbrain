@@ -11,6 +11,7 @@
 #   4. EVALUATE - LLM worthiness check (skipped for pre-2026 corpus mode)
 #   4.5. PROMOTE RELATED - Embed worthy bundle, find/promote rejected neighbors
 #   5. GENERATE - LLM post generation (skipped for pre-2026 corpus mode)
+#   5.5. FEATURED IMAGE - Auto-generate if missing (async via GenerateFeaturedImageJob)
 #
 # Graceful Degradation:
 #   If the job runs longer than OVERALL_TIMEOUT (15 minutes), it will:
@@ -320,6 +321,12 @@ class ProcessJob < ApplicationJob
       )
       ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
       bundle.embed_from_post!
+
+      # Auto-generate featured image if post doesn't have one
+      if post.featured_content_media_id.nil?
+        GenerateFeaturedImageJob.perform_later(post.id)
+        ilog "Queued featured image generation for Post##{post.id}"
+      end
     elsif post&.generation_status_failed?
       # Generation just failed — look up actual error for xpost record, then return.
       # Do NOT re-raise: PostGenerationService already exhausted its retries, and
@@ -483,6 +490,12 @@ class ProcessJob < ApplicationJob
       )
       ilog "Generated degraded Post##{post.id}: #{post.title.truncate(50)}"
       bundle.embed_from_post!
+
+      # Auto-generate featured image if post doesn't have one
+      if post.featured_content_media_id.nil?
+        GenerateFeaturedImageJob.perform_later(post.id)
+        ilog "Queued featured image generation for Post##{post.id}"
+      end
     elsif post&.generation_status_failed?
       actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
       @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)

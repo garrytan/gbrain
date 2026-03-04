@@ -95,6 +95,27 @@ class PostRegenerationJobTest < ActiveJob::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # FEATURED IMAGE TRIGGER
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "perform enqueues GenerateFeaturedImageJob when post has no featured image" do
+    @post.update!(featured_content_media_id: nil)
+
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [@post.id]) do
+      PostRegenerationJob.perform_now(@post.id)
+    end
+  end
+
+  test "perform does not enqueue GenerateFeaturedImageJob when post has featured image" do
+    media = @source.content_media.create!(media_type: :photo, processing_status: :complete)
+    @post.update!(featured_content_media_id: media.id)
+
+    assert_no_enqueued_jobs(only: GenerateFeaturedImageJob) do
+      PostRegenerationJob.perform_now(@post.id)
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # ERROR HANDLING
   # ═══════════════════════════════════════════════════════════════════════════
 

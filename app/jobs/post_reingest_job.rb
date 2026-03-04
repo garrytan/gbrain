@@ -112,6 +112,12 @@ class PostReingestJob < ApplicationJob
                    async_job_type: nil, async_job_started_at: nil)
     @bundle.embed_from_post!
 
+    # Auto-generate featured image if post doesn't have one
+    if @post.featured_content_media_id.nil?
+      GenerateFeaturedImageJob.perform_later(@post.id)
+      log "Queued featured image generation for Post##{@post.id}"
+    end
+
     # Mark run as complete
     complete_processing_run!(final_step: "complete")
 
@@ -271,7 +277,14 @@ class PostReingestJob < ApplicationJob
       @bundle.update!(formatted_context: nil, context_generated_at: nil)
       PostRegenerationService.new(@post).regenerate!
       @post.update!(generation_status: "generated")
+      @bundle.embed_from_post!
       log "  Degraded regeneration succeeded"
+
+      # Auto-generate featured image if post doesn't have one
+      if @post.featured_content_media_id.nil?
+        GenerateFeaturedImageJob.perform_later(@post.id)
+        log "Queued featured image generation for Post##{@post.id}"
+      end
     rescue => gen_error
       log "  Degraded regeneration failed: #{gen_error.message}"
       @post.update!(generation_status: "failed")

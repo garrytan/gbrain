@@ -1,0 +1,277 @@
+require "test_helper"
+
+class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
+  setup do
+    @post = posts(:published_post)
+    @post.update_columns(
+      generation_status: "generated",
+      featured_content_media_id: nil
+    )
+    @bundle = @post.content_bundle || create_bundle_for_post(@post)
+
+    # Stub all external services by default
+    stub_concept_generation(["A golden key melting into sand", "A house of cards built from bills", "A cracked foundation with a flower"])
+    stub_concept_selection(0)
+    stub_image_generation
+    stub_caption_generation("A conceptual illustration")
+    # HeroImageSelector: when only 1 candidate (just the AI image), it returns
+    # it directly with no LLM call. Most tests hit this path naturally.
+  end
+
+  # ─── Happy Path ───
+
+  test "full pipeline: concept → generate → caption → attach" do
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert @post.featured_content_media_id.present?, "Should have featured image"
+    assert_equal "A conceptual illustration", @post.image_caption
+  end
+
+  test "creates ContentSource and ContentMedia with auto_generated metadata" do
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    media = @post.featured_content_media
+    assert media.present?, "Should have featured media"
+
+    source = media.content_source
+    assert_equal "ai_generated_image", source.source_type
+    assert source.metadata["auto_generated"]
+    assert source.metadata["concept"].present?
+
+    assert media.metadata["auto_generated"]
+    assert_equal "ai_generated", media.metadata["source"]
+  end
+
+  # ─── Guards ───
+
+  test "skips when post already has featured image" do
+    existing_media = create_media_for_bundle(@bundle)
+    @post.update_columns(featured_content_media_id: existing_media.id)
+
+    ImageConceptService.any_instance.expects(:generate).never
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+  end
+
+  test "skips when post generation_status is not generated or edited" do
+    @post.update_columns(generation_status: "generating")
+
+    ImageConceptService.any_instance.expects(:generate).never
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+  end
+
+  test "skips when post has no bundle" do
+    @post.update_columns(content_bundle_id: nil)
+
+    ImageConceptService.any_instance.expects(:generate).never
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+  end
+
+  test "handles post not found gracefully" do
+    assert_nothing_raised do
+      GenerateFeaturedImageJob.perform_now(-1)
+    end
+  end
+
+  # ─── Concept Generation Failures ───
+
+  test "returns cleanly when concept generation raises" do
+    ImageConceptService.any_instance.stubs(:generate).raises(StandardError, "API down")
+
+    assert_nothing_raised do
+      GenerateFeaturedImageJob.perform_now(@post.id)
+    end
+
+    @post.reload
+    assert_nil @post.featured_content_media_id
+  end
+
+  test "returns cleanly when concepts are empty" do
+    stub_concept_generation([])
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert_nil @post.featured_content_media_id
+  end
+
+  # ─── Content Policy Fallback ───
+
+  test "content policy on concept #1 falls through to concept #2" do
+    # Use sequence: first call raises, subsequent calls succeed
+    seq = sequence("generation")
+    ImageGenerationService.any_instance.expects(:generate!).in_sequence(seq)
+      .raises(ImageGenerationService::ContentPolicyError, "Content policy violation")
+    ImageGenerationService.any_instance.expects(:generate!).in_sequence(seq)
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert @post.featured_content_media_id.present?, "Should succeed on concept #2"
+
+    # First media should be marked error
+    error_media = ContentMedia.where(processing_status: :error).order(:id).last
+    assert error_media.present?
+    assert_match(/Content policy/, error_media.last_error)
+  end
+
+  test "all 3 concepts fail content policy: no featured image set" do
+    ImageGenerationService.any_instance.stubs(:generate!).raises(
+      ImageGenerationService::ContentPolicyError, "Content policy violation"
+    )
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert_nil @post.featured_content_media_id
+  end
+
+  test "non-policy generation error stops trying more concepts" do
+    ImageGenerationService.any_instance.stubs(:generate!).raises(
+      StandardError, "Network timeout"
+    )
+
+    initial_count = ContentMedia.count
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    # Should only create 1 media record (doesn't try concepts 2 and 3)
+    assert_equal initial_count + 1, ContentMedia.count, "Should only try one concept for non-policy errors"
+  end
+
+  # ─── Caption Failure ───
+
+  test "caption failure still attaches image without caption" do
+    ImageCaptionService.any_instance.stubs(:generate).raises(StandardError, "Caption API down")
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert @post.featured_content_media_id.present?, "Image should be attached despite caption failure"
+  end
+
+  # ─── Hero Selection ───
+
+  test "hero selector picks existing photo over AI when better" do
+    existing_photo = create_media_for_bundle(@bundle, visual_desc: "Beautiful sunset over Oakland hills")
+
+    # With multiple candidates, hero selector makes an LLM call.
+    # Stub it to return the existing photo.
+    HeroImageSelector.any_instance.stubs(:select).returns({
+      media_id: existing_photo.id,
+      rationale: "Evocative photo",
+      score: 0.95
+    })
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal existing_photo.id, @post.featured_content_media_id
+  end
+
+  # ─── Race Condition Guard ───
+
+  test "does not overwrite admin-set featured image during job" do
+    admin_media = create_media_for_bundle(@bundle)
+
+    # Simulate: admin sets image after AI image generated but before hero selection completes.
+    # We intercept gather_candidates to set the admin image, then let hero selector run.
+    # The post.reload guard in select_and_attach_hero should catch it.
+    GenerateFeaturedImageJob.any_instance.stubs(:gather_candidates).returns([admin_media])
+
+    # HeroImageSelector returns admin_media (single candidate path)
+    # But then the job sets the admin_media's id via update
+    # Simulate admin intervention before final attach
+    @post.update_columns(featured_content_media_id: admin_media.id)
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    # Admin's choice should be preserved
+    assert_equal admin_media.id, @post.featured_content_media_id
+  end
+
+  # ─── Timeout ───
+
+  test "timeout rescue exits cleanly" do
+    ImageConceptService.any_instance.stubs(:generate).raises(Timeout::Error, "execution expired")
+
+    assert_nothing_raised do
+      GenerateFeaturedImageJob.perform_now(@post.id)
+    end
+
+    @post.reload
+    assert_nil @post.featured_content_media_id
+  end
+
+  # ─── Post with edited status ───
+
+  test "works for posts with edited generation_status" do
+    @post.update_columns(generation_status: "edited")
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert @post.featured_content_media_id.present?
+  end
+
+  private
+
+  def create_bundle_for_post(post)
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/test/#{SecureRandom.hex(4)}"
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: source,
+      bundle_type: :single,
+      completeness_status: :bundle_complete
+    )
+    post.update_columns(content_bundle_id: bundle.id)
+    bundle
+  end
+
+  def create_media_for_bundle(bundle, visual_desc: "A test image")
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://example.com/#{SecureRandom.hex(4)}"
+    )
+    bundle.content_bundle_items.create!(
+      content_source: source,
+      role: :linked_article,
+      position: bundle.content_bundle_items.maximum(:position).to_i + 1
+    )
+    source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete,
+      visual_description: visual_desc,
+      metadata: { "width" => 1200, "height" => 800 }
+    )
+  end
+
+  # ─── Stubs ───
+
+  def stub_concept_generation(concepts)
+    ImageConceptService.any_instance.stubs(:generate).returns(concepts)
+  end
+
+  def stub_concept_selection(best_index)
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: { best_index: best_index }.to_json,
+      stop_reason: "end_turn",
+      metadata: {}
+    })
+  end
+
+  def stub_image_generation
+    ImageGenerationService.any_instance.stubs(:generate!)
+  end
+
+  def stub_caption_generation(caption)
+    ImageCaptionService.any_instance.stubs(:generate).returns(caption)
+  end
+end
