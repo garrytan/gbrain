@@ -1,0 +1,5 @@
+name: dj_khaled
+description: Stage name format but also a real person's known name. Should pass.
+name_input: "DJ Khaled"
+expected_valid: true
+expected_reason: "valid"

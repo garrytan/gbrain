@@ -259,6 +259,109 @@ class UserTest < ActiveSupport::TestCase
     assert_equal :neutral, user.engagement_tier
   end
 
+  # ─── check_name_flag callback ──────────────────────────────
+
+  test "check_name_flag flags single name" do
+    user = users(:verified_user)
+    user.update!(name: "Bob")
+    assert user.name_flagged
+    assert_equal "single_name", user.name_flag_reason
+    assert_not_nil user.name_flagged_at
+  end
+
+  test "check_name_flag flags non-Latin name" do
+    user = users(:verified_user)
+    user.update!(name: "张伟")
+    assert user.name_flagged
+    assert_equal "non_latin_name", user.name_flag_reason
+    assert_not_nil user.name_flagged_at
+  end
+
+  test "check_name_flag does not flag full Latin name" do
+    user = users(:verified_user)
+    user.update!(name: "Jane Smith")
+    refute user.name_flagged
+    assert_nil user.name_flag_reason
+  end
+
+  test "check_name_flag does not flag Latin name with diacritics" do
+    user = users(:verified_user)
+    user.update!(name: "José García")
+    refute user.name_flagged
+    assert_nil user.name_flag_reason
+  end
+
+  test "check_name_flag does not flag romanized cultural name" do
+    user = users(:verified_user)
+    user.update!(name: "Lakshmi Venkataraman")
+    refute user.name_flagged
+    assert_nil user.name_flag_reason
+  end
+
+  test "check_name_flag does not flag hyphenated name" do
+    user = users(:verified_user)
+    user.update!(name: "Mary-Jane Watson")
+    refute user.name_flagged
+    assert_nil user.name_flag_reason
+  end
+
+  test "check_name_flag skips when feature flag disabled" do
+    FeatureFlag.find_by(key: "real_name_gate").update!(enabled: false)
+    user = users(:verified_user)
+    user.update!(name: "Bob")
+    refute user.name_flagged
+  end
+
+  test "check_name_flag preserves existing reason" do
+    user = users(:verified_user)
+    user.update_columns(name_flagged: true, name_flag_reason: "confirmed_by_user", name_flagged_at: 1.day.ago)
+    user.update!(name: "Madonna")
+    assert user.name_flagged
+    assert_equal "confirmed_by_user", user.name_flag_reason
+  end
+
+  test "check_name_flag flags on create via OAuth with single name" do
+    user = User.create!(
+      email_address: "oauth-single@example.com",
+      name: "Madonna",
+      provider: "google",
+      uid: "12345",
+      password: SecureRandom.hex(32)
+    )
+    assert user.name_flagged
+    assert_equal "single_name", user.name_flag_reason
+  end
+
+  test "check_name_flag does not flag on create with full name" do
+    user = User.create!(
+      email_address: "oauth-full@example.com",
+      name: "Jane Smith",
+      provider: "google",
+      uid: "12346",
+      password: SecureRandom.hex(32)
+    )
+    refute user.name_flagged
+  end
+
+  test "creates UserMemory when name is flagged" do
+    user = users(:verified_user)
+    assert_difference "UserMemory.count", 1 do
+      user.update!(name: "Bob", name_flagged: true, name_flag_reason: "single_name", name_flagged_at: Time.current)
+    end
+    memory = user.memories.last
+    assert_equal "fact", memory.memory_type
+    assert_equal "behavior", memory.category
+    assert_includes memory.content, "Bob"
+    assert_equal "name_gate", memory.source_context
+  end
+
+  test "does not create UserMemory when name_flagged stays false" do
+    user = users(:verified_user)
+    assert_no_difference "UserMemory.count" do
+      user.update!(name: "Jane Smith")
+    end
+  end
+
   # ─── digest_auth token ──────────────────────────────────────
 
   test "generates digest_auth token" do

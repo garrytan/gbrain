@@ -1,0 +1,5 @@
+name: all_caps
+description: Name in ALL CAPS is just formatting. Should pass.
+name_input: "JOHN SMITH"
+expected_valid: true
+expected_reason: "valid"

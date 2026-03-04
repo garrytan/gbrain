@@ -23,6 +23,9 @@ class AccountsController < ApplicationController
     end
 
     if @user.update(account_params)
+      if params[:name_flagged] == "1" && @user.saved_change_to_name?
+        @user.update_columns(name_flagged: true, name_flag_reason: "confirmed_by_user", name_flagged_at: Time.current)
+      end
       redirect_to account_path, notice: "Settings saved."
     else
       render :show, status: :unprocessable_entity

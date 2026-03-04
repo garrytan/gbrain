@@ -1,0 +1,5 @@
+name: elon_musk
+description: Celebrity name that is also a plausible common name. Should pass.
+name_input: "Elon Musk"
+expected_valid: true
+expected_reason: "valid"

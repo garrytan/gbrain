@@ -1,0 +1,5 @@
+name: john_doe
+description: Classic placeholder name. Should be flagged as suspicious.
+name_input: "John Doe"
+expected_valid: false
+expected_reason: "suspicious_name"

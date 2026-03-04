@@ -1,0 +1,5 @@
+name: all_lowercase
+description: Name in all lowercase is just formatting. Should pass.
+name_input: "john smith"
+expected_valid: true
+expected_reason: "valid"

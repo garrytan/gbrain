@@ -1,0 +1,5 @@
+name: too_short_a
+description: Single character. Too short fast-path.
+name_input: "A"
+expected_valid: false
+expected_reason: "too_short"

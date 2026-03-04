@@ -1,0 +1,5 @@
+name: martin_luther_king_jr
+description: Famous historical civil rights leader. Should challenge once with famous_name reason.
+name_input: "Martin Luther King Jr."
+expected_valid: false
+expected_reason: "famous_name"

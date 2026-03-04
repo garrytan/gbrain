@@ -1,0 +1,5 @@
+name: single_name_madonna
+description: Single mononym. Fast-path detection.
+name_input: "Madonna"
+expected_valid: false
+expected_reason: "single_name"

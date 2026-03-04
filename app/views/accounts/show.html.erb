@@ -61,7 +61,8 @@
         <%# Profile Form %>
         <h3 class="font-display text-2xl font-medium text-earth-dark mb-6">Profile</h3>
 
-        <%= form_with model: @user, url: account_path, method: :patch, class: "space-y-4" do |form| %>
+        <%= form_with model: @user, url: account_path, method: :patch, class: "space-y-4", data: { controller: "account-name-gate", action: "submit->account-name-gate#submit" } do |form| %>
+          <input type="hidden" name="name_flagged" value="" data-account-name-gate-target="nameFlagged">
           <% if @user.errors.any? && !@user.errors[:current_password].any? && !@user.errors[:password].any? %>
             <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
               <ul class="list-disc list-inside">
@@ -85,9 +86,9 @@
           </div>
 
           <%# Full Name %>
-          <div>
+          <div data-account-name-gate-target="nameContainer">
             <%= form.label :name, "Full Name", class: "block text-sm font-medium text-earth mb-1" %>
-            <%= form.text_field :name, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "Your full name" %>
+            <%= form.text_field :name, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge", placeholder: "Your full name", data: { account_name_gate_target: "nameInput", action: "input->account-name-gate#onNameInput" } %>
           </div>
 
           <%# Address %>

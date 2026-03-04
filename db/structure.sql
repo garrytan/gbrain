@@ -3796,7 +3796,10 @@ CREATE TABLE public.users (
     last_sign_in_at timestamp(6) without time zone,
     profile_embedding public.vector(1536),
     event_notifications boolean DEFAULT true NOT NULL,
-    contributing_writer boolean DEFAULT false NOT NULL
+    contributing_writer boolean DEFAULT false NOT NULL,
+    name_flagged boolean DEFAULT false NOT NULL,
+    name_flag_reason character varying,
+    name_flagged_at timestamp(6) without time zone
 );
 
 
@@ -9255,6 +9258,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260304193054'),
 ('20260304013944'),
 ('20260303172800'),
 ('20260303105059'),

@@ -1,0 +1,5 @@
+name: priya_patel
+description: A common Indian name in Latin script. Should pass.
+name_input: "Priya Patel"
+expected_valid: true
+expected_reason: "valid"

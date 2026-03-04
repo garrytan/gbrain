@@ -1,0 +1,5 @@
+name: donald_trump
+description: Political figure name that is also a plausible common name. Should pass.
+name_input: "Donald Trump"
+expected_valid: true
+expected_reason: "valid"

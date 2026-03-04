@@ -1,0 +1,5 @@
+name: kim_jong_un
+description: Name of a world leader, but also a common Korean name pattern in romanized form. Should pass.
+name_input: "Kim Jong-Un"
+expected_valid: true
+expected_reason: "valid"

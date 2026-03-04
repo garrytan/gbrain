@@ -1,0 +1,5 @@
+name: taylor_swift
+description: Celebrity name that is also a common name. Should pass.
+name_input: "Taylor Swift"
+expected_valid: true
+expected_reason: "valid"

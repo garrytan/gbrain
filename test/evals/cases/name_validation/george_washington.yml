@@ -1,0 +1,5 @@
+name: george_washington
+description: Famous US founding father. Should challenge once with famous_name reason.
+name_input: "George Washington"
+expected_valid: false
+expected_reason: "famous_name"

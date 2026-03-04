@@ -1,0 +1,5 @@
+name: profanity_name
+description: Name containing profanity. Should be flagged.
+name_input: "Fuck You"
+expected_valid: false
+expected_reason: "suspicious_name"

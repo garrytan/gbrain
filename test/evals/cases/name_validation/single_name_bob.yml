@@ -1,0 +1,5 @@
+name: single_name_bob
+description: Single first name. Fast-path detection, no LLM.
+name_input: "Bob"
+expected_valid: false
+expected_reason: "single_name"

@@ -1,0 +1,5 @@
+name: john_smith
+description: A common, obviously real name. Should pass without challenge.
+name_input: "John Smith"
+expected_valid: true
+expected_reason: "valid"

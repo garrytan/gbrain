@@ -1,0 +1,5 @@
+name: john_smith_iii
+description: Name with generational suffix. Should pass.
+name_input: "John Smith III"
+expected_valid: true
+expected_reason: "valid"

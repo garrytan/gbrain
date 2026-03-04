@@ -1,0 +1,5 @@
+name: yo_yo_ma
+description: Famous cellist, but a common enough name pattern. Should pass.
+name_input: "Yo-Yo Ma"
+expected_valid: true
+expected_reason: "valid"

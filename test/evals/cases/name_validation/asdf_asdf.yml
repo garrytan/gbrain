@@ -1,0 +1,5 @@
+name: asdf_asdf
+description: Keyboard mashing. Should be flagged as suspicious.
+name_input: "Asdf Asdf"
+expected_valid: false
+expected_reason: "suspicious_name"

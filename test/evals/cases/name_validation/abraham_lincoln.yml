@@ -1,0 +1,5 @@
+name: abraham_lincoln
+description: Famous US president. Should challenge once with famous_name reason.
+name_input: "Abraham Lincoln"
+expected_valid: false
+expected_reason: "famous_name"

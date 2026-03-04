@@ -1,0 +1,5 @@
+name: aaaa_bbbb
+description: Repeated characters, obviously fake. Should be flagged.
+name_input: "Aaaa Bbbb"
+expected_valid: false
+expected_reason: "suspicious_name"

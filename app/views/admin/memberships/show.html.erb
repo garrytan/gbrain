@@ -5,7 +5,12 @@
 
   <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-6">
     <div>
-      <h1 class="text-xl font-semibold"><%= @membership.user.name || @membership.user.email_address %></h1>
+      <h1 class="text-xl font-semibold">
+        <%= @membership.user.name || @membership.user.email_address %>
+        <% if @membership.user.name_flagged? %>
+          <span class="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">Name flagged<%= " (#{@membership.user.name_flag_reason})" if @membership.user.name_flag_reason.present? %></span>
+        <% end %>
+      </h1>
       <p class="text-muted"><%= @membership.user.email_address %></p>
       <% if @membership.approved_at && @membership.approved_by %>
         <p class="text-muted text-xs">

@@ -55,14 +55,16 @@
     <%= form_with url: apply_path, method: :post, class: "space-y-5", data: { action: "submit->apply-form#submit" } do |form| %>
       <input type="hidden" name="accept_tos" value="" data-apply-form-target="hiddenTos">
       <%= hidden_field_tag :action_group, params[:action_group] if params[:action_group].present? %>
+      <input type="hidden" name="name_flagged" value="" data-apply-form-target="nameFlagged">
       <p data-apply-form-target="error" class="text-sm text-red-600 hidden mb-4"></p>
-      <div>
+      <div data-apply-form-target="nameContainer">
         <label for="apply_name" class="block text-sm font-medium text-earth mb-1">Full name</label>
         <input type="text" id="apply_name" name="name" required autocomplete="name"
                value="<%= @user.name %>"
                class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base"
                placeholder="Jane Smith"
-               data-apply-form-target="nameInput">
+               data-apply-form-target="nameInput"
+               data-action="input->apply-form#onNameInput">
       </div>
 
       <div>

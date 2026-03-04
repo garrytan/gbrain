@@ -1,0 +1,5 @@
+name: extra_spaces
+description: Name with extra spaces is just formatting. Should pass.
+name_input: "John   Smith"
+expected_valid: true
+expected_reason: "valid"

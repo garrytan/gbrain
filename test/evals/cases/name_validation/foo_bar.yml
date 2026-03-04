@@ -1,0 +1,5 @@
+name: foo_bar
+description: Programming placeholder. Should be flagged as suspicious.
+name_input: "Foo Bar"
+expected_valid: false
+expected_reason: "suspicious_name"

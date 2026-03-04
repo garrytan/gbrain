@@ -1,0 +1,5 @@
+name: name_surname
+description: Placeholder text used as name. Should be flagged.
+name_input: "Name Surname"
+expected_valid: false
+expected_reason: "suspicious_name"

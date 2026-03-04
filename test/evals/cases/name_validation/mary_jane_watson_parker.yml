@@ -1,0 +1,5 @@
+name: mary_jane_watson_parker
+description: A long but plausible multi-word name. Should pass.
+name_input: "Mary Jane Watson-Parker"
+expected_valid: true
+expected_reason: "valid"

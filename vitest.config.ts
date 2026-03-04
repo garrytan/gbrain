@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      lib: path.resolve(__dirname, 'app/javascript/lib'),
       utils: path.resolve(__dirname, 'app/javascript/utils'),
     },
   },
@@ -17,6 +18,7 @@ export default defineConfig({
       'app/javascript/react/**/*.test.{ts,tsx}',
       'app/javascript/controllers/**/*.test.{js,ts}',
       'app/javascript/utils/**/*.test.{js,ts}',
+      'app/javascript/lib/**/*.test.{js,ts}',
     ],
   },
 });

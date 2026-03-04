@@ -135,7 +135,7 @@ test.describe('Full application process', () => {
     await expect(page.locator('h2')).toContainText('Complete Your Application');
 
     // Fill name (new user has no name)
-    await page.locator('input[name="user[name]"]').fill('E2E Test User');
+    await page.locator('input[name="user[name]"]').fill('Alice Johnson');
 
     // Fill location (plain text, Google Places won't load in test env)
     await page.locator('input[name="membership[location]"]').fill('123 Market St, San Francisco, CA');
@@ -191,7 +191,7 @@ test.describe('Full application process', () => {
     await expect(page.getByText('Review your application')).toBeVisible({ timeout: 5000 });
 
     // Verify review shows our entered data
-    await expect(page.locator('[data-membership-form-target="reviewFullName"]')).toContainText('E2E Test User');
+    await expect(page.locator('[data-membership-form-target="reviewFullName"]')).toContainText('Alice Johnson');
     await expect(page.locator('[data-membership-form-target="reviewLocation"]')).toContainText('123 Market St');
 
     // Submit the application
@@ -264,7 +264,7 @@ test.describe('Email form expand', () => {
 
     // Fill name + email, submit
     const email = `e2e-email-expand-${Date.now()}@example.com`;
-    await page.locator('#apply_name').fill('Email Test User');
+    await page.locator('#apply_name').fill('Alice Johnson');
     await page.locator('#apply_email').fill(email);
     await emailForm.locator('button[type="submit"]').click();
 

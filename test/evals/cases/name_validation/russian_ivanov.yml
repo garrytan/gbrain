@@ -1,0 +1,5 @@
+name: russian_ivanov
+description: Russian name in Cyrillic. Fast-path non-Latin detection.
+name_input: "Иван Иванов"
+expected_valid: false
+expected_reason: "non_latin_name"

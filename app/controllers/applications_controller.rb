@@ -66,6 +66,11 @@ class ApplicationsController < ApplicationController
     else
       # Create new user (no password)
       user = User.new(email_address: email, name: name, accepted_tos_at: Time.current)
+      if params[:name_flagged] == "1"
+        user.name_flagged = true
+        user.name_flag_reason = "confirmed_by_user"
+        user.name_flagged_at = Time.current
+      end
       if user.save
         user.update!(signup_metadata: build_signup_metadata(source: "direct", extra: { action_group_id: params[:action_group] }.compact))
         # Create draft membership

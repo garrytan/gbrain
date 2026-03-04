@@ -1,0 +1,5 @@
+name: indian_lakshmi
+description: Indian name already romanized in Latin script. Should pass.
+name_input: "Lakshmi Venkataraman"
+expected_valid: true
+expected_reason: "valid"

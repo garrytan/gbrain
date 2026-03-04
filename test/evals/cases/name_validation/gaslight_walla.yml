@@ -1,0 +1,5 @@
+name: gaslight_walla
+description: Unusual name that sounds fake but could be real. Should pass.
+name_input: "Gaslight Walla"
+expected_valid: true
+expected_reason: "valid"

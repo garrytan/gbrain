@@ -1,0 +1,5 @@
+name: mixed_case
+description: Name with unusual capitalization. Should pass.
+name_input: "jOhN sMiTh"
+expected_valid: true
+expected_reason: "valid"

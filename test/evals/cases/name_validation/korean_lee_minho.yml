@@ -1,0 +1,5 @@
+name: korean_lee_minho
+description: Korean name in Hangul. Fast-path non-Latin detection.
+name_input: "이민호"
+expected_valid: false
+expected_reason: "non_latin_name"

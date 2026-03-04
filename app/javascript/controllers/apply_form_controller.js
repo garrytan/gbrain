@@ -1,17 +1,21 @@
 import { Controller } from "@hotwired/stimulus"
+import { validateName, renderNameWarning, clearNameWarning } from "lib/name_gate"
 
 const ACCOUNT_CREATE_KEY = "gl_account_creates"
 const MAX_CREATES_PER_DAY = 2
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
 
 export default class extends Controller {
-  static targets = ["error", "tosCheckbox", "oauthLink", "emailButton", "emailForm", "hiddenTos", "submitButton", "nameInput"]
+  static targets = ["error", "tosCheckbox", "oauthLink", "emailButton", "emailForm", "hiddenTos", "submitButton", "nameInput", "nameContainer", "nameFlagged"]
 
   connect() {
     if (this.hasOauthLinkTarget) {
       this.oauthHref = this.oauthLinkTarget.href
       this.oauthLinkTarget.removeAttribute("href")
     }
+    this.nameValidated = false
+    this.nameConfirmed = false
+    this.validatedNameValue = null
   }
 
   toggleTos() {
@@ -64,13 +68,60 @@ export default class extends Controller {
     }
   }
 
-  submit(event) {
+  onNameInput() {
+    if (this.hasNameContainerTarget) {
+      clearNameWarning(this.nameContainerTarget)
+    }
+    this.nameValidated = false
+    this.nameConfirmed = false
+    if (this.hasNameFlaggedTarget) {
+      this.nameFlaggedTarget.value = ""
+    }
+  }
+
+  async submit(event) {
     const recent = this.recentAccountCreates()
     if (recent.length >= MAX_CREATES_PER_DAY) {
       event.preventDefault()
       if (this.hasErrorTarget) {
         this.errorTarget.textContent = "Too many sign-up attempts. Please try again later."
         this.errorTarget.classList.remove("hidden")
+      }
+      return
+    }
+
+    // Name gate: require checkbox confirmation if warning is showing
+    if (this.hasNameContainerTarget) {
+      const warning = this.nameContainerTarget.querySelector("[data-name-gate-warning]")
+      if (warning && !warning.querySelector(".name-gate-confirm")?.checked) {
+        event.preventDefault()
+        return
+      }
+    }
+
+    // Name gate: validate before submit
+    if (this.hasNameInputTarget && this.hasNameContainerTarget) {
+      const name = this.nameInputTarget.value.trim()
+      if (name && !this.nameValidated && !this.nameConfirmed) {
+        event.preventDefault()
+        const result = await validateName(name)
+        this.validatedNameValue = name
+        this.nameValidated = true
+
+        if (!result.valid) {
+          renderNameWarning(this.nameContainerTarget, result, {
+            onConfirm: () => {
+              this.nameConfirmed = true
+              if (this.hasNameFlaggedTarget) {
+                this.nameFlaggedTarget.value = "1"
+              }
+            }
+          })
+          return
+        }
+        // Valid — re-submit the form
+        event.target.requestSubmit()
+        return
       }
     }
   }

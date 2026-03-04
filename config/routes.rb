@@ -6,6 +6,9 @@ Rails.application.routes.draw do
   get "apply", to: "applications#new", as: :apply
   post "apply", to: "applications#create"
 
+  # Name validation (real name gate)
+  post "validate_name", to: "name_validations#create"
+
   # Legacy registration route — redirect to /apply
   get "registration/new", to: redirect("/apply")
   get "registration", to: redirect("/apply")

@@ -1,0 +1,5 @@
+name: chinese_zhang_wei
+description: Chinese name in CJK characters. Fast-path non-Latin detection, no LLM call.
+name_input: "张伟"
+expected_valid: false
+expected_reason: "non_latin_name"

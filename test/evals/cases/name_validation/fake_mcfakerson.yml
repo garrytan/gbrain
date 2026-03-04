@@ -1,0 +1,5 @@
+name: fake_mcfakerson
+description: Obviously joke name. Should be flagged as suspicious.
+name_input: "Fake McFakerson"
+expected_valid: false
+expected_reason: "suspicious_name"

@@ -1,0 +1,5 @@
+name: jose_garcia
+description: Latin name with diacritics/accents. Should pass.
+name_input: "José García"
+expected_valid: true
+expected_reason: "valid"

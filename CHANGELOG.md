@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.0.0] - 2026-03-04
+
+### Added
+- **Real name gate** — Two-layer system to ensure members use plausibly real full names. Layer 1: JavaScript + Haiku LLM validation on `/apply`, `/membership`, and `/account` forms with contextual inline warnings and confirmation checkbox that must be checked before form submission. Layer 2: `User.before_save` callback catches single names and non-Latin script names across all save paths (OAuth, API, admin) with zero LLM cost. Feature-flagged via `FeatureFlag(:real_name_gate)`.
+- **Name validation service** — `NameValidationService` with fast-path heuristics (single name, too short, non-Latin script) and Haiku LLM classification for suspicious/famous names. Fails open on API errors.
+- **Name validation endpoint** — `POST /validate_name` with rate limiting (10/min), unauthenticated access, feature flag guard.
+- **Admin name flag badges** — Amber "Name flagged" badges on admin membership index and detail views with flag reason context.
+- **Name flag audit trail** — Creates a `UserMemory` (fact/behavior) when a user's name is flagged, recording the flagged name for admin visibility and chat context.
+- **Name validation eval suite** — 47 YAML test cases across 10 categories (valid, unusual-but-real, famous, fake, profanity, non-Latin, etc.) with `NameValidationJudge` scoring classification and reason correctness.
+- **E2E tests** — 16 Playwright tests covering apply form, membership step 0, account settings, non-Latin script, checkbox gate enforcement, and edge cases (mobile viewport, network errors).
+- **`lib/` importmap pin** — Added `pin_all_from "app/javascript/lib"` for shared JS modules, with matching Vitest alias.
+
+### Fixed
+- **Apply form re-submission after valid name** — Form now correctly re-submits via `requestSubmit()` after async name validation returns valid, instead of silently swallowing the submission.
+
 ## [1.13.5.0] - 2026-03-04
 
 ### Added

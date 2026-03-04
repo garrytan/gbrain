@@ -1,0 +1,5 @@
+name: japanese_tanaka
+description: Japanese name in kanji. Fast-path non-Latin detection.
+name_input: "田中太郎"
+expected_valid: false
+expected_reason: "non_latin_name"

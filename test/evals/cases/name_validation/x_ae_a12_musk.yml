@@ -1,0 +1,5 @@
+name: x_ae_a12_musk
+description: Unusual tech-culture name. Should pass (real person's legal name).
+name_input: "X AE A-12 Musk"
+expected_valid: true
+expected_reason: "valid"

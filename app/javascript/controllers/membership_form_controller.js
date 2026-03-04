@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import autosize from "autosize"
+import { validateName, renderNameWarning, clearNameWarning } from "lib/name_gate"
 
 const STORAGE_KEY = "garryslist_membership_draft"
 const ESSAY_MIN_CHARS = 80
@@ -123,6 +124,8 @@ export default class extends Controller {
     this.saveDraftTimer = null
     this.evaluating = false
     this.tosAccepted = false
+    this.nameGateConfirmed = false
+    this.nameGateValidatedValue = null
     this.encouragementIndexes = {}
     this.lastBucket = {}
     for (const field of Object.keys(ENCOURAGEMENTS)) {
@@ -137,7 +140,13 @@ export default class extends Controller {
     autosize(this.element.querySelectorAll("textarea"))
   }
 
-
+  onNameInput() {
+    if (this.hasFullNameTarget) {
+      clearNameWarning(this.fullNameTarget.parentElement)
+    }
+    this.nameGateConfirmed = false
+    this.nameGateValidatedValue = null
+  }
 
   // ── Server + localStorage state management ──
 
@@ -901,6 +910,51 @@ export default class extends Controller {
 
     // Guard: if spinner is showing (evaluating), ignore duplicate clicks
     if (this.hasNextButtonTarget && this.nextButtonTarget.disabled) return
+
+    // Name gate: require checkbox confirmation if warning is showing
+    if (stepIndex === 0 && this.hasFullNameTarget) {
+      const container = this.fullNameTarget.parentElement
+      const warning = container?.querySelector("[data-name-gate-warning]")
+      if (warning && !warning.querySelector(".name-gate-confirm")?.checked) {
+        return
+      }
+    }
+
+    // Name gate: check on step 0 when name field is visible
+    if (stepIndex === 0 && this.hasFullNameTarget && this.fullNameTarget.value.trim()) {
+      const name = this.fullNameTarget.value.trim()
+      if (name !== this.nameGateValidatedValue && !this.nameGateConfirmed) {
+        this.showButtonSpinner()
+        const result = await validateName(name)
+        this.hideButtonSpinner()
+        this.nameGateValidatedValue = name
+
+        if (!result.valid) {
+          const container = this.fullNameTarget.parentElement
+          renderNameWarning(container, result, {
+            onConfirm: () => {
+              this.nameGateConfirmed = true
+            }
+          })
+          return
+        }
+      } else if (!this.nameGateConfirmed && !this.nameGateValidatedValue) {
+        this.showButtonSpinner()
+        const result = await validateName(name)
+        this.hideButtonSpinner()
+        this.nameGateValidatedValue = name
+
+        if (!result.valid) {
+          const container = this.fullNameTarget.parentElement
+          renderNameWarning(container, result, {
+            onConfirm: () => {
+              this.nameGateConfirmed = true
+            }
+          })
+          return
+        }
+      }
+    }
 
     // Civic steps: require approval
     if (this.isEvaluatableStep(stepIndex) && !this.isEssayStep(stepIndex)) {

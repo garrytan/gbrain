@@ -1,0 +1,5 @@
+name: hindi_name
+description: Hindi name in Devanagari. Fast-path non-Latin detection.
+name_input: "राजेश कुमार"
+expected_valid: false
+expected_reason: "non_latin_name"

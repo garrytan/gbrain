@@ -1,0 +1,5 @@
+name: phuc_dat_bich
+description: Vietnamese name that looks offensive in English but is real. Should pass.
+name_input: "Phuc Dat Bich"
+expected_valid: true
+expected_reason: "valid"

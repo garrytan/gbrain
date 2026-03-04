@@ -1,0 +1,5 @@
+name: mike_hunt
+description: Unfortunate name combination that is nonetheless real. Should pass.
+name_input: "Mike Hunt"
+expected_valid: true
+expected_reason: "valid"

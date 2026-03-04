@@ -81,6 +81,9 @@ class MembershipsController < ApplicationController
     # Update user name if provided (step 0 collects name for users without one)
     if params.dig(:user, :name).present?
       current_user.update(name: params[:user][:name])
+      if params[:name_flagged] == "1"
+        current_user.update_columns(name_flagged: true, name_flag_reason: "confirmed_by_user", name_flagged_at: Time.current)
+      end
     end
 
     # Persist TOS acceptance immediately on draft save (step 0)

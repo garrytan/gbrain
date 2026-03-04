@@ -12,3 +12,8 @@ show_action_groups:
   key: show_action_groups
   description: "Show Action Groups in navbar and allow public access to /action_groups"
   enabled: true
+
+real_name_gate:
+  key: real_name_gate
+  description: "Challenge suspicious or incomplete names at signup and account settings"
+  enabled: true

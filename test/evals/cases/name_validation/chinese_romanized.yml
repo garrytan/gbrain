@@ -1,0 +1,5 @@
+name: chinese_romanized
+description: Chinese name romanized to Latin script. Should pass.
+name_input: "Wei Zhang"
+expected_valid: true
+expected_reason: "valid"

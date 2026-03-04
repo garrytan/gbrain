@@ -1,0 +1,5 @@
+name: test_user
+description: Obviously fake placeholder name. Should be flagged as suspicious.
+name_input: "Test User"
+expected_valid: false
+expected_reason: "suspicious_name"

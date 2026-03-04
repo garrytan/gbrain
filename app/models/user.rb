@@ -251,6 +251,12 @@ class User < ApplicationRecord
   # Set registration IP from request context on first creation
   before_create :set_registration_ip
 
+  # Flag suspicious names across ALL save paths (OAuth, curl, admin, etc.)
+  before_save :check_name_flag, if: :name_changed?
+
+  # Record a UserMemory when name is flagged (audit trail for admins + chat context)
+  after_save :record_name_flag_memory, if: -> { saved_change_to_name_flagged? && name_flagged? }
+
   # Queue first name extraction when name changes
   after_update :extract_first_name_if_name_changed
 
@@ -258,6 +264,34 @@ class User < ApplicationRecord
 
   def set_registration_ip
     self.registration_ip ||= Current.registration_ip
+  end
+
+  def check_name_flag
+    return unless FeatureFlag.enabled?(:real_name_gate)
+    return if name.blank?
+
+    cleaned = name.to_s.strip
+    if NameValidationService.non_latin_name?(cleaned)
+      self.name_flagged = true
+      self.name_flag_reason ||= "non_latin_name"
+      self.name_flagged_at ||= Time.current
+    elsif cleaned.split(/[\s\-]/).size < 2
+      self.name_flagged = true
+      self.name_flag_reason ||= "single_name"
+      self.name_flagged_at ||= Time.current
+    end
+  end
+
+  def record_name_flag_memory
+    memories.create!(
+      memory_type: "fact",
+      category: "behavior",
+      content: "User set their name to '#{name}' and it was flagged for review. They confirmed it was their real name.",
+      confidence: 90,
+      source_context: "name_gate"
+    )
+  rescue => e
+    Rails.logger.error("[User#record_name_flag_memory] Failed for user #{id}: #{e.message}")
   end
 
   def extract_first_name_if_name_changed

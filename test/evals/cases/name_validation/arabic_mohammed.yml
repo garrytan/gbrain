@@ -1,0 +1,5 @@
+name: arabic_mohammed
+description: Arabic name in Arabic script. Fast-path non-Latin detection.
+name_input: "محمد أحمد"
+expected_valid: false
+expected_reason: "non_latin_name"

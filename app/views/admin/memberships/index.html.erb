@@ -37,7 +37,12 @@
             <% screening = membership.user.applicant_screening %>
             <tr>
               <td>
-                <div class="font-medium text-primary"><%= membership.user.name || membership.user.email_address %></div>
+                <div class="font-medium text-primary">
+                  <%= membership.user.name || membership.user.email_address %>
+                  <% if membership.user.name_flagged? %>
+                    <span class="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">Name flagged</span>
+                  <% end %>
+                </div>
                 <div class="text-xs text-muted"><%= membership.user.email_address %></div>
               </td>
               <td><%= membership.location %></td>
@@ -104,6 +109,9 @@
               <div class="flex items-center gap-2">
                 <%= link_to admin_membership_path(membership), class: "link", style: "text-decoration: none;" do %>
                   <div class="font-medium text-primary"><%= membership.user.name || membership.user.email_address %></div>
+                <% end %>
+                <% if membership.user.name_flagged? %>
+                  <span class="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">Name flagged</span>
                 <% end %>
                 <% if screening&.completed? && screening.affinity_score %>
                   <% badge_bg = case screening.recommendation_color
