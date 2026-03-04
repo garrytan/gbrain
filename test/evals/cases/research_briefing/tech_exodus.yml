@@ -1,0 +1,62 @@
+name: tech_exodus
+
+description: |
+  Tests briefing generation for a tech industry story. The Pirate Wires bundle
+  covers tech companies leaving SF. Briefing should capture the business/economic
+  data, notable quotes from tech leaders, and policy implications.
+
+fixture_name: bundle_pirate_wires_exodus
+
+research:
+  key_facts:
+    - "Multiple tech companies relocated HQ from SF in 2023-2024"
+    - "SF office vacancy rate exceeded 30%"
+    - "Remote work policies accelerated departure decisions"
+    - "Tax revenue from tech sector down significantly"
+  evidence_inventory:
+    - type: statistic
+      fact: "30%+ office vacancy rate in SF"
+      source: "CBRE commercial real estate data"
+    - type: story
+      fact: "Pirate Wires documented wave of tech departures"
+      source: "Pirate Wires"
+    - type: policy
+      fact: "SF business tax reform debated as retention strategy"
+      source: "SF Board of Supervisors"
+  prior_takes:
+    - topic: tech
+      position: "SF needs tech — punishing success drives it away"
+    - topic: economy
+      position: "Office vacancy is a housing opportunity if we're smart about conversion"
+  related_context:
+    - topic: real_estate
+      summary: "Office-to-residential conversion proposals gaining traction as vacancy rises"
+  source_density: high
+
+outline:
+  article_type: trend_analysis
+  hook: "The tech exodus isn't a myth — it's a choice SF keeps making."
+  sections:
+    - title: "Who's Leaving"
+      theme: "Companies and their relocation decisions"
+    - title: "The Vacancy Crisis"
+      theme: "Commercial real estate collapse"
+    - title: "What Comes Next"
+      theme: "Policy responses and conversion opportunities"
+
+expectations:
+  - type: has_fields
+    fields:
+      - topic_summary
+      - sections
+
+  - type: min_sections
+    count: 2
+
+  - type: quality_check
+    criteria:
+      thematic_organization: 0.6
+      source_attribution: 0.6
+      completeness: 0.6
+      actionability: 0.6
+      item_type_accuracy: 0.6

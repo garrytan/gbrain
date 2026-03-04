@@ -1,0 +1,59 @@
+name: education_crisis
+
+description: |
+  Tests briefing generation for an education story. The SFUSD bundle has tweets
+  and articles about student safety and school district issues. Briefing should
+  identify key figures, surface data points, and suggest editorial angles.
+
+fixture_name: bundle_sfusd_student_safety
+
+research:
+  key_facts:
+    - "SFUSD faces $125M budget deficit"
+    - "Student enrollment down 20% over past 5 years"
+    - "Teacher vacancy rate at 15% in high-need schools"
+    - "School board recall succeeded in 2022"
+  evidence_inventory:
+    - type: statistic
+      fact: "$125M budget deficit"
+      source: "SFUSD budget report"
+    - type: statistic
+      fact: "20% enrollment decline over 5 years"
+      source: "CA Department of Education"
+    - type: event
+      fact: "School board recall succeeded Feb 2022"
+      source: "SF Chronicle"
+  prior_takes:
+    - topic: education
+      position: "School board priorities should be academic excellence, not ideology"
+  related_context:
+    - topic: fiscal
+      summary: "State funding tied to enrollment means budget crisis accelerates with declining enrollment"
+  source_density: medium
+  weakest_point: "Lack of direct teacher testimony"
+
+outline:
+  article_type: investigative
+  hook: "SFUSD students are falling through the cracks while adults fight over politics."
+  sections:
+    - title: "The Safety Problem"
+      theme: "Student safety incidents and responses"
+    - title: "The Budget Spiral"
+      theme: "Fiscal crisis driven by enrollment decline"
+
+expectations:
+  - type: has_fields
+    fields:
+      - topic_summary
+      - sections
+
+  - type: min_sections
+    count: 2
+
+  - type: quality_check
+    criteria:
+      thematic_organization: 0.6
+      source_attribution: 0.5
+      completeness: 0.6
+      actionability: 0.6
+      item_type_accuracy: 0.6

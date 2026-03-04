@@ -186,7 +186,7 @@
           <div class="briefing-figure-role"><%= figure["role"] %></div>
           <% if figure["key_facts"].present? %>
             <div class="briefing-figure-facts">
-              <%= figure["key_facts"].join(" &middot; ").html_safe %>
+              <%= safe_join(figure["key_facts"], " · ") %>
             </div>
           <% end %>
           <% if figure["key_quotes"].present? %>
@@ -505,7 +505,7 @@
 
   <script>
     function copyBriefingAsNotes(button) {
-      var briefing = <%= raw briefing.to_json %>;
+      var briefing = <%= json_escape(briefing.to_json).html_safe %>;
       var lines = [];
 
       if (briefing.topic_summary) {

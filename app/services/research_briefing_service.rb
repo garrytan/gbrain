@@ -286,7 +286,7 @@ class ResearchBriefingService
 
     bundle_ids = [@bundle, *@associated_bundles].compact.map(&:id)
     @all_bundles_cache = ContentBundle.where(id: bundle_ids)
-                                      .includes(content_sources: [:content_media, :linked_articles])
+                                      .includes(content_sources: [:content_media, { linked_articles: :content_media }])
                                       .to_a
   end
 

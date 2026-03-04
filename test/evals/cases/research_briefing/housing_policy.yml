@@ -1,0 +1,63 @@
+name: housing_policy
+
+description: |
+  Tests briefing generation for a political campaign story. The bundle_mahan_housing
+  fixture contains tweets and articles about San Jose Mayor Matt Mahan's gubernatorial
+  campaign, including endorsements, policy positions on homelessness and housing, and
+  his clash with Governor Newsom. Briefing should organize evidence into campaign,
+  policy, and political dynamics themes.
+
+fixture_name: bundle_mahan_housing
+
+research:
+  key_facts:
+    - "Matt Mahan declared candidacy for Governor of California"
+    - "San Jose reduced unsheltered homelessness by nearly one-third under Mahan"
+    - "Mahan is a former startup founder turned mayor"
+    - "Garry Tan endorsed Mahan immediately upon announcement"
+    - "Politico reported Mahan's criticism has 'irked the governor's advisers'"
+    - "Mahan's platform centers on cutting fees and regulations for housing"
+  evidence_inventory:
+    - type: event
+      fact: "Matt Mahan declared candidacy for Governor of California"
+      source: "@MattMahanSJ on X"
+    - type: statistic
+      fact: "San Jose reduced unsheltered homelessness by nearly one-third"
+      source: "Mahan campaign"
+    - type: story
+      fact: "Politico reported Mahan's criticism has irked the governor's advisers"
+      source: "Politico"
+  prior_takes:
+    - topic: california_politics
+      position: "California needs pragmatic leadership, not performative politics"
+    - topic: homelessness
+      position: "Shelter-first approach works when paired with accountability"
+  source_density: high
+
+outline:
+  article_type: political_profile
+  hook: "California finally has a real choice for Governor."
+  sections:
+    - title: "The Announcement"
+      theme: "Mahan's gubernatorial campaign launch"
+    - title: "The Record"
+      theme: "San Jose results on homelessness and safety"
+    - title: "The Clash"
+      theme: "Mahan vs Newsom dynamics"
+
+expectations:
+  - type: has_fields
+    fields:
+      - topic_summary
+      - sections
+
+  - type: min_sections
+    count: 2
+
+  - type: quality_check
+    criteria:
+      thematic_organization: 0.6
+      source_attribution: 0.6
+      completeness: 0.6
+      actionability: 0.6
+      item_type_accuracy: 0.6
