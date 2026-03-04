@@ -30,9 +30,29 @@ describe('AdminBar', () => {
     ...overrides,
   });
 
+  const mockLocalStorage = (() => {
+    let store: Record<string, string> = {};
+    return {
+      getItem: vi.fn((key: string) => store[key] ?? null),
+      setItem: vi.fn((key: string, value: string) => { store[key] = value; }),
+      removeItem: vi.fn((key: string) => { delete store[key]; }),
+      clear: vi.fn(() => { store = {}; }),
+      get length() { return Object.keys(store).length; },
+      key: vi.fn((i: number) => Object.keys(store)[i] ?? null),
+      _setStore: (s: Record<string, string>) => { store = s; },
+    };
+  })();
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fetch).mockReset();
+    // Default to expanded so existing tests pass (AdminBar is collapsed by default)
+    mockLocalStorage._setStore({ 'adminbar-expanded': '1' });
+    mockLocalStorage.getItem.mockImplementation((key: string) => {
+      if (key === 'adminbar-expanded') return '1';
+      return null;
+    });
+    Object.defineProperty(window, 'localStorage', { value: mockLocalStorage, writable: true });
   });
 
   describe('Status badges', () => {
@@ -232,8 +252,7 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open the Revise Post section
-      fireEvent.click(screen.getByText('Revise Post'));
+
 
       await waitFor(() => {
         expect(screen.getByText('Regenerate')).toBeInTheDocument();
@@ -254,7 +273,6 @@ describe('AdminBar', () => {
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
       // Open Revise section and click Regenerate
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Regenerate'));
       fireEvent.click(screen.getByText('Regenerate'));
 
@@ -276,7 +294,6 @@ describe('AdminBar', () => {
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
       // Open Revise section and click Reingest
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Reingest'));
       fireEvent.click(screen.getByText('Reingest'));
 
@@ -291,11 +308,10 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open the Revise Post section
-      fireEvent.click(screen.getByText('Revise Post'));
+
 
       await waitFor(() => {
-        expect(screen.getByText('Manual post - regeneration not available')).toBeInTheDocument();
+        expect(screen.getByText('Manual post — regeneration not available')).toBeInTheDocument();
         expect(screen.queryByText('Regenerate')).not.toBeInTheDocument();
       });
     });
@@ -313,7 +329,6 @@ describe('AdminBar', () => {
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
       // Open Revise section
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Regenerate'));
 
       // Tier dropdown should default to lfg_mega when no generation_tier set
@@ -338,7 +353,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Regenerate'));
 
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
@@ -358,7 +372,6 @@ describe('AdminBar', () => {
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
       // Open Revise section
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Regenerate'));
 
       // Change tier to LFG
@@ -391,7 +404,6 @@ describe('AdminBar', () => {
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
       // Open Revise section
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Reingest'));
 
       // Change tier to LFG
@@ -417,7 +429,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('tier-select'));
 
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
@@ -431,7 +442,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('tier-select'));
 
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
@@ -445,7 +455,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('tier-select'));
 
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
@@ -459,7 +468,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('tier-select'));
 
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
@@ -473,13 +481,12 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open the Revise Post section
-      fireEvent.click(screen.getByText('Revise Post'));
+
 
       await waitFor(() => {
         expect(screen.getByText('Regenerate')).toBeInTheDocument();
         expect(screen.getByText('Reingest')).toBeInTheDocument();
-        expect(screen.queryByText('Manual post - regeneration not available')).not.toBeInTheDocument();
+        expect(screen.queryByText('Manual post — regeneration not available')).not.toBeInTheDocument();
       });
     });
   });
@@ -493,7 +500,7 @@ describe('AdminBar', () => {
 
       expect(screen.getByText(/Bundle #130/)).toBeInTheDocument();
       expect(screen.getByText(/7 items/)).toBeInTheDocument();
-      expect(screen.getByText(/HIGH confidence/)).toBeInTheDocument();
+      expect(screen.getByText('HIGH')).toBeInTheDocument();
     });
   });
 
@@ -610,8 +617,7 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open the Revise Post section
-      fireEvent.click(screen.getByText('Revise Post'));
+
 
       await waitFor(() => {
         expect(screen.getByText('Design X Thread')).toBeInTheDocument();
@@ -624,8 +630,7 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open the Revise Post section
-      fireEvent.click(screen.getByText('Revise Post'));
+
 
       await waitFor(() => {
         expect(screen.getByText('Regenerate')).toBeInTheDocument();
@@ -642,8 +647,7 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open the Revise Post section
-      fireEvent.click(screen.getByText('Revise Post'));
+
 
       await waitFor(() => {
         const link = screen.getByText('Open Thread');
@@ -673,8 +677,7 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open the Revise Post section
-      fireEvent.click(screen.getByText('Revise Post'));
+
       await waitFor(() => screen.getByText('Design X Thread'));
 
       // Type revision instructions — these should NOT be sent as thread direction
@@ -798,7 +801,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         const btn = screen.getByTestId('source-finder-search-btn');
@@ -813,7 +815,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         const el = screen.getByTestId('source-finder-query');
@@ -829,7 +830,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         const textarea = screen.getByTestId('source-finder-query') as HTMLTextAreaElement;
@@ -852,7 +852,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         const textarea = screen.getByTestId('source-finder-query') as HTMLTextAreaElement;
@@ -874,7 +873,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         expect(screen.getByTestId('source-finder-chips')).toBeInTheDocument();
@@ -891,7 +889,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => screen.getByTestId('source-finder'));
       expect(screen.queryByTestId('source-finder-chips')).not.toBeInTheDocument();
@@ -911,7 +908,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => screen.getByTestId('source-finder-chips'));
 
@@ -940,7 +936,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => screen.getByTestId('source-finder-chips'));
 
@@ -958,7 +953,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => screen.getByTestId('source-finder-query'));
 
@@ -978,7 +972,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       fireEvent.click(screen.getByTestId('source-finder-search-btn'));
 
@@ -1004,7 +997,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       fireEvent.click(screen.getByTestId('source-finder-search-btn'));
 
@@ -1050,7 +1042,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       fireEvent.click(screen.getByTestId('source-finder-search-btn'));
 
@@ -1078,7 +1069,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       fireEvent.click(screen.getByTestId('source-finder-search-btn'));
 
@@ -1106,7 +1096,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       fireEvent.click(screen.getByTestId('source-finder-search-btn'));
 
@@ -1122,7 +1111,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       await searchAndWaitForResults(post, mockCompleteResponse);
 
@@ -1143,7 +1131,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       await searchAndWaitForResults(post, mockCompleteResponse);
 
@@ -1161,10 +1148,9 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
-        expect(screen.getByText('Manual post - regeneration not available')).toBeInTheDocument();
+        expect(screen.getByText('Manual post — regeneration not available')).toBeInTheDocument();
       });
       expect(screen.queryByTestId('source-finder')).not.toBeInTheDocument();
     });
@@ -1175,7 +1161,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       await searchAndWaitForResults(post, mockCompleteResponse);
 
@@ -1192,7 +1177,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
 
       // First search with results
@@ -1219,7 +1203,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByTestId('source-finder-search-btn'));
       await searchAndWaitForResults(post, mockCompleteResponse);
 
@@ -1230,8 +1213,8 @@ describe('AdminBar', () => {
     });
   });
 
-  describe('AI notes and summary line', () => {
-    it('shows compact inline AI notes with dot separators', async () => {
+  describe('Quality column', () => {
+    it('shows confidence reason and quality items in QualityColumn', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
         generation_meta: {
@@ -1244,43 +1227,66 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
-
       await waitFor(() => {
         expect(screen.getByText('Strong sources available')).toBeInTheDocument();
 
-        const missing = screen.getByTestId('ai-notes-missing');
-        expect(missing.textContent).toContain('Missing:');
-        expect(missing.textContent).toContain('author background');
-        expect(missing.textContent).toContain('timeline details');
+        // Missing items rendered as clickable buttons
+        const missingItems = screen.getAllByTestId('quality-missing-item');
+        expect(missingItems).toHaveLength(2);
+        expect(missingItems[0].textContent).toContain('author background');
+        expect(missingItems[1].textContent).toContain('timeline details');
 
-        const unclear = screen.getByTestId('ai-notes-unclear');
-        expect(unclear.textContent).toContain('Unclear:');
-        expect(unclear.textContent).toContain('conflicting dates');
+        // Unclear items rendered as clickable buttons
+        const unclearItems = screen.getAllByTestId('quality-unclear-item');
+        expect(unclearItems).toHaveLength(1);
+        expect(unclearItems[0].textContent).toContain('conflicting dates');
       });
     });
 
-    it('enriches summary line with confidence, missing, and unclear counts', async () => {
+    it('shows confidence color bar', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: [],
+          confusion: [],
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const bar = screen.getByTestId('confidence-bar');
+      expect(bar).toBeInTheDocument();
+      expect(bar.className).toContain('bg-green-500');
+    });
+
+    it('shows yellow confidence bar for medium confidence', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
         generation_meta: {
           confidence: 'medium' as const,
           confidence_reason: 'Some gaps',
-          missing_info: ['item1', 'item2'],
-          confusion: ['unclear1'],
+          missing_info: [],
+          confusion: [],
         },
-        user_prompt: 'revision notes here',
-        linked_bundles: [{ id: 1, post_title: 'Linked Post' }],
       });
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      const summary = screen.getByText('Revise Post').closest('summary')!;
-      expect(summary.textContent).toContain('MEDIUM');
-      expect(summary.textContent).toContain('2 missing');
-      expect(summary.textContent).toContain('1 unclear');
-      expect(summary.textContent).toContain('has instructions');
-      expect(summary.textContent).toContain('1 linked');
+      const bar = screen.getByTestId('confidence-bar');
+      expect(bar.className).toContain('bg-yellow-500');
+    });
+
+    it('shows linked bundles in quality column', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        linked_bundles: [{ id: 1, post_title: 'Linked Post', post_edit_url: '/admin/posts/1/edit' }],
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByText('Linked Post')).toBeInTheDocument();
     });
   });
 
@@ -1448,7 +1454,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         expect(screen.getByText('Generate Factcheck')).toBeInTheDocument();
@@ -1469,7 +1474,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         expect(screen.getByText('Apply Factcheck (5)')).toBeInTheDocument();
@@ -1492,7 +1496,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         expect(screen.getByText('Factcheck Applied')).toBeInTheDocument();
@@ -1759,7 +1762,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         expect(screen.getByText('Post to X')).toBeInTheDocument();
@@ -1772,7 +1774,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
 
       await waitFor(() => {
         expect(screen.getByText('Design X Thread')).toBeInTheDocument();
@@ -1802,7 +1803,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Post to X'));
 
       fireEvent.click(screen.getByText('Post to X'));
@@ -1829,7 +1829,6 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      fireEvent.click(screen.getByText('Revise Post'));
       await waitFor(() => screen.getByText('Post to X'));
 
       fireEvent.click(screen.getByText('Post to X'));
@@ -1837,6 +1836,193 @@ describe('AdminBar', () => {
       await waitFor(() => {
         expect(screen.getByText('Could not generate tweet')).toBeInTheDocument();
       });
+    });
+  });
+
+  describe('Collapse/expand flyout', () => {
+    it('renders collapsed by default when localStorage empty', async () => {
+      mockLocalStorage.getItem.mockReturnValue(null);
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Header bar is always visible (bookmark icon + status badge)
+      expect(screen.getByText('Draft')).toBeInTheDocument();
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      // Action buttons are hidden when collapsed
+      expect(screen.queryByText('Approve')).not.toBeInTheDocument();
+      expect(screen.queryByText('Reject')).not.toBeInTheDocument();
+    });
+
+    it('expands when expand button clicked', async () => {
+      mockLocalStorage.getItem.mockReturnValue(null);
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      fireEvent.click(screen.getByTestId('adminbar-toggle'));
+
+      expect(screen.getByText('Approve')).toBeInTheDocument();
+      expect(screen.getByText('Reject')).toBeInTheDocument();
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Collapse');
+      expect(mockLocalStorage.setItem).toHaveBeenCalledWith('adminbar-expanded', '1');
+    });
+
+    it('collapses when collapse button clicked', async () => {
+      // Start expanded (default in beforeEach)
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Verify expanded
+      expect(screen.getByText('Approve')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('adminbar-toggle'));
+
+      // Action buttons hidden after collapse
+      expect(screen.queryByText('Approve')).not.toBeInTheDocument();
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+      expect(mockLocalStorage.setItem).toHaveBeenCalledWith('adminbar-expanded', '0');
+    });
+
+    it('expands when clicking anywhere on collapsed bar', async () => {
+      mockLocalStorage.getItem.mockReturnValue(null);
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Click the header bar itself (not the button)
+      fireEvent.click(screen.getByTestId('adminbar-header'));
+
+      expect(screen.getByText('Approve')).toBeInTheDocument();
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Collapse');
+    });
+
+    it('shows bundle info in collapsed state', async () => {
+      mockLocalStorage.getItem.mockReturnValue(null);
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        content_bundle: { id: 999, item_count: 5 },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByText(/Bundle #999/)).toBeInTheDocument();
+      expect(screen.getByText(/5 items/)).toBeInTheDocument();
+    });
+  });
+
+  describe('Multi-column layout', () => {
+    it('shows Actions, Post Quality, Revise section headers when expanded', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost();
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Section headers and mobile tab buttons both exist; check for at least one each
+      expect(screen.getAllByText('Actions').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Post Quality').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Revise').length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('shows mobile tab bar', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost();
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const tabBar = screen.getByTestId('mobile-tab-bar');
+      expect(tabBar).toBeInTheDocument();
+      expect(tabBar.querySelectorAll('button')).toHaveLength(3);
+    });
+
+    it('shows social section with Design X Thread when can_design_thread', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_design_thread: true });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByText('Design X Thread')).toBeInTheDocument();
+      expect(screen.getByText('Social')).toBeInTheDocument();
+    });
+
+    it('shows fact check section in actions column', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ fact_check_summary: null });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByText('Generate Factcheck')).toBeInTheDocument();
+    });
+  });
+
+  describe('Click-to-revise quality items', () => {
+    it('clicking missing info item adds to revision textarea', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: ['author name'],
+          confusion: [],
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const missingItem = screen.getByTestId('quality-missing-item');
+      fireEvent.click(missingItem);
+
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/) as HTMLTextAreaElement;
+      expect(textarea.value).toContain('Address missing info: author name');
+    });
+
+    it('clicking unclear item adds to revision textarea', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: [],
+          confusion: ['conflicting timeline'],
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const unclearItem = screen.getByTestId('quality-unclear-item');
+      fireEvent.click(unclearItem);
+
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/) as HTMLTextAreaElement;
+      expect(textarea.value).toContain('Clarify: conflicting timeline');
+    });
+
+    it('duplicate click on same item does not re-append', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: ['author name'],
+          confusion: [],
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const missingItem = screen.getByTestId('quality-missing-item');
+      fireEvent.click(missingItem);
+      fireEvent.click(missingItem);
+
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/) as HTMLTextAreaElement;
+      // Should appear only once
+      const matches = textarea.value.match(/Address missing info: author name/g);
+      expect(matches).toHaveLength(1);
     });
   });
 });
@@ -1963,8 +2149,7 @@ describe('PostToXModal scheduling', () => {
 
     render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-    // Open dropdown and click "Post to X"
-    fireEvent.click(screen.getByText('Revise Post'));
+    // Click "Post to X"
     await waitFor(() => screen.getByText('Post to X'));
     fireEvent.click(screen.getByText('Post to X'));
 

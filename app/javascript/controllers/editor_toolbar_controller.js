@@ -255,7 +255,7 @@ export default class extends Controller {
       this.outlineOnlyValue
     )
 
-    if (shouldOpen) {
+    if (shouldOpen && this.hasPreviewToggleTarget) {
       this.layoutWrapTarget.classList.add("preview-active")
       this.previewToggleTarget.classList.add("active")
       this._loadPreview(this.previewFrameTarget)

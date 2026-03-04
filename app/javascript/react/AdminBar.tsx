@@ -602,6 +602,85 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
   );
 }
 
+function QualityColumn({ post, onAddToRevision }: { post: Post; onAddToRevision: (text: string) => void }) {
+  return (
+    <div>
+      <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2">Post Quality</div>
+
+      {post.generation_meta?.confidence && (
+        <div className={`h-0.5 rounded-full mb-2 ${
+          post.generation_meta.confidence === 'high' ? 'bg-green-500' :
+          post.generation_meta.confidence === 'medium' ? 'bg-yellow-500' : 'bg-red-500'
+        }`} data-testid="confidence-bar" />
+      )}
+
+      {post.generation_meta ? (
+        <div className="text-xs leading-relaxed space-y-1.5" data-testid="quality-column">
+          {post.generation_meta.confidence && (
+            <span className={`inline-block px-1.5 py-0.5 rounded text-xs font-semibold ${
+              post.generation_meta.confidence === 'high' ? 'text-green-400' :
+              post.generation_meta.confidence === 'medium' ? 'text-yellow-400' : 'text-red-400'
+            }`}>
+              {post.generation_meta.confidence.toUpperCase()}
+            </span>
+          )}
+          {post.generation_meta.confidence_reason && (
+            <div className="opacity-80">{post.generation_meta.confidence_reason}</div>
+          )}
+          {post.generation_meta.missing_info && post.generation_meta.missing_info.length > 0 && (
+            <div className="space-y-0.5">
+              {post.generation_meta.missing_info.map((item, i) => (
+                <button
+                  key={`missing-${i}`}
+                  onClick={() => onAddToRevision(`Address missing info: ${item}`)}
+                  className="block w-full text-left text-yellow-400 hover:text-yellow-300 cursor-pointer"
+                  title="Click to add revision instruction"
+                  data-testid="quality-missing-item"
+                >
+                  ⚠ {item}
+                </button>
+              ))}
+            </div>
+          )}
+          {post.generation_meta.confusion && post.generation_meta.confusion.length > 0 && (
+            <div className="space-y-0.5">
+              {post.generation_meta.confusion.map((item, i) => (
+                <button
+                  key={`unclear-${i}`}
+                  onClick={() => onAddToRevision(`Clarify: ${item}`)}
+                  className="block w-full text-left text-orange-400 hover:text-orange-300 cursor-pointer"
+                  title="Click to add revision instruction"
+                  data-testid="quality-unclear-item"
+                >
+                  ? {item}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <p className="text-xs opacity-40">No quality data</p>
+      )}
+
+      {post.linked_bundles && post.linked_bundles.length > 0 && (
+        <div className="mt-2 text-xs opacity-80">
+          <strong>Linked:</strong>{' '}
+          {post.linked_bundles.map((bundle, i) => (
+            <span key={bundle.id}>
+              {i > 0 && ', '}
+              {bundle.post_edit_url ? (
+                <a href={bundle.post_edit_url} className="text-blue-300 hover:text-blue-200">
+                  {bundle.post_title || `Bundle #${bundle.id}`}
+                </a>
+              ) : `Bundle #${bundle.id}`}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
@@ -611,7 +690,6 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg_mega'
   );
   const [skipDiscovery, setSkipDiscovery] = useState(false);
-  const [reviseOpen, setReviseOpen] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
   const [startMs, setStartMs] = useState<number>(
@@ -943,17 +1021,68 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     }
   }, [performAction, noteBody, notePriority]);
 
-  const btnNav = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors";
+  // Collapse/expand flyout — persisted in localStorage
+  const [expanded, setExpanded] = useState(() => {
+    try { return localStorage.getItem('adminbar-expanded') === '1'; } catch { return false; }
+  });
+  const toggleExpanded = useCallback(() => {
+    const next = !expanded;
+    setExpanded(next);
+    try { localStorage.setItem('adminbar-expanded', next ? '1' : '0'); } catch { /* noop */ }
+  }, [expanded]);
+
+  // Mobile tab state
+  const [activeTab, setActiveTab] = useState<'actions' | 'quality' | 'revise'>('actions');
+
+  // De-duplicating add-to-revision callback (used by QualityColumn + SourceFinder)
+  const handleAddToRevision = useCallback((text: string) => {
+    setRevisionInstructions(prev => {
+      if (prev.includes(text)) return prev;
+      return prev ? `${prev}\n${text}` : text;
+    });
+  }, []);
+
+  const btnNav ="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors";
   const btnGreen = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors";
   const btnRed = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors";
   const btnOrange = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-orange-600 hover:bg-orange-700 rounded transition-colors";
 
   return (
-    <div className="bg-earth-dark text-white rounded-lg p-4 mb-6">
-      {/* Header row */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium opacity-80">Admin</span>
+    <div className={`bg-earth-dark text-white ${expanded ? 'p-4' : 'px-3 py-1'}`}>
+      {/* Collapsed bar — always visible */}
+      <div
+        className={`flex items-center justify-between gap-2 ${!expanded ? 'cursor-pointer' : ''}`}
+        onClick={!expanded ? toggleExpanded : undefined}
+        data-testid="adminbar-header"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              if (post.bookmarked) {
+                if (!expanded) { toggleExpanded(); }
+                setBookmarkNoteOpen(!bookmarkNoteOpen);
+              } else {
+                performAction('bookmark', 'POST').then(() => {
+                  if (!expanded) { toggleExpanded(); }
+                  setBookmarkNoteOpen(true);
+                });
+              }
+            }}
+            className={`inline-flex items-center justify-center w-5 h-5 rounded transition-colors flex-shrink-0 ${
+              post.bookmarked ? 'text-amber-400 hover:text-amber-300' : 'text-white/40 hover:text-white/60'
+            }`}
+            title={post.bookmarked ? 'Edit bookmark note' : 'Bookmark this post'}
+            disabled={loading === 'bookmark' || loading === 'unbookmark'}
+          >
+            {loading === 'bookmark' || loading === 'unbookmark' ? (
+              <Spinner className="h-3 w-3" />
+            ) : (
+              <svg className="h-3.5 w-3.5" fill={post.bookmarked ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+              </svg>
+            )}
+          </button>
           <StatusBadge status={post.status} />
           {isShowingStepProgress ? (
             <StepProgress step={stepInfo} elapsedTime={elapsedTime} />
@@ -963,331 +1092,224 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               <TierBadge tier={post.generation_tier} />
             </>
           )}
-        </div>
-
-        {/* Action buttons */}
-        <div className="flex flex-wrap items-center gap-2">
-          {error && <span className="text-xs text-red-400 mr-2">{error}</span>}
-
-          {/* Bookmark toggle — always visible */}
-          <button
-            onClick={() => {
-              if (post.bookmarked) {
-                setBookmarkNoteOpen(!bookmarkNoteOpen);
-              } else {
-                performAction('bookmark', 'POST').then(() => setBookmarkNoteOpen(true));
-              }
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-1.5 text-sm rounded transition-colors ${
-              post.bookmarked
-                ? 'bg-amber-500 hover:bg-amber-600 text-white'
-                : 'bg-white/20 hover:bg-white/30'
-            }`}
-            title={post.bookmarked ? 'Edit bookmark note' : 'Bookmark this post'}
-            disabled={loading === 'bookmark' || loading === 'unbookmark'}
-          >
-            {loading === 'bookmark' || loading === 'unbookmark' ? (
-              <Spinner className="h-3.5 w-3.5" />
-            ) : (
-              <svg className="h-3.5 w-3.5" fill={post.bookmarked ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-              </svg>
-            )}
-          </button>
-          {post.bookmarked && post.bookmark?.body && !bookmarkNoteOpen && (
-            <button
-              onClick={() => setBookmarkNoteOpen(true)}
-              className="text-xs text-amber-300/70 hover:text-amber-300 max-w-[200px] truncate"
-              title={post.bookmark.body}
-            >
-              {post.bookmark.body}
-            </button>
+          {!expanded && post.content_bundle && (
+            <span className="text-xs opacity-50 truncate">
+              &middot; Bundle #{post.content_bundle.id} &middot; {post.content_bundle.item_count} items
+            </span>
           )}
-
-          {isGenerating ? null : (
-            <>
-              {/* Navigation */}
-              {context === 'edit' ? (
-                <a href={post.view_url} target="_blank" rel="noopener noreferrer" className={btnNav}>
-                  View {post.status === 'draft' ? 'Draft' : 'Post'}
-                </a>
-              ) : (
-                <a href={post.edit_url} className={btnNav}>Edit</a>
-              )}
-              <a href={post.versions_url} className={btnNav}>Versions ({post.versions_count ?? 0})</a>
-              {post.fact_check_summary && post.fact_check_url && (
-                <a href={post.fact_check_url} className={btnNav}>
-                  Fact Check
-                  {((post.fact_check_summary.red ?? 0) > 0 || (post.fact_check_summary.yellow ?? 0) > 0) && (
-                    <span className="ml-1 text-xs opacity-80">
-                      ({(post.fact_check_summary.red ?? 0) > 0 && <span className="text-red-300">{post.fact_check_summary.red}R</span>}
-                      {(post.fact_check_summary.red ?? 0) > 0 && (post.fact_check_summary.yellow ?? 0) > 0 && ' '}
-                      {(post.fact_check_summary.yellow ?? 0) > 0 && <span className="text-amber-300">{post.fact_check_summary.yellow}Y</span>})
-                    </span>
-                  )}
-                </a>
-              )}
-
-              {/* Draft actions */}
-              {post.status === 'draft' && (
-                <>
-                  <ActionButton
-                    onClick={handleApprove}
-                    loading={loading === 'approve'}
-                    loadingText="Publishing..."
-                    className={btnGreen}
-                  >
-                    Approve
-                  </ActionButton>
-                  <ActionButton
-                    onClick={() => performAction('reject')}
-                    loading={loading === 'reject'}
-                    loadingText="Rejecting..."
-                    className={btnRed}
-                    confirm="Reject this post?"
-                  >
-                    Reject
-                  </ActionButton>
-                </>
-              )}
-
-              {/* Published actions */}
-              {post.status === 'published' && (
-                <>
-                  <ActionButton
-                    onClick={() => performAction('hide')}
-                    loading={loading === 'hide'}
-                    loadingText="Hiding..."
-                    className={btnOrange}
-                  >
-                    Hide
-                  </ActionButton>
-                  <ActionButton
-                    onClick={() => performAction('archive')}
-                    loading={loading === 'archive'}
-                    loadingText="Archiving..."
-                    className={btnRed}
-                    confirm="Archive this post?"
-                  >
-                    Archive
-                  </ActionButton>
-                </>
-              )}
-
-              {/* Hidden actions */}
-              {post.status === 'hidden' && (
-                <>
-                  <ActionButton
-                    onClick={() => performAction('unhide')}
-                    loading={loading === 'unhide'}
-                    loadingText="Unhiding..."
-                    className={btnGreen}
-                  >
-                    Unhide
-                  </ActionButton>
-                  <ActionButton
-                    onClick={() => performAction('archive')}
-                    loading={loading === 'archive'}
-                    loadingText="Archiving..."
-                    className={btnRed}
-                    confirm="Archive this post?"
-                  >
-                    Archive
-                  </ActionButton>
-                </>
-              )}
-
-              {/* Rejected actions */}
-              {post.status === 'rejected' && (
-                <ActionButton
-                  onClick={() => performAction('unreject')}
-                  loading={loading === 'unreject'}
-                  loadingText="Moving to drafts..."
-                  className={btnNav}
-                >
-                  Unreject
-                </ActionButton>
-              )}
-            </>
+          {!expanded && error && (
+            <span className="text-xs text-red-400 truncate">{error}</span>
           )}
         </div>
+        <button
+          onClick={(e) => { e.stopPropagation(); toggleExpanded(); }}
+          className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-bridge hover:bg-bridge-dark text-white rounded transition-colors flex-shrink-0"
+          data-testid="adminbar-toggle"
+        >
+          {expanded ? '\u25B2 Collapse' : '\u25BC Expand'}
+        </button>
       </div>
 
-      {/* Bookmark note panel */}
-      {post.bookmarked && bookmarkNoteOpen && (
-        <div className="mt-2 p-3 bg-amber-900/30 border border-amber-500/30 rounded text-sm">
-          <div className="flex items-center justify-between mb-2">
-            <span className="font-medium text-amber-300 text-xs uppercase tracking-wide">Bookmark Note</span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => performAction('unbookmark', 'DELETE').then(() => setBookmarkNoteOpen(false))}
-                className="text-xs text-red-400 hover:text-red-300"
-                disabled={loading === 'unbookmark'}
-              >
-                Remove bookmark
-              </button>
-              <button onClick={() => setBookmarkNoteOpen(false)} className="text-xs opacity-60 hover:opacity-100">Close</button>
-            </div>
-          </div>
-          <textarea
-            value={noteBody}
-            onChange={(e) => setNoteBody(e.target.value)}
-            placeholder="Add a note about what needs attention..."
-            className="w-full bg-black/30 border border-white/10 rounded px-2 py-1.5 text-sm text-white placeholder-white/30 resize-none focus:outline-none focus:border-amber-500/50"
-            rows={2}
-          />
-          <div className="flex items-center justify-between mt-2">
-            <div className="flex items-center gap-2">
-              <label className="text-xs opacity-60">Priority:</label>
-              {[1, 2, 3, 4, 5].map((p) => (
-                <button
-                  key={p}
-                  onClick={() => setNotePriority(notePriority === p ? '' : p)}
-                  className={`w-6 h-6 rounded text-xs font-medium transition-colors ${
-                    notePriority === p
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-white/10 text-white/50 hover:bg-white/20'
-                  }`}
-                >
-                  {p}
-                </button>
-              ))}
-            </div>
+      {/* Expanded content — 3-column grid on desktop, tabbed on mobile */}
+      {expanded && (
+        <>
+        {/* Mobile tab bar — hidden on desktop */}
+        <div className="flex gap-1 mt-2 lg:hidden" data-testid="mobile-tab-bar">
+          {(['actions', 'quality', 'revise'] as const).map(tab => (
             <button
-              onClick={saveBookmarkNote}
-              disabled={noteSaving}
-              className="inline-flex items-center gap-1 px-3 py-1 text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded transition-colors disabled:opacity-50"
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`flex-1 px-2 py-1 text-xs font-medium rounded transition-colors ${
+                activeTab === tab ? 'bg-white/20 text-white' : 'text-white/50 hover:text-white/70'
+              }`}
+              data-testid={`tab-${tab}`}
             >
-              {noteSaving ? <Spinner className="h-3 w-3" /> : null}
-              Save
+              {tab === 'actions' ? 'Actions' : tab === 'quality' ? 'Quality' : 'Revise'}
             </button>
-          </div>
+          ))}
         </div>
-      )}
 
-      {/* Bundle info */}
-      {post.content_bundle && (
-        <div className="mt-3 pt-3 border-t border-white/20 text-sm opacity-80">
-          <a href={post.content_bundle.url} className="text-blue-300 hover:text-blue-200 hover:underline">
-            Bundle #{post.content_bundle.id}
-          </a>
-          {' '}&middot; {post.content_bundle.item_count} items
-          {post.versions_url && (post.versions_count ?? 0) > 0 && (
-            <>
-              {' '}&middot;{' '}
-              <a href={post.versions_url} className="text-blue-300 hover:text-blue-200 hover:underline">
-                {post.versions_count} past version{post.versions_count !== 1 ? 's' : ''}
-              </a>
-            </>
-          )}
-          {post.generation_meta?.confidence && (
-            <>
-              {' '}&middot;{' '}
-              <span className={
-                post.generation_meta.confidence === 'high' ? 'text-green-400' :
-                post.generation_meta.confidence === 'medium' ? 'text-yellow-400' : 'text-red-400'
-              }>
-                {post.generation_meta.confidence.toUpperCase()} confidence
-              </span>
-            </>
-          )}
-        </div>
-      )}
+        {/* Three columns */}
+        <div className="mt-2 lg:grid lg:grid-cols-[1fr_1fr_2fr] lg:divide-x lg:divide-white/10">
 
-      {/* Revise Post section */}
-      <div className="mt-3 pt-3 border-t border-white/20">
-        <details
-          open={reviseOpen}
-          onToggle={(e) => setReviseOpen((e.target as HTMLDetailsElement).open)}
-          className="group"
-        >
-          <summary className="cursor-pointer text-sm font-medium opacity-90 hover:opacity-100 flex items-center flex-wrap list-none select-none">
-            <span className={`inline-block transition-transform duration-200 mr-1 text-[10px] ${reviseOpen ? 'rotate-90' : ''}`}>
-              ▶
-            </span>
-            Revise Post
-            {post.generation_meta?.confidence && (
-              <span className={`ml-1 text-xs font-semibold ${
-                post.generation_meta.confidence === 'high' ? 'text-green-400' :
-                post.generation_meta.confidence === 'medium' ? 'text-yellow-400' : 'text-red-400'
-              }`}>
-                {' '}&middot; {post.generation_meta.confidence.toUpperCase()}
-              </span>
-            )}
-            {(post.generation_meta?.missing_info?.length ?? 0) > 0 && (
-              <span className="text-xs text-yellow-400 opacity-70"> &middot; {post.generation_meta!.missing_info!.length} missing</span>
-            )}
-            {(post.generation_meta?.confusion?.length ?? 0) > 0 && (
-              <span className="text-xs text-orange-400 opacity-70"> &middot; {post.generation_meta!.confusion!.length} unclear</span>
-            )}
-            {post.user_prompt && <span className="text-xs opacity-50"> &middot; has instructions</span>}
-            {post.linked_bundles && post.linked_bundles.length > 0 && (
-              <span className="text-xs opacity-50"> &middot; {post.linked_bundles.length} linked</span>
-            )}
-          </summary>
+          {/* LEFT: Actions */}
+          <div className={`lg:pr-4 space-y-2 ${activeTab !== 'actions' ? 'hidden lg:block' : ''}`}>
+            <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2 hidden lg:block">Actions</div>
+            {error && <span className="text-xs text-red-400">{error}</span>}
 
-          <div className="mt-3 p-3 bg-black/20 rounded text-sm">
-            {/* AI notes — compact inline format */}
-            {post.generation_meta && (post.generation_meta.confidence_reason || post.generation_meta.missing_info?.length || post.generation_meta.confusion?.length) && (
-              <div className="mb-3 text-xs leading-relaxed" data-testid="ai-notes">
-                {post.generation_meta.confidence_reason && (
-                  <div className="opacity-80">{post.generation_meta.confidence_reason}</div>
-                )}
-                {post.generation_meta.missing_info && post.generation_meta.missing_info.length > 0 && (
-                  <div className="text-yellow-400 mt-1" data-testid="ai-notes-missing">
-                    ⚠ Missing: {post.generation_meta.missing_info.join(' · ')}
-                  </div>
-                )}
-                {post.generation_meta.confusion && post.generation_meta.confusion.length > 0 && (
-                  <div className="text-orange-400 mt-1" data-testid="ai-notes-unclear">
-                    ? Unclear: {post.generation_meta.confusion.join(' · ')}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Linked bundles */}
-            {post.linked_bundles && post.linked_bundles.length > 0 && (
-              <div className="mb-3 text-xs opacity-80">
-                <strong>Linked:</strong>{' '}
-                {post.linked_bundles.map((bundle, i) => (
-                  <span key={bundle.id}>
-                    {i > 0 && ', '}
-                    {bundle.post_edit_url ? (
-                      <a href={bundle.post_edit_url} className="text-blue-300 hover:text-blue-200">
-                        {bundle.post_title || `Bundle #${bundle.id}`}
-                      </a>
-                    ) : (
-                      `Bundle #${bundle.id}`
-                    )}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {post.can_regenerate ? (
+            {isGenerating ? null : (
               <>
-                {/* FIND SOURCES section */}
-                {post.search_sources_url && (
+                {/* Navigation + status actions */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {context === 'edit' ? (
+                    <a href={post.view_url} target="_blank" rel="noopener noreferrer" className={btnNav}>
+                      View {post.status === 'draft' ? 'Draft' : 'Post'}
+                    </a>
+                  ) : (
+                    <a href={post.edit_url} className={btnNav}>Edit</a>
+                  )}
+                  <a href={post.versions_url} className={btnNav}>Versions ({post.versions_count ?? 0})</a>
+                  {post.fact_check_summary && post.fact_check_url && (
+                    <a href={post.fact_check_url} className={btnNav}>
+                      Fact Check
+                      {((post.fact_check_summary.red ?? 0) > 0 || (post.fact_check_summary.yellow ?? 0) > 0) && (
+                        <span className="ml-1 text-xs opacity-80">
+                          ({(post.fact_check_summary.red ?? 0) > 0 && <span className="text-red-300">{post.fact_check_summary.red}R</span>}
+                          {(post.fact_check_summary.red ?? 0) > 0 && (post.fact_check_summary.yellow ?? 0) > 0 && ' '}
+                          {(post.fact_check_summary.yellow ?? 0) > 0 && <span className="text-amber-300">{post.fact_check_summary.yellow}Y</span>})
+                        </span>
+                      )}
+                    </a>
+                  )}
+
+                  {/* Draft actions */}
+                  {post.status === 'draft' && (
+                    <>
+                      <ActionButton onClick={handleApprove} loading={loading === 'approve'} loadingText="Publishing..." className={btnGreen}>Approve</ActionButton>
+                      <ActionButton onClick={() => performAction('reject')} loading={loading === 'reject'} loadingText="Rejecting..." className={btnRed} confirm="Reject this post?">Reject</ActionButton>
+                    </>
+                  )}
+                  {/* Published actions */}
+                  {post.status === 'published' && (
+                    <>
+                      <ActionButton onClick={() => performAction('hide')} loading={loading === 'hide'} loadingText="Hiding..." className={btnOrange}>Hide</ActionButton>
+                      <ActionButton onClick={() => performAction('archive')} loading={loading === 'archive'} loadingText="Archiving..." className={btnRed} confirm="Archive this post?">Archive</ActionButton>
+                    </>
+                  )}
+                  {/* Hidden actions */}
+                  {post.status === 'hidden' && (
+                    <>
+                      <ActionButton onClick={() => performAction('unhide')} loading={loading === 'unhide'} loadingText="Unhiding..." className={btnGreen}>Unhide</ActionButton>
+                      <ActionButton onClick={() => performAction('archive')} loading={loading === 'archive'} loadingText="Archiving..." className={btnRed} confirm="Archive this post?">Archive</ActionButton>
+                    </>
+                  )}
+                  {/* Rejected actions */}
+                  {post.status === 'rejected' && (
+                    <ActionButton onClick={() => performAction('unreject')} loading={loading === 'unreject'} loadingText="Moving to drafts..." className={btnNav}>Unreject</ActionButton>
+                  )}
+                </div>
+
+                {/* Social section */}
+                {post.can_design_thread && (
                   <>
-                    <div className="flex items-center gap-2 mt-1 mb-2">
-                      <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Find Sources</span>
+                    <div className="flex items-center gap-2 mt-2 mb-1">
+                      <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Social</span>
                       <div className="flex-1 border-t border-white/10" />
                     </div>
-                    <SourceFinder
-                      post={post}
-                      csrfToken={csrfToken}
-                      onAddToRevision={(text) => setRevisionInstructions(prev => prev ? `${prev}\n${text}` : text)}
-                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {post.quick_compose_url && (
+                        <ActionButton onClick={handleQuickCompose} loading={loading === 'quick_compose'} loadingText="Composing..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-sky-700 hover:bg-sky-800 rounded transition-colors" disabled={isGenerating}>Post to X</ActionButton>
+                      )}
+                      <ActionButton onClick={handleDesignThread} loading={loading === 'design_thread'} loadingText="Creating..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-blue-600 hover:bg-blue-700 rounded transition-colors" disabled={isGenerating}>Design X Thread</ActionButton>
+                      {post.latest_x_thread && (
+                        <a href={post.latest_x_thread.url} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/20 hover:bg-white/30 rounded transition-colors">Open Thread</a>
+                      )}
+                    </div>
                   </>
                 )}
 
-                {/* REVISE section */}
-                <div className="flex items-center gap-2 mt-4 mb-2">
+                {/* Fact Check section */}
+                <div className="flex items-center gap-2 mt-2 mb-1">
+                  <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Fact Check</span>
+                  <div className="flex-1 border-t border-white/10" />
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(() => {
+                    const fc = post.fact_check_summary;
+                    if (!fc) {
+                      return (
+                        <ActionButton onClick={handleGenerateFactCheck} loading={loading === 'fact_check'} loadingText="Starting..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/20 hover:bg-white/30 border border-blue-400/50 rounded transition-colors" disabled={isGenerating}>Generate Factcheck</ActionButton>
+                      );
+                    }
+                    if (fc.status === 'pending_review') {
+                      const count = (fc.actionable || 0) + (fc.advisory || 0);
+                      return (
+                        <>
+                          {count > 0 ? (
+                            <a href={`/admin/posts/${post.id}/fact_check`} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors">Apply Factcheck ({count})</a>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-green-600/30 rounded opacity-80 cursor-default">No Issues Found</span>
+                          )}
+                          <ActionButton onClick={handleGenerateFactCheck} loading={loading === 'fact_check'} loadingText="Starting..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/20 hover:bg-white/30 rounded transition-colors" disabled={isGenerating}>Regenerate</ActionButton>
+                        </>
+                      );
+                    }
+                    if (fc.status === 'reviewed') {
+                      return (
+                        <>
+                          <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-green-600/30 rounded opacity-80 cursor-default">Factcheck Applied</span>
+                          <ActionButton onClick={handleGenerateFactCheck} loading={loading === 'fact_check'} loadingText="Starting..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/20 hover:bg-white/30 rounded transition-colors" disabled={isGenerating}>Regenerate</ActionButton>
+                        </>
+                      );
+                    }
+                    return null;
+                  })()}
+                </div>
+              </>
+            )}
+
+            {/* Bundle info */}
+            {post.content_bundle && (
+              <div className="text-xs opacity-70 mt-2">
+                <a href={post.content_bundle.url} className="text-blue-300 hover:text-blue-200 hover:underline">Bundle #{post.content_bundle.id}</a>
+                {' '}&middot; {post.content_bundle.item_count} items
+              </div>
+            )}
+
+            {/* Bookmark note panel */}
+            {post.bookmarked && bookmarkNoteOpen && (
+              <div className="p-2 bg-amber-900/30 border border-amber-500/30 rounded text-xs">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="font-medium text-amber-300 text-[10px] uppercase tracking-wide">Bookmark Note</span>
+                  <div className="flex items-center gap-2">
+                    <button onClick={() => performAction('unbookmark', 'DELETE').then(() => setBookmarkNoteOpen(false))} className="text-[10px] text-red-400 hover:text-red-300" disabled={loading === 'unbookmark'}>Remove</button>
+                    <button onClick={() => setBookmarkNoteOpen(false)} className="text-[10px] opacity-60 hover:opacity-100">Close</button>
+                  </div>
+                </div>
+                <textarea value={noteBody} onChange={(e) => setNoteBody(e.target.value)} placeholder="Add a note..." className="w-full bg-black/30 border border-white/10 rounded px-2 py-1 text-xs text-white placeholder-white/30 resize-none focus:outline-none focus:border-amber-500/50" rows={2} />
+                <div className="flex items-center justify-between mt-1.5">
+                  <div className="flex items-center gap-1">
+                    <label className="text-[10px] opacity-60">Pri:</label>
+                    {[1, 2, 3, 4, 5].map((p) => (
+                      <button key={p} onClick={() => setNotePriority(notePriority === p ? '' : p)} className={`w-5 h-5 rounded text-[10px] font-medium transition-colors ${notePriority === p ? 'bg-amber-500 text-white' : 'bg-white/10 text-white/50 hover:bg-white/20'}`}>{p}</button>
+                    ))}
+                  </div>
+                  <button onClick={saveBookmarkNote} disabled={noteSaving} className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium bg-amber-600 hover:bg-amber-700 text-white rounded transition-colors disabled:opacity-50">
+                    {noteSaving ? <Spinner className="h-2.5 w-2.5" /> : null}
+                    Save
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* MIDDLE: Post Quality */}
+          <div className={`lg:px-4 ${activeTab !== 'quality' ? 'hidden lg:block' : ''}`}>
+            <QualityColumn post={post} onAddToRevision={handleAddToRevision} />
+          </div>
+
+          {/* RIGHT: Revise */}
+          <div className={`lg:pl-4 ${activeTab !== 'revise' ? 'hidden lg:block' : ''}`}>
+            <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2 hidden lg:block">Revise</div>
+
+            {post.can_regenerate ? (
+              <div className="space-y-3">
+                {/* Find Sources */}
+                {post.search_sources_url && (
+                  <>
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Find Sources</span>
+                      <div className="flex-1 border-t border-white/10" />
+                    </div>
+                    <SourceFinder post={post} csrfToken={csrfToken} onAddToRevision={handleAddToRevision} />
+                  </>
+                )}
+
+                {/* Revise textarea */}
+                <div className="flex items-center gap-2 mb-2">
                   <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Revise</span>
                   <div className="flex-1 border-t border-white/10" />
                 </div>
-
                 <textarea
                   ref={revisionRef}
                   value={revisionInstructions}
@@ -1298,174 +1320,46 @@ Examples:
 The author is John Smith, not Jane Doe
 https://x.com/garrytan/status/123456
 Make the tone more measured`}
-                  className="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40 resize-none overflow-hidden"
-                  rows={3}
+                  className="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40 resize-vertical"
+                  style={{ fieldSizing: 'content' as any, minHeight: '8rem' }}
                   disabled={isGenerating}
                 />
 
-                <div className="flex items-center gap-2 mt-2">
-                  <label className="text-sm text-white/70 select-none" htmlFor="tier-select">Quality tier</label>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs text-white/70 select-none" htmlFor="tier-select">Tier</label>
                   <select
                     id="tier-select"
                     value={tier}
                     onChange={(e) => setTier(e.target.value as Tier)}
                     disabled={isGenerating}
-                    className="text-sm px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
+                    className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
                     data-testid="tier-select"
                   >
                     <option value="quick" className="bg-gray-800 text-white">Quick (Sonnet 4.6)</option>
                     <option value="lfg" className="bg-gray-800 text-white">LFG (Opus 4.6 Max Thinking)</option>
-                    <option value="mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) < 1}>
-                      MEGA ULTRA LFG (Version Synthesis)
-                    </option>
-                    <option value="lfg_mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) >= 1}>
-                      LFG → MEGA (Two-Pass)
-                    </option>
+                    <option value="mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) < 1}>MEGA ULTRA LFG (Version Synthesis)</option>
+                    <option value="lfg_mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
                   </select>
                 </div>
 
-                <label className="flex items-center gap-2 mt-2 text-sm text-white/70 select-none cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={skipDiscovery}
-                    onChange={(e) => setSkipDiscovery(e.target.checked)}
-                    disabled={isGenerating}
-                    className="rounded border-white/20 bg-white/10 text-bridge"
-                    data-testid="skip-discovery"
-                  />
-                  Skip new source discovery (Exa, newspapers, related content)
+                <label className="flex items-center gap-2 text-xs text-white/70 select-none cursor-pointer">
+                  <input type="checkbox" checked={skipDiscovery} onChange={(e) => setSkipDiscovery(e.target.checked)} disabled={isGenerating} className="rounded border-white/20 bg-white/10 text-bridge" data-testid="skip-discovery" />
+                  Skip new source discovery
                 </label>
 
-                <div className="flex flex-wrap gap-3 mt-3">
-                  <ActionButton
-                    onClick={handleRegenerate}
-                    loading={loading === 'regenerate'}
-                    loadingText="Starting..."
-                    className="px-4 py-2 font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors"
-                    disabled={isGenerating}
-                  >
-                    Regenerate
-                  </ActionButton>
-                  <ActionButton
-                    onClick={handleReingest}
-                    loading={loading === 'reingest'}
-                    loadingText="Starting..."
-                    className="px-4 py-2 font-medium bg-purple-600 hover:bg-purple-700 rounded transition-colors"
-                    disabled={isGenerating}
-                  >
-                    Reingest
-                  </ActionButton>
-                  {post.can_design_thread && (
-                    <>
-                      <ActionButton
-                        onClick={handleDesignThread}
-                        loading={loading === 'design_thread'}
-                        loadingText="Creating..."
-                        className="px-4 py-2 font-medium bg-blue-600 hover:bg-blue-700 rounded transition-colors"
-                        disabled={isGenerating}
-                      >
-                        Design X Thread
-                      </ActionButton>
-                      {post.quick_compose_url && (
-                        <ActionButton
-                          onClick={handleQuickCompose}
-                          loading={loading === 'quick_compose'}
-                          loadingText="Composing..."
-                          className="px-4 py-2 font-medium bg-sky-700 hover:bg-sky-800 rounded transition-colors"
-                          disabled={isGenerating}
-                        >
-                          Post to X
-                        </ActionButton>
-                      )}
-                      {post.latest_x_thread && (
-                        <a
-                          href={post.latest_x_thread.url}
-                          className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
-                        >
-                          Open Thread
-                        </a>
-                      )}
-                    </>
-                  )}
+                <div className="flex flex-wrap gap-2">
+                  <ActionButton onClick={handleRegenerate} loading={loading === 'regenerate'} loadingText="Starting..." className="px-3 py-1.5 text-sm font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors" disabled={isGenerating}>Regenerate</ActionButton>
+                  <ActionButton onClick={handleReingest} loading={loading === 'reingest'} loadingText="Starting..." className="px-3 py-1.5 text-sm font-medium bg-purple-600 hover:bg-purple-700 rounded transition-colors" disabled={isGenerating}>Reingest</ActionButton>
                 </div>
-
-                {/* FACT CHECK section */}
-                <div className="flex items-center gap-2 mt-4 mb-2">
-                  <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Fact Check</span>
-                  <div className="flex-1 border-t border-white/10" />
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  {(() => {
-                    const fc = post.fact_check_summary;
-                    if (!fc) {
-                      return (
-                        <ActionButton
-                          onClick={handleGenerateFactCheck}
-                          loading={loading === 'fact_check'}
-                          loadingText="Starting..."
-                          className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 border border-blue-400/50 rounded transition-colors text-sm"
-                          disabled={isGenerating}
-                        >
-                          Generate Factcheck
-                        </ActionButton>
-                      );
-                    }
-                    if (fc.status === 'pending_review') {
-                      const count = (fc.actionable || 0) + (fc.advisory || 0);
-                      return (
-                        <>
-                          {count > 0 ? (
-                            <a
-                              href={`/admin/posts/${post.id}/fact_check`}
-                              className="inline-flex items-center gap-1 px-4 py-2 font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors text-sm"
-                            >
-                              Apply Factcheck ({count})
-                            </a>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-4 py-2 text-sm font-medium bg-green-600/30 rounded opacity-80 cursor-default">
-                              No Issues Found
-                            </span>
-                          )}
-                          <ActionButton
-                            onClick={handleGenerateFactCheck}
-                            loading={loading === 'fact_check'}
-                            loadingText="Starting..."
-                            className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
-                            disabled={isGenerating}
-                          >
-                            Regenerate
-                          </ActionButton>
-                        </>
-                      );
-                    }
-                    if (fc.status === 'reviewed') {
-                      return (
-                        <>
-                          <span className="inline-flex items-center gap-1 px-4 py-2 text-sm font-medium bg-green-600/30 rounded opacity-80 cursor-default">
-                            Factcheck Applied
-                          </span>
-                          <ActionButton
-                            onClick={handleGenerateFactCheck}
-                            loading={loading === 'fact_check'}
-                            loadingText="Starting..."
-                            className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
-                            disabled={isGenerating}
-                          >
-                            Regenerate
-                          </ActionButton>
-                        </>
-                      );
-                    }
-                    return null;
-                  })()}
-                </div>
-              </>
+              </div>
             ) : (
-              <p className="text-sm opacity-60">Manual post - regeneration not available</p>
+              <p className="text-xs opacity-40">Manual post — regeneration not available</p>
             )}
           </div>
-        </details>
-      </div>
+
+        </div>
+        </>
+      )}
 
       {/* Post to X modal */}
       {postToXModal && post.article_url && (

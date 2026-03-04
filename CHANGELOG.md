@@ -4,6 +4,27 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.2.0] - 2026-03-04
+
+### Added
+- **Generating overlay** — When AI generates a post, the editor shows an animated shimmer skeleton with an editorial quill icon, Fraunces italic status text, and elapsed time instead of bare empty form fields. Preview toggle hidden during generation.
+- **AdminBar collapsible flyout** — AdminBar collapses to a thin ~28px header bar by default (persisted via localStorage), expandable to full panel. Clicking anywhere on collapsed bar expands it.
+- **AdminBar 3-column layout** — Expanded AdminBar uses a responsive grid: Actions (25%), Post Quality (25%), Revise (50%) on desktop; tabbed interface (Actions/Quality/Revise) on mobile.
+- **Click-to-revise quality items** — Missing info and unclear items in the Quality column are clickable, appending revision instructions to the textarea with de-duplication.
+- **Confidence color bar** — Thin color bar (green/yellow/red) at top of Quality column for instant visual confidence signal.
+- **QualityColumn sub-component** — Extracted from AdminBar for cleaner code organization.
+- **Bookmark in header bar** — Bookmark toggle moved to top-left of AdminBar header, accessible in both collapsed and expanded states.
+
+### Changed
+- **AdminBar repositioned** — Moved from inside post content to a full-width toolbar below the DEV toolbar in the application layout, visible on both show and edit pages.
+- **Revise textarea auto-expands** — Uses `field-sizing: content` with min-height to grow with content instead of fixed rows.
+- **Admin sidebar first names** — Sidebar now shows first name extracted from email instead of full email address.
+- **Removed "Admin" label** — Header bar no longer shows redundant "Admin" text.
+
+### Fixed
+- **E2E test for generating posts** — Updated `outline_only` test to check for generating overlay instead of form input.
+- **Fact Check nav link restored** — Re-added Fact Check navigation link with red/yellow badges that was dropped during restructure.
+
 ## [1.14.1.1] - 2026-03-04
 
 ### Fixed

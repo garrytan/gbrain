@@ -52,6 +52,10 @@ export default class extends Controller {
     const startTime = this.serverStartTime || this.startedAt
     const elapsed = Math.floor((Date.now() - startTime) / 1000)
     const el = this.element.querySelector("[data-elapsed]")
-    if (el) el.textContent = `${elapsed}s`
+    if (el) {
+      const mins = Math.floor(elapsed / 60)
+      const secs = elapsed % 60
+      el.textContent = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`
+    }
   }
 }

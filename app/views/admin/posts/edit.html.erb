@@ -20,6 +20,9 @@
       Form, media gallery, source tweet summary
       ════════════════════════════════════════════════════════════════════ %>
   <div class="tab-pane <%= 'active' if current_tab == 'content' %>">
+    <% if @post.generation_processing? %>
+      <%= render "admin/posts/generating_overlay", post: @post %>
+    <% else %>
     <%# Associated Bundles Section %>
     <% all_bundles = [@post.content_bundle, *(@post.respond_to?(:associated_bundles) ? @post.associated_bundles : [])].compact.uniq %>
     <% if all_bundles.any? && all_bundles.size > 1 %>
@@ -257,6 +260,7 @@
         <% end %>
       </div>
     </div>
+    <% end %><%# generation_processing? %>
   </div>
 
   <%# ════════════════════════════════════════════════════════════════════

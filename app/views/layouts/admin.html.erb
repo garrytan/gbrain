@@ -313,7 +313,7 @@
               <% @contributing_writers.each do |writer| %>
                 <% writer_pending = @pending_by_author[writer[:id]] || 0 %>
                 <%= link_to pending_admin_posts_path(author_id: writer[:id]), class: "nav-item #{action_name == 'pending' && params[:author_id].to_s == writer[:id].to_s ? 'active' : ''}", style: "padding-left: 44px;" do %>
-                  <%= writer[:name].to_s.split.first %>
+                  <%= writer[:name].to_s.split.first.split("@").first.capitalize %>
                   <% if writer_pending.positive? %>
                     <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= writer_pending %></span>
                   <% end %>

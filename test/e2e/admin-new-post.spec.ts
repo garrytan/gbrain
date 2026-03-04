@@ -75,7 +75,7 @@ test.describe('Admin New Post Page', () => {
     // Should redirect to edit page
     await page.waitForURL(/\/admin\/posts\/.+\/edit/, { timeout: 10000 });
 
-    // Verify edit page loaded with the new post (title shows "Generating...")
-    await expect(page.locator('input[name="post[title]"]')).toHaveValue('Generating...', { timeout: 5000 });
+    // Verify edit page loaded with the generating overlay (form is hidden during generation)
+    await expect(page.locator('.generating-overlay')).toBeVisible({ timeout: 5000 });
   });
 });
