@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.12.4.0] - 2026-03-03
+
+### Fixed
+- **Inbox "Send All" stuck detail pane** — `handleSendQueued` now updates `detail.status` to `'sending'` so polling kicks in and the sending overlay appears on the selected conversation
+- **Inbox reply generation bottom pane vanishing** — `showDraft` condition broadened to cover all non-sent statuses, preventing the draft pane from disappearing during the `generating` → `generated` transition
+
 ## [1.12.3.0] - 2026-03-03
 
 ### Added

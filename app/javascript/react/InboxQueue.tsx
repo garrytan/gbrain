@@ -1153,6 +1153,8 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     setListItems(prev => prev.map(i =>
       i.status === 'approved' ? { ...i, status: 'sending' } : i
     ));
+    // Also update detail so polling kicks in for the selected item
+    setDetail(prev => prev && prev.status === 'approved' ? { ...prev, status: 'sending' } : prev);
     showToast(`Sending ${count} responses...`);
 
     setLoadingAction('sendQueued');
@@ -1804,7 +1806,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
 
               {/* Thread + draft area — relative container for sending overlay */}
               {(() => {
-                const showDraft = !!(activeDraft || isGenerating || currentStatus === 'pending');
+                const showDraft = !!(activeDraft || isGenerating || (currentStatus != null && currentStatus !== 'sent'));
                 const showSent = currentStatus === 'sent';
                 const showSplitter = showDraft && !showSent && !isMobile;
 

@@ -1790,4 +1790,88 @@ describe('InboxQueue', () => {
       expect(screen.getByText('Team Notes')).toBeInTheDocument();
     });
   });
+
+  // ─── Bug fix: Send All updates detail to 'sending' ──────────
+
+  it('Send All Queued updates selected detail to sending state', async () => {
+    mockMatchMedia(false);
+    const approvedConvs: Conversation[] = [{
+      ...mockConversations[0],
+      status: 'approved',
+      messages: mockConversations[0].messages.map(m =>
+        m.direction === 'inbound' ? { ...m, inbox_status: 'approved' } :
+        m.direction === 'draft' ? { ...m, status: 'approved' } : m
+      ),
+    }];
+
+    // Use a delayed send_queued response so we can observe the sending overlay
+    let resolveSend: (v: any) => void;
+    const sendPromise = new Promise(r => { resolveSend = r; });
+
+    apiFetchMock.mockImplementation((url: string) => {
+      if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(approvedConvs[0]) });
+      }
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(buildListResponse(approvedConvs)) });
+      }
+      if (url.includes('/send_queued')) {
+        return sendPromise.then(() => ({ ok: true, json: () => Promise.resolve({ sent: 1, failed: 0 }) }));
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+    });
+
+    const sendBtns = screen.getAllByRole('button').filter(b => b.textContent?.includes('Send All Queued'));
+    fireEvent.click(sendBtns[0]);
+
+    // While API is in flight, the sending overlay should appear on the detail pane
+    // Use getAllByText since both the button and overlay show "Sending..."
+    await waitFor(() => {
+      const sendingEls = screen.getAllByText('Sending...');
+      // At least one should be the overlay (div, not button)
+      const overlayEl = sendingEls.find(el => el.tagName !== 'BUTTON');
+      expect(overlayEl).toBeTruthy();
+    });
+
+    // Resolve the API call to clean up
+    resolveSend!(undefined);
+  });
+
+  // ─── Bug fix: showDraft stays visible when status=generated + no draft ──
+
+  it('draft pane stays visible when status is generated but no draft message exists yet', async () => {
+    mockMatchMedia(false);
+    // Conversation with generated status but no draft message (transient state during generation)
+    const generatedNoDraft: Conversation[] = [{
+      ...mockConversations[1],
+      status: 'generated',
+      messages: mockConversations[1].messages, // only outbound + inbound, no draft
+    }];
+
+    apiFetchMock.mockImplementation((url: string) => {
+      if (url.includes('/inbox/conversation.json') || url.includes('/conversation.json?')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(generatedNoDraft[0]) });
+      }
+      if (url.includes('/inbox.json') || url.includes('/inbox/index.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(buildListResponse(generatedNoDraft)) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+
+    render(<InboxQueue {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('Mike Torres').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // The draft area should be visible, showing the "No AI draft generated yet" fallback
+    await waitFor(() => {
+      expect(screen.getByText(/No AI draft generated yet/)).toBeInTheDocument();
+    });
+  });
 });
