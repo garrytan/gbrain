@@ -397,6 +397,19 @@ class Post < ApplicationRecord
   end
 
   # ─────────────────────────────────────────────────────────
+  # Featured Image Generation
+  # ─────────────────────────────────────────────────────────
+
+  # Enqueues featured image generation if this post doesn't have one.
+  # Called from ProcessJob, PostReingestJob, PostRegenerationJob after
+  # successful generation.
+  def enqueue_featured_image_generation
+    return if featured_content_media_id.present?
+    GenerateFeaturedImageJob.perform_later(id)
+    Rails.logger.info("[Post##{id}] Queued featured image generation")
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Regeneration & Reingestion
   # ─────────────────────────────────────────────────────────
 

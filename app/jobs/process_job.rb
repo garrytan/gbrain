@@ -322,11 +322,7 @@ class ProcessJob < ApplicationJob
       ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
       bundle.embed_from_post!
 
-      # Auto-generate featured image if post doesn't have one
-      if post.featured_content_media_id.nil?
-        GenerateFeaturedImageJob.perform_later(post.id)
-        ilog "Queued featured image generation for Post##{post.id}"
-      end
+      post.enqueue_featured_image_generation
     elsif post&.generation_status_failed?
       # Generation just failed — look up actual error for xpost record, then return.
       # Do NOT re-raise: PostGenerationService already exhausted its retries, and
@@ -491,11 +487,7 @@ class ProcessJob < ApplicationJob
       ilog "Generated degraded Post##{post.id}: #{post.title.truncate(50)}"
       bundle.embed_from_post!
 
-      # Auto-generate featured image if post doesn't have one
-      if post.featured_content_media_id.nil?
-        GenerateFeaturedImageJob.perform_later(post.id)
-        ilog "Queued featured image generation for Post##{post.id}"
-      end
+      post.enqueue_featured_image_generation
     elsif post&.generation_status_failed?
       actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
       @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)

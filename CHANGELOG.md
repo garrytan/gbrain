@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.0.1] - 2026-03-03
+
+### Changed
+- **DRY featured image trigger** — extracted `Post#enqueue_featured_image_generation` to replace 5 copy-pasted trigger blocks across ProcessJob, PostReingestJob, and PostRegenerationJob
+- **Scoped test stubs** — `stub_concept_selection` in `GenerateFeaturedImageJobTest` now uses `.with` block to avoid intercepting HeroImageSelector's LLM call
+- **Eval coverage** — added `art_director_approval` threshold to 4 image concept eval cases (community_defense, immigration_policy, news_roundup, short_article)
+
 ## [1.13.0.0] - 2026-03-03
 
 ### Added

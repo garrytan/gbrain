@@ -260,7 +260,11 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
   end
 
   def stub_concept_selection(best_index)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    # Scoped to concept-ranking prompt only — won't intercept HeroImageSelector's
+    # Sonnet call (which uses "selecting the best FEATURED HERO IMAGE")
+    AnthropicAdapter.any_instance.stubs(:chat).with { |opts|
+      opts[:system].to_s.include?("selecting the best image concept")
+    }.returns({
       content: { best_index: best_index }.to_json,
       stop_reason: "end_turn",
       metadata: {}

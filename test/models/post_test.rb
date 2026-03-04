@@ -279,6 +279,39 @@ class PostTest < ActiveSupport::TestCase
     assert result.present? || result.nil?  # Either works in test env
   end
 
+  # ─────────────────────────────────────────────────────────
+  # enqueue_featured_image_generation
+  # ─────────────────────────────────────────────────────────
+
+  test "enqueue_featured_image_generation enqueues job when no featured image" do
+    post = Post.create!(
+      author: @author,
+      title: "Post without featured image",
+      featured_content_media_id: nil
+    )
+
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [post.id]) do
+      post.enqueue_featured_image_generation
+    end
+  end
+
+  test "enqueue_featured_image_generation skips when featured image exists" do
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/test/#{SecureRandom.hex(4)}"
+    )
+    media = source.content_media.create!(media_type: :photo, processing_status: :complete)
+    post = Post.create!(
+      author: @author,
+      title: "Post with featured image",
+      featured_content_media: media
+    )
+
+    assert_no_enqueued_jobs(only: GenerateFeaturedImageJob) do
+      post.enqueue_featured_image_generation
+    end
+  end
+
   test "og_image_url returns nil without featured_content_media" do
     post = Post.create!(
       author: @author,

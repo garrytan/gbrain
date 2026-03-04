@@ -43,6 +43,7 @@ expectations:
       article_relevance: 0.6
       renderability: 0.7
       concept_diversity: 0.6
+      art_director_approval: 0.5
 
 tags:
   - news_roundup

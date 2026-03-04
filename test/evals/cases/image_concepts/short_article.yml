@@ -35,6 +35,7 @@ expectations:
       article_relevance: 0.7
       renderability: 0.8
       concept_diversity: 0.5
+      art_director_approval: 0.6
 
 tags:
   - media
