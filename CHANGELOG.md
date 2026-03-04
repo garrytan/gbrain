@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.5.0] - 2026-03-04
+
+### Added
+- **Post editor media grid redesign** — New `media_grid_controller` Stimulus controller with: broken image detection (client-side `onerror` + server-side `processing_status`), filter pills (All/Photos/Videos/Broken), show-more pattern (14 items visible, expand to see all), hover magnifier (400px preview near cursor), "used in body" indicator (scans `{{media:ID}}` in textarea), and S/M/L thumbnail size toggle (persisted in localStorage).
+- **Media detail dialog polish** — Redesigned the click-to-inspect modal with dark hero image area, badge system for media type/status, structured metadata grid, scrollable layout, and open animation.
+
+### Changed
+- **Broken images auto-hidden** — Media with `processing_status` of error/pending/downloading are auto-moved to a collapsible "broken/errored media" section instead of showing as broken image icons.
+- **Compact default thumbnails** — Default thumbnail size reduced from 200x150 to 140x105 (Medium) for denser grid layout. Action bar (copy, highlight, featured, takedown) appears on hover only.
+
 ## [1.13.4.1] - 2026-03-04
 
 ### Fixed
