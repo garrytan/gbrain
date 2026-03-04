@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.2.0] - 2026-03-03
+
+### Added
+- **Research Briefing (Phase 1b)** — new `ResearchBriefingService` generates a structured, thematic research dossier after Phase 1a research completes. Organizes evidence by topic (Crime & Safety, Fiscal Structure, etc.) with typed items (statistic, quote, story, event, policy), source attribution, media references, key figures, open questions, and narrative threads. Uses Sonnet (single tool-use call, ~$0.05-0.10/post). Non-fatal: pipeline continues if briefing fails.
+- **Admin Research tab** — new "Research" tab in post edit view and post editor split pane shows the briefing as a browsable dossier with type-specific rendering (highlighted stats, blockquoted quotes, media thumbnails with {{media:ID}} codes), "Copy as notes" button exports as markdown. Tab disabled when no briefing available.
+- **`research_briefing` JSONB column** — added to posts table, included in `PostVersion::SNAPSHOT_FIELDS` and `PostRegenerationService::REGENERATION_FIELDS` for version tracking and regeneration.
+- **AI Generation details on content media page** — auto-generated images show model, dimensions, file size, linked post, image concept, and collapsible full prompt / API parameters / API response sections for debugging.
+- **Image generation API call storage** — `ImageGenerationService` now stores the full prompt, API parameters, and API response metadata (minus b64 image data) on `ContentSource.metadata` for audit trail.
+
+### Changed
+- **"Generate with AI" is now the default tab** on admin new post page (was "Write manually").
+- **Research tab before Outline** in post editor split pane — Research tab now appears before Outline for faster access to the briefing.
+
+### Fixed
+- **Featured image always set after generation** — `GenerateFeaturedImageJob` now always falls back to the AI-generated image when `HeroImageSelector` returns nil or raises, ensuring the generated image gets set as featured. Added 2 new tests for fallback paths.
+- **Featured image generation timeout** — increased from 3 to 5 minutes to accommodate GPT Image 1.5 generation times.
+
 ## [1.13.0.1] - 2026-03-03
 
 ### Changed

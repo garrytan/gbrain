@@ -110,6 +110,64 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Content Debug Test", response.body
   end
 
+  test "edit renders research briefing tab when briefing present" do
+    post_with_bundle = create_post_with_bundle("Research Briefing Test")
+    post_with_bundle.update!(research_briefing: {
+      "topic_summary" => "SF shows signs of recovery.",
+      "sections" => [{
+        "title" => "Crime & Safety",
+        "summary" => "Crime is down across the board.",
+        "items" => [{
+          "type" => "statistic",
+          "content" => "Car break-ins at 22-year low",
+          "source_url" => "https://sfchronicle.com/crime",
+          "source_label" => "SF Chronicle"
+        }],
+        "media" => [],
+        "sources" => [{ "url" => "https://sfchronicle.com/crime", "domain" => "sfchronicle.com" }]
+      }],
+      "key_figures" => [{
+        "name" => "Daniel Lurie",
+        "role" => "Mayor",
+        "key_facts" => ["73% approval"],
+        "key_quotes" => [],
+        "source_urls" => ["https://sfstandard.com"]
+      }],
+      "open_questions" => [{ "question" => "Will AI sustain recovery?", "context" => "Vacancies remain high." }],
+      "narrative_threads" => [{ "angle" => "Pragmatism vs Left", "supporting_evidence" => ["test"], "potential_strength" => "strong" }]
+    })
+
+    get edit_admin_post_path(post_with_bundle, tab: "research")
+
+    assert_response :success
+    assert_match "SF shows signs of recovery", response.body
+    assert_match "Crime &amp; Safety", response.body
+    assert_match "Car break-ins at 22-year low", response.body
+    assert_match "Daniel Lurie", response.body
+    assert_match "Will AI sustain recovery?", response.body
+    assert_match "Pragmatism vs Left", response.body
+  end
+
+  test "edit renders research tab as disabled when no briefing" do
+    post_with_bundle = create_post_with_bundle("No Briefing Test")
+
+    get edit_admin_post_path(post_with_bundle)
+
+    assert_response :success
+    # Tab should be present but disabled
+    assert_match "Research", response.body
+    assert_match "tab--disabled", response.body
+  end
+
+  test "edit renders empty state for research tab when briefing is nil" do
+    post_with_bundle = create_post_with_bundle("Empty Briefing Test")
+
+    get edit_admin_post_path(post_with_bundle, tab: "research")
+
+    assert_response :success
+    assert_match "No research briefing available", response.body
+  end
+
   test "edit renders web search results section in AI Logs when tool_log has search_web entries" do
     post_with_bundle = create_post_with_bundle("Web Search Test")
     post_with_bundle.update!(research_context: {

@@ -60,19 +60,23 @@ class ImageGenerationService
   private
 
   def call_image_api
-    prompt = build_prompt
+    @prompt = build_prompt
+    @api_parameters = {
+      model: "gpt-image-1.5",
+      prompt: @prompt,
+      size: "1536x1024",
+      quality: "high",
+      moderation: "low",
+      n: 1
+    }
     log "[ImageGenerationService].call_image_api - calling gpt-image-1.5"
 
     response = with_openai_retry("gpt_image_1") do
-      openai_client.images.generate(parameters: {
-        model: "gpt-image-1.5",
-        prompt: prompt,
-        size: "1536x1024",
-        quality: "high",
-        moderation: "low",
-        n: 1
-      })
+      openai_client.images.generate(parameters: @api_parameters)
     end
+
+    # Store prompt + response metadata on the content source
+    store_api_call(response)
 
     # Check for content policy error in response
     if response.dig("error", "code") == "content_policy_violation"
@@ -99,6 +103,7 @@ class ImageGenerationService
     rescue JSON::ParserError
       {}
     end
+    store_api_call(body) if body.present?
     if body.dig("error", "code") == "content_policy_violation"
       raise ContentPolicyError, body.dig("error", "message") || "Content policy violation"
     end
@@ -114,6 +119,41 @@ class ImageGenerationService
       GENERATE A NEW IMAGE (16:9 ASPECT RATIO) THAT HAS THE CONTENT AS FOLLOWS THAT CONFORMS TO THE STYLE ABOVE:
       <concept>#{@concept}</concept>
     PROMPT
+  end
+
+  # Store prompt and API response metadata on the ContentSource for debugging/auditing.
+  # Strips image data (b64_json) to keep metadata manageable.
+  def store_api_call(response)
+    source = @media.content_source
+    return unless source
+
+    # Strip b64 image data from response — keep only metadata
+    response_meta = deep_dup_without_b64(response)
+
+    source.update_columns(
+      metadata: source.metadata.to_h.merge(
+        "prompt" => @prompt,
+        "api_parameters" => @api_parameters.except(:prompt).stringify_keys,
+        "api_response" => response_meta,
+        "generated_at" => Time.current.iso8601
+      )
+    )
+  rescue => e
+    log "[ImageGenerationService].store_api_call - failed (non-fatal): #{e.message}"
+  end
+
+  def deep_dup_without_b64(obj)
+    case obj
+    when Hash
+      obj.each_with_object({}) do |(k, v), h|
+        next if k == "b64_json"
+        h[k] = deep_dup_without_b64(v)
+      end
+    when Array
+      obj.map { |v| deep_dup_without_b64(v) }
+    else
+      obj
+    end
   end
 
   def download_from_url(image_url)

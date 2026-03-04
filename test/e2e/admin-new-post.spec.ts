@@ -9,7 +9,7 @@ test.describe('Admin New Post Page', () => {
     await signInAsAdmin(page);
   });
 
-  test('new post page loads with segmented control, Write mode active by default', async ({ page }) => {
+  test('new post page loads with segmented control, Generate mode active by default', async ({ page }) => {
     await page.goto('/admin/posts/new');
 
     // Segmented control is visible
@@ -19,25 +19,22 @@ test.describe('Admin New Post Page', () => {
     await expect(writeBtn).toBeVisible();
     await expect(generateBtn).toBeVisible();
 
-    // Write button is active
-    await expect(writeBtn).toHaveClass(/active/);
-    await expect(generateBtn).not.toHaveClass(/active/);
+    // Generate button is active
+    await expect(generateBtn).toHaveClass(/active/);
+    await expect(writeBtn).not.toHaveClass(/active/);
 
-    // Write pane is visible, generate pane is hidden
+    // Generate pane is visible, write pane is hidden
     const writePane = page.locator('[data-mode-switch-target="write"]');
     const generatePane = page.locator('[data-mode-switch-target="generate"]');
 
-    await expect(writePane).toBeVisible();
-    await expect(generatePane).toBeHidden();
+    await expect(generatePane).toBeVisible();
+    await expect(writePane).toBeHidden();
   });
 
-  test('clicking Generate with AI switches mode and shows pipeline steps + Sanjana checkbox', async ({ page }) => {
+  test('Generate mode is default and shows pipeline steps + Sanjana checkbox', async ({ page }) => {
     await page.goto('/admin/posts/new');
 
-    // Click Generate with AI
-    await page.locator('button.mode-segment', { hasText: 'Generate with AI' }).click();
-
-    // Generate pane is now visible
+    // Generate pane is visible by default
     const generatePane = page.locator('[data-mode-switch-target="generate"]');
     await expect(generatePane).toBeVisible();
 
@@ -63,10 +60,7 @@ test.describe('Admin New Post Page', () => {
   test('submitting generate form with outline_only redirects to edit page', async ({ page }) => {
     await page.goto('/admin/posts/new');
 
-    // Switch to generate mode
-    await page.locator('button.mode-segment', { hasText: 'Generate with AI' }).click();
-
-    // Fill in prompt
+    // Generate mode is active by default — fill in prompt
     await page.locator('textarea[name="prompt"]').fill('Write about SF housing zoning reform https://example.com/article');
 
     // Check outline only

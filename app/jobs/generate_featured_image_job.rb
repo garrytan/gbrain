@@ -20,14 +20,14 @@
 #   └─────────────────────────────────────────────────────────────┘
 #
 # Cost: ~$0.12-0.17/post (Sonnet concepts + GPT Image 1.5 + Sonnet caption + Sonnet selector)
-# Timeout: 3 minutes hard limit
+# Timeout: 5 minutes hard limit
 #
 class GenerateFeaturedImageJob < ApplicationJob
   queue_as :low
   limits_concurrency to: 1, key: ->(post_id) { "featured_image_#{post_id}" }
 
   def perform(post_id)
-    Timeout.timeout(3.minutes) do
+    Timeout.timeout(5.minutes) do
       @post = Post.find(post_id)
       return unless should_generate?
 
@@ -44,7 +44,7 @@ class GenerateFeaturedImageJob < ApplicationJob
   rescue ActiveRecord::RecordNotFound
     Rails.logger.error("[GenerateFeaturedImageJob] Post #{post_id} not found")
   rescue Timeout::Error
-    Rails.logger.error("[GenerateFeaturedImageJob] Timeout for Post##{post_id} (3 min limit)")
+    Rails.logger.error("[GenerateFeaturedImageJob] Timeout for Post##{post_id} (5 min limit)")
   rescue => e
     Rails.logger.error("[GenerateFeaturedImageJob] Post##{post_id}: #{e.class} - #{e.message}")
     Rails.logger.error(e.backtrace.first(5).join("\n"))
@@ -165,8 +165,16 @@ class GenerateFeaturedImageJob < ApplicationJob
   def select_and_attach_hero(ai_media)
     candidates = gather_candidates(ai_media)
 
-    selection = HeroImageSelector.new(@post).select(candidates)
-    return unless selection
+    selection = begin
+      HeroImageSelector.new(@post).select(candidates)
+    rescue => e
+      Rails.logger.warn("[GenerateFeaturedImageJob] HeroImageSelector failed: #{e.message}, falling back to AI image")
+      nil
+    end
+
+    # Always fall back to the AI image we just generated
+    selected_id = selection&.dig(:media_id) || ai_media.id
+    rationale = selection&.dig(:rationale) || "fallback to AI-generated image"
 
     # Re-check guard: admin may have set image during job
     @post.reload
@@ -175,8 +183,8 @@ class GenerateFeaturedImageJob < ApplicationJob
       return
     end
 
-    @post.update!(featured_content_media_id: selection[:media_id])
-    Rails.logger.info("[GenerateFeaturedImageJob] Post##{@post.id}: featured image set to ContentMedia##{selection[:media_id]} (#{selection[:rationale]})")
+    @post.update!(featured_content_media_id: selected_id)
+    Rails.logger.info("[GenerateFeaturedImageJob] Post##{@post.id}: featured image set to ContentMedia##{selected_id} (#{rationale})")
   end
 
   def gather_candidates(ai_media)

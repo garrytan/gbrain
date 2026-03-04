@@ -202,7 +202,8 @@ CREATE TABLE public.posts (
     synthesis_context jsonb,
     fact_check_reviewed_at timestamp(6) without time zone,
     article_idea_id bigint,
-    outline_only boolean DEFAULT false NOT NULL
+    outline_only boolean DEFAULT false NOT NULL,
+    research_briefing jsonb
 );
 
 
@@ -9255,6 +9256,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260304013944'),
+('20260303172800'),
 ('20260303105059'),
 ('20260303085621'),
 ('20260303072921'),

@@ -4,7 +4,7 @@ class PostRegenerationService
   # Fields that regeneration overwrites — used by drift-guard test to verify
   # PostVersion::SNAPSHOT_FIELDS covers everything we destroy.
   REGENERATION_FIELDS = %w[
-    title subtitle structured_content research_context outline
+    title subtitle structured_content research_context outline research_briefing
     generation_status
   ].freeze
 
@@ -48,6 +48,7 @@ class PostRegenerationService
         structured_content: build_structured_content(result[:structured], outline: result[:outline]),
         research_context: build_research_context(result[:research]),
         outline: build_outline_data(result[:outline], research: result[:research]),
+        research_briefing: result[:research_briefing],
         generation_prompt: result[:generation_prompt],
         generation_response: result[:raw_response],
         generation_status: :generated,

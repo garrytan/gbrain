@@ -11,22 +11,22 @@
     <div class="mode-switcher">
       <button type="button" class="mode-segment active"
               data-action="mode-switch#switch"
-              data-mode-switch-target-param="write">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-        Write manually
-      </button>
-      <button type="button" class="mode-segment"
-              data-action="mode-switch#switch"
               data-mode-switch-target-param="generate">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m13 2-2 2.5h3L12 7"/><path d="M10 14v-3"/><path d="M14 14v-3"/><path d="M16 6H8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2Z"/><circle cx="12" cy="17" r="1"/></svg>
         Generate with AI
+      </button>
+      <button type="button" class="mode-segment"
+              data-action="mode-switch#switch"
+              data-mode-switch-target-param="write">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+        Write manually
       </button>
     </div>
 
     <%# ═══════════════════════════════════════════════════ %>
     <%# MODE A: Write Manually                             %>
     <%# ═══════════════════════════════════════════════════ %>
-    <div data-mode-switch-target="write" class="mode-pane">
+    <div data-mode-switch-target="write" class="mode-pane hidden">
       <div class="edit-layout" data-controller="auto-save-post"
            data-auto-save-post-create-url-value="<%= admin_posts_path(format: :json) %>"
            data-auto-save-post-post-id-value="0">
@@ -139,7 +139,7 @@
     <%# ═══════════════════════════════════════════════════ %>
     <%# MODE B: Generate with AI                           %>
     <%# ═══════════════════════════════════════════════════ %>
-    <div data-mode-switch-target="generate" class="hidden">
+    <div data-mode-switch-target="generate" class="mode-pane">
       <div class="admin-card" style="padding: 28px; max-width: 640px;">
         <div class="post-form">
           <%= form_with url: generate_from_urls_admin_posts_path, method: :post do |form| %>

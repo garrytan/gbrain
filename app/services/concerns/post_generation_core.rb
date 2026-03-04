@@ -135,6 +135,27 @@ module PostGenerationCore
     end
 
     # ─────────────────────────────────────────────────────────────
+    # PHASE 1b: RESEARCH BRIEFING (separate Sonnet call)
+    # Non-fatal: failure here does NOT block Phase 2 or outline-only.
+    # Produces a thematic research dossier for the admin UI.
+    # ─────────────────────────────────────────────────────────────
+    research_briefing = nil
+    begin
+      briefing_service = ResearchBriefingService.new(
+        @bundle,
+        research: research,
+        outline: outline,
+        associated_bundles: associated_bundles
+      )
+      research_briefing = briefing_service.generate!
+      section_count = research_briefing&.dig("sections")&.length || 0
+      log_info "Phase 1b: Research briefing generated (#{section_count} sections)"
+    rescue => e
+      log_warn "Phase 1b: Research briefing failed (non-fatal): #{e.class}: #{e.message}"
+      Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id, phase: "research_briefing" }) if defined?(Sentry)
+    end
+
+    # ─────────────────────────────────────────────────────────────
     # OUTLINE-ONLY MODE: Skip Phase 2 (Write) and Phase 3 (Audit)
     # ─────────────────────────────────────────────────────────────
     if @post&.outline_only?
@@ -154,7 +175,8 @@ module PostGenerationCore
 
       return {
         research: research, outline: outline, structured: structured,
-        raw_response: nil, generation_prompt: nil
+        raw_response: nil, generation_prompt: nil,
+        research_briefing: research_briefing
       }
     end
 
@@ -268,7 +290,8 @@ module PostGenerationCore
       outline: outline,
       structured: structured,
       raw_response: raw_response,
-      generation_prompt: generation_prompt
+      generation_prompt: generation_prompt,
+      research_briefing: research_briefing
     }
   end
 

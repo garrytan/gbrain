@@ -291,19 +291,34 @@
         </div>
         <div class="preview-pane" data-editor-toolbar-target="previewPane">
           <% has_outline = @post&.outline.present? %>
-          <% if has_outline %>
+          <% has_briefing = @post&.research_briefing.present? %>
+          <% if has_outline || has_briefing %>
             <div class="preview-tabs">
               <button type="button" class="preview-tab active" data-action="click->editor-toolbar#switchPreviewTab" data-editor-toolbar-tab-param="preview">Preview</button>
-              <button type="button" class="preview-tab" data-action="click->editor-toolbar#switchPreviewTab" data-editor-toolbar-tab-param="outline">Outline</button>
+              <% if has_briefing %>
+                <button type="button" class="preview-tab" data-action="click->editor-toolbar#switchPreviewTab" data-editor-toolbar-tab-param="research">Research</button>
+              <% end %>
+              <% if has_outline %>
+                <button type="button" class="preview-tab" data-action="click->editor-toolbar#switchPreviewTab" data-editor-toolbar-tab-param="outline">Outline</button>
+              <% end %>
             </div>
             <div class="preview-tab-content active" data-editor-toolbar-target="previewTabContent" data-tab="preview">
               <iframe data-editor-toolbar-target="previewFrame" sandbox="allow-same-origin allow-scripts allow-popups"></iframe>
             </div>
-            <div class="preview-tab-content" data-editor-toolbar-target="previewTabContent" data-tab="outline">
-              <div class="outline-scroll">
-                <%= render "admin/posts/outline_preview", post: @post %>
+            <% if has_briefing %>
+              <div class="preview-tab-content" data-editor-toolbar-target="previewTabContent" data-tab="research">
+                <div class="outline-scroll">
+                  <%= render "admin/posts/research_briefing", post: @post %>
+                </div>
               </div>
-            </div>
+            <% end %>
+            <% if has_outline %>
+              <div class="preview-tab-content" data-editor-toolbar-target="previewTabContent" data-tab="outline">
+                <div class="outline-scroll">
+                  <%= render "admin/posts/outline_preview", post: @post %>
+                </div>
+              </div>
+            <% end %>
           <% else %>
             <iframe data-editor-toolbar-target="previewFrame" sandbox="allow-same-origin allow-scripts allow-popups"></iframe>
           <% end %>

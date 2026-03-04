@@ -173,6 +173,26 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
     assert_equal existing_photo.id, @post.featured_content_media_id
   end
 
+  test "falls back to AI image when hero selector returns nil" do
+    HeroImageSelector.any_instance.stubs(:select).returns(nil)
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert @post.featured_content_media_id.present?, "Should fall back to AI image when selector returns nil"
+    media = ContentMedia.find(@post.featured_content_media_id)
+    assert_equal "ai_generated", media.metadata["source"]
+  end
+
+  test "falls back to AI image when hero selector raises" do
+    HeroImageSelector.any_instance.stubs(:select).raises(StandardError, "LLM call failed")
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert @post.featured_content_media_id.present?, "Should fall back to AI image when selector raises"
+  end
+
   # ─── Race Condition Guard ───
 
   test "does not overwrite admin-set featured image during job" do

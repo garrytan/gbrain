@@ -1,0 +1,581 @@
+<%# Renders the research briefing as a rich, browsable research dossier.
+    Defensive: every field uses dig() with conditional guards.
+    Pattern follows _outline_preview.html.erb. %>
+
+<% briefing = post.research_briefing %>
+<% if briefing.blank? %>
+  <div style="text-align: center; color: var(--hills, #7A7570); padding: 40px 20px; font-size: 13px;">
+    No research briefing available for this post.
+  </div>
+<% else %>
+  <%# Batch-load media referenced in sections to avoid N+1 %>
+  <%
+    all_media_ids = (briefing.dig("sections") || []).flat_map { |s| (s["media"] || []).map { |m| m["media_id"] } }.compact
+    media_by_id = all_media_ids.any? ? ContentMedia.where(id: all_media_ids).index_by(&:id) : {}
+  %>
+
+  <div class="briefing-preview">
+    <%# ── Copy as Notes Button ── %>
+    <div style="display: flex; justify-content: flex-end; margin-bottom: 12px;">
+      <button type="button" onclick="copyBriefingAsNotes(this)" class="btn-briefing-copy"
+        title="Copy briefing as markdown notes">
+        <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+        Copy as notes
+      </button>
+    </div>
+
+    <%# ── Topic Summary ── %>
+    <% if briefing.dig("topic_summary").present? %>
+      <div class="briefing-topic-summary">
+        <div class="briefing-section-label">Topic Summary</div>
+        <p><%= briefing["topic_summary"] %></p>
+      </div>
+    <% end %>
+
+    <%# ── Sections ── %>
+    <% (briefing.dig("sections") || []).each do |section| %>
+      <% next unless section.is_a?(Hash) %>
+      <div class="briefing-section">
+        <h2><%= section["title"] %></h2>
+        <% if section["summary"].present? %>
+          <p class="briefing-section-summary"><%= section["summary"] %></p>
+        <% end %>
+
+        <%# ── Items ── %>
+        <% (section["items"] || []).each do |item| %>
+          <% next unless item.is_a?(Hash) %>
+          <% item_type = item["type"].to_s %>
+          <div class="briefing-item briefing-item--<%= item_type %>">
+            <% case item_type %>
+            <% when "statistic" %>
+              <div class="briefing-item-icon">&#x1F4CA;</div>
+              <div class="briefing-item-body">
+                <div class="briefing-item-content"><strong><%= item["content"] %></strong></div>
+                <div class="briefing-item-meta">
+                  <% if item["source_url"].present? %>
+                    Source: <%= link_to item["source_label"].presence || "Link", item["source_url"], target: "_blank", rel: "noopener", class: "briefing-link" %>
+                  <% end %>
+                  <% if item["context"].present? %>
+                    <div class="briefing-item-context"><%= item["context"] %></div>
+                  <% end %>
+                </div>
+              </div>
+            <% when "quote" %>
+              <div class="briefing-item-icon">&#x1F4AC;</div>
+              <div class="briefing-item-body">
+                <blockquote class="briefing-blockquote">"<%= item["content"] %>"</blockquote>
+                <div class="briefing-item-meta">
+                  <% if item["speaker"].present? %>
+                    &mdash; <strong><%= item["speaker"] %></strong>
+                  <% end %>
+                  <% if item["source_url"].present? %>
+                    (<%= link_to item["source_label"].presence || "Link", item["source_url"], target: "_blank", rel: "noopener", class: "briefing-link" %>)
+                  <% end %>
+                </div>
+              </div>
+            <% when "story" %>
+              <div class="briefing-item-icon">&#x1F4F0;</div>
+              <div class="briefing-item-body">
+                <div class="briefing-item-content"><%= item["content"] %></div>
+                <div class="briefing-item-meta">
+                  <% if item["source_url"].present? %>
+                    Source: <%= link_to item["source_label"].presence || "Link", item["source_url"], target: "_blank", rel: "noopener", class: "briefing-link" %>
+                  <% end %>
+                  <% if item["context"].present? %>
+                    <div class="briefing-item-context"><%= item["context"] %></div>
+                  <% end %>
+                </div>
+              </div>
+            <% when "event" %>
+              <div class="briefing-item-icon">&#x1F4C5;</div>
+              <div class="briefing-item-body">
+                <div class="briefing-item-content"><%= item["content"] %></div>
+                <div class="briefing-item-meta">
+                  <% if item["source_url"].present? %>
+                    Source: <%= link_to item["source_label"].presence || "Link", item["source_url"], target: "_blank", rel: "noopener", class: "briefing-link" %>
+                  <% end %>
+                  <% if item["context"].present? %>
+                    <div class="briefing-item-context"><%= item["context"] %></div>
+                  <% end %>
+                </div>
+              </div>
+            <% when "policy" %>
+              <div class="briefing-item-icon">&#x1F3DB;</div>
+              <div class="briefing-item-body">
+                <div class="briefing-item-content"><%= item["content"] %></div>
+                <div class="briefing-item-meta">
+                  <% if item["source_url"].present? %>
+                    Source: <%= link_to item["source_label"].presence || "Link", item["source_url"], target: "_blank", rel: "noopener", class: "briefing-link" %>
+                  <% end %>
+                  <% if item["context"].present? %>
+                    <div class="briefing-item-context"><%= item["context"] %></div>
+                  <% end %>
+                </div>
+              </div>
+            <% else %>
+              <div class="briefing-item-icon">&bull;</div>
+              <div class="briefing-item-body">
+                <div class="briefing-item-content"><%= item["content"] %></div>
+                <div class="briefing-item-meta">
+                  <% if item["source_url"].present? %>
+                    Source: <%= link_to item["source_label"].presence || "Link", item["source_url"], target: "_blank", rel: "noopener", class: "briefing-link" %>
+                  <% end %>
+                </div>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+
+        <%# ── Section Media ── %>
+        <% if section["media"].present? %>
+          <div class="briefing-media-row">
+            <% section["media"].each do |media_ref| %>
+              <% next unless media_ref.is_a?(Hash) %>
+              <% media = media_by_id[media_ref["media_id"]] %>
+              <% if media %>
+                <div class="briefing-media-thumb">
+                  <% display_url = media.display_image_url %>
+                  <% if display_url.present? %>
+                    <%= image_tag display_url,
+                      style: "width: 200px; height: 150px; object-fit: cover; border-radius: 4px; border: 1px solid var(--fog-dark);",
+                      loading: "lazy" %>
+                  <% else %>
+                    <div style="width: 200px; height: 150px; background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--fog-dark);">
+                      <span style="color: var(--hills); font-size: 10px;">No preview</span>
+                    </div>
+                  <% end %>
+                  <div class="briefing-media-caption">
+                    <%= media_ref["description"].to_s.truncate(80) %>
+                  </div>
+                  <div class="briefing-media-code" title="Click to copy">
+                    <code onclick="navigator.clipboard.writeText(this.textContent)">{{media:<%= media.id %>}}</code>
+                  </div>
+                </div>
+              <% end %>
+            <% end %>
+          </div>
+        <% end %>
+
+        <%# ── Section Sources ── %>
+        <% if section["sources"].present? %>
+          <div class="briefing-sources">
+            <% section["sources"].each do |src| %>
+              <% next unless src.is_a?(Hash) %>
+              <span class="briefing-source-tag">
+                <% if src["url"].present? %>
+                  <%= link_to src["domain"].presence || src["title"].presence || "Link", src["url"], target: "_blank", rel: "noopener", class: "briefing-link" %>
+                <% else %>
+                  <%= src["domain"].presence || src["title"] %>
+                <% end %>
+              </span>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# ── Key Figures ── %>
+    <% if briefing.dig("key_figures").present? %>
+      <div class="briefing-divider">
+        <div class="briefing-section-label">Key Figures</div>
+      </div>
+      <% briefing["key_figures"].each do |figure| %>
+        <% next unless figure.is_a?(Hash) %>
+        <div class="briefing-figure">
+          <div class="briefing-figure-name"><%= figure["name"] %></div>
+          <div class="briefing-figure-role"><%= figure["role"] %></div>
+          <% if figure["key_facts"].present? %>
+            <div class="briefing-figure-facts">
+              <%= figure["key_facts"].join(" &middot; ").html_safe %>
+            </div>
+          <% end %>
+          <% if figure["key_quotes"].present? %>
+            <% figure["key_quotes"].each do |quote| %>
+              <blockquote class="briefing-blockquote briefing-blockquote--sm">"<%= quote %>"</blockquote>
+            <% end %>
+          <% end %>
+          <% if figure["source_urls"].present? %>
+            <div class="briefing-figure-sources">
+              <% figure["source_urls"].each do |url| %>
+                <%= link_to URI.parse(url).host&.sub(/^www\./, "") || "Link", url, target: "_blank", rel: "noopener", class: "briefing-link" rescue link_to("Link", url, target: "_blank", rel: "noopener", class: "briefing-link") %>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    <% end %>
+
+    <%# ── Open Questions ── %>
+    <% if briefing.dig("open_questions").present? %>
+      <div class="briefing-divider">
+        <div class="briefing-section-label">Open Questions</div>
+      </div>
+      <ul class="briefing-questions">
+        <% briefing["open_questions"].each do |q| %>
+          <% next unless q.is_a?(Hash) %>
+          <li>
+            <strong><%= q["question"] %></strong>
+            <% if q["context"].present? %>
+              <div class="briefing-item-context"><%= q["context"] %></div>
+            <% end %>
+          </li>
+        <% end %>
+      </ul>
+    <% end %>
+
+    <%# ── Narrative Threads ── %>
+    <% if briefing.dig("narrative_threads").present? %>
+      <div class="briefing-divider">
+        <div class="briefing-section-label">Narrative Threads</div>
+      </div>
+      <% briefing["narrative_threads"].each do |thread| %>
+        <% next unless thread.is_a?(Hash) %>
+        <div class="briefing-thread">
+          <div class="briefing-thread-angle">
+            <span class="briefing-strength briefing-strength--<%= thread["potential_strength"] %>"><%= thread["potential_strength"] %></span>
+            <%= thread["angle"] %>
+          </div>
+          <% if thread["supporting_evidence"].present? %>
+            <ul class="briefing-thread-evidence">
+              <% thread["supporting_evidence"].each do |ev| %>
+                <li><%= ev %></li>
+              <% end %>
+            </ul>
+          <% end %>
+        </div>
+      <% end %>
+    <% end %>
+  </div>
+
+  <style>
+    .briefing-preview {
+      font-family: 'Source Sans 3', -apple-system, sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--earth-dark, #2F2C27);
+      max-width: 700px;
+      padding: 8px;
+    }
+    .briefing-section-label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--hills, #7A7570);
+      margin-bottom: 4px;
+    }
+    .briefing-topic-summary {
+      border-left: 3px solid var(--bridge, #B04A32);
+      background: var(--fog, #E2DFDA);
+      padding: 12px 16px;
+      border-radius: 0 4px 4px 0;
+      margin-bottom: 24px;
+    }
+    .briefing-topic-summary p { margin: 0; }
+    .briefing-section {
+      margin-bottom: 28px;
+    }
+    .briefing-section h2 {
+      font-family: 'Fraunces', Georgia, serif;
+      font-size: 16px;
+      font-weight: 600;
+      margin: 0 0 4px 0;
+      color: var(--earth-dark, #2F2C27);
+    }
+    .briefing-section-summary {
+      font-style: italic;
+      color: var(--hills, #7A7570);
+      margin: 0 0 12px 0;
+      font-size: 13px;
+    }
+
+    /* Items */
+    .briefing-item {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      padding: 8px 10px;
+      border-radius: 4px;
+    }
+    .briefing-item--statistic {
+      background: #F0F7FF;
+    }
+    .briefing-item--quote {
+      background: transparent;
+    }
+    .briefing-item--story {
+      background: #FFFBF0;
+    }
+    .briefing-item--event {
+      background: #F5F0FF;
+    }
+    .briefing-item--policy {
+      background: #F0FFF4;
+    }
+    .briefing-item-icon {
+      flex-shrink: 0;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .briefing-item-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .briefing-item-content {
+      margin-bottom: 4px;
+    }
+    .briefing-item-meta {
+      font-size: 12px;
+      color: var(--hills, #7A7570);
+    }
+    .briefing-item-context {
+      font-size: 12px;
+      color: var(--hills, #7A7570);
+      font-style: italic;
+      margin-top: 2px;
+    }
+    .briefing-blockquote {
+      margin: 0;
+      padding: 4px 0 4px 12px;
+      border-left: 2px solid var(--fog-dark, #C9C5C0);
+      color: var(--earth-mid, #4A4840);
+      font-style: italic;
+    }
+    .briefing-blockquote--sm {
+      font-size: 13px;
+      margin-top: 4px;
+    }
+    .briefing-link {
+      color: var(--bridge, #B04A32);
+      text-decoration: none;
+    }
+    .briefing-link:hover {
+      text-decoration: underline;
+    }
+
+    /* Media */
+    .briefing-media-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 12px 0;
+    }
+    .briefing-media-thumb {
+      text-align: center;
+    }
+    .briefing-media-caption {
+      font-size: 11px;
+      color: var(--hills, #7A7570);
+      max-width: 200px;
+      margin-top: 4px;
+    }
+    .briefing-media-code {
+      margin-top: 2px;
+    }
+    .briefing-media-code code {
+      font-size: 10px;
+      background: var(--fog, #E2DFDA);
+      padding: 1px 6px;
+      border-radius: 3px;
+      cursor: pointer;
+      color: var(--hills, #7A7570);
+    }
+    .briefing-media-code code:hover {
+      background: var(--fog-dark, #C9C5C0);
+    }
+
+    /* Sources */
+    .briefing-sources {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--fog, #E2DFDA);
+    }
+    .briefing-source-tag {
+      font-size: 11px;
+      background: var(--fog, #E2DFDA);
+      padding: 2px 8px;
+      border-radius: 3px;
+      color: var(--earth-mid, #4A4840);
+    }
+
+    /* Dividers */
+    .briefing-divider {
+      border-top: 1px solid var(--fog-dark, #C9C5C0);
+      padding-top: 16px;
+      margin-top: 8px;
+      margin-bottom: 12px;
+    }
+
+    /* Key Figures */
+    .briefing-figure {
+      margin-bottom: 16px;
+      padding-left: 12px;
+      border-left: 2px solid var(--fog-dark, #C9C5C0);
+    }
+    .briefing-figure-name {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .briefing-figure-role {
+      font-size: 12px;
+      color: var(--hills, #7A7570);
+      margin-bottom: 4px;
+    }
+    .briefing-figure-facts {
+      font-size: 13px;
+      color: var(--earth-mid, #4A4840);
+      margin-bottom: 4px;
+    }
+    .briefing-figure-sources {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+      font-size: 11px;
+    }
+
+    /* Open Questions */
+    .briefing-questions {
+      margin: 0;
+      padding-left: 20px;
+    }
+    .briefing-questions li {
+      margin-bottom: 10px;
+    }
+
+    /* Narrative Threads */
+    .briefing-thread {
+      margin-bottom: 14px;
+    }
+    .briefing-thread-angle {
+      font-weight: 500;
+      margin-bottom: 4px;
+    }
+    .briefing-thread-evidence {
+      margin: 4px 0 0;
+      padding-left: 20px;
+      font-size: 13px;
+      color: var(--earth-mid, #4A4840);
+    }
+    .briefing-thread-evidence li {
+      margin-bottom: 3px;
+    }
+    .briefing-strength {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      padding: 1px 6px;
+      border-radius: 3px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .briefing-strength--strong {
+      background: #D4EDDA;
+      color: #155724;
+    }
+    .briefing-strength--moderate {
+      background: #FFF3CD;
+      color: #856404;
+    }
+    .briefing-strength--speculative {
+      background: var(--fog, #E2DFDA);
+      color: var(--hills, #7A7570);
+    }
+
+    /* Copy button */
+    .btn-briefing-copy {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      font-size: 12px;
+      color: var(--hills, #7A7570);
+      background: var(--fog, #E2DFDA);
+      border: 1px solid var(--fog-dark, #C9C5C0);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .btn-briefing-copy:hover {
+      background: var(--fog-dark, #C9C5C0);
+    }
+  </style>
+
+  <script>
+    function copyBriefingAsNotes(button) {
+      var briefing = <%= raw briefing.to_json %>;
+      var lines = [];
+
+      if (briefing.topic_summary) {
+        lines.push("# Topic Summary\n");
+        lines.push(briefing.topic_summary + "\n");
+      }
+
+      (briefing.sections || []).forEach(function(section) {
+        lines.push("\n## " + section.title + "\n");
+        if (section.summary) lines.push("_" + section.summary + "_\n");
+
+        (section.items || []).forEach(function(item) {
+          var prefix = "";
+          if (item.type === "statistic") prefix = "[STAT] ";
+          else if (item.type === "quote") prefix = "[QUOTE] ";
+          else if (item.type === "story") prefix = "[STORY] ";
+          else if (item.type === "event") prefix = "[EVENT] ";
+          else if (item.type === "policy") prefix = "[POLICY] ";
+
+          var line = "- " + prefix + item.content;
+          if (item.speaker) line += " (" + item.speaker + ")";
+          if (item.source_url) line += " [" + (item.source_label || "source") + "](" + item.source_url + ")";
+          if (item.context) line += "\n  _" + item.context + "_";
+          lines.push(line);
+        });
+
+        if (section.media && section.media.length > 0) {
+          lines.push("");
+          section.media.forEach(function(m) {
+            lines.push("- {{media:" + m.media_id + "}} " + (m.description || ""));
+          });
+        }
+      });
+
+      if (briefing.key_figures && briefing.key_figures.length > 0) {
+        lines.push("\n## Key Figures\n");
+        briefing.key_figures.forEach(function(fig) {
+          lines.push("**" + fig.name + "** - " + fig.role);
+          (fig.key_facts || []).forEach(function(f) { lines.push("- " + f); });
+          (fig.key_quotes || []).forEach(function(q) { lines.push('- "' + q + '"'); });
+          lines.push("");
+        });
+      }
+
+      if (briefing.open_questions && briefing.open_questions.length > 0) {
+        lines.push("\n## Open Questions\n");
+        briefing.open_questions.forEach(function(q) {
+          lines.push("- **" + q.question + "**");
+          if (q.context) lines.push("  " + q.context);
+        });
+      }
+
+      if (briefing.narrative_threads && briefing.narrative_threads.length > 0) {
+        lines.push("\n## Narrative Threads\n");
+        briefing.narrative_threads.forEach(function(t) {
+          lines.push("- [" + (t.potential_strength || "").toUpperCase() + "] " + t.angle);
+          (t.supporting_evidence || []).forEach(function(e) { lines.push("  - " + e); });
+        });
+      }
+
+      var text = lines.join("\n");
+      navigator.clipboard.writeText(text).then(function() {
+        var originalText = button.innerHTML;
+        button.innerHTML = '<svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg> Copied!';
+        button.style.color = '#2E7D32';
+        setTimeout(function() {
+          button.innerHTML = originalText;
+          button.style.color = '';
+        }, 2000);
+      });
+    }
+  </script>
+<% end %>

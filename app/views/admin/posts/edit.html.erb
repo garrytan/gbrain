@@ -3,8 +3,10 @@
 <%# Tab Navigation %>
 <%
   current_tab = params[:tab].presence || "content"
+  has_briefing = @post.research_briefing.present?
   tabs = [
     { id: "content", label: "Post Content", active: current_tab == "content" },
+    { id: "research", label: "Research", active: current_tab == "research", disabled: !has_briefing },
     { id: "ai-logs", label: "AI Logs", active: current_tab == "ai-logs" },
     { id: "debug", label: "Content Debug", active: current_tab == "debug" }
   ]
@@ -196,7 +198,15 @@
   </div>
 
   <%# ════════════════════════════════════════════════════════════════════
-      TAB 2: AI Logs
+      TAB 2: Research Briefing
+      Thematic research dossier for writers
+      ════════════════════════════════════════════════════════════════════ %>
+  <div class="tab-pane <%= 'active' if current_tab == 'research' %>">
+    <%= render "admin/posts/research_briefing", post: @post %>
+  </div>
+
+  <%# ════════════════════════════════════════════════════════════════════
+      TAB 3: AI Logs
       Phase 1/2 prompts & responses, tool logs
       ════════════════════════════════════════════════════════════════════ %>
   <div class="tab-pane <%= 'active' if current_tab == 'ai-logs' %>">

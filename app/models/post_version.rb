@@ -44,7 +44,7 @@ class PostVersion < ApplicationRecord
   belongs_to :superseded_by_processing_run, class_name: "ProcessingRun", optional: true
 
   SNAPSHOT_FIELDS = %w[
-    title subtitle structured_content research_context outline
+    title subtitle structured_content research_context outline research_briefing
     image_caption featured_content_media_id featured_image_source_url
     generation_status user_prompt
   ].freeze

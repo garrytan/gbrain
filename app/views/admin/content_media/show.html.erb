@@ -180,6 +180,70 @@
         </div>
       </div>
 
+      <%# AI Generation details (for auto-generated images) %>
+      <% source_meta = @content_source&.metadata || {} %>
+      <% media_meta = @media.metadata || {} %>
+      <% if source_meta["auto_generated"] || media_meta["auto_generated"] %>
+        <div class="card p-4 mb-4">
+          <h2 class="text-sm font-semibold mb-3">AI Generation</h2>
+          <div class="detail-grid">
+            <span class="detail-label">Model</span>
+            <span class="detail-value"><%= source_meta["model"] || "unknown" %></span>
+
+            <% if media_meta["width"] && media_meta["height"] %>
+              <span class="detail-label">Dimensions</span>
+              <span class="detail-value"><%= media_meta["width"] %> &times; <%= media_meta["height"] %></span>
+            <% end %>
+
+            <% if @media.file.attached? %>
+              <span class="detail-label">File size</span>
+              <span class="detail-value"><%= number_to_human_size(@media.file.blob.byte_size) %></span>
+            <% end %>
+
+            <% if source_meta["post_id"] %>
+              <span class="detail-label">Generated for</span>
+              <span class="detail-value">
+                <% gen_post = Post.find_by(id: source_meta["post_id"]) %>
+                <% if gen_post %>
+                  <%= link_to gen_post.title.to_s.truncate(80), edit_admin_post_path(gen_post), class: "link" %>
+                <% else %>
+                  Post #<%= source_meta["post_id"] %>
+                <% end %>
+              </span>
+            <% end %>
+          </div>
+
+          <% concept = source_meta["concept"].presence || media_meta["concept"] %>
+          <% if concept.present? %>
+            <div style="margin-top: 12px;">
+              <div class="detail-label" style="margin-bottom: 4px;">Image Concept</div>
+              <div style="background: var(--fog); border: 1px solid var(--fog-dark); border-radius: 4px; padding: 12px; font-size: 13px; line-height: 1.6; color: var(--earth-mid); white-space: pre-wrap;"><%= concept %></div>
+            </div>
+          <% end %>
+
+          <% if source_meta["prompt"].present? %>
+            <details style="margin-top: 12px;">
+              <summary class="detail-label" style="cursor: pointer; margin-bottom: 4px;">Full Prompt</summary>
+              <div class="transcript-block" style="max-height: 300px; font-size: 12px; margin-top: 4px;"><%= source_meta["prompt"] %></div>
+            </details>
+          <% end %>
+
+          <% if source_meta["api_parameters"].present? %>
+            <details style="margin-top: 12px;">
+              <summary class="detail-label" style="cursor: pointer; margin-bottom: 4px;">API Parameters</summary>
+              <div class="transcript-block" style="max-height: 200px; font-size: 12px; margin-top: 4px;"><%= JSON.pretty_generate(source_meta["api_parameters"]) %></div>
+            </details>
+          <% end %>
+
+          <% if source_meta["api_response"].present? %>
+            <details style="margin-top: 12px;">
+              <summary class="detail-label" style="cursor: pointer; margin-bottom: 4px;">API Response</summary>
+              <div class="transcript-block" style="max-height: 300px; font-size: 12px; margin-top: 4px;"><%= JSON.pretty_generate(source_meta["api_response"]) %></div>
+            </details>
+          <% end %>
+        </div>
+      <% end %>
+
       <%# Transcript %>
       <% if @media.full_transcript.present? %>
         <div class="transcript-section">
