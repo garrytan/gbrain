@@ -3758,8 +3758,8 @@ CREATE TABLE public.users (
     sign_in_count integer DEFAULT 0 NOT NULL,
     last_sign_in_at timestamp(6) without time zone,
     profile_embedding public.vector(1536),
-    contributing_writer boolean DEFAULT false NOT NULL,
-    event_notifications boolean DEFAULT true NOT NULL
+    event_notifications boolean DEFAULT true NOT NULL,
+    contributing_writer boolean DEFAULT false NOT NULL
 );
 
 
@@ -3832,8 +3832,8 @@ CREATE TABLE public.x_accounts (
     metadata jsonb DEFAULT '{}'::jsonb,
     organization_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
+    user_id character varying,
     username character varying NOT NULL,
-    user_id bigint,
     writer_id bigint
 );
 

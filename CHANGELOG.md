@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **Inbox "Send All" stuck detail pane** — `handleSendQueued` now updates `detail.status` to `'sending'` so polling kicks in and the sending overlay appears on the selected conversation
 - **Inbox reply generation bottom pane vanishing** — `showDraft` condition broadened to cover all non-sent statuses, preventing the draft pane from disappearing during the `generating` → `generated` transition
+- **Emoji char count parity** — TypeScript `weightedCharCount` now uses Unicode `\p{Emoji_Presentation}` regex matching the Ruby implementation, fixing edge-case disagreements on flags, skin tones, and keycap emoji
+- **PostToXModal double-submit** — both "Post Now" and "Schedule" buttons now disable when either action is in flight, preventing concurrent requests
+
+### Added
+- **weightedCharCount tests** — new test suite covering ASCII, URLs, basic emoji, flag sequences, skin tone modifiers, VS16 emoji, keycap sequences, and mixed content
 
 ## [1.12.3.0] - 2026-03-03
 

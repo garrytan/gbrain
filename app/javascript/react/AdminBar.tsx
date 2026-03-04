@@ -396,15 +396,15 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
 }
 
 // Weighted character count matching X/Twitter's t.co rules
-function weightedCharCount(text: string): number {
+// Matches Ruby XThread.weighted_char_count (app/models/x_thread.rb)
+const EMOJI_RE = /\p{Emoji_Presentation}|\p{Emoji}\uFE0F/u;
+
+export function weightedCharCount(text: string): number {
   // Replace URLs with 23-char placeholder
   const normalized = text.replace(/https?:\/\/\S+/g, 'x'.repeat(23));
   let count = 0;
   for (const char of normalized) {
-    // Emoji detection: code points above 0x1F000 or specific ranges
-    const code = char.codePointAt(0) || 0;
-    const isEmoji = code >= 0x1F000 || (code >= 0x2600 && code <= 0x27BF) || (code >= 0xFE00 && code <= 0xFE0F);
-    count += isEmoji ? 2 : 1;
+    count += EMOJI_RE.test(char) ? 2 : 1;
   }
   return count;
 }
@@ -553,7 +553,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
               loading={actionLoading === 'post_now'}
               loadingText="Posting..."
               className="px-4 py-2 font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors text-sm"
-              disabled={isOverLimit}
+              disabled={isOverLimit || !!actionLoading}
             >
               Post Now
             </ActionButton>
@@ -562,7 +562,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
               loading={actionLoading === 'schedule'}
               loadingText="Scheduling..."
               className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
-              disabled={!scheduledAt || isOverLimit}
+              disabled={!scheduledAt || isOverLimit || !!actionLoading}
             >
               Schedule
             </ActionButton>

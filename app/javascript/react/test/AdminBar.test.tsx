@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 
@@ -1838,5 +1838,58 @@ describe('AdminBar', () => {
         expect(screen.getByText('Could not generate tweet')).toBeInTheDocument();
       });
     });
+  });
+});
+
+describe('weightedCharCount', () => {
+  let weightedCharCount: (text: string) => number;
+
+  beforeAll(async () => {
+    const mod = await import('../AdminBar');
+    weightedCharCount = mod.weightedCharCount;
+  });
+
+  it('counts ASCII characters as 1 each', () => {
+    expect(weightedCharCount('hello')).toBe(5);
+  });
+
+  it('counts empty string as 0', () => {
+    expect(weightedCharCount('')).toBe(0);
+  });
+
+  it('replaces URLs with 23-char placeholder', () => {
+    expect(weightedCharCount('https://example.com')).toBe(23);
+    expect(weightedCharCount('see https://example.com here')).toBe(4 + 23 + 5);
+  });
+
+  it('counts basic emoji as 2', () => {
+    expect(weightedCharCount('😀')).toBe(2);
+    expect(weightedCharCount('hi 😀')).toBe(5);
+  });
+
+  it('counts flag sequences per code point (2 regional indicators × 2 each)', () => {
+    // 🇺🇸 = U+1F1FA + U+1F1F8, both Emoji_Presentation → 2+2=4
+    expect(weightedCharCount('🇺🇸')).toBe(4);
+  });
+
+  it('counts skin tone modified emoji per code point', () => {
+    // 👍🏽 = U+1F44D + U+1F3FD, both Emoji_Presentation → 2+2=4
+    expect(weightedCharCount('👍🏽')).toBe(4);
+  });
+
+  it('counts text-style emoji with VS16', () => {
+    // ☀️ = U+2600 + U+FE0F — neither is Emoji_Presentation → 1+1=2
+    expect(weightedCharCount('☀️')).toBe(2);
+  });
+
+  it('counts keycap sequences per code point', () => {
+    // 1️⃣ = U+0031 + U+FE0F + U+20E3 — none are Emoji_Presentation → 1+1+1=3
+    expect(weightedCharCount('1️⃣')).toBe(3);
+  });
+
+  it('handles mixed content', () => {
+    const text = 'Hello 😀 https://example.com';
+    // "Hello " = 6, 😀 = 2, " " = 1, URL = 23
+    expect(weightedCharCount(text)).toBe(6 + 2 + 1 + 23);
   });
 });
