@@ -397,6 +397,16 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
   );
 }
 
+/** Format a Date as "YYYY-MM-DDTHH:MM" in local time (for datetime-local inputs) */
+export function formatLocalDatetime(date: Date): string {
+  const y = date.getFullYear();
+  const mo = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  const h = String(date.getHours()).padStart(2, '0');
+  const mi = String(date.getMinutes()).padStart(2, '0');
+  return `${y}-${mo}-${d}T${h}:${mi}`;
+}
+
 // Weighted character count matching X/Twitter's t.co rules
 // Matches Ruby XThread.weighted_char_count (app/models/x_thread.rb)
 const EMOJI_RE = /\p{Emoji_Presentation}|\p{Emoji}\uFE0F/u;
@@ -471,7 +481,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
         const res = await fetch(`/admin/x_threads/${threadId}/schedule`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-          body: JSON.stringify({ scheduled_at: scheduledAt }),
+          body: JSON.stringify({ scheduled_at: new Date(scheduledAt).toISOString() }),
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
@@ -533,13 +543,30 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
 
           {/* Schedule picker */}
           <div className="border-t border-white/10 pt-4">
-            <label className="text-xs opacity-60 block mb-1.5">Schedule for (optional)</label>
+            <label className="text-xs opacity-60 block mb-2">Schedule for (optional)</label>
+            <div className="flex flex-wrap gap-2 mb-2">
+              {[
+                { label: 'In 1hr', offset: () => new Date(Date.now() + 1 * 60 * 60 * 1000) },
+                { label: 'In 3hrs', offset: () => new Date(Date.now() + 3 * 60 * 60 * 1000) },
+                { label: 'Tomorrow 9 AM', offset: () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d; } },
+                { label: 'Tomorrow 6 PM', offset: () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(18, 0, 0, 0); return d; } },
+              ].map(({ label, offset }) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => setScheduledAt(formatLocalDatetime(offset()))}
+                  className="text-xs px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white transition-colors"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <input
               type="datetime-local"
               value={scheduledAt}
               onChange={(e) => setScheduledAt(e.target.value)}
               className="text-sm px-3 py-2 rounded bg-white/10 border border-white/20 text-white w-full focus:outline-none focus:border-white/40 transition-colors"
-              min={new Date().toISOString().slice(0, 16)}
+              min={formatLocalDatetime(new Date())}
             />
           </div>
 

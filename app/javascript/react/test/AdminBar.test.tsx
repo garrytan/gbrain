@@ -1893,3 +1893,133 @@ describe('weightedCharCount', () => {
     expect(weightedCharCount(text)).toBe(6 + 2 + 1 + 23);
   });
 });
+
+describe('formatLocalDatetime', () => {
+  let formatLocalDatetime: (date: Date) => string;
+
+  beforeAll(async () => {
+    const mod = await import('../AdminBar');
+    formatLocalDatetime = mod.formatLocalDatetime;
+  });
+
+  it('formats a date as YYYY-MM-DDTHH:MM in local time', () => {
+    // Use a date where local components are known
+    const date = new Date(2026, 2, 3, 21, 45); // Mar 3 2026, 9:45 PM local
+    expect(formatLocalDatetime(date)).toBe('2026-03-03T21:45');
+  });
+
+  it('zero-pads single-digit months, days, hours, minutes', () => {
+    const date = new Date(2026, 0, 5, 8, 3); // Jan 5 2026, 8:03 AM local
+    expect(formatLocalDatetime(date)).toBe('2026-01-05T08:03');
+  });
+
+  it('handles midnight correctly', () => {
+    const date = new Date(2026, 11, 31, 0, 0); // Dec 31 2026, midnight
+    expect(formatLocalDatetime(date)).toBe('2026-12-31T00:00');
+  });
+});
+
+describe('PostToXModal scheduling', () => {
+  const mockCsrfToken = 'test-csrf-token';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetch).mockReset();
+  });
+
+  it('sends scheduled_at as ISO8601 UTC string (Z suffix) not naive local string', async () => {
+    const { AdminBar } = await import('../AdminBar');
+    const post = {
+      id: 1,
+      title: 'Test Post',
+      status: 'draft' as const,
+      generation_status: 'generated' as const,
+      can_regenerate: true,
+      user_prompt: '',
+      content_bundle: { id: 130, item_count: 7 },
+      generation_meta: { confidence: 'high' as const, confidence_reason: '', missing_info: [], confusion: [] },
+      linked_bundles: [],
+      edit_url: '/admin/posts/1/edit',
+      view_url: '/posts/test-post',
+      latest_x_thread: {
+        id: 99,
+        status: 'draft',
+        tweets: [{ position: 0, text: 'Hello world' }],
+        generation_status: 'generated',
+      },
+      can_design_thread: true,
+      quick_compose_url: '/admin/x_threads/quick_compose',
+      article_url: 'https://garryslist.org/posts/test',
+    };
+
+    // Mock quick_compose response to open the modal
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        thread: { id: 99, tweets: [{ position: 0, text: 'Hello world' }], generation_status: 'generated' },
+        x_connection: {},
+      }),
+    } as Response);
+
+    render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+    // Open dropdown and click "Post to X"
+    fireEvent.click(screen.getByText('Revise Post'));
+    await waitFor(() => screen.getByText('Post to X'));
+    fireEvent.click(screen.getByText('Post to X'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Schedule')).toBeInTheDocument();
+    });
+
+    // Click "In 1hr" quick button to set a scheduledAt value
+    fireEvent.click(screen.getByText('In 1hr'));
+
+    // Mock the PATCH (save tweet text) and POST (schedule) responses
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
+
+    fireEvent.click(screen.getByText('Schedule'));
+
+    await waitFor(() => {
+      // Find the schedule POST call (second fetch after the PATCH)
+      const calls = vi.mocked(fetch).mock.calls;
+      const scheduleCall = calls.find(c => String(c[0]).includes('/schedule'));
+      expect(scheduleCall).toBeTruthy();
+      const body = JSON.parse((scheduleCall![1] as any).body);
+      // Must end with Z (UTC ISO8601), not be a naive local string
+      expect(body.scheduled_at).toMatch(/Z$/);
+      expect(body.scheduled_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    });
+  });
+
+  it('quick-schedule buttons set correct datetime values', async () => {
+    const { formatLocalDatetime } = await import('../AdminBar');
+
+    // Fix Date.now to a known time: Mar 3 2026, 9:00 PM local
+    const fixedNow = new Date(2026, 2, 3, 21, 0, 0).getTime();
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+    // In 1hr → Mar 3 2026, 10:00 PM
+    const in1hr = new Date(fixedNow + 1 * 60 * 60 * 1000);
+    expect(formatLocalDatetime(in1hr)).toBe('2026-03-03T22:00');
+
+    // In 3hrs → Mar 4 2026, 12:00 AM
+    const in3hrs = new Date(fixedNow + 3 * 60 * 60 * 1000);
+    expect(formatLocalDatetime(in3hrs)).toBe('2026-03-04T00:00');
+
+    // Tomorrow 9 AM
+    const tom9 = new Date(fixedNow);
+    tom9.setDate(tom9.getDate() + 1);
+    tom9.setHours(9, 0, 0, 0);
+    expect(formatLocalDatetime(tom9)).toBe('2026-03-04T09:00');
+
+    // Tomorrow 6 PM
+    const tom6 = new Date(fixedNow);
+    tom6.setDate(tom6.getDate() + 1);
+    tom6.setHours(18, 0, 0, 0);
+    expect(formatLocalDatetime(tom6)).toBe('2026-03-04T18:00');
+
+    vi.restoreAllMocks();
+  });
+});

@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.3.0] - 2026-03-04
+
+### Fixed
+- **Schedule post timezone bug** — "Post to X" modal sent naive local datetime strings to the server, which parsed them as UTC. A valid future time in Pacific could appear "in the past" in UTC. Now sends ISO8601 with explicit UTC offset, matching the XThreadDesigner's existing correct behavior.
+- **Date picker min attribute** — `min` attribute on the schedule datetime input used `toISOString()` (UTC), making the minimum appear ~8 hours ahead of local time. Now formats in local time via `formatLocalDatetime` helper.
+
+### Added
+- **Quick-schedule buttons** — "In 1hr", "In 3hrs", "Tomorrow 9 AM", "Tomorrow 6 PM" pill buttons in the "Post to X" modal for fast one-tap scheduling without fiddling with the date picker.
+
 ## [1.13.2.0] - 2026-03-03
 
 ### Added
