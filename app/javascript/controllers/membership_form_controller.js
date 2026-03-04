@@ -371,7 +371,7 @@ export default class extends Controller {
   }
 
   // Intercept form submit to validate all steps (catches localStorage restore with missing fields)
-  validateAndSubmit(event) {
+  async validateAndSubmit(event) {
     // Check step 0 required fields: name (if present) and location
     const nameField = this.element.querySelector("[name='user[name]']")
     const locationField = this.element.querySelector("[name='membership[location]']")
@@ -392,6 +392,37 @@ export default class extends Controller {
       setTimeout(() => field.classList.remove("ring-2", "ring-bridge/50"), 2000)
 
       this.showContinueTooltip(`Please fill in ${label} before submitting.`)
+      return
+    }
+
+    // Name gate: block if warning showing without confirmation
+    if (this.hasFullNameTarget) {
+      const container = this.fullNameTarget.parentElement
+      const warning = container?.querySelector("[data-name-gate-warning]")
+      if (warning && !warning.querySelector(".name-gate-confirm")?.checked) {
+        event.preventDefault()
+        this.showStep(0)
+        return
+      }
+    }
+
+    // Name gate: validate if not yet validated (e.g. localStorage restore skipped step 0)
+    if (this.hasFullNameTarget && this.fullNameTarget.value.trim() && !this.nameGateValidatedValue && !this.nameGateConfirmed) {
+      event.preventDefault()
+      const name = this.fullNameTarget.value.trim()
+      const result = await validateName(name)
+      this.nameGateValidatedValue = name
+
+      if (!result.valid) {
+        this.showStep(0)
+        const container = this.fullNameTarget.parentElement
+        renderNameWarning(container, result, {
+          onConfirm: () => { this.nameGateConfirmed = true }
+        })
+        return
+      }
+      // Valid — re-submit
+      this.element.requestSubmit()
       return
     }
 

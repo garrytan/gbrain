@@ -312,12 +312,14 @@ class UserTest < ActiveSupport::TestCase
     refute user.name_flagged
   end
 
-  test "check_name_flag preserves existing reason" do
+  test "check_name_flag updates reason and timestamp on re-flag" do
     user = users(:verified_user)
-    user.update_columns(name_flagged: true, name_flag_reason: "confirmed_by_user", name_flagged_at: 1.day.ago)
+    old_time = 1.day.ago
+    user.update_columns(name_flagged: true, name_flag_reason: "confirmed_by_user", name_flagged_at: old_time)
     user.update!(name: "Madonna")
     assert user.name_flagged
-    assert_equal "confirmed_by_user", user.name_flag_reason
+    assert_equal "single_name", user.name_flag_reason
+    assert user.name_flagged_at > old_time
   end
 
   test "check_name_flag flags on create via OAuth with single name" do

@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.1.1] - 2026-03-04
+
+### Fixed
+- **Name gate: validateAndSubmit() bypass** — The membership form's final submit handler now runs name validation, preventing bypass via localStorage-restored state that skips step 0.
+- **Name gate: stale timestamps on re-flag** — `check_name_flag` now always updates `name_flag_reason` and `name_flagged_at` when re-flagging, instead of preserving first-flag values.
+
 ## [1.14.1.0] - 2026-03-04
 
 ### Added

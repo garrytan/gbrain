@@ -273,12 +273,12 @@ class User < ApplicationRecord
     cleaned = name.to_s.strip
     if NameValidationService.non_latin_name?(cleaned)
       self.name_flagged = true
-      self.name_flag_reason ||= "non_latin_name"
-      self.name_flagged_at ||= Time.current
+      self.name_flag_reason = "non_latin_name"
+      self.name_flagged_at = Time.current
     elsif cleaned.split(/[\s\-]/).size < 2
       self.name_flagged = true
-      self.name_flag_reason ||= "single_name"
-      self.name_flagged_at ||= Time.current
+      self.name_flag_reason = "single_name"
+      self.name_flagged_at = Time.current
     end
   end
 
