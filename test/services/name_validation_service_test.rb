@@ -35,6 +35,18 @@ class NameValidationServiceTest < ActiveSupport::TestCase
     refute NameValidationService.non_latin_name?("")
   end
 
+  test "non_latin_name? returns false for hyphenated apostrophe name" do
+    refute NameValidationService.non_latin_name?("O'Brien-Smith")
+  end
+
+  test "non_latin_name? returns true for mostly CJK name" do
+    assert NameValidationService.non_latin_name?("张伟明")
+  end
+
+  test "non_latin_name? returns true for CJK with minor Latin" do
+    assert NameValidationService.non_latin_name?("田中太郎 A")
+  end
+
   # ─── validate fast-paths ───────────────────────────────────
 
   test "validate returns too_short for nil" do

@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
 import autosize from "autosize"
+
+// Mock name_gate module before importing controller
+vi.mock("lib/name_gate", () => ({
+  validateName: vi.fn(() => Promise.resolve({ valid: true, reason: "valid", message: "" })),
+  renderNameWarning: vi.fn(),
+  clearNameWarning: vi.fn()
+}))
+
 import MembershipFormController from "./membership_form_controller"
+import { validateName, renderNameWarning } from "lib/name_gate"
 
 const STORAGE_KEY = "garryslist_membership_draft"
 
@@ -29,7 +38,7 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
 
       <!-- Step 0: Name + Location -->
       <div data-membership-form-target="step">
-        ${showNameField ? `<input name="user[name]" data-membership-form-target="fullName" value="${fieldValues.full_name || ''}" required>` : ''}
+        ${showNameField ? `<div data-membership-form-target="nameContainer"><input name="user[name]" data-membership-form-target="fullName" value="${fieldValues.full_name || ''}" required><input type="hidden" name="name_flagged" value="" data-membership-form-target="nameFlagged"></div>` : ''}
         <input name="membership[location]" data-membership-form-target="locationInput" value="${fieldValues.location || ''}">
         ${showTos ? `<div class="mt-4"><label><input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" data-action="change->membership-form#saveToStorage"> I accept the Terms of Service</label></div>` : ''}
       </div>
@@ -2035,6 +2044,101 @@ describe("MembershipFormController", () => {
 
       expect(event.preventDefault).toHaveBeenCalled()
       expect(controller.currentValue).toBe(0)
+    })
+  })
+
+  describe("name gate in validateAndSubmit", () => {
+    it("blocks submit when name gate warning showing without confirmation", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true, fieldValues: { full_name: "Test User" } }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      // Fill location so it passes that check
+      document.querySelector("[name='membership[location]']").value = "123 Main St, SF"
+
+      // Simulate a name gate warning element in the DOM (unchecked)
+      const nameContainer = document.querySelector("[data-membership-form-target='nameContainer']")
+      const warning = document.createElement("div")
+      warning.setAttribute("data-name-gate-warning", "true")
+      warning.innerHTML = '<input type="checkbox" class="name-gate-confirm">'
+      nameContainer.appendChild(warning)
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(controller.currentValue).toBe(0)
+    })
+
+    it("allows submit when name gate warning confirmed", async () => {
+      const el = await startApp(buildFormHTML({ showNameField: true, fieldValues: { full_name: "Test User" } }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='membership[location]']").value = "123 Main St, SF"
+
+      // Simulate a confirmed name gate warning
+      const nameContainer = document.querySelector("[data-membership-form-target='nameContainer']")
+      const warning = document.createElement("div")
+      warning.setAttribute("data-name-gate-warning", "true")
+      warning.innerHTML = '<input type="checkbox" class="name-gate-confirm" checked>'
+      nameContainer.appendChild(warning)
+      controller.nameGateConfirmed = true
+      controller.nameGateValidatedValue = "Test User"
+
+      const event = { preventDefault: vi.fn() }
+      controller.validateAndSubmit(event)
+
+      // Should NOT prevent default (allows submit to proceed)
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    })
+
+    it("disables submit button during async name validation", async () => {
+      // Make validateName return a pending promise we control
+      let resolveValidation
+      validateName.mockImplementationOnce(() => new Promise(r => { resolveValidation = r }))
+
+      const el = await startApp(buildFormHTML({ showNameField: true, fieldValues: { full_name: "Test User" } }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='membership[location]']").value = "123 Main St, SF"
+
+      const submitBtn = document.querySelector("[data-membership-form-target='submitButton']")
+      const event = { preventDefault: vi.fn() }
+      const submitPromise = controller.validateAndSubmit(event)
+
+      // Button should be disabled while validating
+      expect(submitBtn.disabled).toBe(true)
+      expect(submitBtn.textContent).toBe("Checking...")
+
+      // Resolve with invalid to trigger re-enable
+      resolveValidation({ valid: false, reason: "suspicious_name", message: "Please confirm" })
+      await submitPromise
+
+      expect(submitBtn.disabled).toBe(false)
+    })
+
+    it("sets nameFlagged hidden field on confirm", async () => {
+      validateName.mockImplementationOnce(() => Promise.resolve({ valid: false, reason: "suspicious_name", message: "Please confirm" }))
+
+      const el = await startApp(buildFormHTML({ showNameField: true, fieldValues: { full_name: "Test User" } }))
+      const controller = getController(el)
+      controller.showStep(4)
+
+      document.querySelector("[name='membership[location]']").value = "123 Main St, SF"
+
+      const event = { preventDefault: vi.fn() }
+      await controller.validateAndSubmit(event)
+
+      // renderNameWarning should have been called with onConfirm callback
+      expect(renderNameWarning).toHaveBeenCalled()
+      const onConfirmCallback = renderNameWarning.mock.calls[0][2].onConfirm
+      onConfirmCallback()
+
+      const hiddenField = document.querySelector("[name='name_flagged']")
+      expect(hiddenField.value).toBe("1")
+      expect(controller.nameGateConfirmed).toBe(true)
     })
   })
 })

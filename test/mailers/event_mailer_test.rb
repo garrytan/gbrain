@@ -313,6 +313,15 @@ class EventMailerTest < ActionMailer::TestCase
     assert_match "Hey there", html_body
   end
 
+  test "you_should_meet renders 'coming up soon' when event_date is nil" do
+    ysm_email = event_meeting_emails(:admin_user_ysm_email)
+    ysm_email.event.update_column(:event_date, nil)
+    email = EventMailer.you_should_meet(ysm_email.reload)
+    html_body = email.html_part.body.to_s
+
+    assert_match "is coming up soon", html_body
+  end
+
   # ─── {{location}} in drip emails ───────────────────────
 
   test "location variable works in drip templates" do

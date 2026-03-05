@@ -99,7 +99,7 @@ const ENCOURAGEMENTS = {
 export default class extends Controller {
   static targets = [
     "step", "progress", "prevButton", "nextButton", "submitButton",
-    "locationInput", "fullName", "tosCheckbox", "navTos",
+    "locationInput", "fullName", "nameFlagged", "tosCheckbox", "navTos",
     // Civic issues targets
     "civicIssuesText", "civicIssuesCount",
     // Essay targets
@@ -410,18 +410,36 @@ export default class extends Controller {
     if (this.hasFullNameTarget && this.fullNameTarget.value.trim() && !this.nameGateValidatedValue && !this.nameGateConfirmed) {
       event.preventDefault()
       const name = this.fullNameTarget.value.trim()
+
+      // Disable submit to prevent rapid-click bypass (abort returns valid)
+      if (this.hasSubmitButtonTarget) {
+        this.submitButtonTarget.disabled = true
+        this.submitButtonTarget.dataset.originalText = this.submitButtonTarget.textContent
+        this.submitButtonTarget.textContent = "Checking..."
+      }
+
       const result = await validateName(name)
       this.nameGateValidatedValue = name
 
       if (!result.valid) {
+        // Re-enable button so user can submit after confirming
+        if (this.hasSubmitButtonTarget) {
+          this.submitButtonTarget.disabled = false
+          this.submitButtonTarget.textContent = this.submitButtonTarget.dataset.originalText || "Submit"
+        }
         this.showStep(0)
         const container = this.fullNameTarget.parentElement
         renderNameWarning(container, result, {
-          onConfirm: () => { this.nameGateConfirmed = true }
+          onConfirm: () => {
+            this.nameGateConfirmed = true
+            if (this.hasNameFlaggedTarget) {
+              this.nameFlaggedTarget.value = "1"
+            }
+          }
         })
         return
       }
-      // Valid — re-submit
+      // Valid — re-submit (leave button disabled, form is submitting)
       this.element.requestSubmit()
       return
     }

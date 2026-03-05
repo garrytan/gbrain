@@ -2024,6 +2024,79 @@ describe('AdminBar', () => {
       const matches = textarea.value.match(/Address missing info: author name/g);
       expect(matches).toHaveLength(1);
     });
+
+    it('substring match does not block different instruction', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: ['conflicting dates'],
+          confusion: ['dates'],
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Click missing info first (adds "Address missing info: conflicting dates")
+      fireEvent.click(screen.getByTestId('quality-missing-item'));
+      // Click unclear item (adds "Clarify: dates") — should NOT be blocked by substring match
+      fireEvent.click(screen.getByTestId('quality-unclear-item'));
+
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/) as HTMLTextAreaElement;
+      expect(textarea.value).toContain('Address missing info: conflicting dates');
+      expect(textarea.value).toContain('Clarify: dates');
+    });
+  });
+
+  describe('SourceFinder polling error handling', () => {
+    it('stops polling after 5 consecutive errors', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        search_sources_url: '/admin/posts/1/search_sources',
+        search_sources_status_url: '/admin/posts/1/search_sources_status',
+      });
+
+      // Use mockImplementation to track ALL fetch calls and control responses
+      let fetchCallCount = 0;
+      vi.mocked(fetch).mockImplementation(async (url) => {
+        fetchCallCount++;
+        if (fetchCallCount === 1) {
+          // Initial POST to search_sources
+          return { ok: true, json: async () => ({ search_id: 'test-123' }) } as Response;
+        }
+        // All subsequent calls (polling) fail
+        throw new Error('Network error');
+      });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      const searchBtn = await screen.findByTestId('source-finder-search-btn');
+      const textarea = screen.getByTestId('source-finder-query') as HTMLTextAreaElement;
+
+      await act(async () => {
+        fireEvent.change(textarea, { target: { value: 'test query' } });
+      });
+
+      expect(searchBtn).not.toBeDisabled();
+
+      await act(async () => {
+        fireEvent.click(searchBtn);
+      });
+
+      // Verify POST was made
+      expect(fetchCallCount).toBeGreaterThanOrEqual(1);
+
+      // 5 polls * 2s interval = ~10s with real timers
+      // Component renders: "Search failed: {errorMsg}"
+      await waitFor(() => {
+        expect(screen.getByTestId('source-finder-error')).toBeInTheDocument();
+      }, { timeout: 15000 });
+
+      expect(screen.getByTestId('source-finder-error').textContent).toContain('Connection lost');
+      // Verify at least 6 fetch calls (1 POST + 5 polling failures)
+      expect(fetchCallCount).toBeGreaterThanOrEqual(6);
+    }, 20000);
   });
 });
 

@@ -1,7 +1,7 @@
 People you should meet
 ======================
 
-Hey <%= @first_name %> — <%= @event.name %><% if @is_today %> is happening today!<% elsif @event.event_date %> is coming up on <%= @event.event_date.strftime("%A, %B %d") %>.<% end %> We matched you with some people we think you'd enjoy meeting.
+Hey <%= @first_name %> — <%= @event.name %><% if @is_today %> is happening today!<% elsif @event.event_date %> is coming up on <%= @event.event_date.strftime("%A, %B %d") %>.<% else %> is coming up soon.<% end %> We matched you with some people we think you'd enjoy meeting.
 
 <%= @group.name %>
 <%= @group.connection_theme %>

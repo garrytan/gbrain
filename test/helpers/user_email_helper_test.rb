@@ -53,11 +53,27 @@ class UserEmailHelperTest < ActionView::TestCase
     assert_includes result, "utm_medium=email"
   end
 
+  test "html version resolves captioned media tags without showing caption" do
+    result = body_to_html("Before\n{{media:999|Photo of City Hall}}\nAfter")
+    refute_includes result, "{{media:"
+    refute_includes result, "Photo of City Hall"
+    assert_includes result, "Before"
+    assert_includes result, "After"
+  end
+
   # --- body_to_text tests ---
 
   test "text version strips media tags" do
     result = body_to_text("Before\n{{media:123}}\nAfter")
     refute_includes result, "{{media:"
+    assert_includes result, "Before"
+    assert_includes result, "After"
+  end
+
+  test "text version strips media tags with captions" do
+    result = body_to_text("Before\n{{media:42|Photo of City Hall}}\nAfter")
+    refute_includes result, "{{media:"
+    refute_includes result, "Photo of City Hall"
     assert_includes result, "Before"
     assert_includes result, "After"
   end

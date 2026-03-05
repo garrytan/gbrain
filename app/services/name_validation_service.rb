@@ -41,11 +41,11 @@ class NameValidationService
   # Check if name contains primarily non-Latin characters.
   # Used by User model callback (fast-path, no LLM) and the full validate() method.
   def self.non_latin_name?(name)
-    latin_chars = name.scan(/[\p{Latin}\s\-'.]+/).join.length
-    total_significant = name.gsub(/[\s\-'.]+/, "").length
-    return false if total_significant == 0
+    latin_chars = name.scan(/\p{Latin}/).length
+    total_chars = name.gsub(/[\s\-'.]+/, "").length
+    return false if total_chars == 0
 
-    latin_chars.to_f / (total_significant + name.count(" \\-'.")) < 0.5
+    latin_chars.to_f / total_chars < 0.5
   end
 
   # Full validation: fast-path checks + LLM classification.

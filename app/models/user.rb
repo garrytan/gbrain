@@ -279,6 +279,10 @@ class User < ApplicationRecord
       self.name_flagged = true
       self.name_flag_reason = "single_name"
       self.name_flagged_at = Time.current
+    else
+      self.name_flagged = false
+      self.name_flag_reason = nil
+      self.name_flagged_at = nil
     end
   end
 

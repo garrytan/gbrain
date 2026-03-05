@@ -274,6 +274,7 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
       // Timeout after 3 minutes of polling (LLM calls can take ~90s)
       const maxPolls = 90; // 90 polls * 2s = 3 min
       let pollCount = 0;
+      let consecutiveErrors = 0;
 
       // Start polling for results
       pollingRef.current = window.setInterval(async () => {
@@ -291,6 +292,7 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
             headers: { 'Accept': 'application/json' },
           });
           const statusData = await statusResponse.json();
+          consecutiveErrors = 0;
 
           if (statusData.status === 'complete') {
             stopPolling();
@@ -305,7 +307,12 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
           }
           // 'searching' and 'not_found' continue polling
         } catch {
-          // Silently retry on network errors during polling
+          consecutiveErrors++;
+          if (consecutiveErrors >= 5) {
+            stopPolling();
+            setStatus('failed');
+            setErrorMsg('Connection lost. Please try again.');
+          }
         }
       }, 2000);
     } catch (err) {
@@ -1026,10 +1033,12 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     try { return localStorage.getItem('adminbar-expanded') === '1'; } catch { return false; }
   });
   const toggleExpanded = useCallback(() => {
-    const next = !expanded;
-    setExpanded(next);
-    try { localStorage.setItem('adminbar-expanded', next ? '1' : '0'); } catch { /* noop */ }
-  }, [expanded]);
+    setExpanded(prev => {
+      const next = !prev;
+      try { localStorage.setItem('adminbar-expanded', next ? '1' : '0'); } catch { /* noop */ }
+      return next;
+    });
+  }, []);
 
   // Mobile tab state
   const [activeTab, setActiveTab] = useState<'actions' | 'quality' | 'revise'>('actions');
@@ -1037,7 +1046,8 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   // De-duplicating add-to-revision callback (used by QualityColumn + SourceFinder)
   const handleAddToRevision = useCallback((text: string) => {
     setRevisionInstructions(prev => {
-      if (prev.includes(text)) return prev;
+      const lines = prev ? prev.split('\n') : [];
+      if (lines.some(l => l.trim() === text.trim())) return prev;
       return prev ? `${prev}\n${text}` : text;
     });
   }, []);

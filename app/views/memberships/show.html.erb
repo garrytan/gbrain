@@ -36,6 +36,7 @@
             <h3 class="font-display text-2xl text-earth-dark mb-2">What's your name?</h3>
             <p class="text-sm text-hills mb-4">Garry's List is a real-names-only community. There are lots of places that are anonymous or pseudonymous but this one is not one of those.</p>
             <input type="text" name="user[name]" required placeholder="Your full name" data-membership-form-target="fullName" data-action="input->membership-form#saveToStorage input->membership-form#onNameInput" data-1p-ignore autocomplete="off" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge mb-6">
+            <input type="hidden" name="name_flagged" value="" data-membership-form-target="nameFlagged">
           </div>
         <% end %>
         <h3 class="font-display text-2xl text-earth-dark mb-2">What's your address or nearest cross street?</h3>

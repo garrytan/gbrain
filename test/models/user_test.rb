@@ -312,6 +312,15 @@ class UserTest < ActiveSupport::TestCase
     refute user.name_flagged
   end
 
+  test "check_name_flag clears flag when name becomes valid" do
+    user = users(:verified_user)
+    user.update_columns(name_flagged: true, name_flag_reason: "single_name", name_flagged_at: 1.day.ago)
+    user.update!(name: "Bob Smith")
+    refute user.name_flagged
+    assert_nil user.name_flag_reason
+    assert_nil user.name_flagged_at
+  end
+
   test "check_name_flag updates reason and timestamp on re-flag" do
     user = users(:verified_user)
     old_time = 1.day.ago

@@ -196,11 +196,12 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
     Rails.logger.warn "[StaleJobSweeper] Clearing stale YSM generation for Event##{@event.id} " \
                       "(started #{@event.updated_at.iso8601}, threshold #{STALE_YSM_TIMEOUT.inspect})"
 
-    @event.update_columns(
-      you_should_meet_status: "failed",
-      you_should_meet_progress: "Generation timed out — please retry."
-    )
-    @event.reload
+    rows = Event.where(id: @event.id, you_should_meet_status: %w[generating validating])
+                .update_all(
+                  you_should_meet_status: "failed",
+                  you_should_meet_progress: "Generation timed out — please retry."
+                )
+    @event.reload if rows > 0
   rescue => e
     Rails.logger.error "[StaleJobSweeper] Failed to clear stale YSM generation for Event##{@event.id}: #{e.class}: #{e.message}"
   end

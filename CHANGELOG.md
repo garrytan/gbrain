@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.4.0] - 2026-03-05
+
+### Fixed
+- **Name gate flag never clears** — `check_name_flag` callback now resets `name_flagged`, `name_flag_reason`, and `name_flagged_at` when a user updates their name to a valid value.
+- **Membership form missing name_flagged field** — Added hidden `name_flagged` input and Stimulus target so confirmed name warnings submit the flag to the server.
+- **Rapid-click bypass on name validation** — Submit button disables with "Checking..." during async `validateName()` to prevent double-submission via AbortError short-circuit.
+- **Caption media regex breaks emails** — Updated `body_to_text` and `resolve_media_embeds` regexes to handle `{{media:ID|caption}}` syntax (caption text stripped in both HTML and plain-text emails).
+- **Stale YSM job TOCTOU race** — Replaced `update_columns` with atomic `UPDATE WHERE status IN (generating, validating)` to prevent clearing a freshly-started job.
+- **`non_latin_name?` inflated ratio** — Fixed math where `latin_chars` included spaces/punctuation but `total_chars` stripped them; also fixed backslash in `String#count` pattern.
+- **Meeting area badge renders empty circle** — Added `.present?` guard on meeting area badge in both YSM show and group_show views.
+- **AdminBar `toggleExpanded` stale closure** — Switched to functional updater pattern with empty dependency array.
+- **AdminBar revision dedup false positives** — Changed from substring `.includes()` to line-level comparison so "dates" isn't blocked by existing "conflicting dates" line.
+- **AdminBar polling never stops on errors** — Added consecutive error counter; stops polling and shows "Connection lost" after 5 consecutive failures.
+- **YSM email sentence fragment** — Added `else` clause for nil `event_date` rendering "is coming up soon" in both HTML and plain-text mailer templates.
+
+### Changed
+- **TODOS.md** — Added deferred P1 item for async server-side LLM name validation via `after_commit` job.
+
 ## [1.14.3.1] - 2026-03-05
 
 ### Fixed

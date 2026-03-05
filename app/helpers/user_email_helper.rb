@@ -80,7 +80,7 @@ module UserEmailHelper
     text = body.dup
     text = text.gsub(/\s*—\s*/, ", ")
     text = normalize_bare_domain_urls(text)
-    text = text.gsub(/\{\{media:\d+\}\}\n?/, "")
+    text = text.gsub(/\{\{media:\d+(?:\|[^}]*)?\}\}\n?/, "")
     text = text.gsub(/\*\*([^*]+)\*\*/, '\1')
     text = text.gsub(/__([^_]+)__/, '\1')
     if magic_link_urls[:apply].present?
@@ -186,7 +186,7 @@ module UserEmailHelper
   end
 
   def resolve_media_embeds(html)
-    html.gsub(/\{\{media:(\d+)\}\}/) do
+    html.gsub(/\{\{media:(\d+)(?:\|[^}]*)?\}\}/) do
       media_id = $1.to_i
       media = ContentMedia.find_by(id: media_id)
       if media

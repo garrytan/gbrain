@@ -350,6 +350,35 @@ class Admin::Events::YouShouldMeetControllerTest < ActionDispatch::IntegrationTe
 
   # ═══ group_show ═══
 
+  # ═══ clear_stale_ysm_generation! ═══
+
+  test "generation_status clears stale generating job" do
+    @event.update_columns(you_should_meet_status: "generating", updated_at: 20.minutes.ago)
+    get generation_status_admin_event_you_should_meet_path(@event), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "failed", json["status"]
+    assert_equal "failed", @event.reload.you_should_meet_status
+  end
+
+  test "generation_status does not clear non-stale generating job" do
+    @event.update_columns(you_should_meet_status: "generating", updated_at: 5.minutes.ago)
+    get generation_status_admin_event_you_should_meet_path(@event), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generating", json["status"]
+    assert_equal "generating", @event.reload.you_should_meet_status
+  end
+
+  test "generation_status does not clear ready or failed jobs" do
+    @event.update_columns(you_should_meet_status: "ready", updated_at: 20.minutes.ago)
+    get generation_status_admin_event_you_should_meet_path(@event), as: :json
+    assert_response :success
+    assert_equal "ready", @event.reload.you_should_meet_status
+  end
+
+  # ═══ group_show ═══
+
   test "group_show renders successfully with member details" do
     group = event_meeting_groups(:housing_builders)
     group.update!(member_profiles: [

@@ -6,6 +6,8 @@
     is happening today!
   <% elsif @event.event_date %>
     is coming up on <%= @event.event_date.strftime("%A, %B %d") %>.
+  <% else %>
+    is coming up soon.
   <% end %>
   We matched you with some people we think you'd enjoy meeting.
 </p>
