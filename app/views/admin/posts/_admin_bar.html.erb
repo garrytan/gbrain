@@ -74,4 +74,5 @@
   data-react-component="AdminBar"
   data-context="<%= context %>"
   data-post="<%= post_data.to_json %>"
+  <% if context == :edit %>style="margin: 0 -16px;"<% end %>
 ></div>

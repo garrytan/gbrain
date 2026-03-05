@@ -100,8 +100,17 @@ class PostReingestJobTest < ActiveJob::TestCase
     end
   end
 
-  test "perform does not enqueue GenerateFeaturedImageJob when post already has featured image" do
+  test "perform enqueues GenerateFeaturedImageJob even when post has non-auto-generated featured image" do
     media = @source.content_media.create!(media_type: :photo, processing_status: :complete)
+    @post.update!(featured_content_media_id: media.id)
+
+    assert_enqueued_with(job: GenerateFeaturedImageJob) do
+      PostReingestJob.perform_now(@post.id)
+    end
+  end
+
+  test "perform does not enqueue GenerateFeaturedImageJob when post has auto-generated featured image" do
+    media = @source.content_media.create!(media_type: :photo, processing_status: :complete, metadata: { "auto_generated" => true })
     @post.update!(featured_content_media_id: media.id)
 
     assert_no_enqueued_jobs(only: GenerateFeaturedImageJob) do

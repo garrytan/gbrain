@@ -295,7 +295,7 @@ class PostTest < ActiveSupport::TestCase
     end
   end
 
-  test "enqueue_featured_image_generation skips when featured image exists" do
+  test "enqueue_featured_image_generation enqueues even with outline-set featured image" do
     source = ContentSource.create!(
       source_type: :tweet,
       source_url: "https://x.com/test/#{SecureRandom.hex(4)}"
@@ -303,7 +303,28 @@ class PostTest < ActiveSupport::TestCase
     media = source.content_media.create!(media_type: :photo, processing_status: :complete)
     post = Post.create!(
       author: @author,
-      title: "Post with featured image",
+      title: "Post with outline-set featured image",
+      featured_content_media: media
+    )
+
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [post.id]) do
+      post.enqueue_featured_image_generation
+    end
+  end
+
+  test "enqueue_featured_image_generation skips when featured image is auto-generated" do
+    source = ContentSource.create!(
+      source_type: :ai_generated_image,
+      source_url: "ai-image://#{SecureRandom.uuid}"
+    )
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete,
+      metadata: { "auto_generated" => true }
+    )
+    post = Post.create!(
+      author: @author,
+      title: "Post with auto-generated featured image",
       featured_content_media: media
     )
 

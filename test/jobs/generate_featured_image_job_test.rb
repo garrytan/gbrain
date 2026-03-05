@@ -46,13 +46,20 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
 
   # ─── Guards ───
 
-  test "skips when post already has featured image" do
+  test "runs with outline-set featured image and hero selector can replace it" do
     existing_media = create_media_for_bundle(@bundle)
     @post.update_columns(featured_content_media_id: existing_media.id)
 
-    ImageConceptService.any_instance.expects(:generate).never
+    # Hero selector prefers AI image over the existing outline-set photo
+    HeroImageSelector.any_instance.stubs(:select).returns(nil) # nil → falls back to AI image
 
     GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert @post.featured_content_media_id.present?, "Should have featured image"
+    assert_not_equal existing_media.id, @post.featured_content_media_id, "Should replace outline image with AI image"
+    media = ContentMedia.find(@post.featured_content_media_id)
+    assert_equal "ai_generated", media.metadata["source"]
   end
 
   test "skips when post generation_status is not generated or edited" do
@@ -198,21 +205,38 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
   test "does not overwrite admin-set featured image during job" do
     admin_media = create_media_for_bundle(@bundle)
 
-    # Simulate: admin sets image after AI image generated but before hero selection completes.
-    # We intercept gather_candidates to set the admin image, then let hero selector run.
-    # The post.reload guard in select_and_attach_hero should catch it.
-    GenerateFeaturedImageJob.any_instance.stubs(:gather_candidates).returns([admin_media])
-
-    # HeroImageSelector returns admin_media (single candidate path)
-    # But then the job sets the admin_media's id via update
-    # Simulate admin intervention before final attach
-    @post.update_columns(featured_content_media_id: admin_media.id)
+    # Simulate: admin changes the featured image DURING the job
+    # (between job start and hero selection). The reload guard should
+    # detect that featured_content_media_id changed from its initial value.
+    original_gather = GenerateFeaturedImageJob.instance_method(:gather_candidates)
+    GenerateFeaturedImageJob.any_instance.stubs(:gather_candidates).with do |ai_media|
+      # Admin sets a different image during the job
+      @post.update_columns(featured_content_media_id: admin_media.id)
+      true
+    end.returns([admin_media])
 
     GenerateFeaturedImageJob.perform_now(@post.id)
 
     @post.reload
     # Admin's choice should be preserved
     assert_equal admin_media.id, @post.featured_content_media_id
+  end
+
+  test "hero selector keeps outline image when it scores better than AI" do
+    existing_photo = create_media_for_bundle(@bundle, visual_desc: "Beautiful sunset over Oakland hills")
+    @post.update_columns(featured_content_media_id: existing_photo.id)
+
+    # Hero selector prefers the existing photo
+    HeroImageSelector.any_instance.stubs(:select).returns({
+      media_id: existing_photo.id,
+      rationale: "Evocative photo",
+      score: 0.95
+    })
+
+    GenerateFeaturedImageJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal existing_photo.id, @post.featured_content_media_id
   end
 
   # ─── Timeout ───

@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.14.4.0] - 2026-03-05
 
 ### Fixed
+- **Auto-generation of AI featured images** — AI image generation now runs on all new posts. Previously, the outline's image selection set `featured_content_media_id` before the auto-generation job was enqueued, causing the guard to block AI generation for essentially all posts. The guard now checks the `auto_generated` metadata flag instead, so outline-set images are replaced only when the AI image or an existing photo scores better via HeroImageSelector.
+- **Editor admin bar gap** — Removed the visual gap between the editor top bar and the AdminBar on the post edit page by eliminating excess top padding from the editor pane.
 - **Name gate flag never clears** — `check_name_flag` callback now resets `name_flagged`, `name_flag_reason`, and `name_flagged_at` when a user updates their name to a valid value.
 - **Membership form missing name_flagged field** — Added hidden `name_flagged` input and Stimulus target so confirmed name warnings submit the flag to the server.
 - **Rapid-click bypass on name validation** — Submit button disables with "Checking..." during async `validateName()` to prevent double-submission via AbortError short-circuit.

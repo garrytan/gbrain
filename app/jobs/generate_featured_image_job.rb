@@ -1,9 +1,10 @@
-# Auto-generates a featured hero image for posts that don't have one.
+# Auto-generates a featured hero image for posts via AI, then uses
+# HeroImageSelector to pick the best image (AI vs existing bundle media).
 #
 # Pipeline:
 #   ┌─────────────────────────────────────────────────────────────┐
-#   │  GUARD: skip if post has featured image, not generated/    │
-#   │         edited, or has no bundle                           │
+#   │  GUARD: skip if not generated/edited, or has no bundle     │
+#   │  Record @initial_featured_id for admin intervention check  │
 #   ├─────────────────────────────────────────────────────────────┤
 #   │  STAGE A: GENERATE AI IMAGE                                │
 #   │  1. ImageConceptService → 3 concepts                      │
@@ -16,7 +17,7 @@
 #   │  STAGE B: SELECT BEST OVERALL IMAGE                        │
 #   │  5. Gather ALL candidates (bundle media + AI image)        │
 #   │  6. HeroImageSelector → pick best                          │
-#   │  7. Re-check guard → attach winner                         │
+#   │  7. Admin intervention check → attach winner               │
 #   └─────────────────────────────────────────────────────────────┘
 #
 # Cost: ~$0.12-0.17/post (Sonnet concepts + GPT Image 1.5 + Sonnet caption + Sonnet selector)
@@ -29,6 +30,7 @@ class GenerateFeaturedImageJob < ApplicationJob
   def perform(post_id)
     Timeout.timeout(5.minutes) do
       @post = Post.find(post_id)
+      @initial_featured_id = @post.featured_content_media_id
       return unless should_generate?
 
       @bundle = @post.content_bundle
@@ -53,11 +55,6 @@ class GenerateFeaturedImageJob < ApplicationJob
   private
 
   def should_generate?
-    if @post.featured_content_media_id.present?
-      log_skip("already has featured image")
-      return false
-    end
-
     unless %w[generated edited].include?(@post.generation_status)
       log_skip("generation_status=#{@post.generation_status}")
       return false
@@ -176,10 +173,10 @@ class GenerateFeaturedImageJob < ApplicationJob
     selected_id = selection&.dig(:media_id) || ai_media.id
     rationale = selection&.dig(:rationale) || "fallback to AI-generated image"
 
-    # Re-check guard: admin may have set image during job
+    # Re-check guard: admin may have changed image during job
     @post.reload
-    if @post.featured_content_media_id.present?
-      log_skip("admin set featured image during job")
+    if @post.featured_content_media_id != @initial_featured_id
+      log_skip("featured image changed during job (admin intervention)")
       return
     end
 

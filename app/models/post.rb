@@ -400,11 +400,15 @@ class Post < ApplicationRecord
   # Featured Image Generation
   # ─────────────────────────────────────────────────────────
 
-  # Enqueues featured image generation if this post doesn't have one.
+  # Enqueues featured image generation for this post.
   # Called from ProcessJob, PostReingestJob, PostRegenerationJob after
-  # successful generation.
+  # successful generation. Skips only if a previous auto-generation
+  # already produced the current featured image.
   def enqueue_featured_image_generation
-    return if featured_content_media_id.present?
+    if featured_content_media&.metadata&.dig("auto_generated")
+      Rails.logger.info("[Post##{id}] Skipping: featured image already auto-generated")
+      return
+    end
     GenerateFeaturedImageJob.perform_later(id)
     Rails.logger.info("[Post##{id}] Queued featured image generation")
   end
