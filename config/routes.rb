@@ -472,6 +472,7 @@ Rails.application.routes.draw do
     resource :user_map, only: [:show] do
       get :data, on: :member
       get :summary, on: :member
+      get :users_in_bounds, on: :member
     end
     resources :feature_flags, only: [:index, :update]
 

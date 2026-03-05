@@ -20,6 +20,7 @@ class Admin::UserMapsController < Admin::BaseController
       points = users.pluck(:latitude, :longitude)
         .map { |lat, lng| { lat: lat.to_f, lng: lng.to_f } }
       breakdown = {
+        by_district: users.where.not(supervisor_district: nil).group(:supervisor_district).order(count_all: :desc).count,
         by_city: users.where.not(city: nil).group(:city).order(count_all: :desc).count,
         by_county: users.where.not(county: nil).group(:county).order(count_all: :desc).count,
         by_state: users.where.not(state: nil).group(:state).order(count_all: :desc).count,
@@ -30,6 +31,45 @@ class Admin::UserMapsController < Admin::BaseController
     end
 
     render json: { points: points, breakdown: breakdown }
+  end
+
+  # GET /admin/user_map/users_in_bounds?north=&south=&east=&west=&mode=users|logins
+  def users_in_bounds
+    north, south, east, west = %i[north south east west].map { |k| params[k]&.to_f }
+    unless [north, south, east, west].all?
+      return render json: { users: [], total: 0 }
+    end
+
+    lat_range = [south, north].min..[south, north].max
+    lng_range = [west, east].min..[west, east].max
+
+    if params[:mode] == "logins"
+      user_ids = LoginEvent.where(latitude: lat_range, longitude: lng_range)
+        .select(:user_id).distinct.pluck(:user_id)
+      users = User.not_blocked.where(id: user_ids).includes(:membership)
+    else
+      users = User.not_blocked
+        .where(latitude: lat_range, longitude: lng_range)
+        .includes(:membership)
+    end
+
+    total = users.count
+    limited = users.order(created_at: :desc).limit(50)
+
+    render json: {
+      users: limited.map { |u|
+        {
+          id: u.id,
+          name: u.name || "No name",
+          email: u.email_address,
+          membership_status: u.membership&.status,
+          city: u.city,
+          supervisor_district: u.supervisor_district,
+          url: admin_user_path(u)
+        }
+      },
+      total: total
+    }
   end
 
   # GET /admin/user_map/summary (Turbo Frame)

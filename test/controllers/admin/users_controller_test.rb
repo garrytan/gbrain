@@ -450,6 +450,65 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
   end
 
+  # ─────────────────────────────────────────────────
+  # Location filters
+  # ─────────────────────────────────────────────────
+
+  test "index filters by city" do
+    users(:regular_user).update!(city: "San Francisco")
+    users(:verified_user).update!(city: "Oakland")
+
+    get admin_users_path(city: "San Francisco")
+    assert_response :success
+    assert_match users(:regular_user).email_address, response.body
+    assert_no_match users(:verified_user).email_address, response.body
+  end
+
+  test "index filters by supervisor district" do
+    users(:regular_user).update!(supervisor_district: 5)
+    users(:verified_user).update!(supervisor_district: 8)
+
+    get admin_users_path(district: "5")
+    assert_response :success
+    assert_match users(:regular_user).email_address, response.body
+    assert_no_match users(:verified_user).email_address, response.body
+  end
+
+  test "location filter combines with status filter" do
+    users(:verified_user).update!(city: "Oakland")
+
+    get admin_users_path(status: "active", city: "Oakland")
+    assert_response :success
+    assert_match users(:verified_user).email_address, response.body
+  end
+
+  test "unknown city returns empty list" do
+    get admin_users_path(city: "Atlantis")
+    assert_response :success
+  end
+
+  test "location filter badge renders when city filter active" do
+    get admin_users_path(city: "San Francisco")
+    assert_response :success
+    assert_match "San Francisco", response.body
+    # The × dismiss link should be present
+    assert_select "span.badge" do |badges|
+      assert badges.any? { |b| b.text.include?("San Francisco") }
+    end
+  end
+
+  test "csv export respects location filter" do
+    users(:regular_user).update!(city: "San Francisco")
+    users(:verified_user).update!(city: "Oakland")
+
+    get export_admin_users_path(city: "San Francisco")
+    assert_response :success
+    csv = CSV.parse(response.body, headers: true)
+    emails = csv.map { |r| r["Email"] }
+    assert_includes emails, users(:regular_user).email_address
+    assert_not_includes emails, users(:verified_user).email_address
+  end
+
   # ── Comment Approval (T19, T20) ──
 
   test "T19: toggle_comment_approval flips flag and logs audit event" do

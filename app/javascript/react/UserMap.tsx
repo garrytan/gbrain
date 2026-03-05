@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { APIProvider, Map, useMap } from '@vis.gl/react-google-maps';
 import { GoogleMapsOverlay } from '@deck.gl/google-maps';
@@ -10,6 +10,7 @@ interface Point {
 }
 
 interface Breakdown {
+  by_district?: Record<string, number>;
   by_city?: Record<string, number>;
   by_county?: Record<string, number>;
   by_state?: Record<string, number>;
@@ -21,6 +22,23 @@ interface Breakdown {
 interface MapData {
   points: Point[];
   breakdown: Breakdown;
+}
+
+interface BoundsUser {
+  id: number;
+  name: string;
+  email: string;
+  membership_status: string | null;
+  city: string | null;
+  supervisor_district: number | null;
+  url: string;
+}
+
+interface Bounds {
+  north: number;
+  south: number;
+  east: number;
+  west: number;
 }
 
 // ─── Heatmap Overlay Component ───
@@ -58,14 +76,201 @@ function DeckGLOverlay({ points }: { points: Point[] }) {
   return null;
 }
 
+// ─── Bounding Box Drawing Manager ───
+function BoundingBoxDrawer({ onBoundsSelected, onClear }: {
+  onBoundsSelected: (bounds: Bounds) => void;
+  onClear: () => void;
+}) {
+  const map = useMap();
+  const drawingManagerRef = useRef<google.maps.drawing.DrawingManager | null>(null);
+  const rectangleRef = useRef<google.maps.Rectangle | null>(null);
+
+  useEffect(() => {
+    if (!map || !google.maps.drawing) return;
+
+    const drawingManager = new google.maps.drawing.DrawingManager({
+      drawingMode: null,
+      drawingControl: true,
+      drawingControlOptions: {
+        position: google.maps.ControlPosition.TOP_CENTER,
+        drawingModes: [google.maps.drawing.OverlayType.RECTANGLE],
+      },
+      rectangleOptions: {
+        fillColor: '#3B82F6',
+        fillOpacity: 0.15,
+        strokeColor: '#3B82F6',
+        strokeWeight: 2,
+        editable: true,
+        draggable: true,
+      },
+    });
+
+    drawingManager.setMap(map);
+    drawingManagerRef.current = drawingManager;
+
+    const listener = google.maps.event.addListener(
+      drawingManager,
+      'rectanglecomplete',
+      (rectangle: google.maps.Rectangle) => {
+        // Remove previous rectangle
+        if (rectangleRef.current) {
+          rectangleRef.current.setMap(null);
+        }
+        rectangleRef.current = rectangle;
+
+        // Switch back to hand mode after drawing
+        drawingManager.setDrawingMode(null);
+
+        const extractBounds = () => {
+          const b = rectangle.getBounds();
+          if (!b) return;
+          const ne = b.getNorthEast();
+          const sw = b.getSouthWest();
+          onBoundsSelected({
+            north: ne.lat(),
+            south: sw.lat(),
+            east: ne.lng(),
+            west: sw.lng(),
+          });
+        };
+
+        extractBounds();
+
+        // Re-query when rectangle is edited or dragged
+        google.maps.event.addListener(rectangle, 'bounds_changed', extractBounds);
+      }
+    );
+
+    return () => {
+      google.maps.event.removeListener(listener);
+      if (rectangleRef.current) {
+        rectangleRef.current.setMap(null);
+      }
+      drawingManager.setMap(null);
+    };
+  }, [map, onBoundsSelected, onClear]);
+
+  return null;
+}
+
+// ─── Status Badge ───
+function StatusBadge({ status }: { status: string | null }) {
+  const colors: Record<string, { bg: string; text: string }> = {
+    active: { bg: '#DEF7EC', text: '#03543F' },
+    applied: { bg: '#FEF3C7', text: '#92400E' },
+    approved: { bg: '#DBEAFE', text: '#1E40AF' },
+    draft: { bg: '#F3F4F6', text: '#6B7280' },
+  };
+  const label = status || 'none';
+  const style = colors[label] || { bg: '#F3F4F6', text: '#6B7280' };
+
+  return (
+    <span style={{
+      fontSize: 11,
+      padding: '2px 6px',
+      borderRadius: 4,
+      background: style.bg,
+      color: style.text,
+      fontWeight: 500,
+      whiteSpace: 'nowrap',
+    }}>
+      {label === 'active' ? 'Member' : label.charAt(0).toUpperCase() + label.slice(1)}
+    </span>
+  );
+}
+
+// ─── User Panel (below map, shown when bounding box is active) ───
+function UserPanel({ users, total, loading, error, onClear }: {
+  users: BoundsUser[];
+  total: number;
+  loading: boolean;
+  error: boolean;
+  onClear: () => void;
+}) {
+  if (loading) {
+    return (
+      <div style={{ marginTop: 12, padding: 16, background: 'white', border: '1px solid #C9C5C0', borderRadius: 6 }}>
+        <span style={{ fontSize: 13, color: '#9E9A94' }}>Loading users in selected area...</span>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div style={{ marginTop: 12, padding: 16, background: 'white', border: '1px solid #C9C5C0', borderRadius: 6 }}>
+        <span style={{ fontSize: 13, color: '#DC2626' }}>Failed to load users. Try again.</span>
+        <button onClick={onClear} style={{ marginLeft: 12, fontSize: 12, color: '#9E9A94', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}>
+          Clear selection
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 12, background: 'white', border: '1px solid #C9C5C0', borderRadius: 6, padding: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <span style={{ fontSize: 13, fontWeight: 600, color: '#2F2C27' }}>
+          {total === 0 ? 'No users in selected area' : `${total} user${total !== 1 ? 's' : ''} in selected area`}
+        </span>
+        <button
+          onClick={onClear}
+          style={{ fontSize: 12, color: '#9E9A94', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
+        >
+          Clear selection
+        </button>
+      </div>
+
+      {users.length > 0 && (
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+          <thead>
+            <tr style={{ borderBottom: '2px solid #E2DFDA' }}>
+              <th style={{ padding: '4px 0', textAlign: 'left', color: '#7A7570', fontWeight: 500 }}>User</th>
+              <th style={{ padding: '4px 0', textAlign: 'left', color: '#7A7570', fontWeight: 500 }}>Status</th>
+              <th style={{ padding: '4px 0', textAlign: 'left', color: '#7A7570', fontWeight: 500 }}>Location</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((user) => (
+              <tr key={user.id} style={{ borderBottom: '1px solid #E2DFDA' }}>
+                <td style={{ padding: '6px 0' }}>
+                  <a href={user.url} style={{ color: '#2F2C27', textDecoration: 'none', fontWeight: 500 }}>
+                    {user.name}
+                  </a>
+                  <div style={{ color: '#9E9A94', fontSize: 11 }}>{user.email}</div>
+                </td>
+                <td style={{ padding: '6px 0' }}>
+                  <StatusBadge status={user.membership_status} />
+                </td>
+                <td style={{ padding: '6px 0', color: '#4A4840' }}>
+                  {[user.city, user.supervisor_district ? `D${user.supervisor_district}` : null].filter(Boolean).join(', ') || '—'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {total > users.length && (
+        <div style={{ marginTop: 8, fontSize: 12, color: '#9E9A94' }}>
+          Showing {users.length} of {total} users
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Breakdown Table ───
 function BreakdownSection({
   title,
   data,
+  filterParam,
+  displayPrefix,
   collapsed: initialCollapsed = false,
 }: {
   title: string;
   data: Record<string, number>;
+  filterParam: string;
+  displayPrefix?: string;
   collapsed?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState(initialCollapsed);
@@ -101,7 +306,16 @@ function BreakdownSection({
           <tbody>
             {entries.map(([name, count]) => (
               <tr key={name} style={{ borderBottom: '1px solid #E2DFDA' }}>
-                <td style={{ padding: '4px 0', color: '#4A4840' }}>{name}</td>
+                <td style={{ padding: '4px 0' }}>
+                  <a
+                    href={`/admin/users?${filterParam}=${encodeURIComponent(name)}`}
+                    style={{ color: '#4A4840', textDecoration: 'none' }}
+                    onMouseEnter={(e) => { e.currentTarget.style.textDecoration = 'underline'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.textDecoration = 'none'; }}
+                  >
+                    {displayPrefix ? `${displayPrefix}${name}` : name}
+                  </a>
+                </td>
                 <td style={{ padding: '4px 0', textAlign: 'right', fontFamily: 'monospace', color: '#2F2C27' }}>{count}</td>
                 <td style={{ padding: '4px 0 4px 8px', textAlign: 'right', color: '#9E9A94', width: 50 }}>
                   {total > 0 ? `${((count / total) * 100).toFixed(1)}%` : '—'}
@@ -121,6 +335,13 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
   const [data, setData] = useState<MapData | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // Bounding box state
+  const [selectedBounds, setSelectedBounds] = useState<Bounds | null>(null);
+  const [boundedUsers, setBoundedUsers] = useState<BoundsUser[]>([]);
+  const [boundsTotal, setBoundsTotal] = useState(0);
+  const [boundsFetching, setBoundsFetching] = useState(false);
+  const [boundsError, setBoundsError] = useState(false);
+
   const fetchData = useCallback(async (selectedMode: string) => {
     setLoading(true);
     try {
@@ -138,9 +359,64 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
     fetchData(mode);
   }, [mode, fetchData]);
 
+  // Fetch users when bounding box changes
+  useEffect(() => {
+    if (!selectedBounds) return;
+
+    const controller = new AbortController();
+    setBoundsFetching(true);
+    setBoundsError(false);
+
+    const boundsUrl = dataUrl.replace('/data', '/users_in_bounds');
+    const params = new URLSearchParams({
+      north: String(selectedBounds.north),
+      south: String(selectedBounds.south),
+      east: String(selectedBounds.east),
+      west: String(selectedBounds.west),
+      mode,
+    });
+
+    fetch(`${boundsUrl}?${params}`, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((json) => {
+        setBoundedUsers(json.users);
+        setBoundsTotal(json.total);
+        setBoundsFetching(false);
+      })
+      .catch((err) => {
+        if (err.name !== 'AbortError') {
+          console.error('Failed to fetch users in bounds:', err);
+          setBoundsError(true);
+          setBoundsFetching(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [selectedBounds, dataUrl, mode]);
+
+  // Clear bounding box state on mode change
+  const handleModeChange = (newMode: 'users' | 'logins') => {
+    setSelectedBounds(null);
+    setBoundedUsers([]);
+    setBoundsTotal(0);
+    setBoundsError(false);
+    setMode(newMode);
+  };
+
+  const handleClearBounds = useCallback(() => {
+    setSelectedBounds(null);
+    setBoundedUsers([]);
+    setBoundsTotal(0);
+    setBoundsError(false);
+  }, []);
+
+  const handleBoundsSelected = useCallback((bounds: Bounds) => {
+    setSelectedBounds(bounds);
+  }, []);
+
   return (
     <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-      {/* Left: Map */}
+      {/* Left: Map + User Panel */}
       <div style={{ flex: '2 1 600px', minHeight: 500 }}>
         {/* Mode toggle */}
         <div style={{ marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -149,7 +425,7 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
               type="radio"
               name="map-mode"
               checked={mode === 'users'}
-              onChange={() => setMode('users')}
+              onChange={() => handleModeChange('users')}
             />
             Members
           </label>
@@ -158,17 +434,20 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
               type="radio"
               name="map-mode"
               checked={mode === 'logins'}
-              onChange={() => setMode('logins')}
+              onChange={() => handleModeChange('logins')}
             />
             Login Locations
           </label>
           {loading && <span style={{ fontSize: 12, color: '#9E9A94', marginLeft: 8 }}>Loading...</span>}
+          <span style={{ fontSize: 11, color: '#9E9A94', marginLeft: 'auto' }}>
+            Draw a rectangle to see users in an area
+          </span>
         </div>
 
         {/* Map container */}
         <div style={{ height: 500, borderRadius: 6, overflow: 'hidden', border: '1px solid #C9C5C0' }}>
           {googleMapsApiKey ? (
-            <APIProvider apiKey={googleMapsApiKey}>
+            <APIProvider apiKey={googleMapsApiKey} libraries={['drawing']}>
               <Map
                 defaultCenter={{ lat: 37.7749, lng: -122.4194 }}
                 defaultZoom={9}
@@ -178,6 +457,10 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
                 style={{ width: '100%', height: '100%' }}
               >
                 {data && <DeckGLOverlay points={data.points} />}
+                <BoundingBoxDrawer
+                  onBoundsSelected={handleBoundsSelected}
+                  onClear={handleClearBounds}
+                />
               </Map>
             </APIProvider>
           ) : (
@@ -186,6 +469,17 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
             </div>
           )}
         </div>
+
+        {/* User panel (shown when bounding box is active) */}
+        {(selectedBounds || boundsFetching) && (
+          <UserPanel
+            users={boundedUsers}
+            total={boundsTotal}
+            loading={boundsFetching}
+            error={boundsError}
+            onClear={handleClearBounds}
+          />
+        )}
       </div>
 
       {/* Right: Breakdown */}
@@ -206,17 +500,20 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
                 )}
               </div>
 
+              {data.breakdown.by_district && (
+                <BreakdownSection title="By District" data={data.breakdown.by_district} filterParam="district" displayPrefix="D" />
+              )}
               {data.breakdown.by_city && (
-                <BreakdownSection title="By City" data={data.breakdown.by_city} />
+                <BreakdownSection title="By City" data={data.breakdown.by_city} filterParam="city" />
               )}
               {data.breakdown.by_county && (
-                <BreakdownSection title="By County" data={data.breakdown.by_county} collapsed />
+                <BreakdownSection title="By County" data={data.breakdown.by_county} filterParam="county" collapsed />
               )}
               {data.breakdown.by_state && (
-                <BreakdownSection title="By State" data={data.breakdown.by_state} collapsed />
+                <BreakdownSection title="By State" data={data.breakdown.by_state} filterParam="state" collapsed />
               )}
               {data.breakdown.by_country && (
-                <BreakdownSection title="By Country" data={data.breakdown.by_country} collapsed />
+                <BreakdownSection title="By Country" data={data.breakdown.by_country} filterParam="country" collapsed />
               )}
             </>
           ) : loading ? (

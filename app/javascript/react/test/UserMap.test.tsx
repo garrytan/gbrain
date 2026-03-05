@@ -27,6 +27,7 @@ const mockData = {
     { lat: 37.8044, lng: -122.2712 },
   ],
   breakdown: {
+    by_district: { '5': 87, '6': 72 },
     by_city: { 'San Francisco': 150, 'Oakland': 30, 'Berkeley': 20 },
     by_county: { 'San Francisco County': 150, 'Alameda County': 50 },
     by_state: { 'California': 190, 'New York': 10 },
@@ -104,6 +105,70 @@ describe('UserMap', () => {
     await waitFor(() => {
       expect(screen.getByTestId('api-provider')).toBeInTheDocument();
       expect(screen.getByTestId('google-map')).toBeInTheDocument();
+    });
+  });
+
+  // ─── Breakdown rows are clickable links ───
+
+  it('renders city breakdown rows as links', async () => {
+    render(<UserMap dataUrl="/admin/user_map/data" googleMapsApiKey="test-key" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('San Francisco')).toBeInTheDocument();
+    });
+
+    const sfLink = screen.getByText('San Francisco').closest('a');
+    expect(sfLink).toBeInTheDocument();
+    expect(sfLink).toHaveAttribute('href', '/admin/users?city=San%20Francisco');
+
+    const oaklandLink = screen.getByText('Oakland').closest('a');
+    expect(oaklandLink).toBeInTheDocument();
+    expect(oaklandLink).toHaveAttribute('href', '/admin/users?city=Oakland');
+  });
+
+  // ─── District breakdown ───
+
+  it('renders district breakdown section with D prefix', async () => {
+    render(<UserMap dataUrl="/admin/user_map/data" googleMapsApiKey="test-key" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('By District')).toBeInTheDocument();
+    });
+
+    // Districts should show with D prefix
+    expect(screen.getByText('D5')).toBeInTheDocument();
+    expect(screen.getByText('D6')).toBeInTheDocument();
+
+    // District links should use ?district= param
+    const d5Link = screen.getByText('D5').closest('a');
+    expect(d5Link).toHaveAttribute('href', '/admin/users?district=5');
+  });
+
+  it('renders county breakdown rows as links', async () => {
+    render(<UserMap dataUrl="/admin/user_map/data" googleMapsApiKey="test-key" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('By County')).toBeInTheDocument();
+    });
+
+    // County is collapsed by default — expand it
+    fireEvent.click(screen.getByText('By County'));
+
+    await waitFor(() => {
+      expect(screen.getByText('San Francisco County')).toBeInTheDocument();
+    });
+
+    const countyLink = screen.getByText('San Francisco County').closest('a');
+    expect(countyLink).toHaveAttribute('href', '/admin/users?county=San%20Francisco%20County');
+  });
+
+  // ─── Bounding box hint ───
+
+  it('shows bounding box instruction text', async () => {
+    render(<UserMap dataUrl="/admin/user_map/data" googleMapsApiKey="test-key" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Draw a rectangle to see users/)).toBeInTheDocument();
     });
   });
 });

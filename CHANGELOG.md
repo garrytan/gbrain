@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.3.0] - 2026-03-04
+
+### Added
+- **Map bounding box selection** — Draw a rectangle on the User Map to see users in that area. Panel below the map shows up to 50 users with name, email, membership status, and location. Works in both Members and Login Locations mode.
+- **Clickable geographic breakdown** — City, county, state, country, and district rows in the User Map breakdown are now clickable links that navigate to the admin users list filtered by that location.
+- **Supervisor District breakdown** — New "By District" section in the User Map geographic breakdown showing SF supervisor districts (D1-D11).
+- **Location filters on admin users** — Filter admin users list by city, county, state, country, or supervisor district via URL params. Dismissible filter badge shows active location filters.
+- **CSV export with location filter** — Export CSV respects active location filters, exporting only users matching the geographic criteria.
+
 ## [1.14.2.0] - 2026-03-04
 
 ### Added

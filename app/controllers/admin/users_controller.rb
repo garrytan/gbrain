@@ -315,6 +315,13 @@ class Admin::UsersController < Admin::BaseController
       users = users.where(id: User.sharing_ip_neighborhood(params[:ip]))
     end
 
+    # Location filters
+    users = users.where(city: params[:city]) if params[:city].present?
+    users = users.where(county: params[:county]) if params[:county].present?
+    users = users.where(state: params[:state]) if params[:state].present?
+    users = users.where(country: params[:country]) if params[:country].present?
+    users = users.where(supervisor_district: params[:district]) if params[:district].present?
+
     users
   end
 
