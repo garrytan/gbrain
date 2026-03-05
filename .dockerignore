@@ -45,8 +45,9 @@
 
 # Ignore development files
 /.devcontainer
-/.claude/worktrees
+/.claude
 /.context
+/backups
 
 # Ignore Docker-related files
 /.dockerignore
