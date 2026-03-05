@@ -1,4 +1,4 @@
-require_relative "../../test/support/api_fixture_helpers"
+require_relative "../../test/support/api_fixture_helpers" if File.exist?(File.expand_path("../../test/support/api_fixture_helpers.rb", __dir__))
 
 # Rake tasks for managing frozen election API fixtures.
 #
