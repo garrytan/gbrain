@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.4.1] - 2026-03-05
+
+### Fixed
+- **Markdown in HTML blockquotes** — Links, bold, italic, and other inline markdown now render properly inside `<blockquote>` tags in post bodies. Previously, HTML blockquotes passed through Redcarpet without inline markdown processing, showing raw `[link](url)` syntax.
+
 ## [1.14.4.0] - 2026-03-05
 
 ### Fixed

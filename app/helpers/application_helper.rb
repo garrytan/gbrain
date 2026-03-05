@@ -62,6 +62,8 @@ module ApplicationHelper
   def markdown(text)
     return "" if text.blank?
 
+    text = normalize_html_blockquotes(text)
+
     renderer = Redcarpet::Render::HTML.new(
       hard_wrap: true,
       link_attributes: { target: "_blank", rel: "noopener" }
@@ -80,6 +82,16 @@ module ApplicationHelper
     html = markdown.render(text)
     html = Redcarpet::Render::SmartyPants.render(html)
     sanitize_markdown(html).html_safe
+  end
+
+  # Convert HTML <blockquote> tags to markdown > syntax so Redcarpet
+  # processes inline markdown (links, bold, italic) inside them.
+  def normalize_html_blockquotes(text)
+    text.gsub(/<blockquote[^>]*>(.*?)<\/blockquote>/mi) do
+      content = $1.strip
+      content = content.gsub(/<\/?p[^>]*>/, "\n").strip
+      content.lines.map { |line| "> #{line.rstrip}" }.join("\n") + "\n"
+    end
   end
 
   # Sanitize HTML produced by Redcarpet. Uses Rails::Html::SafeListSanitizer directly

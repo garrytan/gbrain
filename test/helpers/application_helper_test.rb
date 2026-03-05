@@ -1140,4 +1140,28 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_no_match(/onmouseover/, result)
     assert_match(/<div>content<\/div>/, result)
   end
+
+  # ─── HTML blockquote markdown rendering ─────────────────────
+
+  test "markdown renders links inside HTML blockquote tags" do
+    input = '<blockquote>Here is a [link](https://example.com) in a blockquote</blockquote>'
+    result = markdown(input)
+    assert_match(/<blockquote>/, result)
+    assert_match(/<a href="https:\/\/example\.com"/, result)
+    assert_match(/>link</, result)
+  end
+
+  test "markdown renders bold and italic inside HTML blockquote tags" do
+    input = '<blockquote>Some **bold** and *italic* text</blockquote>'
+    result = markdown(input)
+    assert_match(/<strong>bold<\/strong>/, result)
+    assert_match(/<em>italic<\/em>/, result)
+  end
+
+  test "markdown blockquote with > syntax still works" do
+    input = "> Here is a [link](https://example.com) in a blockquote"
+    result = markdown(input)
+    assert_match(/<blockquote>/, result)
+    assert_match(/<a href="https:\/\/example\.com"/, result)
+  end
 end
