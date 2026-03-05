@@ -49,7 +49,6 @@
 /.context
 /backups
 /db/seeds
-/test
 /data_science
 /.ruby-lsp
 /.vscode
