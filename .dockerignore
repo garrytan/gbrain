@@ -48,6 +48,11 @@
 /.claude
 /.context
 /backups
+/db/seeds
+/test
+/data_science
+/.ruby-lsp
+/.vscode
 
 # Ignore Docker-related files
 /.dockerignore
