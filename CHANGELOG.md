@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.4.2] - 2026-03-05
+
+### Fixed
+- **Bounding box rectangle not clearing** — "Clear selection" and mode toggle now remove the rectangle from the map (previously only cleared React state)
+- **Event listener leak on rectangle replacement** — `bounds_changed` listener is now tracked and removed when drawing a new rectangle or clearing
+- **Drag/resize fetch spam** — Rectangle drag/resize now debounced (300ms) to prevent hundreds of aborted requests
+- **Stale closure in DrawingManager** — Callback refs prevent DrawingManager from being destroyed/recreated on every render; effect deps reduced to `[map]` only
+- **Empty string params bypass validation** — `users_in_bounds` now uses `params[k].presence` so `""` correctly returns empty results
+- **Silent fetch errors** — Both map data and bounds fetch now check `res.ok` before parsing JSON
+
 ## [1.14.4.1] - 2026-03-05
 
 ### Fixed

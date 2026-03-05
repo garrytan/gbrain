@@ -77,16 +77,57 @@ function DeckGLOverlay({ points }: { points: Point[] }) {
 }
 
 // ─── Bounding Box Drawing Manager ───
-function BoundingBoxDrawer({ onBoundsSelected, onClear }: {
+//
+//  clearRef (from parent)
+//       │
+//       ▼
+//  clearRef.current = () => {
+//    remove rectangle from map
+//    clear bounds_changed listener
+//    clear debounce timer
+//  }
+//
+//  rectanglecomplete ──→ clear old rect/listener/timer
+//                        store new rectangle
+//                        extractBounds() immediately
+//                        add bounds_changed with 300ms debounce
+//
+function BoundingBoxDrawer({ onBoundsSelected, clearRef }: {
   onBoundsSelected: (bounds: Bounds) => void;
-  onClear: () => void;
+  clearRef: React.MutableRefObject<(() => void) | null>;
 }) {
   const map = useMap();
-  const drawingManagerRef = useRef<google.maps.drawing.DrawingManager | null>(null);
   const rectangleRef = useRef<google.maps.Rectangle | null>(null);
+  const boundsChangedListenerRef = useRef<google.maps.MapsEventListener | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onBoundsSelectedRef = useRef(onBoundsSelected);
+
+  // Keep callback ref in sync without re-running the main effect
+  useEffect(() => {
+    onBoundsSelectedRef.current = onBoundsSelected;
+  }, [onBoundsSelected]);
 
   useEffect(() => {
     if (!map || !google.maps.drawing) return;
+
+    // Helper: clean up current rectangle, listener, and debounce timer
+    const clearCurrentRect = () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (boundsChangedListenerRef.current) {
+        google.maps.event.removeListener(boundsChangedListenerRef.current);
+        boundsChangedListenerRef.current = null;
+      }
+      if (rectangleRef.current) {
+        rectangleRef.current.setMap(null);
+        rectangleRef.current = null;
+      }
+    };
+
+    // Expose clear function to parent via ref
+    clearRef.current = clearCurrentRect;
 
     const drawingManager = new google.maps.drawing.DrawingManager({
       drawingMode: null,
@@ -106,16 +147,13 @@ function BoundingBoxDrawer({ onBoundsSelected, onClear }: {
     });
 
     drawingManager.setMap(map);
-    drawingManagerRef.current = drawingManager;
 
     const listener = google.maps.event.addListener(
       drawingManager,
       'rectanglecomplete',
       (rectangle: google.maps.Rectangle) => {
-        // Remove previous rectangle
-        if (rectangleRef.current) {
-          rectangleRef.current.setMap(null);
-        }
+        // Clean up previous rectangle + listener + timer
+        clearCurrentRect();
         rectangleRef.current = rectangle;
 
         // Switch back to hand mode after drawing
@@ -126,7 +164,7 @@ function BoundingBoxDrawer({ onBoundsSelected, onClear }: {
           if (!b) return;
           const ne = b.getNorthEast();
           const sw = b.getSouthWest();
-          onBoundsSelected({
+          onBoundsSelectedRef.current({
             north: ne.lat(),
             south: sw.lat(),
             east: ne.lng(),
@@ -134,21 +172,28 @@ function BoundingBoxDrawer({ onBoundsSelected, onClear }: {
           });
         };
 
+        // Fire immediately on initial draw (no debounce)
         extractBounds();
 
-        // Re-query when rectangle is edited or dragged
-        google.maps.event.addListener(rectangle, 'bounds_changed', extractBounds);
+        // Re-query when rectangle is edited or dragged (debounced 300ms)
+        boundsChangedListenerRef.current = google.maps.event.addListener(
+          rectangle,
+          'bounds_changed',
+          () => {
+            if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+            debounceTimerRef.current = setTimeout(extractBounds, 300);
+          }
+        );
       }
     );
 
     return () => {
+      clearRef.current = null;
       google.maps.event.removeListener(listener);
-      if (rectangleRef.current) {
-        rectangleRef.current.setMap(null);
-      }
+      clearCurrentRect();
       drawingManager.setMap(null);
     };
-  }, [map, onBoundsSelected, onClear]);
+  }, [map, clearRef]);
 
   return null;
 }
@@ -341,11 +386,13 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
   const [boundsTotal, setBoundsTotal] = useState(0);
   const [boundsFetching, setBoundsFetching] = useState(false);
   const [boundsError, setBoundsError] = useState(false);
+  const clearMapRectangleRef = useRef<(() => void) | null>(null);
 
   const fetchData = useCallback(async (selectedMode: string) => {
     setLoading(true);
     try {
       const response = await fetch(`${dataUrl}?mode=${selectedMode}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const json = await response.json();
       setData(json);
     } catch (e) {
@@ -377,7 +424,10 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
     });
 
     fetch(`${boundsUrl}?${params}`, { signal: controller.signal })
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((json) => {
         setBoundedUsers(json.users);
         setBoundsTotal(json.total);
@@ -396,6 +446,7 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
 
   // Clear bounding box state on mode change
   const handleModeChange = (newMode: 'users' | 'logins') => {
+    clearMapRectangleRef.current?.();
     setSelectedBounds(null);
     setBoundedUsers([]);
     setBoundsTotal(0);
@@ -404,6 +455,7 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
   };
 
   const handleClearBounds = useCallback(() => {
+    clearMapRectangleRef.current?.();
     setSelectedBounds(null);
     setBoundedUsers([]);
     setBoundsTotal(0);
@@ -459,7 +511,7 @@ function UserMap({ dataUrl, googleMapsApiKey }: { dataUrl: string; googleMapsApi
                 {data && <DeckGLOverlay points={data.points} />}
                 <BoundingBoxDrawer
                   onBoundsSelected={handleBoundsSelected}
-                  onClear={handleClearBounds}
+                  clearRef={clearMapRectangleRef}
                 />
               </Map>
             </APIProvider>

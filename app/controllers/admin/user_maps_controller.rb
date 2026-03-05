@@ -35,10 +35,11 @@ class Admin::UserMapsController < Admin::BaseController
 
   # GET /admin/user_map/users_in_bounds?north=&south=&east=&west=&mode=users|logins
   def users_in_bounds
-    north, south, east, west = %i[north south east west].map { |k| params[k]&.to_f }
-    unless [north, south, east, west].all?
+    raw = %i[north south east west].map { |k| params[k].presence }
+    unless raw.all?
       return render json: { users: [], total: 0 }
     end
+    north, south, east, west = raw.map(&:to_f)
 
     lat_range = [south, north].min..[south, north].max
     lng_range = [west, east].min..[west, east].max

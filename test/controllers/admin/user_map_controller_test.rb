@@ -157,6 +157,17 @@ class Admin::UserMapControllerTest < ActionDispatch::IntegrationTest
     assert_equal [], json["users"]
   end
 
+  test "users_in_bounds returns empty when params are empty strings" do
+    get users_in_bounds_admin_user_map_path(
+      north: "", south: "", east: "", west: ""
+    ), as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert_equal 0, json["total"]
+    assert_equal [], json["users"]
+  end
+
   test "users_in_bounds traces login events to users in logins mode" do
     user = users(:verified_user)
     LoginEvent.create!(

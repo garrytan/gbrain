@@ -41,6 +41,7 @@ describe('UserMap', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
       json: () => Promise.resolve(mockData),
     });
   });
