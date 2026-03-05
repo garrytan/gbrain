@@ -415,7 +415,7 @@ module ApplicationHelper
   end
 
   # Render markdown with embedded tweets, link cards, and citations for chat
-  def markdown_with_chat_embeds(text, sources)
+  def markdown_with_chat_embeds(text, sources, citation_metadata: nil)
     return "" if text.blank?
 
     # Normalize malformed tweet embeds
@@ -460,7 +460,7 @@ module ApplicationHelper
     end
 
     # Process citations
-    @citation_formatter = CitationFormatter.new
+    @citation_formatter = CitationFormatter.new(citation_metadata: citation_metadata)
     html = @citation_formatter.format(protected, sources)
 
     # Replace tweet placeholders

@@ -92,8 +92,8 @@ class ChatResponderService
   end
 
   def call(stream: false, &block)
-    # Clear any previously tracked sources
-    ChatTools::SearchKnowledgeTool.clear_cited_sources!
+    # Clear any previously tracked sources (legacy citation path)
+    ChatTools::SearchKnowledgeTool.clear_cited_sources! unless AppConstants.citations_enabled?
 
     # Save user message (skip on retry — message already exists from interrupted stream)
     @conversation.add_user_message(@user_message) unless @skip_user_message
@@ -115,13 +115,26 @@ class ChatResponderService
       )
     end
 
-    # Collect cited sources from knowledge search
-    cited_source_ids = ChatTools::SearchKnowledgeTool.cited_source_ids.dup
-    ChatTools::SearchKnowledgeTool.clear_cited_sources!
+    # Resolve citations: API-native or legacy thread-local
+    if AppConstants.citations_enabled?
+      api_citations = response[:citations] || []
+      resolution = resolve_citations(api_citations)
+      cited_source_ids = resolution[:source_ids]
+    else
+      cited_source_ids = ChatTools::SearchKnowledgeTool.cited_source_ids.dup
+      ChatTools::SearchKnowledgeTool.clear_cited_sources!
+    end
 
     # Save assistant response with cited sources
     metadata = response[:metadata] || {}
     metadata[:tool_calls] = @tool_call_log if @tool_call_log.any?
+
+    if AppConstants.citations_enabled? && api_citations.present?
+      metadata[:citation_metadata] = api_citations.map { |c|
+        c.slice("type", "cited_text", "document_title", "document_index")
+      }
+      metadata[:cited_urls] = resolution[:cited_urls] if resolution[:cited_urls].any?
+    end
 
     @conversation.add_assistant_message(
       response[:content],
@@ -154,6 +167,37 @@ class ChatResponderService
   end
 
   private
+
+  # Resolve API citations to internal source IDs and external URLs.
+  # Citations contain document_title (always present) and may contain
+  # source metadata packed in the context field.
+  def resolve_citations(api_citations)
+    return { source_ids: [], cited_urls: [] } if api_citations.blank?
+
+    source_ids = []
+    cited_urls = []
+
+    api_citations.each do |c|
+      context = c["context"].to_s
+      if (match = context.match(/source_id:(\d+)/))
+        source_ids << match[1].to_i
+      elsif (match = context.match(/url:([^|]+)/))
+        cited_urls << {
+          "url" => match[1],
+          "title" => c["document_title"],
+          "cited_text" => c["cited_text"].to_s.truncate(300)
+        }
+      end
+    end
+
+    # Fallback: resolve by document_title if no source_ids found via context
+    if source_ids.empty?
+      titles = api_citations.map { |c| c["document_title"] }.compact.uniq
+      source_ids = ContentSource.where(title: titles).pluck(:id) if titles.any?
+    end
+
+    { source_ids: source_ids.uniq, cited_urls: cited_urls.uniq { |u| u["url"] } }
+  end
 
   def build_llm_client
     model = if @user.admin? && @model_override.present?

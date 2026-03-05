@@ -34,6 +34,7 @@ interface ToolCard {
   status: 'running' | 'done';
   summary?: string;
   durationMs?: number;
+  query?: string;
 }
 
 type StreamingBlock =
@@ -66,7 +67,8 @@ type StreamingAction =
   | { type: 'THINKING_BLOCK_END' }
   | { type: 'REASONING_END' }
   | { type: 'ANSWER_START' }
-  | { type: 'TOOL_START'; name: string; displayName: string }
+  | { type: 'TOOL_START'; name: string; displayName: string; query?: string }
+  | { type: 'TOOL_QUERY'; name: string; query: string }
   | { type: 'TOOL_RESULT'; name: string; summary?: string; durationMs?: number }
   | { type: 'DONE'; html?: string }
   | { type: 'DONE_FETCHED' }
@@ -139,6 +141,9 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
         </svg>
       )}
       <span>{tool.displayName}</span>
+      {tool.query && (
+        <span className="text-hills/60">&ldquo;{tool.query}&rdquo;</span>
+      )}
       {tool.durationMs != null && (
         <span className="text-hills/60">{tool.durationMs}ms</span>
       )}
@@ -675,9 +680,21 @@ function streamingReducer(state: StreamingState, action: StreamingAction): Strea
         ...state,
         blocks: [...state.blocks, {
           type: 'tool' as const,
-          tool: { name: action.name, displayName: action.displayName, status: 'running' as const },
+          tool: { name: action.name, displayName: action.displayName, status: 'running' as const, query: action.query },
         }],
       };
+
+    case 'TOOL_QUERY': {
+      const tqBlocks = [...state.blocks];
+      for (let i = tqBlocks.length - 1; i >= 0; i--) {
+        const b = tqBlocks[i];
+        if (b.type === 'tool' && b.tool.name === action.name && b.tool.status === 'running') {
+          tqBlocks[i] = { ...b, tool: { ...b.tool, query: action.query } };
+          break;
+        }
+      }
+      return { ...state, blocks: tqBlocks };
+    }
 
     case 'TOOL_RESULT': {
       const blocks = [...state.blocks];
@@ -891,6 +908,14 @@ function ChatApp({
                 type: 'TOOL_START',
                 name: (data as { name: string }).name,
                 displayName: (data as { display_name: string }).display_name || (data as { name: string }).name,
+              });
+              break;
+
+            case 'tool_query':
+              dispatch({
+                type: 'TOOL_QUERY',
+                name: (data as { name: string }).name,
+                query: (data as { query: string }).query,
               });
               break;
 

@@ -1,6 +1,7 @@
 module ChatTools
   class WebSearchTool < BaseTool
     include RateLimiter
+    include CitableResult
 
     def self.name
       "search_web"
@@ -61,6 +62,10 @@ module ChatTools
         return "No web results found for: \"#{query}\". Try different search terms or use browse_news for Bay Area coverage."
       end
 
+      if AppConstants.citations_enabled?
+        return format_as_documents(result[:results])
+      end
+
       format_results(result[:results], query)
     rescue RateLimiter::LimitExceeded => e
       "Web search rate limit reached (#{e.max_per_hour} per hour). " \
@@ -71,6 +76,16 @@ module ChatTools
     end
 
     private
+
+    def format_as_documents(results)
+      results.map do |r|
+        build_document_block(
+          content: r[:content],
+          title: r[:title],
+          context_metadata: { url: r[:url], published: r[:published_date], source_type: "web_search" }
+        )
+      end
+    end
 
     def format_results(results, query)
       header = "Found #{results.size} web result(s) for \"#{query}\":"

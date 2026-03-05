@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.5.0] - 2026-03-05
+
+### Added
+- **Anthropic Citations API integration** — Replace fragile thread-local `[1]` citation system with native API document blocks. Tools return structured documents with `citations: {enabled: true}`, and Claude auto-generates citations with `cited_text` for hover previews. Feature-flagged via `citations.enabled` in constants.yml (default: off).
+- **Citation hover previews** — Footnotes show `cited_text` tooltip on desktop hover and mobile tap. Source type badges (Article, Tweet, Blog Post, PDF, Web) give visual trust signals.
+- **Token counting** — `AnthropicAdapter#count_tokens` for cost monitoring.
+- **CitableResult concern** — Shared `build_document_block` for SearchKnowledgeTool, WebSearchTool, NewsExplorerTool, and NewsArticleTool.
+- **ToolCallingLoop array passthrough** — Tool results returning arrays (document blocks) pass through directly instead of being stringified.
+- **Search query display in reasoning traces** — Tool call traces now show the search query used (e.g., `Search News Articles "housing policy"`) in both live streaming and persisted views.
+- **Citations smoke test** — Verifies document blocks in tool_result produce structured citations from the API.
+
+### Fixed
+- **Empty document titles cause API 400** — `build_document_block` now uses `.to_s.presence` fallback to handle nil/empty/whitespace titles.
+- **Broken link card titles from Captain** — Added `LinkCardRenderer.cache_title` to cache article titles from Captain search results so link cards render proper titles.
+
 ## [1.14.4.2] - 2026-03-05
 
 ### Fixed

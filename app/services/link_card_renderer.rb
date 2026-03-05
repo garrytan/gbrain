@@ -4,6 +4,13 @@ class LinkCardRenderer
   class << self
     # Render a link card for a URL
     # Looks up ContentSource for og:image metadata
+    # Cache a URL → title mapping (e.g., from Captain search results) so
+    # LinkCardRenderer can show real titles even without a ContentSource record.
+    def cache_title(url, title)
+      return if url.blank? || title.blank?
+      Rails.cache.write("link_card_title:#{Digest::MD5.hexdigest(url)}", title, expires_in: 1.hour)
+    end
+
     def render(url, title: nil)
       # Try to find the ContentSource for this URL (preload content_media to avoid N+1 in find_og_image)
       canonical = ContentSource.canonicalize_url(url)
@@ -12,7 +19,8 @@ class LinkCardRenderer
       # Get og:image from ContentMedia or metadata
       og_image_url = find_og_image(source)
 
-      raw_title = title || source&.title || extract_title_from_url(url)
+      cached_title = Rails.cache.read("link_card_title:#{Digest::MD5.hexdigest(url)}")
+      raw_title = title || source&.title || cached_title || extract_title_from_url(url)
       domain = extract_domain(url)
       title = clean_title_for_display(raw_title, domain)
 
@@ -29,12 +37,17 @@ class LinkCardRenderer
 
     def extract_title_from_url(url)
       uri = URI.parse(url)
-      # Extract last path segment and humanize
-      path = uri.path.to_s.split("/").last
-      return uri.host if path.blank?
-      path.gsub(/[-_]/, " ").gsub(/\.\w+$/, "").titleize.truncate(60)
+      segments = uri.path.to_s.split("/").reject(&:blank?)
+      return uri.host if segments.blank?
+
+      # Drop date-like segments (2026, 02, 24) and section slugs (technology, world, us)
+      title_segments = segments.reject { |s| s.match?(/\A\d{1,4}\z/) }
+
+      # Use the last meaningful segment (the article slug)
+      slug = title_segments.last || segments.last
+      slug.gsub(/\.\w+$/, "").gsub(/[-_]/, " ").strip.titleize.truncate(80)
     rescue StandardError
-      url.truncate(60)
+      url.truncate(80)
     end
 
     def extract_domain(url)

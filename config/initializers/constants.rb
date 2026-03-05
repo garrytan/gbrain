@@ -128,6 +128,15 @@ module AppConstants
     CONFIG[:read_document]
   end
 
+  # Citations (Anthropic Citations API)
+  def self.citations
+    CONFIG[:citations]
+  end
+
+  def self.citations_enabled?
+    citations&.dig(:enabled) == true
+  end
+
   # LLM channel config
   def self.channels
     CONFIG[:channels] || {}

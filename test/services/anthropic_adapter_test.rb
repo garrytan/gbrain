@@ -738,4 +738,113 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     assert_equal({ effort: "max" }, params[:output_config])
     assert_equal 32768, params[:max_tokens]
   end
+
+  # ─────────────────────────────────────────────────────────
+  # count_tokens
+  # ─────────────────────────────────────────────────────────
+
+  test "count_tokens returns token count from API" do
+    adapter = AnthropicAdapter.new
+    token_response = stub(input_tokens: 42)
+
+    mock_client = stub
+    mock_messages = stub
+    mock_client.stubs(:messages).returns(mock_messages)
+    mock_messages.stubs(:count_tokens).returns(token_response)
+    adapter.instance_variable_set(:@client, mock_client)
+
+    result = adapter.count_tokens(messages: [{ role: :user, content: "Hello" }])
+    assert_equal 42, result.input_tokens
+  end
+
+  test "count_tokens returns nil on API error" do
+    adapter = AnthropicAdapter.new
+
+    mock_client = stub
+    mock_messages = stub
+    mock_client.stubs(:messages).returns(mock_messages)
+    mock_messages.stubs(:count_tokens).raises(
+      Anthropic::Errors::BadRequestError.for(url: nil, status: 400, headers: {}, body: nil, request: nil, response: nil)
+    )
+    adapter.instance_variable_set(:@client, mock_client)
+
+    result = adapter.count_tokens(messages: [{ role: :user, content: "Hello" }])
+    assert_nil result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # extract_citations
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_citations returns empty array when no citations" do
+    adapter = AnthropicAdapter.new
+    text_block = stub(type: "text", text: "No citations here", citations: nil)
+    response = stub(content: [text_block])
+
+    result = adapter.send(:extract_citations, response)
+    assert_equal [], result
+  end
+
+  test "extract_citations extracts citations from text blocks" do
+    adapter = AnthropicAdapter.new
+
+    citation = stub(
+      to_h: {
+        "type" => "char_location",
+        "cited_text" => "The grass is green.",
+        "document_index" => 0,
+        "document_title" => "Nature Facts",
+        "start_char_index" => 0,
+        "end_char_index" => 19
+      }
+    )
+
+    text_block = stub(type: "text", text: "According to sources, the grass is green.", citations: [citation])
+    response = stub(content: [text_block])
+
+    result = adapter.send(:extract_citations, response)
+    assert_equal 1, result.length
+    assert_equal "The grass is green.", result[0]["cited_text"]
+    assert_equal "Nature Facts", result[0]["document_title"]
+    assert_equal "char_location", result[0]["type"]
+  end
+
+  test "extract_citations flattens citations across multiple text blocks" do
+    adapter = AnthropicAdapter.new
+
+    cite1 = stub(to_h: { "type" => "char_location", "cited_text" => "Fact one.", "document_title" => "Doc A" })
+    cite2 = stub(to_h: { "type" => "char_location", "cited_text" => "Fact two.", "document_title" => "Doc B" })
+
+    block1 = stub(type: "text", text: "First part.", citations: [cite1])
+    block2 = stub(type: "text", text: "Second part.", citations: [cite2])
+    thinking = stub(type: "thinking")
+    response = stub(content: [thinking, block1, block2])
+
+    result = adapter.send(:extract_citations, response)
+    assert_equal 2, result.length
+    assert_equal "Fact one.", result[0]["cited_text"]
+    assert_equal "Fact two.", result[1]["cited_text"]
+  end
+
+  test "single_response includes citations in result" do
+    adapter = AnthropicAdapter.new
+
+    citation = stub(
+      to_h: { "type" => "char_location", "cited_text" => "Green grass.", "document_title" => "Nature" }
+    )
+    text_block = stub(type: "text", text: "The grass is green.", citations: [citation])
+
+    mock_response = stub(
+      content: [text_block],
+      stop_reason: "end_turn",
+      model: "claude-sonnet-4-6",
+      usage: stub(input_tokens: 10, output_tokens: 20)
+    )
+
+    adapter.instance_variable_get(:@client).messages.stubs(:create).returns(mock_response)
+
+    result = adapter.send(:single_response, { model: "claude-sonnet-4-6", max_tokens: 100, messages: [] })
+    assert_equal 1, result[:citations].length
+    assert_equal "Green grass.", result[:citations][0]["cited_text"]
+  end
 end

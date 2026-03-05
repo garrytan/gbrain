@@ -283,6 +283,17 @@ default: &default
   read_document:
     chat_rate_limit_per_hour: 5
 
+  # ===========================================================================
+  # CITATIONS - Anthropic Citations API
+  # ===========================================================================
+  # Used by: ChatResponderService, SearchKnowledgeTool, WebSearchTool, NewsExplorerTool
+  #
+  # When enabled, tools return document blocks with citations: {enabled: true}
+  # instead of formatted strings. The API auto-generates structured citations
+  # with cited_text for hover previews. Feature flag for safe rollout.
+  citations:
+    enabled: false
+
   post_generation:
     word_threshold_for_summary: 10000
     summarization_token_threshold: 2000
@@ -307,6 +318,8 @@ development:
     port: 3000
     base_url: "http://localhost:3000"
     reply_domain: "reply.garryslist.org"
+  citations:
+    enabled: true
 
 test:
   <<: *default

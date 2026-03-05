@@ -1,5 +1,7 @@
 module ChatTools
   class NewsExplorerTool < BaseTool
+    include CitableResult
+
     def self.name
       "browse_news"
     end
@@ -82,6 +84,10 @@ module ChatTools
         return "No news articles found for the past #{days} days#{" about '#{topic}'" if topic.present?}."
       end
 
+      if AppConstants.citations_enabled?
+        return format_as_documents(articles)
+      end
+
       format_results(articles, days, topic)
     rescue => e
       Rails.logger.error("NewsExplorerTool error: #{e.message}")
@@ -97,6 +103,23 @@ module ChatTools
 
       source_ids = chunks.map(&:content_source_id).uniq
       scope.where(id: source_ids).order(published_at: :desc).limit(limit)
+    end
+
+    def format_as_documents(articles)
+      articles.map do |article|
+        content = article.ai_readable_content.presence || article.generated_summary.presence || "(no content)"
+        build_document_block(
+          content: content.truncate(5000),
+          title: article.title,
+          context_metadata: {
+            source_id: article.id,
+            url: article.source_url,
+            pub: article.publication&.name || "Unknown",
+            affinity: ContentSource.affinity_display(article.affinity_score || article.inherited_affinity_score),
+            source_type: "news"
+          }
+        )
+      end
     end
 
     def format_results(articles, days, topic)

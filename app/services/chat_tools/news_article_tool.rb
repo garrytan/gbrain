@@ -1,5 +1,7 @@
 module ChatTools
   class NewsArticleTool < BaseTool
+    include CitableResult
+
     def self.name
       "search_news_articles"
     end
@@ -56,7 +58,15 @@ module ChatTools
       end
 
       if article_url.present?
-        fetch_specific_article(article_url)
+        result = fetch_specific_article(article_url)
+        if AppConstants.citations_enabled? && result.is_a?(Hash) && result[:content].present?
+          return [build_document_block(
+            content: result[:content].truncate(5000),
+            title: result[:title],
+            context_metadata: { url: article_url, source_type: "news_article", dataset: result[:dataset] }
+          )]
+        end
+        format_article_result(result, article_url)
       else
         search_articles(query, source, limit)
       end
@@ -90,6 +100,14 @@ module ChatTools
         )
       end
 
+      result
+    end
+
+    def format_article_result(result, url)
+      return result if result.is_a?(String) # Error string passthrough
+
+      LinkCardRenderer.cache_title(url, result[:title]) if result[:title]
+
       parts = []
       parts << "**#{result[:title]}**" if result[:title].present?
       parts << "By #{result[:author]}" if result[:author].present?
@@ -117,10 +135,16 @@ module ChatTools
       if source.present?
         result = CaptainService.search(source, query, limit: limit,
           caller_name: "chat", caller_context: caller_ctx)
+        if AppConstants.citations_enabled? && result[:results].any?
+          return format_search_as_documents(result[:results])
+        end
         format_search_results(result[:results], query, source)
       else
         result = CaptainService.search_all(query, limit_per_dataset: limit,
           caller_name: "chat", caller_context: caller_ctx)
+        if AppConstants.citations_enabled? && result[:results].any?
+          return format_search_as_documents(result[:results])
+        end
         output = format_search_results(result[:results], query, "all publishers")
         if result[:errors].any?
           output += "\n\n(Some sources had errors: #{result[:errors].join('; ')})"
@@ -129,10 +153,24 @@ module ChatTools
       end
     end
 
+    def format_search_as_documents(results)
+      results.map do |r|
+        content = r[:snippet].presence || "(no content)"
+        build_document_block(
+          content: content,
+          title: r[:title] || "Untitled",
+          context_metadata: { url: r[:url], source_type: "news_article", published: r[:date] }
+        )
+      end
+    end
+
     def format_search_results(results, query, source_label)
       if results.empty?
         return "No articles found for \"#{query}\" in #{source_label}."
       end
+
+      # Cache titles so LinkCardRenderer can show them even without ContentSource
+      results.each { |r| LinkCardRenderer.cache_title(r[:url], r[:title]) if r[:url] && r[:title] }
 
       header = "Found #{results.size} article(s) for \"#{query}\" in #{source_label}:"
 

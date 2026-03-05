@@ -30,10 +30,10 @@ class LinkCardRendererTest < ActiveSupport::TestCase
   end
 
   test "extract_title_from_url truncates long titles" do
-    long_path = "this-is-a-very-long-article-title-that-should-be-truncated-because-it-exceeds-sixty-characters"
+    long_path = "this-is-a-very-long-article-title-that-should-be-truncated-because-it-exceeds-eighty-characters-which-is-the-limit"
     result = LinkCardRenderer.extract_title_from_url("https://example.com/#{long_path}")
 
-    assert result.length <= 60
+    assert result.length <= 80
     assert result.end_with?("...")
   end
 

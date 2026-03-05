@@ -107,11 +107,13 @@ module ToolCallingLoop
 
         # Add tool results as user message with tool_result blocks
         # is_error: true tells the LLM the tool failed, so it can retry or pivot
+        # Array results (e.g., document blocks for Citations API) pass through directly
         tool_result_content = tool_results.map do |result|
+          raw = result[:result]
           entry = {
             type: "tool_result",
             tool_use_id: result[:id],
-            content: result[:result].to_s
+            content: raw.is_a?(Array) ? raw : raw.to_s
           }
           entry[:is_error] = true if result[:is_error]
           entry
@@ -178,14 +180,14 @@ module ToolCallingLoop
         name: tool_use[:name],
         input: tool_use[:input],
         duration_ms: duration_ms,
-        result_length: result.to_s.length,
-        result_count: (m = result.to_s.match(/Found (\d+) source/)) ? m[1].to_i : nil
+        result_length: result.is_a?(Array) ? result.to_json.bytesize : result.to_s.length,
+        result_count: result.is_a?(Array) ? result.length : (m = result.to_s.match(/Found (\d+) source/)) ? m[1].to_i : nil
       }
       log_entry[:error] = true if is_error
       log_entry[:error_class] = error_class_name if is_error
       tool_call_log << log_entry
 
-      block&.call({ type: :tool_result, name: tool_use[:name], result: result, duration_ms: duration_ms })
+      block&.call({ type: :tool_result, name: tool_use[:name], input: tool_use[:input], result: result, duration_ms: duration_ms })
 
       entry = { id: tool_use[:id], name: tool_use[:name], result: result }
       entry[:is_error] = true if is_error

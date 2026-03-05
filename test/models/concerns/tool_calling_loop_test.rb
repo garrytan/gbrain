@@ -650,6 +650,79 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
     assert_match(/Grok API timeout/, error_events.first[:error_message])
   end
 
+  # ============================================
+  # Array content passthrough (Citations API document blocks)
+  # ============================================
+
+  # Tool that returns an array of document blocks (Citations API format)
+  class DocumentTool
+    def self.name
+      "search_documents"
+    end
+
+    def self.description
+      "Returns document blocks"
+    end
+
+    def self.input_schema
+      { type: "object", properties: { query: { type: "string" } } }
+    end
+
+    def self.to_tool_definition
+      { name: name, description: description, input_schema: input_schema }
+    end
+
+    def initialize(user:)
+      @user = user
+    end
+
+    def call(input)
+      [
+        { type: "document", source: { type: "text", media_type: "text/plain", data: "Grass is green." },
+          title: "Nature Facts", context: "source_id:1|type:article", citations: { enabled: true } },
+        { type: "document", source: { type: "text", media_type: "text/plain", data: "Sky is blue." },
+          title: "Sky Facts", context: "source_id:2|type:article", citations: { enabled: true } }
+      ]
+    end
+  end
+
+  test "array tool results pass through directly without to_s conversion" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "search_documents", input: { query: "nature" } }] },
+      { content: "Nature facts found!", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [DocumentTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Tell me about nature" }])
+
+    # The tool_result content should be the array, not a stringified version
+    second_call = client.calls[1]
+    tool_result_msg = second_call[:messages].last
+    tool_result_block = tool_result_msg[:content].first
+    assert_equal "tool_result", tool_result_block[:type]
+    assert_kind_of Array, tool_result_block[:content]
+    assert_equal 2, tool_result_block[:content].length
+    assert_equal "document", tool_result_block[:content][0][:type]
+    assert_equal "Nature Facts", tool_result_block[:content][0][:title]
+  end
+
+  test "tool_call_log records array result_length as JSON bytesize" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "search_documents", input: { query: "test" } }] },
+      { content: "Done", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [DocumentTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Search" }])
+
+    log_entry = result[:tool_call_log].first
+    assert_equal "search_documents", log_entry[:name]
+    # result_count should be the array length (2 documents)
+    assert_equal 2, log_entry[:result_count]
+    # result_length should be JSON bytesize, not .to_s.length
+    assert log_entry[:result_length] > 0
+  end
+
   test "is_error flag sent in tool_result to LLM" do
     client = StubLlmClient.new([
       { content: "", tool_use: [{ id: "tu_1", name: "failing_tool", input: { query: "test" } }] },

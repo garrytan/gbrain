@@ -1,5 +1,7 @@
 module ChatTools
   class SearchKnowledgeTool < BaseTool
+    include CitableResult
+
     # Thread-local storage for tracking cited sources during a request
     # Maps citation numbers (1, 2, 3...) to source IDs across all searches
     def self.citation_map
@@ -100,6 +102,12 @@ module ChatTools
         sources_with_chunks[source.id][:chunks] << chunk
       end
 
+      # Citations API path: return document blocks for automatic citation generation
+      if AppConstants.citations_enabled?
+        return format_as_documents(sources_with_chunks)
+      end
+
+      # Legacy path: formatted text with [N] citation markers
       # Assign global citation numbers (continuous across multiple searches)
       # This ensures [1] always means the same source across the whole response
       sources_with_citations = sources_with_chunks.values.map do |data|
@@ -157,6 +165,29 @@ module ChatTools
     end
 
     private
+
+    def format_as_documents(sources_with_chunks)
+      sources_with_chunks.values.map do |data|
+        source = data[:source]
+        content_text = if source.tweet?
+          bundle = ContentBundle.for_tweet(source)
+          bundle&.has_context? ? bundle.formatted_context_for_ai : data[:chunks].map(&:chunk_text).join("\n\n")
+        else
+          data[:chunks].map(&:chunk_text).join("\n\n")
+        end
+
+        build_document_block(
+          content: content_text,
+          title: source.title,
+          context_metadata: {
+            source_id: source.id,
+            type: source.source_type,
+            affinity: ContentSource.affinity_display(source.affinity_score || source.inherited_affinity_score),
+            url: source.source_url
+          }
+        )
+      end
+    end
 
     def build_source_scope(source_type, channel_name)
       return nil if source_type.blank? && channel_name.blank?

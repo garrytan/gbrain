@@ -185,19 +185,29 @@ module Chat
             })
           end
         when :tool_execute
-          # Admin-only: show tool inputs for debugging
+          # Show search query for all users; full input for admins
+          if chunk[:input].is_a?(Hash)
+            query = chunk[:input]["query"] || chunk[:input][:query]
+            sse_write("tool_query", { name: chunk[:name], query: query.to_s }) if query.present?
+          end
           sse_write("tool_execute", { name: chunk[:name], input: chunk[:input] }) if is_admin
         when :tool_result
           unless silent_tool?(chunk[:name])
             display_name = helpers.tool_display_name(chunk[:name])
             summary = tool_result_summary(chunk[:name], chunk[:result])
-            reasoning_traces << {
+            trace_entry = {
               type: "tool",
               name: chunk[:name],
               display_name: display_name,
               summary: summary,
               duration_ms: chunk[:duration_ms]
             }
+            # Capture search query for display in reasoning traces
+            if chunk[:input].is_a?(Hash)
+              query = chunk[:input]["query"] || chunk[:input][:query]
+              trace_entry[:query] = query.to_s.truncate(200) if query.present?
+            end
+            reasoning_traces << trace_entry
             data = {
               name: chunk[:name],
               summary: summary,
@@ -323,11 +333,27 @@ module Chat
     end
 
     def tool_result_summary(name, result)
+      # Document block arrays (citations mode) — count the blocks
+      if result.is_a?(Array)
+        count = result.length
+        label = case name
+                when "search_knowledge" then "source"
+                when "search_news_articles" then "article"
+                when "search_web" then "result"
+                when "browse_news" then "article"
+                else "result"
+        end
+        return count > 0 ? "Found #{count} #{label}#{'s' if count != 1}" : "No results found"
+      end
+
       result_str = result.to_s
       case name
       when "search_knowledge"
         match = result_str.scan(/\[Source \d+\]/).count
         match > 0 ? "Found #{match} source#{'s' if match != 1}" : "No results found"
+      when "search_news_articles"
+        match = result_str.scan(/\*\*\d+\./).count
+        match > 0 ? "Found #{match} article#{'s' if match != 1}" : result_str.truncate(60)
       when "browse_news"
         match = result_str.scan(/\[Article \d+\]/).count
         match > 0 ? "Found #{match} article#{'s' if match != 1}" : "No articles found"

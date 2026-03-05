@@ -37,6 +37,20 @@ class AnthropicAdapter
     end
   end
 
+  # Count input tokens for a given set of messages/tools without running inference.
+  # Free endpoint — no output tokens charged. Returns the SDK response object
+  # (has .input_tokens), or nil on error.
+  def count_tokens(messages:, system: nil, tools: nil, thinking: nil)
+    params = build_params(messages: messages, system: system, tools: tools, thinking: thinking)
+    params.delete(:tool_choice)
+    params.delete(:output_config)
+    params.delete(:max_tokens)
+    @client.messages.count_tokens(**params)
+  rescue Anthropic::Errors::APIError => e
+    Rails.logger.error("AnthropicAdapter count_tokens error: #{e.message}")
+    nil
+  end
+
   private
 
   def build_params(messages:, system:, tools:, tool_choice: nil, max_tokens: nil, thinking: nil, effort: nil, output_config: nil)
@@ -121,14 +135,16 @@ class AnthropicAdapter
     tool_use = extract_tool_use(response)
     content_blocks = extract_raw_blocks(response)
     thinking_blocks = extract_thinking_blocks(response)
+    citations = extract_citations(response)
 
-    Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, thinking_blocks: #{thinking_blocks.length}, stop_reason: #{response.stop_reason}")
+    Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, thinking_blocks: #{thinking_blocks.length}, citations: #{citations.length}, stop_reason: #{response.stop_reason}")
 
     {
       content: content,
       content_blocks: content_blocks,
       tool_use: tool_use,
       thinking_blocks: thinking_blocks,
+      citations: citations.presence,
       stop_reason: response.stop_reason,
       metadata: {
         model: response.model,
@@ -149,6 +165,8 @@ class AnthropicAdapter
       full_content = ""
       tool_uses = []
       thinking_blocks = []
+      accumulated_citations = []
+      current_block_citations = []
       current_tool_input = ""
       current_tool_id = nil
       current_tool_name = nil
@@ -168,6 +186,10 @@ class AnthropicAdapter
         when :text
           full_content += event.text
           block.call({ type: :text, content: event.text })
+        when :citation
+          cite_hash = event.citation.respond_to?(:to_h) ? event.citation.to_h.deep_stringify_keys : event.citation
+          current_block_citations << cite_hash
+          block.call({ type: :citation, citation: cite_hash })
         when :input_json
           current_tool_input += event.partial_json.to_s
           block.call({ type: :tool_input, content: event.partial_json })
@@ -205,6 +227,10 @@ class AnthropicAdapter
             end
             in_thinking_block = false
             block.call({ type: :thinking_end })
+          else
+            # Text block ended — flush accumulated citations for this block
+            accumulated_citations.concat(current_block_citations)
+            current_block_citations = []
           end
         when :message_stop
           metadata[:stop_reason] = event.message.stop_reason
@@ -237,6 +263,7 @@ class AnthropicAdapter
       content: full_content,
       tool_use: tool_uses.presence,
       thinking_blocks: thinking_blocks,
+      citations: accumulated_citations.presence,
       metadata: metadata
     }
   end
@@ -301,5 +328,26 @@ class AnthropicAdapter
         { type: "tool_use", id: block.id, name: block.name, input: normalize_input(block.input) }
       end
     end.compact
+  end
+
+  # Extract structured citations from text blocks in the API response.
+  # Returns flattened array of citation hashes with string keys.
+  # Citations are present when document blocks with citations: {enabled: true}
+  # were included in tool_result content.
+  def extract_citations(response)
+    response.content.flat_map do |block|
+      next [] unless block.type.to_s == "text"
+      cites = if block.respond_to?(:citations) && block.citations.present?
+        block.citations
+      elsif block.respond_to?(:to_h) && block.to_h["citations"].present?
+        block.to_h["citations"]
+      else
+        []
+      end
+      Array(cites).map do |c|
+        c_hash = c.respond_to?(:to_h) ? c.to_h : c
+        c_hash.respond_to?(:deep_stringify_keys) ? c_hash.deep_stringify_keys : c_hash
+      end
+    end
   end
 end

@@ -31,6 +31,9 @@
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                   </svg>
                   <span><%= trace["display_name"] || trace["name"] %></span>
+                  <% if trace["query"].present? %>
+                    <span class="text-hills/60">&ldquo;<%= trace["query"] %>&rdquo;</span>
+                  <% end %>
                   <% if trace["duration_ms"] %>
                     <span class="text-hills/60"><%= trace["duration_ms"] %>ms</span>
                   <% end %>
@@ -43,11 +46,19 @@
     <% end %>
     <%# Assistant message: full width, no bubble, just text %>
     <div class="chat-message text-earth-dark">
-      <%= markdown_with_chat_embeds(message.content, message.cited_sources) %>
+      <%= markdown_with_chat_embeds(message.content, message.cited_sources,
+            citation_metadata: message.metadata&.dig("citation_metadata")) %>
     </div>
-    <%# Citations %>
+    <%# Citation count indicator %>
+    <% if message.has_citations? %>
+      <div class="text-[10px] text-hills mb-1">
+        Sourced from <%= message.cited_source_ids.length %> reference<%= 's' if message.cited_source_ids.length != 1 %>
+      </div>
+    <% end %>
+    <%# Citations — internal sources (ContentSource records) %>
     <% if message.has_citations? %>
       <% cited_sources = cited_sources_with_numbers(message.cited_sources) %>
+      <% citation_meta = message.metadata&.dig("citation_metadata") %>
       <% if cited_sources.any? %>
         <div class="mt-2 text-[10px] text-hills space-y-0.5">
           <% cited_sources.each do |display_num, source| %>
@@ -59,10 +70,53 @@
             <% clean_title = raw_title.sub(/\s*[\|\-–—]\s*[^|\-–—]*$/i, '') if raw_title =~ /[\|\-–—]\s*[^|\-–—]*#{Regexp.escape(domain_base)}/i || raw_title =~ /[\|\-–—]\s*[^|\-–—]*\.(com|org|net|io)\b/i %>
             <% clean_title ||= raw_title %>
             <% clean_title = clean_title.sub(/\s*[\|\-–—]\s*$/, '').strip %>
-            <div id="footnote_<%= message.id %>_<%= display_num %>">
+            <% cite_data = citation_meta&.find { |c| c["document_title"] == source.title } %>
+            <div id="footnote_<%= message.id %>_<%= display_num %>"
+                 class="group relative" tabindex="0">
               <sup class="text-water font-medium"><%= display_num %></sup>
+              <% badge_class = case source.source_type
+                 when "article" then "bg-sky-100 text-sky-700"
+                 when "tweet" then "bg-indigo-100 text-indigo-700"
+                 when "blog_post" then "bg-rose-100 text-rose-700"
+                 when "pdf_document" then "bg-amber-100 text-amber-700"
+                 else "bg-gray-100 text-gray-600"
+                 end %>
+              <span class="inline-block px-1 rounded text-[9px] font-medium <%= badge_class %>">
+                <%= source.source_type.titleize %>
+              </span>
               <%= clean_title %>
               (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", class: "text-water hover:underline" %>)
+              <% if cite_data&.dig("cited_text").present? %>
+                <div class="hidden group-hover:block group-focus-within:block
+                            absolute bottom-full left-0 mb-1 p-2
+                            bg-earth-dark text-white text-[11px] rounded shadow-lg
+                            max-w-sm z-10 leading-relaxed">
+                  "<%= cite_data["cited_text"].to_s.truncate(200) %>"
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+      <%# External URL citations (web search results without ContentSource records) %>
+      <% cited_urls = message.metadata&.dig("cited_urls") %>
+      <% if cited_urls.present? %>
+        <div class="mt-1 text-[10px] text-hills space-y-0.5">
+          <% cited_urls.each_with_index do |url_data, idx| %>
+            <div class="group relative" tabindex="0">
+              <sup class="text-water font-medium"><%= (cited_sources&.length || 0) + idx + 1 %></sup>
+              <span class="inline-block px-1 rounded text-[9px] font-medium bg-emerald-100 text-emerald-700">Web</span>
+              <%= url_data["title"]&.truncate(80) || "Web Result" %>
+              (<%= link_to URI.parse(url_data["url"]).host.sub(/^www\./, ''), url_data["url"],
+                   target: "_blank", rel: "noopener", class: "text-water hover:underline" rescue url_data["url"] %>)
+              <% if url_data["cited_text"].present? %>
+                <div class="hidden group-hover:block group-focus-within:block
+                            absolute bottom-full left-0 mb-1 p-2
+                            bg-earth-dark text-white text-[11px] rounded shadow-lg
+                            max-w-sm z-10 leading-relaxed">
+                  "<%= url_data["cited_text"].to_s.truncate(200) %>"
+                </div>
+              <% end %>
             </div>
           <% end %>
         </div>
