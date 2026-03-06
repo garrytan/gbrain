@@ -5,16 +5,20 @@
 #   StoryRegenerationJob.perform_later(story.id, revision_instructions: "Focus on housing")
 #
 class StoryRegenerationJob < ApplicationJob
+  include AsyncStatusSafetyNet
+
   queue_as :high
   limits_concurrency to: 1, key: ->(story_id, **) { "story_regen_#{story_id}" }
 
+  def safety_net_record = @story
+
   def perform(story_id, revision_instructions: nil)
-    story = Story.find(story_id)
-    StoryRegenerationService.new(story).regenerate!(revision_instructions: revision_instructions)
-  rescue ActiveRecord::RecordNotFound
-    Rails.logger.warn("[StoryRegenerationJob] Story##{story_id} not found, skipping")
-  rescue => e
-    story&.update_column(:generation_status, "failed") if story&.persisted?
-    raise
+    begin
+      @story = Story.find(story_id)
+    rescue ActiveRecord::RecordNotFound
+      Rails.logger.warn("[StoryRegenerationJob] Story##{story_id} not found, skipping")
+      return
+    end
+    StoryRegenerationService.new(@story).regenerate!(revision_instructions: revision_instructions)
   end
 end

@@ -5,13 +5,18 @@
 # Queue: high (user-triggered from admin UI)
 #
 class XThreadAutoDesignJob < ApplicationJob
+  include AsyncStatusSafetyNet
+
   queue_as :high
 
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 
+  def safety_net_record = @x_thread
+  def safety_net_max_attempts = 3
+
   def perform(x_thread_id, direction: nil)
-    x_thread = XThread.find(x_thread_id)
-    post = x_thread.post
+    @x_thread = XThread.find(x_thread_id)
+    post = @x_thread.post
 
     Rails.logger.info "[XThreadAutoDesignJob] Starting for XThread##{x_thread_id} (Post##{post.id}: #{post.title.to_s.truncate(50)})"
 
@@ -23,9 +28,9 @@ class XThreadAutoDesignJob < ApplicationJob
     Rails.logger.info "[XThreadAutoDesignJob] Mined #{atoms.length} atoms, assembling thread"
 
     # Assemble thread from ALL atoms — Opus 4.6 + thinking picks the best ones
-    service = XThreadDesignerService.new(x_thread, direction: direction)
+    service = XThreadDesignerService.new(@x_thread, direction: direction)
     service.assemble!(atoms: atoms)
 
-    Rails.logger.info "[XThreadAutoDesignJob] Complete for XThread##{x_thread_id} (status=#{x_thread.reload.generation_status})"
+    Rails.logger.info "[XThreadAutoDesignJob] Complete for XThread##{x_thread_id} (status=#{@x_thread.reload.generation_status})"
   end
 end

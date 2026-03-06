@@ -353,7 +353,7 @@ class Admin::Events::YouShouldMeetControllerTest < ActionDispatch::IntegrationTe
   # ═══ clear_stale_ysm_generation! ═══
 
   test "generation_status clears stale generating job" do
-    @event.update_columns(you_should_meet_status: "generating", updated_at: 20.minutes.ago)
+    @event.update_columns(you_should_meet_status: "generating", generation_started_at: 20.minutes.ago)
     get generation_status_admin_event_you_should_meet_path(@event), as: :json
     assert_response :success
     json = JSON.parse(response.body)
@@ -362,7 +362,7 @@ class Admin::Events::YouShouldMeetControllerTest < ActionDispatch::IntegrationTe
   end
 
   test "generation_status does not clear non-stale generating job" do
-    @event.update_columns(you_should_meet_status: "generating", updated_at: 5.minutes.ago)
+    @event.update_columns(you_should_meet_status: "generating", generation_started_at: 5.minutes.ago)
     get generation_status_admin_event_you_should_meet_path(@event), as: :json
     assert_response :success
     json = JSON.parse(response.body)
@@ -371,7 +371,7 @@ class Admin::Events::YouShouldMeetControllerTest < ActionDispatch::IntegrationTe
   end
 
   test "generation_status does not clear ready or failed jobs" do
-    @event.update_columns(you_should_meet_status: "ready", updated_at: 20.minutes.ago)
+    @event.update_columns(you_should_meet_status: "ready", generation_started_at: 20.minutes.ago)
     get generation_status_admin_event_you_should_meet_path(@event), as: :json
     assert_response :success
     assert_equal "ready", @event.reload.you_should_meet_status

@@ -171,6 +171,9 @@ Rails.application.routes.draw do
   # Admin panel
   namespace :admin do
     root "dashboard#index"
+    resources :stuck_jobs, only: [:index] do
+      post :clear, on: :member
+    end
     resources :audit_events, only: [:index]
     resources :organizations
     resources :users, only: %i[index show edit update] do
@@ -361,6 +364,7 @@ Rails.application.routes.draw do
     resources :channels, only: [:index, :show, :edit, :update] do
       member do
         post :regenerate_summary
+        get :summary_status
         post :scan_now
         get :scan_status
       end
@@ -412,6 +416,7 @@ Rails.application.routes.draw do
         post :toggle_takedown
         post :analyze
         post :reprocess
+        get :analysis_status
       end
       collection do
         post :ingest_url
@@ -453,6 +458,7 @@ Rails.application.routes.draw do
       member do
         post :generate_all_bios
         post :generate_all_summaries
+        get :enrichment_status
       end
       resources :races, only: [:create, :destroy]
       resources :candidacies, only: [:create, :update, :destroy] do

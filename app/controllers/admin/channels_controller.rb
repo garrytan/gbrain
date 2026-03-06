@@ -1,6 +1,8 @@
 module Admin
   class ChannelsController < Admin::BaseController
-    before_action :set_channel, only: [:show, :edit, :update, :regenerate_summary, :scan_now, :scan_status]
+    include GenerationStalenessDetector
+
+    before_action :set_channel, only: [:show, :edit, :update, :regenerate_summary, :summary_status, :scan_now, :scan_status]
 
     def index
       @channels = Channel.real
@@ -56,8 +58,22 @@ module Admin
     end
 
     def regenerate_summary
+      @channel.update_columns(summary_generation_status: "generating", summary_generation_started_at: Time.current)
       ChannelSummaryJob.perform_later(@channel.id)
-      redirect_back fallback_location: edit_admin_channel_path(@channel), notice: "Summary generation queued."
+      redirect_back fallback_location: edit_admin_channel_path(@channel), notice: "Summary generation started."
+    end
+
+    def summary_status
+      clear_stale_generation!(@channel,
+        status_field: :summary_generation_status,
+        active_values: %w[generating],
+        timeout: 5.minutes,
+        started_field: :summary_generation_started_at)
+
+      render json: {
+        status: @channel.summary_generation_status,
+        message: @channel.summary_generation_status == "generating" ? "Generating summary..." : nil
+      }
     end
 
     def scan_now

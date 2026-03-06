@@ -1,4 +1,6 @@
 class Admin::PostsController < Admin::BaseController
+  include GenerationStalenessDetector
+
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
@@ -37,9 +39,12 @@ class Admin::PostsController < Admin::BaseController
     posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
 
+    # Auto-clear stale jobs so they show as "failed" with a Reingest button
+    @posts.each { |post| clear_stale_async_job!(post) }
+
     # Preload the latest failed ProcessingRun error for each post
     @post_errors = ProcessingRun.where(post_id: @posts.map(&:id))
-      .where(status: "failed")
+      .where(status: %w[failed timeout])
       .order(created_at: :desc)
       .select(:id, :post_id, :error_class, :error_message, :created_at)
       .group_by(&:post_id)
@@ -961,38 +966,37 @@ class Admin::PostsController < Admin::BaseController
 
   private
 
-  # Auto-clear async jobs that have been running longer than their timeout.
-  # Ruby's Timeout::Error inherits from RuntimeError, so inner rescue blocks
-  # (in PerplexityService, AnthropicAdapter, etc.) can swallow it, leaving
-  # the post stuck in "fact_checking" or "generating" forever. This safety
-  # net runs on every generation_status poll (~2s) and clears stale jobs.
+  # Per-job-type timeouts for stale detection (used by GenerationStalenessDetector)
   STALE_JOB_TIMEOUTS = {
     "fact_checking" => 15.minutes,
     "reingesting" => 45.minutes
   }.freeze
   STALE_JOB_DEFAULT_TIMEOUT = 45.minutes
 
+  # Post-specific active statuses — all PROCESSING_STATUSES from the React side
+  POST_ACTIVE_STATUSES = %w[
+    generating reingesting fact_checking comparing_versions
+    step_1_urls step_2_discovery step_3_parallel_io step_4_generation
+    phase_1_research phase_2_write phase_3_source_audit phase_3_fact_check
+  ].freeze
+
   def clear_stale_async_job!(post)
-    return unless post.async_job_type.present? && post.async_job_started_at.present?
+    timeout = STALE_JOB_TIMEOUTS[post.async_job_type] || STALE_JOB_DEFAULT_TIMEOUT
 
-    threshold = STALE_JOB_TIMEOUTS[post.async_job_type] || STALE_JOB_DEFAULT_TIMEOUT
-    return unless post.async_job_started_at < threshold.ago
-
-    Rails.logger.warn "[StaleJobSweeper] Clearing stale #{post.async_job_type} job for Post##{post.id} " \
-                      "(started #{post.async_job_started_at.iso8601}, threshold #{threshold.inspect})"
-
-    # Mark the stuck processing run as timed out
-    stuck_run = post.processing_runs.where(status: "running").order(created_at: :desc).first
-    stuck_run&.update_columns(status: "timeout", completed_at: Time.current,
-                              duration_ms: (Time.current - stuck_run.started_at) * 1000)
-
-    # Reset the post so the admin can re-trigger
-    post.update_columns(
-      generation_status: post.structured_content&.dig("fact_check").present? ? "edited" : "generated",
-      async_job_type: nil,
-      async_job_started_at: nil
-    )
-    post.reload
+    clear_stale_generation!(post,
+      status_field: :generation_status,
+      active_values: POST_ACTIVE_STATUSES,
+      timeout: timeout,
+      started_field: :async_job_started_at,
+      failed_status: "failed",
+      on_stale: ->(p) {
+        # Mark the stuck processing run as timed out
+        stuck_run = p.processing_runs.where(status: "running").order(created_at: :desc).first
+        stuck_run&.update_columns(status: "timeout", completed_at: Time.current,
+                                  duration_ms: (Time.current - stuck_run.started_at) * 1000)
+        # Clear async job metadata
+        p.update_columns(async_job_type: nil, async_job_started_at: nil)
+      })
   end
 
   # Shared flow for regenerate and reingest actions.

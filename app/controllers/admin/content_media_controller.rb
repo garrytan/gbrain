@@ -1,4 +1,6 @@
 class Admin::ContentMediaController < Admin::BaseController
+  include GenerationStalenessDetector
+
   def index
     scope = ContentMedia.unscoped.where(deleted_at: nil)
                         .includes(:content_source)
@@ -67,15 +69,32 @@ class Admin::ContentMediaController < Admin::BaseController
 
   def analyze
     @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+    @media.update_columns(analysis_status: "analyzing", analysis_started_at: Time.current)
     MediaAnalysisJob.perform_later(@media.id)
-    redirect_to admin_content_medium_path(@media), notice: "Analysis queued."
+    redirect_to admin_content_medium_path(@media), notice: "Analysis started."
   end
 
   def reprocess
     @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+    @media.update_columns(analysis_status: "reprocessing", analysis_started_at: Time.current)
     @media.reset_for_retry!
     MediaIngestJob.perform_later(@media.content_source_id)
-    redirect_to admin_content_medium_path(@media), notice: "Reprocessing queued."
+    redirect_to admin_content_medium_path(@media), notice: "Reprocessing started."
+  end
+
+  def analysis_status
+    @media = ContentMedia.unscoped.where(deleted_at: nil).find(params[:id])
+
+    clear_stale_generation!(@media,
+      status_field: :analysis_status,
+      active_values: %w[analyzing reprocessing],
+      timeout: 10.minutes,
+      started_field: :analysis_started_at)
+
+    render json: {
+      status: @media.analysis_status,
+      message: @media.analysis_status.in?(%w[analyzing reprocessing]) ? "Processing..." : nil
+    }
   end
 
   def toggle_takedown

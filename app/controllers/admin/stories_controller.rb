@@ -1,4 +1,6 @@
 class Admin::StoriesController < Admin::BaseController
+  include GenerationStalenessDetector
+
   after_action :bust_nav_cache, only: %i[publish archive unarchive promote]
   before_action :set_story, only: [
     :show, :edit, :update, :destroy,
@@ -93,6 +95,7 @@ class Admin::StoriesController < Admin::BaseController
 
   def promote
     @story.publish!
+    @story.update!(generation_status: "generating", generation_started_at: Time.current)
     StoryRegenerationJob.perform_later(@story.id)
     redirect_back fallback_location: admin_story_path(@story), notice: "Promoted \"#{@story.title.truncate(30)}\" to published. Regeneration started."
   end
@@ -148,7 +151,7 @@ class Admin::StoriesController < Admin::BaseController
 
   def regenerate
     @story.update(revision_instructions: params[:revision_instructions]) if params[:revision_instructions].present?
-    @story.update!(generation_status: "generating")
+    @story.update!(generation_status: "generating", generation_started_at: Time.current)
     mark_admin_edited!
     StoryRegenerationJob.perform_later(@story.id, revision_instructions: @story.revision_instructions)
     respond_to do |format|
@@ -158,6 +161,8 @@ class Admin::StoriesController < Admin::BaseController
   end
 
   def generation_status
+    clear_stale_generation!(@story, timeout: 10.minutes, started_field: :generation_started_at)
+
     render json: {
       status: @story.generation_status,
       generated_at: @story.generated_at&.iso8601,

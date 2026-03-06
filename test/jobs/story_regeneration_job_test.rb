@@ -30,6 +30,7 @@ class StoryRegenerationJobTest < ActiveSupport::TestCase
   end
 
   test "sets generation_status to failed on service error" do
+    @story.update_columns(generation_status: "generating")
     StoryRegenerationService.any_instance.stubs(:regenerate!).raises(StandardError, "LLM error")
 
     assert_raises(StandardError) do

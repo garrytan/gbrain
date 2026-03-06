@@ -1,4 +1,6 @@
 class Admin::ElectionsController < Admin::BaseController
+  include GenerationStalenessDetector
+
   def index
     @elections = Election.order(date: :desc)
     @race_counts = Race.group(:election_id).count
@@ -19,8 +21,13 @@ class Admin::ElectionsController < Admin::BaseController
     missing_count = @election.candidacies.includes(:person).count { |c| c.person.bio.blank? }
 
     if missing_count > 0
+      @election.update_columns(
+        enrichment_status: "generating",
+        enrichment_started_at: Time.current,
+        enrichment_progress: "Generating bios for #{missing_count} candidates..."
+      )
       ElectionEnrichmentJob.perform_later(@election.id, "bios")
-      flash[:notice] = "Bio generation started for #{missing_count} candidates. Refresh to see results."
+      flash[:notice] = "Bio generation started for #{missing_count} candidates."
     else
       flash[:notice] = "All candidates already have bios."
     end
@@ -33,13 +40,41 @@ class Admin::ElectionsController < Admin::BaseController
     missing_count = @election.ballot_measures.count { |m| m.plain_english_summary.blank? }
 
     if missing_count > 0
+      @election.update_columns(
+        enrichment_status: "generating",
+        enrichment_started_at: Time.current,
+        enrichment_progress: "Generating summaries for #{missing_count} measures..."
+      )
       ElectionEnrichmentJob.perform_later(@election.id, "summaries")
-      flash[:notice] = "Summary generation started for #{missing_count} measures. Refresh to see results."
+      flash[:notice] = "Summary generation started for #{missing_count} measures."
     else
       flash[:notice] = "All measures already have summaries."
     end
 
     redirect_to admin_election_path(@election)
+  end
+
+  def enrichment_status
+    @election = Election.find(params[:id])
+
+    # Read the current progress BEFORE the atomic update clears it,
+    # so we can preserve the enrichment type in the timeout message.
+    prior_progress = @election.enrichment_progress.to_s
+
+    clear_stale_generation!(@election,
+      status_field: :enrichment_status,
+      active_values: %w[generating],
+      timeout: 15.minutes,
+      started_field: :enrichment_started_at,
+      on_stale: ->(_record) {
+        type_hint = prior_progress.match?(/summar/i) ? "Summary" : "Bio"
+        @election.update_columns(enrichment_progress: "#{type_hint} generation timed out — please retry.")
+      })
+
+    render json: {
+      status: @election.enrichment_status,
+      message: @election.enrichment_progress
+    }
   end
 
   def create

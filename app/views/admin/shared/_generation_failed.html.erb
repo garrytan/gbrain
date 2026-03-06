@@ -1,0 +1,12 @@
+<%# Shared "failed" banner with retry button for async generation operations.
+    Locals:
+      error_message — message to display (default: "Generation timed out — please retry.")
+      retry_path    — path to POST for retry
+      retry_method  — HTTP method (default: :post)
+%>
+<div class="flex items-center justify-between gap-3 p-4 mb-4 rounded" style="background: var(--fog-light); border-left: 3px solid var(--bridge);">
+  <p class="text-sm" style="color: var(--bridge);"><%= error_message || "Generation timed out — please retry." %></p>
+  <%= button_to "Retry", retry_path, method: retry_method || :post,
+      class: "px-3 py-1.5 text-sm font-medium rounded text-white flex-shrink-0",
+      style: "background: var(--bridge);" %>
+</div>

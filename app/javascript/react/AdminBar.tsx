@@ -1145,6 +1145,13 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         </button>
       </div>
 
+      {/* Failed generation banner — visible when status is "failed" */}
+      {post.generation_status === 'failed' && (
+        <div className="mt-2 px-3 py-2 rounded bg-red-900/50 border border-red-500/30 flex items-center gap-2" data-testid="generation-failed-banner">
+          <span className="text-xs text-red-300">Generation timed out or failed. Click Regenerate to retry.</span>
+        </div>
+      )}
+
       {/* Expanded content — layout adapts to container width */}
       {expanded && (
         <>

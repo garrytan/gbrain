@@ -1,18 +1,27 @@
 class ChannelSummaryJob < ApplicationJob
+  include AsyncStatusSafetyNet
+
   queue_as :low
 
+  def safety_net_record = @channel
+  def safety_net_status_field = :summary_generation_status
+  def safety_net_active_values = %w[generating]
+
   def perform(channel_id)
-    channel = Channel.find_by(id: channel_id)
-    return unless channel
+    @channel = Channel.find_by(id: channel_id)
+    return unless @channel
 
     # Get 5 most recent posts with full content
-    recent_posts = channel.posts
+    recent_posts = @channel.posts
       .published
       .newest_first
       .limit(5)
       .includes(:rich_text_content)
 
-    return if recent_posts.empty?
+    if recent_posts.empty?
+      @channel.update_columns(summary_generation_status: "idle")
+      return
+    end
 
     # Build context with full post content
     post_context = recent_posts.map.with_index do |post, i|
@@ -33,9 +42,9 @@ class ChannelSummaryJob < ApplicationJob
     prompt = <<~PROMPT
       You are writing a brief summary for a topic channel on Garry's List, a California politics website.
 
-      Channel: #{channel.display_name}
-      Type: #{channel.channel_type}
-      #{channel.description.present? ? "Description: #{channel.description}" : ""}
+      Channel: #{@channel.display_name}
+      Type: #{@channel.channel_type}
+      #{@channel.description.present? ? "Description: #{@channel.description}" : ""}
 
       Here are the most recent posts in this channel (newest first):
 
@@ -57,6 +66,12 @@ class ChannelSummaryJob < ApplicationJob
     )
 
     summary = response[:content]
-    channel.update(summary: summary) if summary.present?
+    if summary.present?
+      @channel.update!(summary: summary)
+      @channel.update_columns(summary_generation_status: "idle")
+    else
+      Rails.logger.warn("[ChannelSummaryJob] Empty LLM response for Channel##{channel_id}, marking idle")
+      @channel.update_columns(summary_generation_status: "idle")
+    end
   end
 end

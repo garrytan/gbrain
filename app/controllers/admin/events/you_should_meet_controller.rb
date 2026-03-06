@@ -1,4 +1,6 @@
 class Admin::Events::YouShouldMeetController < Admin::BaseController
+  include GenerationStalenessDetector
+
   before_action :set_event
 
   def show
@@ -14,7 +16,12 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
   end
 
   def generation_status
-    clear_stale_ysm_generation!
+    clear_stale_generation!(@event,
+      status_field: :you_should_meet_status,
+      active_values: %w[generating validating],
+      timeout: 15.minutes,
+      started_field: :generation_started_at,
+      error_field: :you_should_meet_progress)
 
     render json: {
       status: @event.you_should_meet_status,
@@ -26,6 +33,7 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
   def generate
     @event.update!(
       you_should_meet_status: "generating",
+      generation_started_at: Time.current,
       ysm_group_size: params[:group_size].present? ? params[:group_size].to_i.clamp(3, 20) : @event.ysm_group_size,
       ysm_custom_instructions: params[:custom_instructions]
     )
@@ -186,25 +194,6 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
   end
 
   private
-
-  STALE_YSM_TIMEOUT = 15.minutes
-
-  def clear_stale_ysm_generation!
-    return unless @event.you_should_meet_status.in?(%w[generating validating])
-    return unless @event.updated_at < STALE_YSM_TIMEOUT.ago
-
-    Rails.logger.warn "[StaleJobSweeper] Clearing stale YSM generation for Event##{@event.id} " \
-                      "(started #{@event.updated_at.iso8601}, threshold #{STALE_YSM_TIMEOUT.inspect})"
-
-    rows = Event.where(id: @event.id, you_should_meet_status: %w[generating validating])
-                .update_all(
-                  you_should_meet_status: "failed",
-                  you_should_meet_progress: "Generation timed out — please retry."
-                )
-    @event.reload if rows > 0
-  rescue => e
-    Rails.logger.error "[StaleJobSweeper] Failed to clear stale YSM generation for Event##{@event.id}: #{e.class}: #{e.message}"
-  end
 
   def set_event
     @event = Event.find(params[:event_id])

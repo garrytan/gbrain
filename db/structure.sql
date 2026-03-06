@@ -1051,7 +1051,9 @@ CREATE TABLE public.channels (
     name character varying NOT NULL,
     "position" integer DEFAULT 0,
     updated_at timestamp(6) without time zone NOT NULL,
-    summary text
+    summary text,
+    summary_generation_status character varying DEFAULT 'idle'::character varying,
+    summary_generation_started_at timestamp(6) without time zone
 );
 
 
@@ -1365,7 +1367,9 @@ CREATE TABLE public.content_media (
     generated_summary text,
     taken_down_at timestamp(6) without time zone,
     analysis_completed_at timestamp(6) without time zone,
-    research_instructions text
+    research_instructions text,
+    analysis_status character varying DEFAULT 'idle'::character varying,
+    analysis_started_at timestamp(6) without time zone
 );
 
 
@@ -1585,7 +1589,10 @@ CREATE TABLE public.elections (
     updated_at timestamp(6) without time zone NOT NULL,
     ca_sos_race_ids jsonb DEFAULT '{}'::jsonb,
     reporting_pct numeric(5,2),
-    last_synced_at timestamp(6) without time zone
+    last_synced_at timestamp(6) without time zone,
+    enrichment_status character varying DEFAULT 'idle'::character varying,
+    enrichment_progress character varying,
+    enrichment_started_at timestamp(6) without time zone
 );
 
 
@@ -1866,7 +1873,8 @@ CREATE TABLE public.events (
     you_should_meet_status character varying DEFAULT 'idle'::character varying,
     you_should_meet_progress character varying,
     ysm_group_size integer DEFAULT 8,
-    ysm_custom_instructions text
+    ysm_custom_instructions text,
+    generation_started_at timestamp(6) without time zone
 );
 
 
@@ -3221,7 +3229,8 @@ CREATE TABLE public.stories (
     representative_post_id bigint,
     admin_edited_at timestamp(6) without time zone,
     excluded_post_ids integer[] DEFAULT '{}'::integer[],
-    generation_status character varying DEFAULT 'idle'::character varying
+    generation_status character varying DEFAULT 'idle'::character varying,
+    generation_started_at timestamp(6) without time zone
 );
 
 
@@ -3983,7 +3992,8 @@ CREATE TABLE public.x_threads (
     atoms jsonb DEFAULT '[]'::jsonb,
     tool_call_log jsonb DEFAULT '{}'::jsonb,
     posted_by_id bigint,
-    auto_approve_post boolean DEFAULT false
+    auto_approve_post boolean DEFAULT false,
+    generation_started_at timestamp(6) without time zone
 );
 
 
@@ -5972,6 +5982,13 @@ CREATE UNIQUE INDEX index_channels_on_name ON public.channels USING btree (name)
 
 
 --
+-- Name: index_channels_on_summary_generation_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_channels_on_summary_generation_status ON public.channels USING btree (summary_generation_status);
+
+
+--
 -- Name: index_chat_conversations_on_updated_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6130,6 +6147,13 @@ CREATE INDEX index_content_chunks_on_content_source_id ON public.content_chunks 
 --
 
 CREATE INDEX index_content_chunks_on_embedding ON public.content_chunks USING hnsw (embedding public.vector_cosine_ops);
+
+
+--
+-- Name: index_content_media_on_analysis_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_content_media_on_analysis_status ON public.content_media USING btree (analysis_status);
 
 
 --
@@ -6361,6 +6385,13 @@ CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_cod
 --
 
 CREATE UNIQUE INDEX index_elections_on_date ON public.elections USING btree (date);
+
+
+--
+-- Name: index_elections_on_enrichment_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_elections_on_enrichment_status ON public.elections USING btree (enrichment_status);
 
 
 --
@@ -9259,6 +9290,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260305200000'),
 ('20260304193054'),
 ('20260304175016'),
 ('20260304013944'),

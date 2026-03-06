@@ -62,6 +62,21 @@
     </div>
   </div>
 
+  <% if @election.enrichment_status == "generating" %>
+    <%= render "admin/shared/generation_polling",
+        status_url: enrichment_status_admin_election_path(@election),
+        active_statuses: %w[generating],
+        progress_message: @election.enrichment_progress || "Enrichment in progress..." %>
+  <% elsif @election.enrichment_status == "failed" %>
+    <% retry_path = @election.enrichment_progress.to_s.match?(/summar/i) ?
+         generate_all_summaries_admin_election_path(@election) :
+         generate_all_bios_admin_election_path(@election) %>
+    <%= render "admin/shared/generation_failed",
+        error_message: @election.enrichment_progress,
+        retry_path: retry_path,
+        retry_method: :post %>
+  <% end %>
+
   <%# ── Races & Candidacy Endorsements ── %>
   <div style="margin-bottom: 12px;">
     <h2 class="text-lg font-semibold">Races</h2>

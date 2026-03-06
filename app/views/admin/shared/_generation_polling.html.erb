@@ -1,0 +1,38 @@
+<%# Shared polling spinner for async generation operations.
+    Locals:
+      status_url      — path to poll (must return JSON with :status and optional :message)
+      active_statuses — array of "in-progress" status strings
+      progress_message — initial message to display
+%>
+<div class="flex items-center gap-3 p-4 mb-4 rounded" style="background: var(--fog-light);">
+  <svg class="animate-spin h-5 w-5 flex-shrink-0" style="color: var(--bridge);" viewBox="0 0 24 24" fill="none">
+    <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" opacity="0.25"/>
+    <path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+  </svg>
+  <% poll_id = "generation-progress-#{SecureRandom.hex(4)}" %>
+  <span id="<%= poll_id %>" class="text-sm" style="color: var(--earth);"><%= progress_message %></span>
+</div>
+<script>
+  (function() {
+    var url = <%= status_url.to_json %>;
+    var activeStatuses = <%= raw active_statuses.to_json %>;
+    var msgEl = document.getElementById("<%= poll_id %>");
+    var errors = 0;
+    var interval = setInterval(function() {
+      fetch(url, { headers: { "Accept": "application/json" } })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          errors = 0;
+          if (activeStatuses.indexOf(data.status) === -1) {
+            clearInterval(interval);
+            window.location.reload();
+          }
+          if (data.message && msgEl) { msgEl.textContent = data.message; }
+        })
+        .catch(function() {
+          errors++;
+          if (errors >= 5) { clearInterval(interval); window.location.reload(); }
+        });
+    }, 3000);
+  })();
+</script>

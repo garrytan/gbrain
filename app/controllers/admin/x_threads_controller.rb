@@ -1,4 +1,6 @@
 class Admin::XThreadsController < Admin::BaseController
+  include GenerationStalenessDetector
+
   after_action :bust_nav_cache, only: %i[schedule unschedule post_now reset_to_draft]
   before_action :set_x_thread, only: [
     :show, :update, :destroy,
@@ -28,7 +30,8 @@ class Admin::XThreadsController < Admin::BaseController
       created_by: current_user,
       tweets: [],
       direction: params[:direction],
-      generation_status: "generating"
+      generation_status: "generating",
+      generation_started_at: Time.current
     )
 
     # Auto-design: mine all atoms and assemble with Opus 4.6 + thinking
@@ -86,7 +89,8 @@ class Admin::XThreadsController < Admin::BaseController
   def regenerate
     @x_thread.update!(
       direction: params[:direction].presence || @x_thread.direction,
-      generation_status: "generating"
+      generation_status: "generating",
+      generation_started_at: Time.current
     )
     XThreadDesignJob.perform_later(@x_thread.id, direction: @x_thread.direction)
 
@@ -116,6 +120,8 @@ class Admin::XThreadsController < Admin::BaseController
 
   # Poll endpoint for generation progress
   def generation_status
+    clear_stale_generation!(@x_thread, timeout: 10.minutes, started_field: :generation_started_at)
+
     conn = current_user.social_connections.active.x.first
     render json: {
       generation_status: @x_thread.generation_status || "idle",
@@ -240,7 +246,7 @@ class Admin::XThreadsController < Admin::BaseController
     atoms = params[:atoms]
     return render json: { error: "No atoms provided" }, status: :unprocessable_entity if atoms.blank?
 
-    @x_thread.update!(generation_status: "generating")
+    @x_thread.update!(generation_status: "generating", generation_started_at: Time.current)
 
     # Run assembly in background job
     XThreadAssembleJob.perform_later(@x_thread.id, atoms: atoms.map(&:to_unsafe_h))

@@ -1,0 +1,73 @@
+<% content_for :title, "Stuck Jobs" %>
+
+<div class="admin-panel min-h-screen p-6">
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold">Stuck Jobs</h1>
+    <p class="text-sm mt-1" style="color: var(--earth-mid);">
+      Background jobs currently in an active state. Items older than their timeout will be auto-cleared on next poll.
+    </p>
+  </div>
+
+  <% if @stuck_items.empty? %>
+    <div class="p-8 text-center rounded" style="background: var(--fog-light);">
+      <p class="text-sm" style="color: var(--earth-mid);">No stuck jobs. Everything is running normally.</p>
+    </div>
+  <% else %>
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead>
+          <tr style="border-bottom: 1px solid var(--fog-dark);">
+            <th class="text-left py-2 px-3 font-medium" style="color: var(--earth-mid);">Model</th>
+            <th class="text-left py-2 px-3 font-medium" style="color: var(--earth-mid);">Name</th>
+            <th class="text-left py-2 px-3 font-medium" style="color: var(--earth-mid);">Status</th>
+            <th class="text-left py-2 px-3 font-medium" style="color: var(--earth-mid);">Started At</th>
+            <th class="text-left py-2 px-3 font-medium" style="color: var(--earth-mid);">Elapsed</th>
+            <th class="text-right py-2 px-3 font-medium" style="color: var(--earth-mid);">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @stuck_items.each do |item| %>
+            <tr style="border-bottom: 1px solid var(--fog);">
+              <td class="py-2 px-3"><%= item[:model_name] %></td>
+              <td class="py-2 px-3">
+                <a href="<%= item[:path] %>" style="color: var(--bridge); text-decoration: none;">
+                  <%= item[:name] %>
+                </a>
+              </td>
+              <td class="py-2 px-3">
+                <span class="px-2 py-0.5 text-xs rounded" style="background: var(--bridge); color: white;">
+                  <%= item[:status] %>
+                </span>
+              </td>
+              <td class="py-2 px-3" style="color: var(--earth-mid);">
+                <%= item[:started_at]&.strftime("%b %-d %H:%M:%S") || "—" %>
+              </td>
+              <td class="py-2 px-3" style="color: var(--earth-mid);">
+                <% if item[:elapsed] %>
+                  <% mins = (item[:elapsed] / 60).floor %>
+                  <% secs = (item[:elapsed] % 60).floor %>
+                  <%= mins > 0 ? "#{mins}m #{secs}s" : "#{secs}s" %>
+                <% else %>
+                  —
+                <% end %>
+              </td>
+              <td class="py-2 px-3 text-right">
+                <%= button_to "Mark Failed",
+                    clear_admin_stuck_job_path(id: item[:record_id], model_key: item[:model_key]),
+                    method: :post,
+                    class: "px-2 py-1 text-xs font-medium rounded text-white",
+                    style: "background: var(--bridge);",
+                    data: { turbo_confirm: "Mark #{item[:model_name]}##{item[:record_id]} as failed?" } %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>
+
+<script>
+  // Auto-refresh every 30 seconds
+  setTimeout(function() { window.location.reload(); }, 30000);
+</script>
