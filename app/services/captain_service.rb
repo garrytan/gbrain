@@ -51,6 +51,21 @@ class CaptainService
     "sjmercury" => "Mercury"
   }.freeze
 
+  # Full names for LLM-facing descriptions (tool definitions, system prompts).
+  # DATASET_LABELS are too abbreviated for LLMs to match user queries like
+  # "find SJ Mercury News coverage" against "Mercury".
+  DATASET_FULL_NAMES = {
+    "washpost" => "Washington Post",
+    "nytimes" => "NY Times",
+    "sfstandard" => "SF Standard",
+    "newyorker" => "New Yorker",
+    "theatlantic" => "The Atlantic",
+    "latimes" => "LA Times",
+    "sacbee" => "Sacramento Bee",
+    "sfchronicle" => "SF Chronicle",
+    "sjmercury" => "SJ Mercury News"
+  }.freeze
+
   TRANSIENT_ERRORS = [
     Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ETIMEDOUT,
     Timeout::Error, Net::OpenTimeout, Net::ReadTimeout,

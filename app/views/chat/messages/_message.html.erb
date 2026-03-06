@@ -11,18 +11,18 @@
     <% if (traces = message.metadata&.dig("reasoning_traces")).present? %>
       <% has_model_thinking = traces.any? { |t| t["type"] == "model_thinking" } %>
       <% if traces.any? { |t| t["type"] == "thinking" || t["type"] == "tool" || t["type"] == "model_thinking" } %>
-        <details class="mb-2 text-xs group">
+        <details class="mb-2 text-sm group">
           <summary class="cursor-pointer text-hills hover:text-earth-dark select-none">
             <%= has_model_thinking ? "Show thinking" : "Show reasoning" %>
           </summary>
           <div class="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
             <% traces.select { |t| t["type"] != "answer" }.each do |trace| %>
               <% if trace["type"] == "model_thinking" %>
-                <div class="text-hills/70 text-[13px]">
+                <div class="text-hills/70 text-[15px]">
                   <%= simple_format(trace["content"].to_s, {}, wrapper_tag: "span") %>
                 </div>
               <% elsif trace["type"] == "thinking" %>
-                <div class="text-hills italic text-[13px]">
+                <div class="text-hills italic text-[15px]">
                   <%= simple_format(trace["content"].to_s, {}, wrapper_tag: "span") %>
                 </div>
               <% elsif trace["type"] == "tool" %>
@@ -49,18 +49,61 @@
       <%= markdown_with_chat_embeds(message.content, message.cited_sources,
             citation_metadata: message.metadata&.dig("citation_metadata")) %>
     </div>
-    <%# Citation count indicator %>
-    <% if message.has_citations? %>
-      <div class="text-[10px] text-hills mb-1">
+    <%# Citation footnotes — two rendering paths:
+        API mode (citation_metadata present): render from source_map (unified numbering)
+        Legacy mode: render from cited_sources_with_numbers + cited_urls %>
+    <% citation_meta = message.metadata&.dig("citation_metadata") %>
+    <% api_source_map = @citation_formatter&.source_map %>
+    <% if citation_meta.present? && api_source_map&.any? %>
+      <%# API citations mode — render from source_map (handles mixed internal/external) %>
+      <% total_sources = api_source_map.length %>
+      <% if total_sources > 0 %>
+        <%# Batch-load all ContentSource records to avoid N+1 queries %>
+        <% all_source_ids = api_source_map.values.filter_map { |e| e[:context].to_s[/source_id:(\d+)/, 1]&.to_i } %>
+        <% sources_by_id = all_source_ids.any? ? ContentSource.where(id: all_source_ids).index_by(&:id) : {} %>
+        <div class="text-xs text-hills mb-1">
+          Sourced from <%= total_sources %> reference<%= 's' if total_sources != 1 %>
+        </div>
+        <div class="mt-2 text-xs text-hills space-y-0.5">
+          <% api_source_map.sort_by { |num, _| num }.each do |display_num, entry| %>
+            <% context_str = entry[:context].to_s %>
+            <% source_id_match = context_str.match(/source_id:(\d+)/) %>
+            <% url_match = context_str.match(/url:([^|]+)/) %>
+            <% source_type_match = context_str.match(/source_type:([^|]+)/) %>
+            <% source_type = source_type_match ? CGI.unescape(source_type_match[1]) : nil %>
+            <% if source_id_match %>
+              <%# Internal source — resolved from batch-loaded sources_by_id %>
+              <% source = sources_by_id[source_id_match[1].to_i] %>
+              <% next unless source %>
+              <% url = source.source_url.start_with?('garryslist://') ? post_path(source.source_url.split('/').last) : source.source_url %>
+              <% is_internal = source.source_url.start_with?('garryslist://') %>
+              <% domain = is_internal ? "garryslist.org" : URI.parse(source.source_url).host.sub(/^www\./, '') rescue source.source_url %>
+              <div id="footnote_<%= message.id %>_<%= display_num %>">
+                <sup class="text-hills font-medium"><%= display_num %></sup>
+                <%= entry[:title].to_s.truncate(80) %>
+                (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", class: "text-hills hover:underline" %>)
+              </div>
+            <% elsif url_match %>
+              <%# External URL source (web search) %>
+              <% ext_url = CGI.unescape(url_match[1]) %>
+              <% domain = URI.parse(ext_url).host.sub(/^www\./, '') rescue ext_url %>
+              <div id="footnote_<%= message.id %>_<%= display_num %>">
+                <sup class="text-hills font-medium"><%= display_num %></sup>
+                <%= entry[:title].to_s.truncate(80) %>
+                (<%= link_to domain, ext_url, target: "_blank", rel: "noopener", class: "text-hills hover:underline" %>)
+              </div>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+    <% elsif message.has_citations? %>
+      <%# Legacy citations mode — render from cited_sources_with_numbers + cited_urls %>
+      <div class="text-xs text-hills mb-1">
         Sourced from <%= message.cited_source_ids.length %> reference<%= 's' if message.cited_source_ids.length != 1 %>
       </div>
-    <% end %>
-    <%# Citations — internal sources (ContentSource records) %>
-    <% if message.has_citations? %>
       <% cited_sources = cited_sources_with_numbers(message.cited_sources) %>
-      <% citation_meta = message.metadata&.dig("citation_metadata") %>
       <% if cited_sources.any? %>
-        <div class="mt-2 text-[10px] text-hills space-y-0.5">
+        <div class="mt-2 text-xs text-hills space-y-0.5">
           <% cited_sources.each do |display_num, source| %>
             <% url = source.source_url.start_with?('garryslist://') ? post_path(source.source_url.split('/').last) : source.source_url %>
             <% is_internal = source.source_url.start_with?('garryslist://') %>
@@ -71,29 +114,10 @@
             <% clean_title ||= raw_title %>
             <% clean_title = clean_title.sub(/\s*[\|\-–—]\s*$/, '').strip %>
             <% cite_data = citation_meta&.find { |c| c["document_title"] == source.title } %>
-            <div id="footnote_<%= message.id %>_<%= display_num %>"
-                 class="group relative" tabindex="0">
-              <sup class="text-water font-medium"><%= display_num %></sup>
-              <% badge_class = case source.source_type
-                 when "article" then "bg-sky-100 text-sky-700"
-                 when "tweet" then "bg-indigo-100 text-indigo-700"
-                 when "blog_post" then "bg-rose-100 text-rose-700"
-                 when "pdf_document" then "bg-amber-100 text-amber-700"
-                 else "bg-gray-100 text-gray-600"
-                 end %>
-              <span class="inline-block px-1 rounded text-[9px] font-medium <%= badge_class %>">
-                <%= source.source_type.titleize %>
-              </span>
+            <div id="footnote_<%= message.id %>_<%= display_num %>">
+              <sup class="text-hills font-medium"><%= display_num %></sup>
               <%= clean_title %>
-              (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", class: "text-water hover:underline" %>)
-              <% if cite_data&.dig("cited_text").present? %>
-                <div class="hidden group-hover:block group-focus-within:block
-                            absolute bottom-full left-0 mb-1 p-2
-                            bg-earth-dark text-white text-[11px] rounded shadow-lg
-                            max-w-sm z-10 leading-relaxed">
-                  "<%= cite_data["cited_text"].to_s.truncate(200) %>"
-                </div>
-              <% end %>
+              (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", class: "text-hills hover:underline" %>)
             </div>
           <% end %>
         </div>
@@ -101,22 +125,13 @@
       <%# External URL citations (web search results without ContentSource records) %>
       <% cited_urls = message.metadata&.dig("cited_urls") %>
       <% if cited_urls.present? %>
-        <div class="mt-1 text-[10px] text-hills space-y-0.5">
+        <div class="mt-1 text-xs text-hills space-y-0.5">
           <% cited_urls.each_with_index do |url_data, idx| %>
-            <div class="group relative" tabindex="0">
-              <sup class="text-water font-medium"><%= (cited_sources&.length || 0) + idx + 1 %></sup>
-              <span class="inline-block px-1 rounded text-[9px] font-medium bg-emerald-100 text-emerald-700">Web</span>
+            <div>
+              <sup class="text-hills font-medium"><%= (cited_sources&.length || 0) + idx + 1 %></sup>
               <%= url_data["title"]&.truncate(80) || "Web Result" %>
               (<%= link_to URI.parse(url_data["url"]).host.sub(/^www\./, ''), url_data["url"],
-                   target: "_blank", rel: "noopener", class: "text-water hover:underline" rescue url_data["url"] %>)
-              <% if url_data["cited_text"].present? %>
-                <div class="hidden group-hover:block group-focus-within:block
-                            absolute bottom-full left-0 mb-1 p-2
-                            bg-earth-dark text-white text-[11px] rounded shadow-lg
-                            max-w-sm z-10 leading-relaxed">
-                  "<%= url_data["cited_text"].to_s.truncate(200) %>"
-                </div>
-              <% end %>
+                   target: "_blank", rel: "noopener", class: "text-hills hover:underline" rescue url_data["url"] %>)
             </div>
           <% end %>
         </div>

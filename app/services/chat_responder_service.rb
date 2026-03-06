@@ -118,6 +118,18 @@ class ChatResponderService
     # Resolve citations: API-native or legacy thread-local
     if AppConstants.citations_enabled?
       api_citations = response[:citations] || []
+
+      # Anthropic's citation response does NOT echo back the `context` field we set
+      # on document blocks. Enrich citations with context from the document_context_map
+      # (title → context) captured during the tool-calling loop.
+      doc_context_map = response[:document_context_map]
+      if doc_context_map.present?
+        api_citations.each do |c|
+          title = c["document_title"]
+          c["context"] ||= doc_context_map[title] if title && doc_context_map[title]
+        end
+      end
+
       resolution = resolve_citations(api_citations)
       cited_source_ids = resolution[:source_ids]
     else
@@ -131,7 +143,9 @@ class ChatResponderService
 
     if AppConstants.citations_enabled? && api_citations.present?
       metadata[:citation_metadata] = api_citations.map { |c|
-        c.slice("type", "cited_text", "document_title", "document_index")
+        c.slice("type", "cited_text", "document_title", "document_index", "end_char_index", "context").tap { |h|
+          h["cited_text"] = h["cited_text"].to_s.truncate(300) if h["cited_text"]
+        }
       }
       metadata[:cited_urls] = resolution[:cited_urls] if resolution[:cited_urls].any?
     end
@@ -183,17 +197,24 @@ class ChatResponderService
         source_ids << match[1].to_i
       elsif (match = context.match(/url:([^|]+)/))
         cited_urls << {
-          "url" => match[1],
+          "url" => CGI.unescape(match[1]),
           "title" => c["document_title"],
           "cited_text" => c["cited_text"].to_s.truncate(300)
         }
       end
     end
 
-    # Fallback: resolve by document_title if no source_ids found via context
+    # Fallback: resolve by document_title if no source_ids found via context.
+    # Use DISTINCT ON to pick newest record per title (avoids duplicates).
     if source_ids.empty?
       titles = api_citations.map { |c| c["document_title"] }.compact.uniq
-      source_ids = ContentSource.where(title: titles).pluck(:id) if titles.any?
+      if titles.any?
+        source_ids = ContentSource
+          .where(title: titles)
+          .select("DISTINCT ON (title) id")
+          .order(:title, created_at: :desc)
+          .map(&:id)
+      end
     end
 
     { source_ids: source_ids.uniq, cited_urls: cited_urls.uniq { |u| u["url"] } }

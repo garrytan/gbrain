@@ -25,7 +25,7 @@ class ChatTools::CitableResultTest < ActiveSupport::TestCase
     assert_equal "text/plain", block[:source][:media_type]
     assert_equal "The grass is green.", block[:source][:data]
     assert_equal "Nature Facts", block[:title]
-    assert_equal "source_id:1|type:article", block[:context]
+    assert_equal "source_id:1|type:article", block[:context]  # simple values pass through (no special chars)
     assert_equal({ enabled: true }, block[:citations])
   end
 
@@ -52,6 +52,20 @@ class ChatTools::CitableResultTest < ActiveSupport::TestCase
   test "empty content defaults to placeholder" do
     block = @tool.build_document_block(content: "", title: "T", context_metadata: {})
     assert_equal "(no content)", block[:source][:data]
+  end
+
+  test "context URL-encodes values with special characters" do
+    block = @tool.build_document_block(
+      content: "x",
+      title: "T",
+      context_metadata: { url: "https://example.com/page?a=1&b=2", source_type: "article" }
+    )
+    # URL should be encoded so pipe-delimited parsing doesn't break
+    assert_includes block[:context], "url:https%3A%2F%2Fexample.com%2Fpage%3Fa%3D1%26b%3D2"
+    assert_includes block[:context], "source_type:article"
+    # Values can be round-tripped via CGI.unescape
+    url_part = block[:context].split("|").find { |s| s.start_with?("url:") }
+    assert_equal "https://example.com/page?a=1&b=2", CGI.unescape(url_part.sub("url:", ""))
   end
 
   test "long title gets truncated to 200 chars" do

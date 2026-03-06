@@ -34,7 +34,7 @@ module ChatTools
         type: "document",
         source: { type: "text", media_type: "text/plain", data: content.to_s.presence || "(no content)" },
         title: (title.to_s.presence || "Untitled").truncate(200),
-        context: context_metadata.map { |k, v| "#{k}:#{v}" }.join("|"),
+        context: context_metadata.map { |k, v| "#{k}:#{CGI.escape(v.to_s)}" }.join("|"),
         citations: { enabled: true }
       }
     end

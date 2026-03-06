@@ -56,6 +56,7 @@ module ToolCallingLoop
     accumulated_content = ""
     tool_call_log = []
     tool_defs = tool_classes.map(&:to_tool_definition)
+    @_document_context_map = {}  # title → context from document blocks (for citation resolution)
 
     loop do
       iterations += 1
@@ -110,6 +111,17 @@ module ToolCallingLoop
         # Array results (e.g., document blocks for Citations API) pass through directly
         tool_result_content = tool_results.map do |result|
           raw = result[:result]
+
+          # Capture title→context from document blocks so we can enrich citations later.
+          # Anthropic's citation response includes document_title but NOT the context field.
+          if raw.is_a?(Array)
+            raw.each do |block|
+              next unless block.is_a?(Hash) && block[:type] == "document" && block[:context].present?
+              title = block[:title].to_s
+              @_document_context_map[title] = block[:context] if title.present?
+            end
+          end
+
           entry = {
             type: "tool_result",
             tool_use_id: result[:id],
@@ -144,7 +156,10 @@ module ToolCallingLoop
     # Expose accumulated messages for post-loop nudge/retry patterns
     @_last_loop_messages = current_messages
 
-    final_response.merge(tool_call_log: tool_call_log)
+    final_response.merge(
+      tool_call_log: tool_call_log,
+      document_context_map: @_document_context_map.presence
+    )
   end
 
   private

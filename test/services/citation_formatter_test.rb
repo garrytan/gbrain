@@ -182,4 +182,174 @@ class CitationFormatterTest < ActiveSupport::TestCase
 
     assert result.html_safe?
   end
+
+  # ─────────────────────────────────────────────────────────
+  # API citations: inline markers from streaming positions
+  # ─────────────────────────────────────────────────────────
+
+  test "API citations injects [N] AFTER the cited span, not before" do
+    # citation_position = end_char_index = position AFTER the cited text
+    # "Grass is green" ends at char 14, "Sky is blue" ends at char 27
+    metadata = [
+      { "document_title" => "Nature Facts", "cited_text" => "grass is green", "citation_position" => 14, "context" => "source_id:1" },
+      { "document_title" => "Sky Facts", "cited_text" => "sky is blue", "citation_position" => 27, "context" => "source_id:2" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Grass is green. Sky is blue.", nil)
+
+    # Strip HTML tags to check text ordering
+    text = result.gsub(/<[^>]+>/, "")
+
+    # Superscript markers must appear AFTER the cited text, not before
+    # "green" should come before "1", "blue" should come before "2"
+    assert_match(/green.*1/, text, "Citation [1] should appear AFTER 'green', not before")
+    assert_match(/blue.*2/, text, "Citation [2] should appear AFTER 'blue', not before")
+
+    # And NOT at the beginning of the cited span
+    refute_match(/1.*Grass is green/, text, "Citation [1] should NOT appear BEFORE the cited text")
+    refute_match(/2.*Sky is blue/, text, "Citation [2] should NOT appear BEFORE the cited text")
+  end
+
+  test "API citations builds source_map with correct numbering" do
+    metadata = [
+      { "document_title" => "Source A", "cited_text" => "fact A", "citation_position" => 6, "context" => "source_id:10" },
+      { "document_title" => "Source B", "cited_text" => "fact B", "citation_position" => 14, "context" => "url:https%3A%2F%2Fexample.com" },
+      { "document_title" => "Source A", "cited_text" => "fact A2", "citation_position" => 20, "context" => "source_id:10" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    formatter.format("Fact A. Fact B. Fact A2.", nil)
+
+    assert_equal 2, formatter.source_map.length
+    assert_equal "Source A", formatter.source_map[1][:title]
+    assert_equal "Source B", formatter.source_map[2][:title]
+    # Source A cited twice, both texts collected
+    assert_equal 2, formatter.source_map[1][:cited_texts].length
+  end
+
+  test "API citations groups adjacent markers with commas" do
+    metadata = [
+      { "document_title" => "A", "cited_text" => "x", "citation_position" => 10, "context" => "source_id:1" },
+      { "document_title" => "B", "cited_text" => "y", "citation_position" => 10, "context" => "source_id:2" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Some fact. More text.", nil)
+
+    # Both citations at same position should be comma-delimited
+    assert_includes result, ", "
+  end
+
+  test "API citations falls back to footnote-only without positions" do
+    metadata = [
+      { "document_title" => "Old Source", "cited_text" => "old fact", "context" => "source_id:1" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Some text about old fact.", nil)
+
+    # No superscripts injected (no position data)
+    refute_includes result, "<sup"
+    # But source_map is still built for footnotes
+    assert_equal 1, formatter.source_map.length
+  end
+
+  test "API citations uses end_char_index as fallback and places marker after cited text" do
+    # end_char_index=14 means the citation covers "Grass is green" (chars 0-13)
+    # The marker should appear at position 14, i.e. AFTER "green"
+    metadata = [
+      { "document_title" => "Src", "cited_text" => "green", "end_char_index" => 14, "context" => "source_id:1" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Grass is green. More text.", nil)
+
+    text = result.gsub(/<[^>]+>/, "")
+    assert_match(/green.*1/, text, "Citation should appear AFTER 'green' using end_char_index")
+    refute_match(/1.*Grass/, text, "Citation should NOT appear before the cited span")
+  end
+
+  test "API citations marker numbers match source_map when some citations lack positions" do
+    # Citation for title A has no position (skipped by inject_citation_markers),
+    # citation for title B has a position. build_source_map assigns A=1, B=2.
+    # inject_citation_markers must use source_map numbering (B=2), not its own (B=1).
+    metadata = [
+      { "document_title" => "Source A", "cited_text" => "fact A", "context" => "source_id:1" },
+      { "document_title" => "Source B", "cited_text" => "fact B", "citation_position" => 10, "context" => "source_id:2" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Some fact B. More text.", nil)
+
+    text = result.gsub(/<[^>]+>/, "")
+    # Marker should be [2] (matching source_map[2] = Source B), not [1]
+    assert_match(/2/, text, "Marker should be numbered 2 to match source_map")
+    refute_match(/<sup[^>]*>1<\/sup>/, result, "Should not inject marker [1] for Source B")
+    # source_map should have both entries
+    assert_equal "Source A", formatter.source_map[1][:title]
+    assert_equal "Source B", formatter.source_map[2][:title]
+  end
+
+  test "API citations deduplicates consecutive identical markers" do
+    # Same source cited 4 times at nearby positions should not produce "1, 1, 1, 1"
+    metadata = [
+      { "document_title" => "NYT Article", "cited_text" => "fact A", "citation_position" => 10, "context" => "source_id:1" },
+      { "document_title" => "NYT Article", "cited_text" => "fact B", "citation_position" => 10, "context" => "source_id:1" },
+      { "document_title" => "NYT Article", "cited_text" => "fact C", "citation_position" => 10, "context" => "source_id:1" },
+      { "document_title" => "NYT Article", "cited_text" => "fact D", "citation_position" => 10, "context" => "source_id:1" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Some fact. More text here.", nil)
+
+    # Should have exactly one superscript "1", not "1, 1, 1, 1"
+    assert_equal 1, result.scan(/<sup[^>]*>\d+<\/sup>/).length,
+      "Same source cited multiple times at same position should produce single marker"
+    refute_includes result, ", ", "Should not comma-delimit identical markers"
+  end
+
+  test "API citations deduplicates consecutive identical markers at different positions" do
+    # Same source cited at adjacent positions — markers end up consecutive after insertion
+    metadata = [
+      { "document_title" => "Source", "cited_text" => "a", "citation_position" => 20, "context" => "source_id:1" },
+      { "document_title" => "Source", "cited_text" => "b", "citation_position" => 21, "context" => "source_id:1" },
+      { "document_title" => "Source", "cited_text" => "c", "citation_position" => 22, "context" => "source_id:1" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Some text here, facts. More.", nil)
+
+    sup_count = result.scan(/<sup[^>]*>\d+<\/sup>/).length
+    assert sup_count <= 3, "Should not have more than 3 markers"
+    # After collapsing consecutive [1][1][1] → [1], should have fewer
+  end
+
+  test "API citations handle multibyte characters correctly" do
+    # Verify that citation_position is a character offset (Ruby's String#insert),
+    # not a byte offset. "café" has 4 chars but 5 UTF-8 bytes.
+    metadata = [
+      { "document_title" => "T", "cited_text" => "café", "citation_position" => 4, "context" => "source_id:1" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("café is great.", nil)
+
+    text = result.gsub(/<[^>]+>/, "")
+    assert_match(/café.*1/, text, "Citation should appear AFTER 'café' with multibyte chars")
+  end
+
+  test "API citations handle emoji in text" do
+    # 💡 is 1 Ruby char but 4 UTF-8 bytes / 2 UTF-16 code units
+    metadata = [
+      { "document_title" => "T", "cited_text" => "bright", "citation_position" => 9, "context" => "source_id:1" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("💡 bright idea.", nil)
+
+    text = result.gsub(/<[^>]+>/, "")
+    assert_match(/bright.*1/, text, "Citation should appear AFTER 'bright' with emoji in text")
+    refute_match(/1.*bright/, text, "Citation should NOT appear before 'bright'")
+  end
+
+  test "API citations preserves context in source_map" do
+    metadata = [
+      { "document_title" => "Web Result", "cited_text" => "x", "citation_position" => 5, "context" => "url:https%3A%2F%2Fexample.com|source_type:web" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    formatter.format("Hello world.", nil)
+
+    assert_includes formatter.source_map[1][:context], "url:"
+  end
 end

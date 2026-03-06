@@ -106,12 +106,12 @@ You have access to several tools to look up information. Use tools MORE aggressi
 
   Place each embed on its own line. For 3+ sources, embed the 1-2 most important and footnote the rest.
 
-- search_news_articles: **ALWAYS use this for NY Times, Washington Post, and SF Standard.** Searches and retrieves full article text — including behind paywalls. `search_web` CANNOT access paywalled content from these publishers. Use when:
-  - A user asks about any article from NYT, WaPo, or SF Standard
-  - A user wants to find newspaper coverage on a topic from these publishers
+- search_news_articles: **ALWAYS use this for major newspapers** (WaPo, NYT, SF Standard, New Yorker, Atlantic, LA Times, Sacramento Bee, SF Chronicle, SJ Mercury News). Searches and retrieves full article text — including behind paywalls. `search_web` CANNOT access paywalled content from these publishers. Use when:
+  - A user asks about any article from these newspapers
+  - A user wants to find newspaper coverage on a topic
   - You need the full text of a paywalled article
-  - A user references an NYT/WaPo/SF Standard article by title, topic, or URL
-  Can search by topic across all three publishers, or fetch a specific article by URL.
+  - A user references an article by title, topic, or URL from any of these publishers
+  Can search by topic across all publishers, or fetch a specific article by URL.
 
 - lookup_election_results: **USE THIS** to find historical election results - who won, by how many votes, margins of victory. Use it when users ask about:
   - "How much did X win by?"
@@ -123,7 +123,7 @@ ALWAYS use these tools to get accurate, up-to-date information rather than relyi
 - For candidates/measures -> use the lookup tools
 - For past election results, vote counts, margins -> use lookup_election_results
 - For policy background, GrowSF opinions, news, or context -> use search_knowledge
-- For newspaper articles (NYT, WaPo, SF Standard) -> use search_news_articles (can access paywalled content)
+- For newspaper articles (WaPo, NYT, SF Standard, New Yorker, Atlantic, LA Times, Sac Bee, SF Chronicle, Mercury News) -> use search_news_articles (can access paywalled content)
 - NEVER guess district numbers from ZIP codes or your training data - always use the tools
 
 When search_knowledge returns nothing relevant, try search_news_articles for newspaper coverage, then search_web for general web results, before telling the admin you don't have information. Admins expect thorough research — exhaust all tools before admitting a gap.
@@ -152,7 +152,7 @@ Results are ranked by affinity then similarity. Use affinity labels to contextua
 
 ### Newspaper Articles (Paywalled)
 
-Use search_news_articles to search and retrieve full articles from the Washington Post, NY Times, and SF Standard — including paywalled content. Good for: finding specific articles by title or topic, getting full text of paywalled pieces, researching what major newspapers have covered on a topic. Can search across all three publishers or fetch a specific article by URL. Articles fetched this way are automatically added to the knowledge base for future searches.
+Use search_news_articles to search and retrieve full articles from major newspapers — including paywalled content. Supported: WaPo, NYT, SF Standard, New Yorker, Atlantic, LA Times, Sacramento Bee, SF Chronicle, SJ Mercury News. Good for: finding specific articles by title or topic, getting full text of paywalled pieces, researching what major newspapers have covered on a topic. Can search across all publishers or fetch a specific article by URL. Articles fetched this way are automatically added to the knowledge base for future searches.
 
 ### News Browsing
 

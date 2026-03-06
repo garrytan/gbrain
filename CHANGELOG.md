@@ -13,6 +13,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Digest admin E2E tests** — 14 Playwright tests covering the full admin digest workflow: authorization, index page with status badges and filters, DigestReviewer sidebar/detail interaction, keyboard shortcuts (`[a]` approve, `[x]` unskip), and generate modal form fields.
 - **Inbox E2E tests** — 5 Playwright tests covering inbox queue: sidebar loading, conversation detail, approve via 'a' key, skip via 'x' key, and rapid-approve regression test validating navigation during in-flight actions.
 
+### Fixed
+- **Inline citation markers in API mode** — Citations now inject `[N]` superscript markers at the correct position (end of cited span) in the response text, not just as footnotes. Uses `end_char_index` from streaming citation events. Includes count-mismatch guard that falls back to footnote-only rendering.
+- **Mixed citation numbering** — Footnotes now render from unified `source_map` so internal (SearchKnowledge) and external (WebSearch) citations share a single numbering sequence instead of conflicting.
+- **Context URL parsing** — URL-encode pipe-delimited context metadata values with `CGI.escape`/`CGI.unescape` to handle URLs containing special characters.
+- **Fallback title resolution duplicates** — Use `DISTINCT ON (title)` to return one ContentSource per title instead of all matches.
+- **cited_text storage size** — Truncate `cited_text` to 300 characters at storage time, not just at display.
+- **Markdown links in research briefing blockquotes** — Quote items and key figure quotes now render markdown links as clickable `<a>` tags via `inline_markdown()` instead of showing raw `[text](url)` syntax. Same fix as image captions (v1.14.6.0) applied to blockquote content.
+
+### Changed
+- **Captain publisher list** — All 9 supported newspapers now listed in system prompts and tool descriptions. NewsArticleTool description pulls dynamically from `CaptainService::DATASET_LABELS`.
+
 ## [1.14.6.1] - 2026-03-05
 
 ### Fixed

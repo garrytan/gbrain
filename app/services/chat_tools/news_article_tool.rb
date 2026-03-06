@@ -7,8 +7,8 @@ module ChatTools
     end
 
     def self.description
-      "Search and retrieve full articles from major newspapers: Washington Post, NY Times, " \
-      "SF Standard, New Yorker, Atlantic, LA Times, Sacramento Bee, SF Chronicle, and SJ Mercury News. " \
+      publishers = CaptainService::DATASET_FULL_NAMES.values.join(", ")
+      "Search and retrieve full articles from major newspapers: #{publishers}. " \
       "Use when the user asks about a specific article from these publishers, or wants to find " \
       "coverage on a topic from major newspapers. Can fetch a specific article by URL or search " \
       "by topic across all publishers."

@@ -143,6 +143,7 @@ module Chat
       current_iteration_text = ""
       current_thinking_text = String.new
       reasoning_traces = []
+      citation_positions = []  # Track character positions of citation events for inline markers
 
       service.call(stream: true) do |chunk|
         case chunk[:type]
@@ -216,6 +217,14 @@ module Chat
             data[:output] = chunk[:result].to_s.truncate(2000) if is_admin
             sse_write("tool_result", data)
           end
+        when :citation
+          # Track END position of cited span for inline markers.
+          # The citation event fires at the start of the span, so
+          # current_iteration_text.length would give the WRONG position (start, not end).
+          # Only record when we have end_char_index; if missing, the count guard
+          # (citation_positions.length != cm.length) triggers footnote-only fallback.
+          end_pos = chunk.dig(:citation, "end_char_index") || chunk.dig(:citation, :end_char_index)
+          citation_positions << end_pos if end_pos
         else
           # :tool_input, :signature, and other adapter events — intentionally ignored
         end
@@ -228,6 +237,18 @@ module Chat
       # Save reasoning traces (only if there was actual reasoning, tool use, or model thinking)
       if reasoning_traces.any? { |t| t[:type] == "reasoning" || t[:type] == "tool" || t[:type] == "model_thinking" }
         extra_metadata["reasoning_traces"] = reasoning_traces
+      end
+
+      # Annotate citation_metadata with streaming positions for inline markers.
+      # Guard: only if counts match (mismatch = partial stream, fall back to footnote-only).
+      if citation_positions.any? && assistant_msg&.metadata&.dig("citation_metadata").present?
+        cm = assistant_msg.metadata["citation_metadata"]
+        if citation_positions.length == cm.length
+          citation_positions.each_with_index do |pos, idx|
+            cm[idx]["citation_position"] = pos
+          end
+          extra_metadata["citation_metadata"] = cm
+        end
       end
 
       # Extract agent_meta from HTML comments in content

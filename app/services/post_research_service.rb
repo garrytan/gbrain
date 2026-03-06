@@ -1054,8 +1054,9 @@ class PostResearchService
     <<~PROMPT
       ## Newspaper Archive Strategy
 
-      You have access to `search_newspaper_archives` which searches NY Times, Washington
-      Post, and SF Standard. ALWAYS call this tool at least once per research pass.
+      You have access to `search_newspaper_archives` which searches major newspapers
+      (WaPo, NYT, SF Standard, New Yorker, Atlantic, LA Times, Sac Bee, SF Chronicle, Mercury News).
+      ALWAYS call this tool at least once per research pass.
 
       These outlets generally lean progressive/left. When they publish takes that break
       from progressive orthodoxy — pro-housing, pro-merit, critical of progressive DAs,
@@ -1727,7 +1728,7 @@ class PostResearchService
     { text: formatted_text, raw_results: all_results }
   end
 
-  # Search newspaper archives (NYT, WaPo, SF Standard) via Captain.
+  # Search newspaper archives via Captain (all supported datasets).
   # Separate from search_web so the LLM can craft queries specifically for
   # heterodox/centrist takes from mainstream outlets.
   def execute_search_newspaper_archives(input)
