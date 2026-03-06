@@ -479,7 +479,6 @@ class FactCheckService
             captain_result = CaptainService.search_all(
               optimized_query,
               limit_per_dataset: 1,
-              datasets: CaptainService.datasets_for_group(:national),
               caller_name: "fact_check",
               caller_context: "post_#{@post&.id}"
             )

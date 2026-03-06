@@ -217,6 +217,21 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
     assert_equal "https://washingtonpost.com/vote", results["voted 8-3"][:url]
   end
 
+  test "passes caller_name and caller_context to Captain search_all" do
+    WebSearchService.stubs(:search).returns({ results: [] })
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.expects(:search_all).with(
+      anything,
+      limit_per_dataset: 1,
+      caller_name: "source_audit",
+      caller_context: "post_42"
+    ).returns({ results: [], errors: [] })
+
+    service = SourceAuditService.new(SAMPLE_BODY, post_id: 42)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    service.send(:search_for_sources, claims)
+  end
+
   test "does not call Captain when Exa finds a match" do
     WebSearchService.stubs(:search).returns({
       results: [{ title: "Good Exa Source", url: "https://sfchronicle.com/vote", content: "Details.", score: 0.8 }]

@@ -6,7 +6,7 @@ class CaptainApiLog < ApplicationRecord
   scope :since, ->(time) { where(created_at: time..) }
 
   # Scopes — type filters
-  scope :searches, -> { where(endpoint: "search") }
+  scope :searches, -> { where(endpoint: %w[search batch_search]) }
   scope :fetches, -> { where(endpoint: "fetch_article") }
   scope :errors, -> { where(error: true) }
   scope :cache_hits, -> { where(cache_hit: true) }
@@ -17,7 +17,7 @@ class CaptainApiLog < ApplicationRecord
   scope :by_caller, ->(name) { where(caller_name: name) }
   scope :by_dataset, ->(dataset) { where(dataset: dataset) }
 
-  validates :endpoint, presence: true, inclusion: { in: %w[search fetch_article] }
+  validates :endpoint, presence: true, inclusion: { in: %w[search fetch_article batch_search] }
   validates :dataset, presence: true
   validates :caller_name, presence: true
 

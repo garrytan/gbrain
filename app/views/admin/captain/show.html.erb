@@ -178,7 +178,7 @@
     <div class="flex flex-wrap gap-2 mb-3">
       <%= link_to "All", admin_captain_path(period: params[:period]),
         class: "btn #{params[:caller].blank? && params[:zero_results].blank? && params[:errors].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
-      <% %w[fact_check post_research post_source_finder chat url_fetcher news_scan admin_playground].each do |cn| %>
+      <% %w[fact_check fact_check_chat post_research post_source_finder chat url_fetcher news_scan source_audit analyze_article admin_playground].each do |cn| %>
         <%= link_to cn.humanize, admin_captain_path(caller: cn, period: params[:period]),
           class: "btn #{params[:caller] == cn ? 'btn-tab-active' : 'btn-tab'}" %>
       <% end %>

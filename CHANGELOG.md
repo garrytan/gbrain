@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.8.0] - 2026-03-05
+
+### Changed
+- **Captain batch search API** — `CaptainService.search_all` now uses a single `POST /v2/datasets/batch-search` call instead of 9 parallel GET calls (one per dataset). Cuts API call count ~9x. Existing `limit_per_dataset` parameter is translated internally to a total limit (capped at 100). All 7 callers work without modification.
+- **FactCheckService searches all 9 datasets** — Removed national-only restriction (`datasets_for_group(:national)`) so fact-checking finds local sources (SF Chronicle, Mercury News, etc.), not just WaPo/NYT/New Yorker/Atlantic.
+
+### Fixed
+- **Captain API caller tracking** — All "Unknown" entries in the Captain admin dashboard traced to missing `caller_name` on `SourceAuditService`, `FactCheckTool`, and `AnalyzeArticleTool`. `caller_name` is now a required kwarg — future callers get `ArgumentError` instead of silently going untracked.
+- **Chat table rendering** — Markdown tables in chat messages now render as styled HTML tables with proper padding, borders, and hover states instead of unstyled `<table>` elements.
+
 ## [1.14.7.1] - 2026-03-05
 
 ### Fixed

@@ -86,7 +86,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
   test "search washpost" do
     skip_unless_captain_configured
 
-    result = CaptainService.search("washpost", "housing policy", limit: 3)
+    result = CaptainService.search("washpost", "housing policy", limit: 3, caller_name: "smoke_test")
 
     assert result[:results].is_a?(Array), "Expected results array"
     assert result[:results].length > 0, "Expected at least one result"
@@ -102,7 +102,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
   test "search nytimes" do
     skip_unless_captain_configured
 
-    result = CaptainService.search("nytimes", "California wildfires", limit: 3)
+    result = CaptainService.search("nytimes", "California wildfires", limit: 3, caller_name: "smoke_test")
 
     assert result[:results].is_a?(Array), "Expected results array"
     assert result[:results].length > 0, "Expected at least one result"
@@ -116,7 +116,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
   test "search sfstandard" do
     skip_unless_captain_configured
 
-    result = CaptainService.search("sfstandard", "San Francisco", limit: 3)
+    result = CaptainService.search("sfstandard", "San Francisco", limit: 3, caller_name: "smoke_test")
 
     assert result[:results].is_a?(Array), "Expected results array"
     assert result[:results].length > 0, "Expected at least one result"
@@ -135,7 +135,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
     skip_unless_captain_configured
 
     start_time = Time.current
-    result = CaptainService.search_all("immigration policy", limit_per_dataset: 3)
+    result = CaptainService.search_all("immigration policy", limit_per_dataset: 3, caller_name: "smoke_test")
     elapsed = Time.current - start_time
 
     assert result[:results].is_a?(Array), "Expected results array"
@@ -170,7 +170,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
     start_time = Time.current
     threads = queries.map do |dataset, query|
       Thread.new do
-        result = CaptainService.search(dataset, query, limit: 3)
+        result = CaptainService.search(dataset, query, limit: 3, caller_name: "smoke_test")
         { dataset: dataset, query: query, count: result[:results].length }
       end
     end
@@ -197,7 +197,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
     skip_unless_captain_configured
 
     error = assert_raises(CaptainService::ClientError) do
-      CaptainService.fetch_article("https://www.cnn.com/some-article")
+      CaptainService.fetch_article("https://www.cnn.com/some-article", caller_name: "smoke_test")
     end
 
     assert_includes error.message, "Unsupported URL"
@@ -215,20 +215,20 @@ class CaptainSmokeTest < ActiveSupport::TestCase
 
     # Single search (most reliable operation)
     start = Time.current
-    CaptainService.search("washpost", "economy", limit: 5)
+    CaptainService.search("washpost", "economy", limit: 5, caller_name: "smoke_test")
     timings[:search] = Time.current - start
 
     # search_all (3 sequential HTTP calls)
     start = Time.current
-    CaptainService.search_all("climate change", limit_per_dataset: 3)
+    CaptainService.search_all("climate change", limit_per_dataset: 3, caller_name: "smoke_test")
     timings[:search_all] = Time.current - start
 
     # Single fetch — use a search-discovered URL for reliability
-    search_result = CaptainService.search("washpost", "politics", limit: 1)
+    search_result = CaptainService.search("washpost", "politics", limit: 1, caller_name: "smoke_test")
     url = search_result[:results].first&.dig(:url)
     if url
       start = Time.current
-      CaptainService.fetch_article(url)
+      CaptainService.fetch_article(url, caller_name: "smoke_test")
       timings[:fetch] = Time.current - start
     end
 
@@ -299,7 +299,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
   # Captain search sometimes returns section/index URLs or articles whose
   # content can't be fetched — this helper handles that gracefully.
   def fetch_first_working_article(dataset, query)
-    search_result = CaptainService.search(dataset, query, limit: 5)
+    search_result = CaptainService.search(dataset, query, limit: 5, caller_name: "smoke_test")
 
     # Filter to actual article URLs (skip homepages, section pages)
     article_urls = search_result[:results]
@@ -308,7 +308,7 @@ class CaptainSmokeTest < ActiveSupport::TestCase
 
     article_urls.each do |url|
       begin
-        result = CaptainService.fetch_article(url)
+        result = CaptainService.fetch_article(url, caller_name: "smoke_test")
         return [result, url] if result[:title].present? && result[:content].present?
         puts "  [SKIP] Fetched but empty content: #{url}"
       rescue CaptainService::Error => e

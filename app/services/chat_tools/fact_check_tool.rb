@@ -74,7 +74,7 @@ module ChatTools
       Rails.logger.warn("FactCheckTool: Firecrawl failed for #{url}: #{e.message}")
       # Fallback to Captain if supported
       if CaptainService.available? && CaptainService.supported_url?(url)
-        captain_result = CaptainService.fetch_article(url)
+        captain_result = CaptainService.fetch_article(url, caller_name: "fact_check_chat", caller_context: "user_#{@user.id}")
         captain_result[:content].presence
       end
     end

@@ -11,9 +11,10 @@
 class SourceAuditService
   include VerboseLogging
 
-  def initialize(body, existing_urls: [])
+  def initialize(body, existing_urls: [], post_id: nil)
     @body = body
     @existing_urls = Set.new(existing_urls)
+    @post_id = post_id
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
   end
 
@@ -150,7 +151,7 @@ class SourceAuditService
         # Captain fallback when Exa finds no match
         if best.nil? && CaptainService.available?
           begin
-            captain = CaptainService.search_all(query, limit_per_dataset: 1)
+            captain = CaptainService.search_all(query, limit_per_dataset: 1, caller_name: "source_audit", caller_context: @post_id ? "post_#{@post_id}" : nil)
             best = captain[:results]&.first&.then { |r|
               { title: r[:title], url: r[:url], content: r[:snippet], published_date: r[:date], score: 0.0 }
             }

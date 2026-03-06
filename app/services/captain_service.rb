@@ -48,7 +48,8 @@ class CaptainService
     "latimes" => "LA Times",
     "sacbee" => "Sac Bee",
     "sfchronicle" => "SF Chron",
-    "sjmercury" => "Mercury"
+    "sjmercury" => "Mercury",
+    "batch" => "Batch"
   }.freeze
 
   # Full names for LLM-facing descriptions (tool definitions, system prompts).
@@ -104,7 +105,7 @@ class CaptainService
 
     # Fetch a specific article by URL.
     # Returns: { title:, author:, date:, content:, chars:, url:, dataset: }
-    def fetch_article(url, caller_name: "unknown", caller_context: nil)
+    def fetch_article(url, caller_name:, caller_context: nil)
       dataset = dataset_for_url(url)
       raise ClientError.new("Unsupported URL domain: #{url}", status_code: 400) unless dataset
 
@@ -154,7 +155,7 @@ class CaptainService
 
     # Search a dataset by query.
     # Returns: { results: [{ title:, url:, snippet:, date:, source: }], total_results:, query: }
-    def search(dataset, query, limit: 10, caller_name: "unknown", caller_context: nil)
+    def search(dataset, query, limit: 10, caller_name:, caller_context: nil)
       unless DATASETS.values.include?(dataset)
         raise ClientError.new("Unknown dataset: #{dataset}", status_code: 400)
       end
@@ -207,40 +208,59 @@ class CaptainService
       raise
     end
 
-    # Search specified datasets (or all) for a query in parallel.
+    # Search specified datasets (or all) via batch API.
     # datasets: Array of dataset names, defaults to all DATASETS.values
     # Returns combined results across all publishers.
-    def search_all(query, limit_per_dataset: 5, datasets: nil, caller_name: "unknown", caller_context: nil)
+    def search_all(query, limit_per_dataset: 5, datasets: nil, caller_name:, caller_context: nil)
       target_datasets = datasets || DATASETS.values
+      total_limit = [limit_per_dataset * target_datasets.size, 100].min
 
-      futures = target_datasets.map do |dataset|
-        Concurrent::Promises.future do
-          { dataset: dataset, result: search(dataset, query, limit: limit_per_dataset, caller_name: caller_name, caller_context: caller_context) }
-        rescue Error => e
-          Rails.logger.warn("[CaptainService] search_all error for #{dataset}: #{e.message}")
-          { dataset: dataset, error: "#{dataset}: #{e.message}" }
-        end
+      cache_key = batch_search_cache_key(query, target_datasets, total_limit)
+      cached = Rails.cache.read(cache_key)
+      if cached
+        log_api_call(endpoint: "batch_search", dataset: "batch",
+                     query: query, caller_name: caller_name, caller_context: caller_context,
+                     result_count: cached[:results]&.size || 0, response_time_ms: 0, cache_hit: true)
+        return cached
       end
 
-      results = []
-      errors = []
-      futures.each do |future|
-        outcome = future.value(30) # 30s timeout per dataset
-        if outcome.nil?
-          errors << "timeout waiting for Captain dataset"
-        elsif outcome[:error]
-          errors << outcome[:error]
-        else
-          results.concat(outcome[:result][:results])
+      start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      body = { q: query, datasets: target_datasets, limit: total_limit }
+      response = with_retry do
+        connection.post("v2/datasets/batch-search", body.to_json) do |req|
+          req.headers["Content-Type"] = "application/json"
         end
       end
+      handle_errors(response)
+      elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
 
-      # If all datasets failed, raise so caller shows "unavailable" not "no results"
+      data = response.body
+      results = (data["results"] || []).map do |r|
+        { title: r["title"], url: r["url"], snippet: r["snippet"], date: r["date"], source: r["source"] }
+      end
+      errors = (data["errors"] || {}).map { |ds, msg| "#{ds}: #{msg}" }
+
+      result = { results: results, errors: errors }
+
+      cache_ttl = AppConstants.captain[:cache_ttl_search] || 3600
+      Rails.cache.write(cache_key, result, expires_in: cache_ttl.seconds)
+
+      log_api_call(endpoint: "batch_search", dataset: "batch",
+                   query: query, caller_name: caller_name, caller_context: caller_context,
+                   result_count: results.size, response_time_ms: elapsed_ms, cache_hit: false)
+
       if results.empty? && errors.any?
         raise Error, "All datasets failed: #{errors.join('; ')}"
       end
 
-      { results: results, errors: errors }
+      result
+    rescue Error => e
+      elapsed_ms ||= 0
+      log_api_call(endpoint: "batch_search", dataset: "batch",
+                   query: query, caller_name: caller_name, caller_context: caller_context,
+                   response_time_ms: elapsed_ms, cache_hit: false,
+                   error: true, error_message: e.message)
+      raise
     end
 
     private
@@ -337,6 +357,11 @@ class CaptainService
     def fetch_cache_key(url)
       normalized = url.to_s.strip.sub(%r{/\z}, "").downcase
       "captain/fetch/#{Digest::SHA256.hexdigest(normalized)}"
+    end
+
+    def batch_search_cache_key(query, datasets, limit)
+      digest = Digest::SHA256.hexdigest("#{query}|#{datasets.sort.join(',')}|#{limit}")
+      "captain/batch_search/#{digest}"
     end
   end
 end

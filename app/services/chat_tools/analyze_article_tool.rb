@@ -76,7 +76,7 @@ module ChatTools
     rescue FirecrawlService::Error => e
       Rails.logger.warn("AnalyzeArticleTool: Firecrawl failed for #{url}: #{e.message}")
       if CaptainService.available? && CaptainService.supported_url?(url)
-        captain_result = CaptainService.fetch_article(url)
+        captain_result = CaptainService.fetch_article(url, caller_name: "analyze_article", caller_context: "user_#{@user.id}")
         captain_result[:content].presence
       end
     end

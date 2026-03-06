@@ -964,7 +964,7 @@ module PostGenerationCore
 
   # Phase 3: Run source audit to find and patch unsourced claims
   def run_source_audit(body, existing_urls)
-    SourceAuditService.new(body, existing_urls: existing_urls).audit
+    SourceAuditService.new(body, existing_urls: existing_urls, post_id: @post&.id).audit
   end
 
   def attach_featured_image(post, media_id)

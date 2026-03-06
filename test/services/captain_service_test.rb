@@ -299,31 +299,48 @@ class CaptainServiceTest < ActiveSupport::TestCase
     assert_equal "washpost", log.dataset
   end
 
-  # --- search_all (parallel) ---
+  # --- search_all (batch) ---
 
-  test "search_all combines results from all datasets in parallel" do
-    CaptainService::DATASETS.each_value do |dataset|
-      CaptainService.stubs(:search).with(dataset, "housing", limit: 3, caller_name: "test", caller_context: nil).returns(
-        results: [{ title: "Article from #{dataset}", url: "https://example.com/#{dataset}" }],
-        total_results: 1, query: "housing"
-      )
-    end
+  test "search_all combines results via batch search" do
+    batch_response = {
+      "query" => "housing",
+      "datasets_searched" => CaptainService::DATASETS.values,
+      "results" => CaptainService::DATASETS.values.map { |ds|
+        { "title" => "Article from #{ds}", "url" => "https://example.com/#{ds}", "snippet" => "...", "date" => "2026-03-01", "source" => ds }
+      },
+      "total_results" => 9,
+      "results_by_dataset" => {},
+      "errors" => {}
+    }
+
+    posted_body = nil
+    stub_faraday_post(200, batch_response) { |_url, body|
+      posted_body = JSON.parse(body) rescue nil
+      true
+    }
 
     result = CaptainService.search_all("housing", limit_per_dataset: 3, caller_name: "test")
 
     assert_equal 9, result[:results].size
     assert_empty result[:errors]
+    # Verify limit_per_dataset translation: 3 * 9 datasets = 27
+    assert_equal 27, posted_body["limit"]
+    assert_equal CaptainService::DATASETS.values, posted_body["datasets"]
   end
 
   test "search_all accepts datasets param to search subset" do
-    CaptainService.stubs(:search).with("washpost", "housing", limit: 2, caller_name: "test", caller_context: nil).returns(
-      results: [{ title: "WaPo", url: "https://example.com/wapo" }],
-      total_results: 1, query: "housing"
-    )
-    CaptainService.stubs(:search).with("nytimes", "housing", limit: 2, caller_name: "test", caller_context: nil).returns(
-      results: [{ title: "NYT", url: "https://example.com/nyt" }],
-      total_results: 1, query: "housing"
-    )
+    batch_response = {
+      "query" => "housing",
+      "datasets_searched" => %w[washpost nytimes],
+      "results" => [
+        { "title" => "WaPo", "url" => "https://example.com/wapo", "source" => "washpost" },
+        { "title" => "NYT", "url" => "https://example.com/nyt", "source" => "nytimes" }
+      ],
+      "total_results" => 2,
+      "errors" => {}
+    }
+
+    stub_faraday_post(200, batch_response)
 
     result = CaptainService.search_all("housing", limit_per_dataset: 2,
       datasets: %w[washpost nytimes], caller_name: "test")
@@ -331,20 +348,18 @@ class CaptainServiceTest < ActiveSupport::TestCase
     assert_equal 2, result[:results].size
   end
 
-  test "search_all returns partial results when one dataset fails" do
-    CaptainService.stubs(:search).with("washpost", "test", limit: 1, caller_name: "test", caller_context: nil).returns(
-      results: [{ title: "WaPo Article", url: "https://washingtonpost.com/1" }],
-      total_results: 1, query: "test"
-    )
-    CaptainService.stubs(:search).with("nytimes", "test", limit: 1, caller_name: "test", caller_context: nil)
-      .raises(CaptainService::ServerError.new("Dataset service unavailable", status_code: 503))
+  test "search_all returns partial results when some datasets have errors" do
+    batch_response = {
+      "query" => "test",
+      "datasets_searched" => CaptainService::DATASETS.values,
+      "results" => [
+        { "title" => "WaPo Article", "url" => "https://washingtonpost.com/1", "source" => "washpost" }
+      ],
+      "total_results" => 1,
+      "errors" => { "nytimes" => "Dataset service unavailable" }
+    }
 
-    # Stub remaining datasets to return empty
-    (CaptainService::DATASETS.values - %w[washpost nytimes]).each do |dataset|
-      CaptainService.stubs(:search).with(dataset, "test", limit: 1, caller_name: "test", caller_context: nil).returns(
-        results: [], total_results: 0, query: "test"
-      )
-    end
+    stub_faraday_post(200, batch_response)
 
     result = CaptainService.search_all("test", limit_per_dataset: 1, caller_name: "test")
 
@@ -354,15 +369,45 @@ class CaptainServiceTest < ActiveSupport::TestCase
   end
 
   test "search_all raises when all datasets fail" do
-    CaptainService::DATASETS.each_value do |dataset|
-      CaptainService.stubs(:search).with(dataset, "test", limit: 1, caller_name: "test", caller_context: nil)
-        .raises(CaptainService::ServerError.new("unavailable", status_code: 503))
-    end
+    batch_response = {
+      "query" => "test",
+      "datasets_searched" => CaptainService::DATASETS.values,
+      "results" => [],
+      "total_results" => 0,
+      "errors" => { "washpost" => "unavailable", "nytimes" => "unavailable" }
+    }
+
+    stub_faraday_post(200, batch_response)
 
     error = assert_raises(CaptainService::Error) do
       CaptainService.search_all("test", limit_per_dataset: 1, caller_name: "test")
     end
     assert_includes error.message, "All datasets failed"
+
+    # Verify error is logged with batch_search endpoint
+    log = CaptainApiLog.last
+    assert_equal "batch_search", log.endpoint
+    assert log.error
+  end
+
+  test "search_all caps total limit at 100" do
+    batch_response = {
+      "query" => "test",
+      "results" => [],
+      "total_results" => 0,
+      "errors" => {}
+    }
+
+    posted_body = nil
+    stub_faraday_post(200, batch_response) { |_url, body|
+      posted_body = JSON.parse(body) rescue nil
+      true
+    }
+
+    # 20 * 9 datasets = 180, capped at 100
+    CaptainService.search_all("test", limit_per_dataset: 20, caller_name: "test")
+
+    assert_equal 100, posted_body["limit"]
   end
 
   # --- within_daily_limit? ---
@@ -443,6 +488,17 @@ class CaptainServiceTest < ActiveSupport::TestCase
     response = stub(status: status, body: body, headers: {})
     connection = stub
     connection.stubs(:get).returns(response)
+    CaptainService.stubs(:connection).returns(connection)
+  end
+
+  def stub_faraday_post(status, body, &block)
+    response = stub(status: status, body: body, headers: {})
+    connection = stub
+    if block
+      connection.stubs(:post).with(&block).returns(response)
+    else
+      connection.stubs(:post).returns(response)
+    end
     CaptainService.stubs(:connection).returns(connection)
   end
 
