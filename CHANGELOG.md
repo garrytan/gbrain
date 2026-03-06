@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.7.1] - 2026-03-05
+
+### Fixed
+- **Duplicate citation markers** — Each source now gets only one inline `[N]` marker at its first cited position instead of repeating at every citation point. Multiple different sources at the same position are sorted by number.
+
 ## [1.14.7.0] - 2026-03-05
 
 ### Fixed

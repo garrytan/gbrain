@@ -133,18 +133,26 @@ class CitationFormatter
 
     return text if insertions.empty?
 
-    # Group by position (multiple citations at same point → [1][2])
+    # Deduplicate: only keep the first occurrence of each source number.
+    # If source 1 is cited at positions 10, 50, and 90, only insert [1] at position 10.
+    seen_nums = Set.new
+    unique_insertions = []
+    insertions.sort_by { |i| i[:pos] }.each do |insertion|
+      next if seen_nums.include?(insertion[:num])
+      seen_nums.add(insertion[:num])
+      unique_insertions << insertion
+    end
+
+    # Group by position (multiple different citations at same point → [1][2])
     # Insert from end→start to preserve earlier positions
     result = text.dup
-    insertions.group_by { |i| i[:pos] }.sort_by { |pos, _| -pos }.each do |pos, group|
-      markers = group.map { |i| "[#{i[:num]}]" }.uniq.join
+    unique_insertions.group_by { |i| i[:pos] }.sort_by { |pos, _| -pos }.each do |pos, group|
+      markers = group.sort_by { |i| i[:num] }.map { |i| "[#{i[:num]}]" }.join
       insert_at = [pos, result.length].min
       result.insert(insert_at, markers)
     end
 
-    # Collapse consecutive identical markers: [1][1][1] → [1]
-    # Happens when the same source is cited multiple times at nearby positions.
-    result.gsub(/(\[\d+\])(\1)+/, '\1')
+    result
   end
 
   # Legacy path: [1], [2] bracket citations → superscript conversion with renumbering

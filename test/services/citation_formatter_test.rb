@@ -302,19 +302,33 @@ class CitationFormatterTest < ActiveSupport::TestCase
     refute_includes result, ", ", "Should not comma-delimit identical markers"
   end
 
-  test "API citations deduplicates consecutive identical markers at different positions" do
-    # Same source cited at adjacent positions — markers end up consecutive after insertion
+  test "API citations deduplicates same source at different positions" do
+    # Same source cited 3 times at different positions — only first occurrence gets marker
     metadata = [
-      { "document_title" => "Source", "cited_text" => "a", "citation_position" => 20, "context" => "source_id:1" },
-      { "document_title" => "Source", "cited_text" => "b", "citation_position" => 21, "context" => "source_id:1" },
-      { "document_title" => "Source", "cited_text" => "c", "citation_position" => 22, "context" => "source_id:1" }
+      { "document_title" => "Source", "cited_text" => "a", "citation_position" => 5, "context" => "source_id:1" },
+      { "document_title" => "Source", "cited_text" => "b", "citation_position" => 15, "context" => "source_id:1" },
+      { "document_title" => "Source", "cited_text" => "c", "citation_position" => 25, "context" => "source_id:1" }
     ]
     formatter = CitationFormatter.new(citation_metadata: metadata)
-    result = formatter.format("Some text here, facts. More.", nil)
+    result = formatter.format("Some text here, facts. More text.", nil)
 
     sup_count = result.scan(/<sup[^>]*>\d+<\/sup>/).length
-    assert sup_count <= 3, "Should not have more than 3 markers"
-    # After collapsing consecutive [1][1][1] → [1], should have fewer
+    assert_equal 1, sup_count, "Same source cited at different positions should produce only one marker"
+  end
+
+  test "API citations keeps first occurrence of each source at different positions" do
+    # Source A at pos 5, Source B at pos 15, Source A again at pos 25
+    # Should produce [1] at pos 5 and [2] at pos 15, but NOT [1] again at pos 25
+    metadata = [
+      { "document_title" => "Source A", "cited_text" => "a", "citation_position" => 5, "context" => "source_id:1" },
+      { "document_title" => "Source B", "cited_text" => "b", "citation_position" => 15, "context" => "source_id:2" },
+      { "document_title" => "Source A", "cited_text" => "c", "citation_position" => 25, "context" => "source_id:1" }
+    ]
+    formatter = CitationFormatter.new(citation_metadata: metadata)
+    result = formatter.format("Some text here, facts. More text.", nil)
+
+    sup_count = result.scan(/<sup[^>]*>\d+<\/sup>/).length
+    assert_equal 2, sup_count, "Should have [1] and [2] but not a second [1]"
   end
 
   test "API citations handle multibyte characters correctly" do
