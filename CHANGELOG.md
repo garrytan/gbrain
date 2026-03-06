@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.7.0] - 2026-03-05
+
+### Added
+- **Digest admin E2E tests** — 14 Playwright tests covering the full admin digest workflow: authorization, index page with status badges and filters, DigestReviewer sidebar/detail interaction, keyboard shortcuts (`[a]` approve, `[x]` unskip), and generate modal form fields.
+
 ## [1.14.6.1] - 2026-03-05
 
 ### Fixed
