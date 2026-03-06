@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Search query display in reasoning traces** — Tool call traces now show the search query used (e.g., `Search News Articles "housing policy"`) in both live streaming and persisted views.
 - **Citations smoke test** — Verifies document blocks in tool_result produce structured citations from the API.
 
+### Changed
+- **Responsive AdminBar in post editor** — AdminBar now uses a ResizeObserver to detect its actual container width instead of viewport-based `lg:` breakpoints. When the preview pane is open (container ~720px), it switches to a compact 2-column layout with Quality merged into the Actions column. Below 500px, it uses the existing mobile tab interface. This prevents the cramped 3-column layout when the preview pane squeezes the editor.
+
 ### Fixed
 - **Empty document titles cause API 400** — `build_document_block` now uses `.to_s.presence` fallback to handle nil/empty/whitespace titles.
 - **Broken link card titles from Captain** — Added `LinkCardRenderer.cache_title` to cache article titles from Captain search results so link cards render proper titles.

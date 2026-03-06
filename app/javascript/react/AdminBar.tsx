@@ -688,6 +688,24 @@ function QualityColumn({ post, onAddToRevision }: { post: Post; onAddToRevision:
   );
 }
 
+type LayoutMode = 'full' | 'compact' | 'mobile';
+
+function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>): number {
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return width;
+}
+
 function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
@@ -704,6 +722,13 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   );
   const pollingRef = useRef<number | null>(null);
   const revisionRef = useRef<HTMLTextAreaElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const containerWidth = useContainerWidth(containerRef);
+
+  const layoutMode: LayoutMode = containerWidth === 0 ? 'full'
+    : containerWidth >= 900 ? 'full'
+    : containerWidth >= 500 ? 'compact'
+    : 'mobile';
 
   // Post to X modal state
   const [postToXModal, setPostToXModal] = useState<{ threadId: number; tweetText: string } | null>(null);
@@ -1058,7 +1083,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const btnOrange = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-orange-600 hover:bg-orange-700 rounded transition-colors";
 
   return (
-    <div className={`bg-earth-dark text-white ${expanded ? 'p-4' : 'px-3 py-1'}`}>
+    <div ref={containerRef} data-layout-mode={layoutMode} className={`bg-earth-dark text-white ${expanded ? 'p-4' : 'px-3 py-1'}`}>
       {/* Collapsed bar — always visible */}
       <div
         className={`flex items-center justify-between gap-2 ${!expanded ? 'cursor-pointer' : ''}`}
@@ -1120,31 +1145,39 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         </button>
       </div>
 
-      {/* Expanded content — 3-column grid on desktop, tabbed on mobile */}
+      {/* Expanded content — layout adapts to container width */}
       {expanded && (
         <>
-        {/* Mobile tab bar — hidden on desktop */}
-        <div className="flex gap-1 mt-2 lg:hidden" data-testid="mobile-tab-bar">
-          {(['actions', 'quality', 'revise'] as const).map(tab => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`flex-1 px-2 py-1 text-xs font-medium rounded transition-colors ${
-                activeTab === tab ? 'bg-white/20 text-white' : 'text-white/50 hover:text-white/70'
-              }`}
-              data-testid={`tab-${tab}`}
-            >
-              {tab === 'actions' ? 'Actions' : tab === 'quality' ? 'Quality' : 'Revise'}
-            </button>
-          ))}
-        </div>
+        {/* Mobile tab bar — shown only in mobile layout mode */}
+        {layoutMode === 'mobile' && (
+          <div className="flex gap-1 mt-2" data-testid="mobile-tab-bar">
+            {(['actions', 'quality', 'revise'] as const).map(tab => (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                className={`flex-1 px-2 py-1 text-xs font-medium rounded transition-colors ${
+                  activeTab === tab ? 'bg-white/20 text-white' : 'text-white/50 hover:text-white/70'
+                }`}
+                data-testid={`tab-${tab}`}
+              >
+                {tab === 'actions' ? 'Actions' : tab === 'quality' ? 'Quality' : 'Revise'}
+              </button>
+            ))}
+          </div>
+        )}
 
-        {/* Three columns */}
-        <div className="mt-2 lg:grid lg:grid-cols-[1fr_1fr_2fr] lg:divide-x lg:divide-white/10">
+        {/* Column layout: 3-col (full), 2-col (compact), stacked (mobile) */}
+        <div className={`mt-2 ${
+          layoutMode === 'full'
+            ? 'grid grid-cols-[1fr_1fr_2fr] divide-x divide-white/10'
+            : layoutMode === 'compact'
+            ? 'grid grid-cols-2 divide-x divide-white/10'
+            : ''
+        }`}>
 
-          {/* LEFT: Actions */}
-          <div className={`lg:pr-4 space-y-2 ${activeTab !== 'actions' ? 'hidden lg:block' : ''}`}>
-            <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2 hidden lg:block">Actions</div>
+          {/* LEFT: Actions (+ Quality merged in compact mode) */}
+          <div className={`${layoutMode !== 'mobile' ? 'pr-4' : ''} space-y-2 ${layoutMode === 'mobile' && activeTab !== 'actions' ? 'hidden' : ''}`}>
+            {layoutMode !== 'mobile' && <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2">Actions</div>}
             {error && <span className="text-xs text-red-400">{error}</span>}
 
             {isGenerating ? null : (
@@ -1291,16 +1324,32 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                 </div>
               </div>
             )}
+
+            {/* In compact mode, Quality merges into the Actions column */}
+            {layoutMode === 'compact' && (
+              <div className="border-t border-white/10 pt-2 mt-2">
+                <QualityColumn post={post} onAddToRevision={handleAddToRevision} />
+              </div>
+            )}
           </div>
 
-          {/* MIDDLE: Post Quality */}
-          <div className={`lg:px-4 ${activeTab !== 'quality' ? 'hidden lg:block' : ''}`}>
-            <QualityColumn post={post} onAddToRevision={handleAddToRevision} />
-          </div>
+          {/* MIDDLE: Post Quality — standalone column in full mode only */}
+          {layoutMode === 'full' && (
+            <div className="px-4">
+              <QualityColumn post={post} onAddToRevision={handleAddToRevision} />
+            </div>
+          )}
+
+          {/* Quality tab content in mobile mode */}
+          {layoutMode === 'mobile' && (
+            <div className={activeTab !== 'quality' ? 'hidden' : ''}>
+              <QualityColumn post={post} onAddToRevision={handleAddToRevision} />
+            </div>
+          )}
 
           {/* RIGHT: Revise */}
-          <div className={`lg:pl-4 ${activeTab !== 'revise' ? 'hidden lg:block' : ''}`}>
-            <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2 hidden lg:block">Revise</div>
+          <div className={`${layoutMode !== 'mobile' ? 'pl-4' : ''} ${layoutMode === 'mobile' && activeTab !== 'revise' ? 'hidden' : ''}`}>
+            {layoutMode !== 'mobile' && <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2">Revise</div>}
 
             {post.can_regenerate ? (
               <div className="space-y-3">

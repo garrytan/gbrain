@@ -53,6 +53,18 @@ describe('AdminBar', () => {
       return null;
     });
     Object.defineProperty(window, 'localStorage', { value: mockLocalStorage, writable: true });
+
+    // Mock ResizeObserver — fires callback immediately with full-mode width (1200px)
+    global.ResizeObserver = vi.fn((cb: ResizeObserverCallback) => ({
+      observe: vi.fn((el: Element) => {
+        cb(
+          [{ contentRect: { width: 1200, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 1200, toJSON: () => {} } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      }),
+      unobserve: vi.fn(),
+      disconnect: vi.fn(),
+    })) as any;
   });
 
   describe('Status badges', () => {
@@ -1924,21 +1936,81 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Section headers and mobile tab buttons both exist; check for at least one each
+      // Section headers exist in full mode (no mobile tab buttons)
       expect(screen.getAllByText('Actions').length).toBeGreaterThanOrEqual(1);
       expect(screen.getAllByText('Post Quality').length).toBeGreaterThanOrEqual(1);
       expect(screen.getAllByText('Revise').length).toBeGreaterThanOrEqual(1);
     });
 
-    it('shows mobile tab bar', async () => {
+    it('full mode (>= 900px): shows 3-column grid, no tab bar', async () => {
+      // Default mock fires with width 1200 (full mode)
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost();
 
-      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+      const { container } = render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
+      // No mobile tab bar in full mode
+      expect(screen.queryByTestId('mobile-tab-bar')).not.toBeInTheDocument();
+      // 3-column grid classes present
+      const grid = container.querySelector('.grid-cols-\\[1fr_1fr_2fr\\]');
+      expect(grid).toBeInTheDocument();
+      // data-layout-mode attribute
+      expect(container.querySelector('[data-layout-mode="full"]')).toBeInTheDocument();
+    });
+
+    it('compact mode (500-899px): shows 2-column grid with Quality merged into Actions', async () => {
+      // Mock ResizeObserver with compact-mode width
+      global.ResizeObserver = vi.fn((cb: ResizeObserverCallback) => ({
+        observe: vi.fn((el: Element) => {
+          cb(
+            [{ contentRect: { width: 700, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 700, toJSON: () => {} } } as ResizeObserverEntry],
+            {} as ResizeObserver
+          );
+        }),
+        unobserve: vi.fn(),
+        disconnect: vi.fn(),
+      })) as any;
+
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost();
+
+      const { container } = render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // No mobile tab bar in compact mode
+      expect(screen.queryByTestId('mobile-tab-bar')).not.toBeInTheDocument();
+      // 2-column grid
+      const grid = container.querySelector('.grid-cols-2');
+      expect(grid).toBeInTheDocument();
+      // Quality column is merged into Actions (no standalone quality column)
+      expect(container.querySelector('[data-layout-mode="compact"]')).toBeInTheDocument();
+      // Quality data still visible (merged into actions)
+      expect(screen.getByText('HIGH')).toBeInTheDocument();
+    });
+
+    it('mobile mode (< 500px): shows tab bar, only active tab visible', async () => {
+      // Mock ResizeObserver with mobile-mode width
+      global.ResizeObserver = vi.fn((cb: ResizeObserverCallback) => ({
+        observe: vi.fn((el: Element) => {
+          cb(
+            [{ contentRect: { width: 400, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 400, toJSON: () => {} } } as ResizeObserverEntry],
+            {} as ResizeObserver
+          );
+        }),
+        unobserve: vi.fn(),
+        disconnect: vi.fn(),
+      })) as any;
+
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost();
+
+      const { container } = render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Mobile tab bar present with 3 tabs
       const tabBar = screen.getByTestId('mobile-tab-bar');
       expect(tabBar).toBeInTheDocument();
       expect(tabBar.querySelectorAll('button')).toHaveLength(3);
+      // data-layout-mode attribute
+      expect(container.querySelector('[data-layout-mode="mobile"]')).toBeInTheDocument();
     });
 
     it('shows social section with Design X Thread when can_design_thread', async () => {
