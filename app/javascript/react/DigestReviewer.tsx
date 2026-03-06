@@ -10,6 +10,7 @@ import type { ScreeningFlag } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
+import { useInFlightActions } from './shared/useInFlightActions';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import DeliveryTimeline from './shared/DeliveryTimeline';
 import type { DeliveryEvent } from './shared/DeliveryTimeline';
@@ -555,7 +556,7 @@ function DigestReviewer({
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [editSubject, setEditSubject] = useState('');
   const [editBody, setEditBody] = useState('');
-  const actionInFlightRef = useRef(false);
+  const { isInFlight, markInFlight, clearInFlight } = useInFlightActions();
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const bodyFocusedRef = useRef(false);
   const [simulateReplyText, setSimulateReplyText] = useState('');
@@ -732,19 +733,19 @@ function DigestReviewer({
   };
 
   const handleApprove = useCallback(async () => {
-    if (!selectedId || !detail || actionInFlightRef.current || !isActionable || currentStatus === 'approved') return;
-    actionInFlightRef.current = true;
-    const approveId = selectedId;
+    if (!selectedId || !detail || !isActionable || currentStatus === 'approved') return;
+    if (isInFlight(selectedId)) return;
+    markInFlight(selectedId);
+    const capturedId = selectedId;
     const prevSt = currentStatus || 'generated';
     // Optimistic advance
-    updateEmailStatus(approveId, 'approved', editSubject, prevSt);
+    updateEmailStatus(capturedId, 'approved', editSubject, prevSt);
     showActionToast('Approved');
     const next = findNextPending();
     if (next) setSelectedId(next);
 
-    setLoadingAction('approve');
     try {
-      const emailUrl = emailsUrl.replace('.json', `/${approveId}/approve.json`);
+      const emailUrl = emailsUrl.replace('.json', `/${capturedId}/approve.json`);
       const body: Record<string, string> = {};
       if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
       if (editBody !== detail.generated_body) body.final_body = editBody;
@@ -752,42 +753,41 @@ function DigestReviewer({
       refetchCounts();
     } catch {
       // Rollback on failure
-      updateEmailStatus(approveId, detail.status);
+      updateEmailStatus(capturedId, detail.status);
       showActionToast('Error approving');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [selectedId, detail, isActionable, currentStatus, editSubject, editBody, csrfToken, emailsUrl, refetchCounts]);
 
   const handleSkip = useCallback(async () => {
-    if (!selectedId || actionInFlightRef.current || !isActionable) return;
-    actionInFlightRef.current = true;
-    const skipId = selectedId;
+    if (!selectedId || !isActionable) return;
+    if (isInFlight(selectedId)) return;
+    markInFlight(selectedId);
+    const capturedId = selectedId;
     const prevSt = currentStatus || 'generated';
     const isUnskip = prevSt === 'skipped';
 
     if (isUnskip) {
       // Unskip: skipped → generated (keep content, stay on current email)
-      updateEmailStatus(skipId, 'generated', undefined, prevSt);
+      updateEmailStatus(capturedId, 'generated', undefined, prevSt);
       showActionToast('Unskipped');
     } else {
       // Skip: generated/approved → skipped (advance to next)
       if (digestFilter === 'to_review') {
-        removeItem(skipId, setEmails);
+        removeItem(capturedId, setEmails);
         refetchCounts();
       } else {
-        updateEmailStatus(skipId, 'skipped', undefined, prevSt);
+        updateEmailStatus(capturedId, 'skipped', undefined, prevSt);
         const next = findNextPending();
         if (next) setSelectedId(next);
       }
       showActionToast('Skipped');
     }
 
-    setLoadingAction('skip');
     try {
       const action = isUnskip ? 'unskip' : 'skip';
-      const emailUrl = emailsUrl.replace('.json', `/${skipId}/${action}.json`);
+      const emailUrl = emailsUrl.replace('.json', `/${capturedId}/${action}.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
       refetchCounts();
     } catch {
@@ -795,48 +795,51 @@ function DigestReviewer({
       if (!isUnskip && digestFilter === 'to_review') {
         setRefreshKey(k => k + 1); // Trigger refetch to restore
       } else {
-        updateEmailStatus(skipId, prevSt);
+        updateEmailStatus(capturedId, prevSt);
       }
       showActionToast(isUnskip ? 'Error unskipping' : 'Error skipping');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [selectedId, isActionable, currentStatus, digestFilter, removeItem, emails, csrfToken, emailsUrl, refetchCounts]);
 
   const handleSendSingle = async () => {
-    if (!selectedId || !detail || actionInFlightRef.current || !isActionable || currentStatus !== 'generated') return;
-    actionInFlightRef.current = true;
+    if (!selectedId || !detail || !isActionable || currentStatus !== 'generated') return;
+    if (isInFlight(selectedId)) return;
+    markInFlight(selectedId);
+    const capturedId = selectedId;
     setLoadingAction('send');
     try {
-      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/send_single.json`);
+      const emailUrl = emailsUrl.replace('.json', `/${capturedId}/send_single.json`);
       const body: Record<string, string> = {};
       if (editSubject !== detail.generated_subject) body.final_subject = editSubject;
       if (editBody !== detail.generated_body) body.final_body = editBody;
       await apiFetch(emailUrl, csrfToken, { method: 'POST', body: JSON.stringify(body) });
-      updateEmailStatus(selectedId, 'sending', editSubject);
+      updateEmailStatus(capturedId, 'sending', editSubject);
       showActionToast('Sending');
     } finally {
       setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   };
 
   const handleRegenerate = useCallback(async () => {
-    if (!selectedId || actionInFlightRef.current || !isActionable) return;
-    actionInFlightRef.current = true;
+    if (!selectedId || !isActionable) return;
+    if (isInFlight(selectedId)) return;
+    markInFlight(selectedId);
+    const capturedId = selectedId;
     const prevSt = currentStatus || 'generated';
     setLoadingAction('regenerate');
     try {
-      const emailUrl = emailsUrl.replace('.json', `/${selectedId}/regenerate.json`);
+      const emailUrl = emailsUrl.replace('.json', `/${capturedId}/regenerate.json`);
       await apiFetch(emailUrl, csrfToken, { method: 'POST' });
-      updateEmailStatus(selectedId, 'pending', undefined, prevSt);
+      updateEmailStatus(capturedId, 'pending', undefined, prevSt);
       setEditSubject('');
       setEditBody('');
       setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, status: 'pending' } : prev);
     } finally {
       setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [selectedId, isActionable, currentStatus, csrfToken, emailsUrl]);
 
@@ -935,7 +938,8 @@ function DigestReviewer({
   //
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (actionInFlightRef.current) return;
+      const isNavKey = ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key);
+      if (!isNavKey && selectedId && isInFlight(selectedId)) return;
 
       const target = e.target as HTMLElement;
       const isEditing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';

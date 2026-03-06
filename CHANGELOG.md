@@ -6,8 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.14.7.0] - 2026-03-05
 
+### Fixed
+- **Per-item in-flight tracking for admin reviewers** — Replace global `actionInFlightRef` boolean with per-item `useInFlightActions` hook across InboxQueue, DigestReviewer, and MembershipReviewer. Navigation keys (j/k/arrows) are never blocked; action keys are blocked per-item only. Fixes regression where approving one item blocked all keyboard shortcuts until the response returned.
+
 ### Added
 - **Digest admin E2E tests** — 14 Playwright tests covering the full admin digest workflow: authorization, index page with status badges and filters, DigestReviewer sidebar/detail interaction, keyboard shortcuts (`[a]` approve, `[x]` unskip), and generate modal form fields.
+- **Inbox E2E tests** — 5 Playwright tests covering inbox queue: sidebar loading, conversation detail, approve via 'a' key, skip via 'x' key, and rapid-approve regression test validating navigation during in-flight actions.
 
 ## [1.14.6.1] - 2026-03-05
 

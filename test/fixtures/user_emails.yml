@@ -124,3 +124,52 @@ response_no_edit:
   post_data: '{}'
   sent_at: <%= 2.weeks.ago.to_fs(:db) %>
   updated_at: <%= 3.days.ago.to_fs(:db) %>
+
+# E2E inbox response drafts — generated, ready to approve
+e2e_inbox_response_one:
+  user: verified_user
+  email_type: response
+  status: generated
+  in_response_to_reply: e2e_inbox_reply_one
+  generated_body: "Thanks for writing in about housing! We'll keep covering it.\n\n-Garry"
+  generated_subject: "Re: Housing update"
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_one) %>
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 1.hour.ago.to_fs(:db) %>
+
+e2e_inbox_response_two:
+  user: regular_user
+  email_type: response
+  status: generated
+  in_response_to_reply: e2e_inbox_reply_two
+  generated_body: "Appreciate the note on transit. BART extension coverage coming next week.\n\n-Garry"
+  generated_subject: "Re: Transit roundup"
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_two) %>
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 1.hour.ago.to_fs(:db) %>
+
+e2e_inbox_response_three:
+  user: applicant_user
+  email_type: response
+  status: generated
+  in_response_to_reply: e2e_inbox_reply_three
+  generated_body: "Great question on the school board! We'll have coverage next week.\n\n-Garry"
+  generated_subject: "Re: School board roundup"
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_three) %>
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 1.hour.ago.to_fs(:db) %>
+
+e2e_inbox_response_four:
+  user: garry_tan
+  email_type: response
+  status: generated
+  in_response_to_reply: e2e_inbox_reply_four
+  generated_body: "Thanks for reading the water piece! More infrastructure coverage coming.\n\n-Garry"
+  generated_subject: "Re: Water infrastructure"
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_four) %>
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 1.hour.ago.to_fs(:db) %>

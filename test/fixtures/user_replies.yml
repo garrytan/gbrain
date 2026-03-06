@@ -55,3 +55,52 @@ response_source_reply_two:
   processing_status: processed
   inbox_status: pending
   received_at: <%= 2.days.ago.to_fs(:db) %>
+
+# E2E inbox conversation fixtures — two conversations with generated response drafts
+e2e_inbox_reply_one:
+  user: verified_user
+  raw_body: "Thanks for the housing coverage, really informative."
+  extracted_body: "Thanks for the housing coverage, really informative."
+  from_email: verified@example.com
+  subject: "Re: Housing update"
+  message_id: "<e2e-inbox-reply-1@mail.example.com>"
+  processing_status: processed
+  inbox_status: needs_review
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_one) %>
+  received_at: <%= 1.day.ago.to_fs(:db) %>
+
+e2e_inbox_reply_two:
+  user: regular_user
+  raw_body: "Great take on the transit situation downtown."
+  extracted_body: "Great take on the transit situation downtown."
+  from_email: regular@example.com
+  subject: "Re: Transit roundup"
+  message_id: "<e2e-inbox-reply-2@mail.example.com>"
+  processing_status: processed
+  inbox_status: needs_review
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_two) %>
+  received_at: <%= 2.days.ago.to_fs(:db) %>
+
+e2e_inbox_reply_three:
+  user: applicant_user
+  raw_body: "Any updates on the school board elections?"
+  extracted_body: "Any updates on the school board elections?"
+  from_email: applicant@example.com
+  subject: "Re: School board roundup"
+  message_id: "<e2e-inbox-reply-3@mail.example.com>"
+  processing_status: processed
+  inbox_status: needs_review
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_three) %>
+  received_at: <%= 3.days.ago.to_fs(:db) %>
+
+e2e_inbox_reply_four:
+  user: garry_tan
+  raw_body: "The water infrastructure piece was eye-opening."
+  extracted_body: "The water infrastructure piece was eye-opening."
+  from_email: garry@garryslist.org
+  subject: "Re: Water infrastructure"
+  message_id: "<e2e-inbox-reply-4@mail.example.com>"
+  processing_status: processed
+  inbox_status: needs_review
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_four) %>
+  received_at: <%= 4.days.ago.to_fs(:db) %>

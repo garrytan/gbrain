@@ -10,6 +10,7 @@ import type { SocialConnection, Memory, ScreeningFlag } from './shared/types';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
+import { useInFlightActions } from './shared/useInFlightActions';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import DeliveryTimeline from './shared/DeliveryTimeline';
 import type { DeliveryEvent } from './shared/DeliveryTimeline';
@@ -812,8 +813,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     }
   }, [selectedId, detailUrl, articleIdeaDetailUrl, csrfToken]);
 
-  // ─── Synchronous action guard (prevents race from React state batching) ──
-  const actionInFlightRef = useRef(false);
+  // ─── Per-item in-flight tracking (prevents double-action on same item
+  // while allowing concurrent actions on different items) ──
+  const { isInFlight, markInFlight, clearInFlight } = useInFlightActions();
 
   // ─── Server-side counts ─────────────────────────────────────
   const approvedCount = counts.approved || 0;
@@ -945,8 +947,10 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   // ─── Actions ────────────────────────────────────────────────
 
   const handleApprove = useCallback(async () => {
-    if (!detail || actionInFlightRef.current || !canApprove || !responseId) return;
-    actionInFlightRef.current = true;
+    if (!detail || !canApprove || !responseId) return;
+    if (isInFlight(responseId)) return;
+    markInFlight(responseId);
+    const capturedId = responseId; // capture before selection changes detail
     const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
@@ -957,25 +961,26 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     if (next) setSelectedId(next);
     debouncedRefresh();
 
-    setLoadingAction('approve');
     try {
       const body = buildEditPayload(editFields, draftDefaults);
-      await apiFetch(`/admin/inbox_responses/${responseId}/approve.json`, csrfToken, {
+      await apiFetch(`/admin/inbox_responses/${capturedId}/approve.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
+      debouncedRefresh();
     } catch {
       updateConvStatus(convId, prevStatus);
       updateCounts('approved', prevStatus);
       showToast('Error approving');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [detail, canApprove, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
 
   const handleSendSingle = useCallback(async () => {
-    if (!detail || actionInFlightRef.current || !canSendSingle || !responseId) return;
-    actionInFlightRef.current = true;
+    if (!detail || !canSendSingle || !responseId) return;
+    if (isInFlight(responseId)) return;
+    markInFlight(responseId);
+    const capturedId = responseId;
     const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
@@ -987,22 +992,26 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     setLoadingAction('send');
     try {
       const body = buildEditPayload(editFields, draftDefaults);
-      await apiFetch(`/admin/inbox_responses/${responseId}/send_single.json`, csrfToken, {
+      await apiFetch(`/admin/inbox_responses/${capturedId}/send_single.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
+      debouncedRefresh();
     } catch {
       updateConvStatus(convId, prevStatus);
       updateCounts('sending', prevStatus);
       showToast('Error sending');
     } finally {
       setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [detail, canSendSingle, responseId, currentStatus, hasEdits, editFields, draftDefaults, csrfToken, updateCounts, debouncedRefresh]);
 
   const handleSkip = useCallback(async () => {
-    if (!detail || actionInFlightRef.current || !canSkip) return;
-    actionInFlightRef.current = true;
+    if (!detail || !canSkip) return;
+    const trackingId = responseId || replyId;
+    if (trackingId && isInFlight(trackingId)) return;
+    if (trackingId) markInFlight(trackingId);
+    const capturedId = trackingId;
     const convId = detail.conversation_id;
     const prevStatus = currentStatus || 'generated';
 
@@ -1018,7 +1027,6 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     showToast('Skipped');
     debouncedRefresh();
 
-    setLoadingAction('skip');
     try {
       if (responseId) {
         await apiFetch(`/admin/inbox_responses/${responseId}/skip.json`, csrfToken, { method: 'POST' });
@@ -1027,6 +1035,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
           method: 'POST', body: JSON.stringify({ reply_id: replyId }),
         });
       }
+      debouncedRefresh();
     } catch {
       if (activeFilter === 'needs_review') {
         setRefreshKey(k => k + 1); // Trigger refetch to restore
@@ -1037,14 +1046,16 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
       updateCounts('skipped', prevStatus);
       showToast('Error skipping');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      if (capturedId) clearInFlight(capturedId);
     }
   }, [detail, canSkip, activeFilter, removeItem, responseId, replyId, currentStatus, csrfToken, findNextToReview, updateCounts, debouncedRefresh]);
 
   const handleUnskip = useCallback(async () => {
-    if (!detail || actionInFlightRef.current || !canUnskip) return;
-    actionInFlightRef.current = true;
+    if (!detail || !canUnskip) return;
+    const trackingId = responseId || replyId;
+    if (trackingId && isInFlight(trackingId)) return;
+    if (trackingId) markInFlight(trackingId);
+    const capturedId = trackingId;
     const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
@@ -1052,7 +1063,6 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     showToast('Unskipped');
     debouncedRefresh();
 
-    setLoadingAction('skip');
     try {
       if (responseId) {
         await apiFetch(`/admin/inbox_responses/${responseId}/unskip.json`, csrfToken, { method: 'POST' });
@@ -1061,13 +1071,13 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
           method: 'POST', body: JSON.stringify({ reply_id: replyId }),
         });
       }
+      debouncedRefresh();
     } catch {
       updateConvStatus(convId, 'skipped');
       updateCounts('generated', 'skipped');
       showToast('Error unskipping');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      if (capturedId) clearInFlight(capturedId);
     }
   }, [detail, canUnskip, responseId, replyId, csrfToken, updateCounts, debouncedRefresh]);
 
@@ -1080,8 +1090,10 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   }, [currentStatus, handleSkip, handleUnskip]);
 
   const handleUnapprove = useCallback(async () => {
-    if (!detail || actionInFlightRef.current || !canUnapprove || !responseId) return;
-    actionInFlightRef.current = true;
+    if (!detail || !canUnapprove || !responseId) return;
+    if (isInFlight(responseId)) return;
+    markInFlight(responseId);
+    const capturedId = responseId;
     const convId = detail.conversation_id;
 
     updateConvStatus(convId, 'generated');
@@ -1089,16 +1101,15 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     showToast('Unapproved');
     debouncedRefresh();
 
-    setLoadingAction('unapprove');
     try {
-      await apiFetch(`/admin/inbox_responses/${responseId}/unapprove.json`, csrfToken, { method: 'POST' });
+      await apiFetch(`/admin/inbox_responses/${capturedId}/unapprove.json`, csrfToken, { method: 'POST' });
+      debouncedRefresh();
     } catch {
       updateConvStatus(convId, 'approved');
       updateCounts('generated', 'approved');
       showToast('Error unapproving');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [detail, canUnapprove, responseId, csrfToken, updateCounts, debouncedRefresh]);
 
@@ -1111,14 +1122,16 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   }, [canUnapprove, handleUnapprove, handleApprove]);
 
   const handleRegenerate = useCallback(async (instructions?: string) => {
-    if (!detail || actionInFlightRef.current || !canRegen || !responseId) return;
-    actionInFlightRef.current = true;
+    if (!detail || !canRegen || !responseId) return;
+    if (isInFlight(responseId)) return;
+    markInFlight(responseId);
+    const capturedId = responseId;
     setLoadingAction('regenerate');
 
     try {
       const body: Record<string, string> = {};
       if (instructions) body.instructions = instructions;
-      await apiFetch(`/admin/inbox_responses/${responseId}/regenerate.json`, csrfToken, {
+      await apiFetch(`/admin/inbox_responses/${capturedId}/regenerate.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
       // Optimistically update detail to show generating state
@@ -1142,7 +1155,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
       showToast('Error regenerating');
     } finally {
       setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [detail, canRegen, responseId, csrfToken]);
 
@@ -1195,31 +1208,37 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   }, [failedCount, retryFailedUrl, csrfToken, refreshList]);
 
   const handleGenerate = useCallback(async () => {
-    if (!detail || actionInFlightRef.current || !replyId) return;
+    if (!detail || !replyId) return;
+    if (isInFlight(replyId)) return;
     // Don't generate if draft already exists (but allow follow-ups when sent)
     if (activeDraft && currentStatus !== 'sent') return;
 
+    markInFlight(replyId);
+    const capturedId = replyId;
     setLoadingAction('generate');
     updateConvStatus(detail.conversation_id, 'generating');
     showToast(currentStatus === 'sent' ? 'Generating reply...' : 'Generating AI reply...');
 
     try {
       await apiFetch(`/admin/inbox/generate_response.json`, csrfToken, {
-        method: 'POST', body: JSON.stringify({ reply_id: replyId }),
+        method: 'POST', body: JSON.stringify({ reply_id: capturedId }),
       });
     } catch {
       updateConvStatus(detail.conversation_id, currentStatus === 'sent' ? 'sent' : 'pending');
       showToast('Error generating');
     } finally {
       setLoadingAction(null);
+      clearInFlight(capturedId);
     }
-  }, [detail, loadingAction, replyId, activeDraft, currentStatus, csrfToken, updateConvStatus]);
+  }, [detail, replyId, activeDraft, currentStatus, csrfToken, updateConvStatus, isInFlight, markInFlight, clearInFlight]);
 
   // ─── Article Idea Actions ──────────────────────────────────
 
   const handleIdeaSkip = useCallback(async () => {
-    if (!ideaDetail || actionInFlightRef.current) return;
-    actionInFlightRef.current = true;
+    if (!ideaDetail) return;
+    if (isInFlight(ideaDetail.id)) return;
+    markInFlight(ideaDetail.id);
+    const capturedId = ideaDetail.id;
     const ideaId = selectedId;
     const prevStatus = ideaDetail.status;
 
@@ -1232,11 +1251,10 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     showToast('Idea skipped');
     debouncedRefresh();
 
-    setLoadingAction('skip');
     try {
       await apiFetch(skipArticleIdeaUrl, csrfToken, {
         method: 'POST',
-        body: JSON.stringify({ id: ideaDetail.id }),
+        body: JSON.stringify({ id: capturedId }),
       });
     } catch {
       if (activeFilter === 'needs_review') {
@@ -1247,33 +1265,32 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
       }
       showToast('Error skipping idea');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [ideaDetail, selectedId, activeFilter, removeItem, skipArticleIdeaUrl, csrfToken, debouncedRefresh]);
 
   const handleIdeaUnskip = useCallback(async () => {
-    if (!ideaDetail || actionInFlightRef.current) return;
-    actionInFlightRef.current = true;
+    if (!ideaDetail) return;
+    if (isInFlight(ideaDetail.id)) return;
+    markInFlight(ideaDetail.id);
+    const capturedId = ideaDetail.id;
 
     setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'enriched' } : i));
     setIdeaDetail(prev => prev ? { ...prev, status: 'enriched' } : prev);
     showToast('Idea unskipped');
     debouncedRefresh();
 
-    setLoadingAction('skip');
     try {
       await apiFetch(unskipArticleIdeaUrl, csrfToken, {
         method: 'POST',
-        body: JSON.stringify({ id: ideaDetail.id }),
+        body: JSON.stringify({ id: capturedId }),
       });
     } catch {
       setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'skipped' } : i));
       setIdeaDetail(prev => prev ? { ...prev, status: 'skipped' } : prev);
       showToast('Error unskipping idea');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [ideaDetail, selectedId, unskipArticleIdeaUrl, csrfToken, debouncedRefresh]);
 
@@ -1286,11 +1303,13 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   }, [ideaDetail?.status, handleIdeaSkip, handleIdeaUnskip]);
 
   const handleGenerateFromIdea = useCallback(async () => {
-    if (!ideaDetail || actionInFlightRef.current) return;
+    if (!ideaDetail) return;
     // Guard against double-generate
     if (ideaDetail.status === 'generating' || ideaDetail.status === 'generated') return;
+    if (isInFlight(ideaDetail.id)) return;
+    markInFlight(ideaDetail.id);
+    const capturedId = ideaDetail.id;
 
-    actionInFlightRef.current = true;
     setLoadingAction('generateIdea');
     setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'generating' } : i));
     setIdeaDetail(prev => prev ? { ...prev, status: 'generating' } : prev);
@@ -1299,7 +1318,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     try {
       await apiFetch(generateFromIdeaUrl, csrfToken, {
         method: 'POST',
-        body: JSON.stringify({ id: ideaDetail.id, tier: selectedTier }),
+        body: JSON.stringify({ id: capturedId, tier: selectedTier }),
       });
     } catch {
       setListItems(prev => prev.map(i => i.id === selectedId ? { ...i, status: 'enriched' } : i));
@@ -1307,7 +1326,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
       showToast('Error generating post');
     } finally {
       setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [ideaDetail, selectedId, selectedTier, generateFromIdeaUrl, csrfToken]);
 
@@ -1353,10 +1372,15 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current); };
   }, [editFields, responseId, draftDefaults, csrfToken]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts — navigation keys (j/k/arrows) are never blocked;
+  // action keys (a/x/r/g) are blocked only if the current item is in-flight
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (actionInFlightRef.current) return;
+      const isNavKey = ['j', 'k', 'ArrowDown', 'ArrowUp', '1', '2'].includes(e.key);
+      if (!isNavKey) {
+        const currentActionId = isIdeaSelected ? selectedIdeaNumericId : responseId;
+        if (currentActionId && isInFlight(currentActionId)) return;
+      }
 
       // In textarea: only handle Cmd+Enter and Escape
       const target = e.target as HTMLElement;

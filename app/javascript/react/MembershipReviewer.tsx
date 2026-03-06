@@ -8,6 +8,7 @@ import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import { UserContextPanel } from './shared/UserContextPanel';
+import { useInFlightActions } from './shared/useInFlightActions';
 import DeliveryTimeline from './shared/DeliveryTimeline';
 import type { SocialConnection, ScreeningFlag, Memory } from './shared/types';
 
@@ -701,19 +702,20 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     return null;
   }, [listItems, selectedId]);
 
-  // Ref-based guard prevents double-tap races
-  const actionInFlightRef = useRef(false);
+  // Per-item in-flight guard prevents double-tap races without blocking navigation
+  const { isInFlight, markInFlight, clearInFlight } = useInFlightActions();
   const emailReadyRef = useRef(emailReady);
   emailReadyRef.current = emailReady;
 
   const handleApproveAndQueue = useCallback(async () => {
-    if (!current || loadingAction || actionInFlightRef.current) return;
+    if (!current || loadingAction) return;
     if (current.welcome_email?.status !== 'generated') {
       showToast('Welcome email not ready yet');
       return;
     }
-    actionInFlightRef.current = true;
-    const id = current.id;
+    if (isInFlight(current.id)) return;
+    markInFlight(current.id);
+    const capturedId = current.id;
     const welcomeEmailId = current.welcome_email?.id ?? null;
     const snapshotEditBody = editBody;
     const snapshotEditSubject = editSubject;
@@ -725,18 +727,17 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
 
     // Optimistic: mark email as approved, clear skip
-    updateListItemStatus(id, 'approved');
+    updateListItemStatus(capturedId, 'approved');
     setDetail(prev => prev && prev.welcome_email
       ? { ...prev, skipped_at: null, welcome_email: { ...prev.welcome_email!, status: 'approved' } }
       : prev
     );
-    setLoadingAction('approve');
     showToast('Queued for sending');
     const next = findNextToReview();
     if (next) setSelectedId(next);
 
     try {
-      const url = reviewUrl.replace('/review.json', `/${id}/approve.json`);
+      const url = reviewUrl.replace('/review.json', `/${capturedId}/approve.json`);
       const body: Record<string, any> = { queue_welcome: true };
       if (welcomeEmailId) body.welcome_email_id = welcomeEmailId;
       if (current.welcome_email && snapshotEditBody !== snapshotGeneratedBody) body.final_body = snapshotEditBody;
@@ -744,15 +745,14 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       await apiFetch(url, csrfToken, { method: 'POST', body: JSON.stringify(body) });
       refetchCounts();
     } catch {
-      updateListItemStatus(id, 'generated');
+      updateListItemStatus(capturedId, 'generated');
       setDetail(prev => prev && prev.welcome_email
         ? { ...prev, welcome_email: { ...prev.welcome_email!, status: 'generated' } }
         : prev
       );
       showToast('Error approving');
     } finally {
-      setLoadingAction(null);
-      actionInFlightRef.current = false;
+      clearInFlight(capturedId);
     }
   }, [current, loadingAction, reviewUrl, csrfToken, editSubject, editBody, findNextToReview, refetchCounts]);
 
@@ -992,7 +992,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (loadingAction) return;
+      const isNavKey = ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key);
+      if (!isNavKey && (loadingAction || (current && isInFlight(current.id)))) return;
 
       switch (e.key) {
         case 'j':
