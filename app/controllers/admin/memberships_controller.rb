@@ -112,23 +112,28 @@ class Admin::MembershipsController < Admin::BaseController
     render json: serialize_for_review(membership, welcome_email, delivery_events, address_bounces)
   end
 
+  # Approve flow: ownership check runs BEFORE approve! so a validation failure
+  # never leaves the membership approved with no welcome email processed.
+  #
+  #   applied ──approve!──► approved
+  #                           │
+  #               ┌───────────┴───────────┐
+  #          queue_welcome           send_welcome
+  #          (status→approved)       (status→approved + WelcomeMailJob)
+  #
   def approve
     @membership = Membership.find(params[:id])
-    @membership.approve!(approved_by: current_user)
-    AdminAuditEvent.log!(action: "approve_membership", target: @membership)
+    welcome = nil
 
     if params[:send_welcome] || params[:queue_welcome]
-      # Use explicit welcome_email_id when provided (prevents cross-person bugs from stale UI state).
-      # Falls back to .last for backward compatibility with non-React callers.
+      # Validate ownership BEFORE approving so a 422 doesn't leave
+      # the membership approved with no welcome email processed.
       welcome = if params[:welcome_email_id].present?
         @membership.user.welcome_emails.find_by(id: params[:welcome_email_id])
       else
         @membership.user.welcome_emails.last
       end
 
-      # Ownership check: the welcome email must belong to this membership's user.
-      # Scoping via @membership.user.welcome_emails already enforces this, but log if
-      # the client sent an ID that didn't match (indicates a client-side bug).
       if params[:welcome_email_id].present? && welcome.nil?
         Rails.logger.error "[MembershipsController#approve] BLOCKED: welcome_email_id=#{params[:welcome_email_id]} not found for user #{@membership.user_id}. Possible cross-person contamination."
         respond_to do |format|
@@ -137,43 +142,35 @@ class Admin::MembershipsController < Admin::BaseController
         end
         return
       end
+    end
 
-      if welcome && welcome.status == "generated"
-        # Save edits if provided
-        if params[:final_body].present?
-          # Safety check: reject final_body if it doesn't contain the user's first name.
-          # Prevents stale-closure bug where one applicant's email body gets sent to another.
-          first_name = @membership.user.first_name
-          unless params[:final_body].include?(first_name)
-            Rails.logger.error "[MembershipsController#approve] BLOCKED: final_body does not contain '#{first_name}' for user #{@membership.user_id}. Likely cross-person contamination."
-            respond_to do |format|
-              format.html { redirect_to admin_membership_path(@membership), alert: "Welcome email body doesn't match this applicant. Please regenerate." }
-              format.json { render json: { error: "Email body mismatch — does not contain applicant name '#{first_name}'" }, status: :unprocessable_entity }
-            end
-            return
-          end
-          welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
-          welcome.compute_diff!
-        end
+    @membership.approve!(approved_by: current_user)
+    AdminAuditEvent.log!(action: "approve_membership", target: @membership)
 
-        if params[:queue_welcome]
-          # Queue only: mark as approved without sending
-          welcome.update!(
-            status: "approved",
-            approved_at: Time.current,
-            final_subject: welcome.final_subject || welcome.generated_subject,
-            final_body: welcome.final_body || welcome.generated_body
-          )
-        else
-          # Send immediately via job (deliver_now + mark_sent! in one shot)
-          welcome.update!(
-            status: "approved",
-            approved_at: Time.current,
-            final_subject: welcome.final_subject || welcome.generated_subject,
-            final_body: welcome.final_body || welcome.generated_body
-          )
-          WelcomeMailJob.perform_later(welcome.id)
-        end
+    if welcome && welcome.status == "generated"
+      # Save edits if provided
+      if params[:final_body].present?
+        welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
+        welcome.compute_diff!
+      end
+
+      if params[:queue_welcome]
+        # Queue only: mark as approved without sending
+        welcome.update!(
+          status: "approved",
+          approved_at: Time.current,
+          final_subject: welcome.final_subject || welcome.generated_subject,
+          final_body: welcome.final_body || welcome.generated_body
+        )
+      else
+        # Send immediately via job (deliver_now + mark_sent! in one shot)
+        welcome.update!(
+          status: "approved",
+          approved_at: Time.current,
+          final_subject: welcome.final_subject || welcome.generated_subject,
+          final_body: welcome.final_body || welcome.generated_body
+        )
+        WelcomeMailJob.perform_later(welcome.id)
       end
     end
 

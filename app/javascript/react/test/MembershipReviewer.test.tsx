@@ -318,16 +318,16 @@ describe('MembershipReviewer', () => {
       // Email appears in both sidebar and context panel
       expect(screen.getAllByText(/jane@example.com/).length).toBeGreaterThanOrEqual(1);
       // Location shows in context panel
-      const contextPanel = document.querySelector('.w-\\[280px\\]');
-      expect(contextPanel!.textContent).toContain('Oakland, CA');
+      const contextPanel = screen.getByTestId('context-panel');
+      expect(contextPanel.textContent).toContain('Oakland, CA');
     });
   });
 
   it('applicant name links to admin user page', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      const contextPanel = document.querySelector('.w-\\[280px\\]');
-      const nameLink = contextPanel!.querySelector('a[href="/admin/users/10"]');
+      const contextPanel = screen.getByTestId('context-panel');
+      const nameLink = contextPanel.querySelector('a[href="/admin/users/10"]');
       expect(nameLink).toBeInTheDocument();
       expect(nameLink!.textContent).toBe('Jane Chen');
     });
@@ -376,8 +376,8 @@ describe('MembershipReviewer', () => {
       expect(screen.getByText('Active in local housing advocacy')).toBeInTheDocument();
       expect(screen.getByText('Voted for Measure A in 2025')).toBeInTheDocument();
       // Verify memories appear before essays in the DOM
-      const contextPanel = document.querySelector('.w-\\[280px\\]');
-      const text = contextPanel!.textContent || '';
+      const contextPanel = screen.getByTestId('context-panel');
+      const text = contextPanel.textContent || '';
       const memoriesIdx = text.indexOf('Memories');
       const essaysIdx = text.indexOf('Essays');
       expect(memoriesIdx).toBeLessThan(essaysIdx);
@@ -433,7 +433,7 @@ describe('MembershipReviewer', () => {
     });
   });
 
-  it('approve & queue calls API with queue_welcome', async () => {
+  it('approve & queue calls API with queue_welcome and does NOT send', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText(/Approve & Queue/)).toBeInTheDocument();
@@ -448,7 +448,15 @@ describe('MembershipReviewer', () => {
       expect(approveCalls.length).toBe(1);
       const body = JSON.parse(approveCalls[0][1]?.body || '{}');
       expect(body.queue_welcome).toBe(true);
+      // Must NOT include send_welcome — that would trigger immediate send
+      expect(body.send_welcome).toBeUndefined();
     });
+
+    // Verify no call to send_queued_welcomes was made
+    const sendCalls = fetchMock.mock.calls.filter((c: any[]) =>
+      c[0]?.includes('/send_queued_welcomes')
+    );
+    expect(sendCalls.length).toBe(0);
   });
 
   it('reject calls API', async () => {
@@ -485,8 +493,8 @@ describe('MembershipReviewer', () => {
       // Tom has no welcome email — shows Generate button
       expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
       // Context panel shows Tom's info
-      const contextPanel = document.querySelector('.w-\\[280px\\]');
-      expect(contextPanel!.textContent).toContain('Berkeley, CA');
+      const contextPanel = screen.getByTestId('context-panel');
+      expect(contextPanel.textContent).toContain('Berkeley, CA');
     });
   });
 
@@ -790,8 +798,8 @@ describe('MembershipReviewer', () => {
     // Tom becomes current — his email is still generating
     await waitFor(() => {
       // Tom's context should show
-      const contextPanel = document.querySelector('.w-\\[280px\\]');
-      expect(contextPanel!.textContent).toContain('Tom Park');
+      const contextPanel = screen.getByTestId('context-panel');
+      expect(contextPanel.textContent).toContain('Tom Park');
       const btn = screen.getByText(/Waiting for email/);
       expect(btn).toBeDisabled();
     });
@@ -1003,6 +1011,80 @@ describe('MembershipReviewer', () => {
     });
   });
 
+  it('Send All Queued resets selection so auto-select picks first remaining item', async () => {
+    // Two applicants: Jane approved (queued), Tom still to review
+    const twoItems: MembershipData[] = [
+      {
+        ...mockMemberships[0],
+        welcome_email: { ...mockMemberships[0].welcome_email!, status: 'approved' },
+      },
+      {
+        id: 2,
+        status: 'applied',
+        skipped_at: null,
+        user: { id: 11, name: 'Tom Park', email: 'tom@example.com', location: 'Berkeley, CA', why_join: 'Looks interesting.', civic_issues: null, most_broken: null, influential_leader: null, grew_up: null, civic_anger_story: null },
+        applied_at: '2026-02-02T12:00:00Z',
+        lifetime: false,
+        screening: null,
+        social_connections: [],
+        welcome_email: {
+          id: 200, status: 'generated',
+          subject: "Welcome to Garry's List, Tom",
+          body: 'Tom, great to have you aboard.\n\n-Garry',
+          generated_subject: "Welcome to Garry's List, Tom",
+          generated_body: 'Tom, great to have you aboard.\n\n-Garry',
+          final_subject: null, final_body: null, edited: false, diff: null,
+          generated_at: '2026-02-17T10:00:00Z', approved_at: null, sent_at: null, error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [],
+        },
+      },
+    ];
+
+    // After send_queued, server returns only Tom (Jane moved to sent)
+    let sendQueuedCalled = false;
+    const mock = vi.fn().mockImplementation((url: string, _options?: RequestInit) => {
+      if (url.includes('/send_queued_welcomes')) {
+        sendQueuedCalled = true;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ sent: 1 }) });
+      }
+      if (url.includes('/review.json')) {
+        const urlObj = new URL(url, 'http://localhost');
+        const filter = urlObj.searchParams.get('filter') || 'to_review';
+        // After send, list only contains Tom
+        const data = sendQueuedCalled ? [twoItems[1]] : twoItems;
+        const response = buildListResponse(data, filter);
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(response) });
+      }
+      if (url.includes('/review_detail.json')) {
+        const idMatch = url.match(/\/memberships\/(\d+)\//);
+        const id = idMatch ? Number(idMatch[1]) : 0;
+        const membership = twoItems.find(m => m.id === id) || twoItems[0];
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(membership) });
+      }
+      if (url.includes('/user_notes.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', mock);
+    vi.stubGlobal('confirm', vi.fn(() => true));
+
+    render(<MembershipReviewer {...defaultProps} />);
+
+    // Wait for initial load — Jane selected (first item)
+    await waitFor(() => {
+      expect(screen.getAllByText(/Send All Queued \(1\)/).length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Click Send All Queued
+    fireEvent.click(screen.getAllByText(/Send All Queued \(1\)/)[0]);
+
+    // After send completes and list refreshes, Tom should be selected (auto-select first item)
+    await waitFor(() => {
+      const contextPanel = screen.getByTestId('context-panel');
+      expect(contextPanel.textContent).toContain('Tom Park');
+    }, { timeout: 5000 });
+  });
+
   it('sending poll updates sending to sent status', async () => {
     const sendingMembership: MembershipData = {
       ...mockMemberships[0],
@@ -1210,8 +1292,8 @@ describe('MembershipReviewer', () => {
     await waitFor(() => {
       // Tom has no welcome email — shows Generate button
       expect(screen.getByText('Generate Welcome Email')).toBeInTheDocument();
-      const contextPanel = document.querySelector('.w-\\[280px\\]');
-      expect(contextPanel!.textContent).toContain('Tom Park');
+      const contextPanel = screen.getByTestId('context-panel');
+      expect(contextPanel.textContent).toContain('Tom Park');
     });
 
     // Press j again — should do nothing (Tom is last in filtered list)
@@ -1265,8 +1347,8 @@ describe('MembershipReviewer', () => {
     await new Promise(r => setTimeout(r, 50));
 
     // Should still show Carol's context
-    const contextPanel = document.querySelector('.w-\\[280px\\]');
-    expect(contextPanel!.textContent).toContain('Carol Wu');
+    const contextPanel = screen.getByTestId('context-panel');
+    expect(contextPanel.textContent).toContain('Carol Wu');
   });
 
   // ─── [s] Approve Only (no welcome) ─────────────────────────
@@ -1792,7 +1874,8 @@ describe('MembershipReviewer', () => {
 
   it('polling removes sent items from to_review sidebar', async () => {
     // Jane: approved, welcome email approved (stays in to_review because status = 'approved')
-    // Then simulate: user clicks Send All → local status becomes 'sending' → poll detects 'sent'
+    // After Send All Queued: server returns Jane as 'sending' then 'sent',
+    // detail polling detects 'sent' and removes her from to_review sidebar.
     const approvedData: MembershipData[] = [
       {
         ...mockMemberships[0],
@@ -1806,28 +1889,53 @@ describe('MembershipReviewer', () => {
       { ...mockMemberships[1] },
     ];
 
+    // After send_queued, Jane transitions to sending → sent
+    let sendQueuedCalled = false;
     let detailPollCount = 0;
-    const mock = createServerMock(approvedData, {
-      detailOverride: (id) => {
-        if (id === 1) {
+    const mock = vi.fn().mockImplementation((url: string, _options?: RequestInit) => {
+      if (url.includes('/send_queued_welcomes')) {
+        sendQueuedCalled = true;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ sent: 1 }) });
+      }
+      if (url.includes('/review.json')) {
+        const urlObj = new URL(url, 'http://localhost');
+        const filter = urlObj.searchParams.get('filter') || 'to_review';
+        const q = urlObj.searchParams.get('q') || '';
+        const page = Number(urlObj.searchParams.get('page') || '1');
+        // After send, Jane's welcome email becomes 'sending' in list data
+        const data = sendQueuedCalled
+          ? [{ ...approvedData[0], welcome_email: { ...approvedData[0].welcome_email!, status: 'sending' } }, approvedData[1]]
+          : approvedData;
+        const response = buildListResponse(data, filter, q, page);
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(response) });
+      }
+      if (url.includes('/review_detail.json')) {
+        const idMatch = url.match(/\/memberships\/(\d+)\//);
+        const id = idMatch ? Number(idMatch[1]) : 0;
+        if (id === 1 && sendQueuedCalled) {
           detailPollCount++;
-          // After Send All is clicked, the component polls for status.
-          // Return 'sending' first, then 'sent' on subsequent polls.
+          // First detail call after send returns 'sending', subsequent return 'sent'
           if (detailPollCount >= 2) {
-            return {
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({
               ...approvedData[0],
               welcome_email: { ...approvedData[0].welcome_email!, status: 'sent', sent_at: '2026-02-17T10:06:00Z' },
-            };
+            }) });
           }
-          return {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({
             ...approvedData[0],
             welcome_email: { ...approvedData[0].welcome_email!, status: 'sending' },
-          };
+          }) });
         }
-        return approvedData.find(m => m.id === id) || approvedData[0];
-      },
+        const membership = approvedData.find(m => m.id === id) || approvedData[0];
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(membership) });
+      }
+      if (url.includes('/user_notes.json')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
     });
     vi.stubGlobal('fetch', mock);
+    vi.stubGlobal('confirm', vi.fn(() => true));
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {

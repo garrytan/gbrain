@@ -1130,10 +1130,10 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # ============================================
 
   # ============================================
-  # Cross-person contamination guard
+  # Cross-person contamination guard (welcome_email_id scoping)
   # ============================================
 
-  test "approve blocks final_body that doesn't contain user's first name" do
+  test "approve saves final_body edits regardless of name content" do
     welcome = UserEmail.create!(
       user: @user,
       email_type: "welcome",
@@ -1143,41 +1143,19 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       generated_at: Time.current
     )
 
-    # Simulate stale-closure bug: send another person's email body
+    # Cross-person contamination is prevented by welcome_email_id scoping,
+    # not by checking for the user's name in the body. Body edits with any
+    # content (including nicknames, different casing) should succeed.
     post approve_admin_membership_path(@membership), params: {
       send_welcome: true,
-      final_body: "Eli, you're now a member! Your NASA essay was great."
-    }, as: :json
-
-    assert_response :unprocessable_entity
-    body = JSON.parse(response.body)
-    assert_includes body["error"], "does not contain applicant name"
-
-    # Welcome email should NOT have been sent or modified
-    welcome.reload
-    assert_equal "generated", welcome.status
-    assert_nil welcome.final_body
-  end
-
-  test "approve allows final_body that contains user's first name" do
-    welcome = UserEmail.create!(
-      user: @user,
-      email_type: "welcome",
-      status: "generated",
-      generated_subject: "Welcome!",
-      generated_body: "Regular, welcome to the community.",
-      generated_at: Time.current
-    )
-
-    post approve_admin_membership_path(@membership), params: {
-      send_welcome: true,
-      final_body: "Regular, your essay about housing resonated with me."
+      welcome_email_id: welcome.id,
+      final_body: "Hey friend, your essay about housing resonated with me."
     }, as: :json
 
     assert_response :success
     welcome.reload
     assert_equal "approved", welcome.status
-    assert_equal "Regular, your essay about housing resonated with me.", welcome.final_body
+    assert_equal "Hey friend, your essay about housing resonated with me.", welcome.final_body
   end
 
   test "approve with welcome_email_id uses that specific email" do
@@ -1239,16 +1217,18 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # Queue Welcome (approve without sending)
   # ============================================
 
-  test "queue_welcome sets status to approved without sending" do
+  test "queue_welcome sets status to approved without enqueuing WelcomeMailJob" do
     welcome = UserEmail.create!(
       user: @user, email_type: "welcome", status: "generated",
       generated_subject: "Welcome #{@user.first_name}",
       generated_body: "Hi #{@user.first_name}, welcome to the list."
     )
 
-    post approve_admin_membership_path(@membership),
-      params: { queue_welcome: true, welcome_email_id: welcome.id },
-      as: :json
+    assert_no_enqueued_jobs(only: WelcomeMailJob) do
+      post approve_admin_membership_path(@membership),
+        params: { queue_welcome: true, welcome_email_id: welcome.id },
+        as: :json
+    end
 
     assert_response :success
     welcome.reload
@@ -1258,7 +1238,25 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal welcome.generated_body, welcome.final_body
   end
 
-  test "queue_welcome saves edits and computes diff" do
+  test "send_welcome (without queue) enqueues WelcomeMailJob" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "generated",
+      generated_subject: "Welcome #{@user.first_name}",
+      generated_body: "Hi #{@user.first_name}, welcome to the list."
+    )
+
+    assert_enqueued_with(job: WelcomeMailJob, args: [welcome.id]) do
+      post approve_admin_membership_path(@membership),
+        params: { send_welcome: true, welcome_email_id: welcome.id },
+        as: :json
+    end
+
+    assert_response :success
+    welcome.reload
+    assert_equal "approved", welcome.status
+  end
+
+  test "queue_welcome saves edits and computes diff without enqueuing WelcomeMailJob" do
     welcome = UserEmail.create!(
       user: @user, email_type: "welcome", status: "generated",
       generated_subject: "Welcome #{@user.first_name}",
@@ -1267,12 +1265,14 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     edited_body = "Hi #{@user.first_name}, really glad you joined!"
 
-    post approve_admin_membership_path(@membership),
-      params: {
-        queue_welcome: true, welcome_email_id: welcome.id,
-        final_body: edited_body
-      },
-      as: :json
+    assert_no_enqueued_jobs(only: WelcomeMailJob) do
+      post approve_admin_membership_path(@membership),
+        params: {
+          queue_welcome: true, welcome_email_id: welcome.id,
+          final_body: edited_body
+        },
+        as: :json
+    end
 
     assert_response :success
     welcome.reload

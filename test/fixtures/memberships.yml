@@ -42,6 +42,19 @@ applicant_user_membership:
   influential_leader: "Scott Wiener showed me that you can be a progressive Democrat and still fight vigorously for housing. His SB-35 legislation was a masterclass in pragmatic policy."
   applied_at: <%= 2.days.ago.to_fs(:db) %>
 
+applicant_user_two_membership:
+  user: applicant_user_two
+  status: applied
+  location: "Oakland, CA"
+  civic_issues: "Transit, Housing"
+  civic_engagement: "Voted in local elections"
+  why_join: "I want to help improve Bay Area transit and make the East Bay more connected so families can thrive without needing a car for every errand."
+  grew_up: "I grew up in Oakland and watched the city transform over the past decade as families were pushed out by rising costs and failing public services."
+  civic_anger_story: "When BART delayed the Oakland airport connector for the fifth time in a row, I realized just how deeply broken our regional transit planning process really is."
+  most_broken: "Regional transit agencies refuse to coordinate schedules and fares, making it nearly impossible for working families to commute without owning a car."
+  influential_leader: "Libby Schaaf showed what pragmatic urban leadership looks like in Oakland and inspired me to get actively involved in my own community."
+  applied_at: <%= 1.day.ago.to_fs(:db) %>
+
 garry_tan_membership:
   user: garry_tan
   status: active

@@ -53,6 +53,13 @@ applicant_user:
   admin: false
   accepted_tos_at: <%= Time.current %>
 
+applicant_user_two:
+  email_address: applicant2@example.com
+  password_digest: <%= password_digest %>
+  name: "second applicant"
+  admin: false
+  accepted_tos_at: <%= Time.current %>
+
 blocked_user:
   email_address: blocked@example.com
   password_digest: <%= password_digest %>

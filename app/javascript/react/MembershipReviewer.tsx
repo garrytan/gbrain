@@ -901,6 +901,11 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     try {
       const url = reviewUrl.replace('/review.json', '/send_queued_welcomes.json');
       await apiFetch(url, csrfToken, { method: 'POST' });
+      setSelectedId(null);  // Clear selection so refresh triggers auto-select
+      refreshList();
+    } catch (err) {
+      console.error('[handleSendQueued] send_queued_welcomes failed:', err);
+      showToast('Error sending queued emails');
       refreshList();
     } finally {
       setLoadingAction(null);
@@ -1365,7 +1370,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
         {/* Right: Applicant context (desktop only) */}
         {!isMobile && (
-          <div className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div data-testid="context-panel" className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
             <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
               Applicant Context
             </div>

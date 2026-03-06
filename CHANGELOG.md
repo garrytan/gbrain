@@ -22,9 +22,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.14.7.0] - 2026-03-05
 
 ### Fixed
+- **MembershipReviewer name check blocking legitimate approvals** — Removed the `first_name` inclusion check from `MembershipsController#approve` that blocked approvals for names with case mismatches (e.g., "praveen" vs "Praveen") or nicknames (e.g., "Peter" vs "Pete"). The `welcome_email_id` scoping already prevents cross-person contamination.
+- **Selection jumps to wrong person after Send All Queued** — Reset `selectedId` after sending so auto-select picks the first remaining item instead of landing on a stale selection.
+- **No error feedback on Send All Queued failure** — Added error toast and list refresh in the catch block so failures are visible to the admin.
 - **Per-item in-flight tracking for admin reviewers** — Replace global `actionInFlightRef` boolean with per-item `useInFlightActions` hook across InboxQueue, DigestReviewer, and MembershipReviewer. Navigation keys (j/k/arrows) are never blocked; action keys are blocked per-item only. Fixes regression where approving one item blocked all keyboard shortcuts until the response returned.
 
 ### Added
+- **Explicit no-send tests for Approve & Queue** — Rails tests assert `WelcomeMailJob` is NOT enqueued on `queue_welcome`, and IS enqueued on `send_welcome`. Vitest tests verify `send_welcome` is absent and no `/send_queued_welcomes` call fires during approve.
+- **E2E test for lowercase name approval** — Verifies approve works when applicant name casing differs from welcome email body (regression test for name check removal).
+- **Second applicant test fixtures** — `applicant_user_two` user, membership, and welcome email fixtures for multi-applicant E2E flows.
 - **Digest admin E2E tests** — 14 Playwright tests covering the full admin digest workflow: authorization, index page with status badges and filters, DigestReviewer sidebar/detail interaction, keyboard shortcuts (`[a]` approve, `[x]` unskip), and generate modal form fields.
 - **Inbox E2E tests** — 5 Playwright tests covering inbox queue: sidebar loading, conversation detail, approve via 'a' key, skip via 'x' key, and rapid-approve regression test validating navigation during in-flight actions.
 

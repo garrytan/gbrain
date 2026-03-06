@@ -87,6 +87,16 @@ applicant_welcome_email:
   post_data: '{}'
   generated_at: <%= 1.hour.ago.to_fs(:db) %>
 
+applicant_two_welcome_email:
+  user: applicant_user_two
+  email_type: welcome
+  status: generated
+  generated_subject: "Welcome to Garry's List, Second"
+  generated_body: "Second, welcome to the community!\n\n-Garry"
+  user_context: '{"first_name":"Second"}'
+  post_data: '{}'
+  generated_at: <%= 30.minutes.ago.to_fs(:db) %>
+
 # Response emails for self-improvement loop testing
 response_edited_one:
   user: verified_user
