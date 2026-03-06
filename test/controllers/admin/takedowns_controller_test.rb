@@ -46,6 +46,16 @@ class Admin::TakedownsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "index renders pagination when more than 50 takedown hashes" do
+    51.times do |i|
+      TakedownHash.create!(content_hash: "pagination_test_hash_#{i}")
+    end
+
+    get admin_takedowns_path
+    assert_response :success
+    assert_select "nav.pagy"
+  end
+
   test "destroy removes hash ban and undoes takedown on all siblings" do
     media1 = ContentMedia.create!(
       content_source: @source,

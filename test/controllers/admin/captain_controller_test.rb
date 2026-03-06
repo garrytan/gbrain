@@ -110,6 +110,17 @@ class Admin::CaptainControllerTest < ActionDispatch::IntegrationTest
     assert_match "50%", response.body # 1 of 2 had results
   end
 
+  test "show renders pagination when more than 50 logs" do
+    51.times do |i|
+      CaptainApiLog.create!(endpoint: "search", dataset: "washpost", caller_name: "fact_check",
+        query: "paginate query #{i}", result_count: 1, response_time_ms: 100, cache_hit: false)
+    end
+
+    get admin_captain_path
+    assert_response :success
+    assert_select "nav.pagy" # series_nav renders a nav.pagy element
+  end
+
   test "show displays per-caller breakdown" do
     CaptainApiLog.create!(endpoint: "search", dataset: "washpost", caller_name: "fact_check",
       query: "fc query", result_count: 3, response_time_ms: 150, cache_hit: false)

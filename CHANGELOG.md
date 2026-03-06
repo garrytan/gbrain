@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.5.1] - 2026-03-05
+
+### Fixed
+- **Captain & Takedowns admin 500 error** — Both views used the old `pagy_nav()` helper which doesn't exist in Pagy v9+. Replaced with `@pagy.series_nav` and `.last` to match every other admin view. Added pagination tests that seed 51+ records to exercise the previously untested pagination branch.
+
 ## [1.14.5.0] - 2026-03-05
 
 ### Added
