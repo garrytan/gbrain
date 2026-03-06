@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.8.1] - 2026-03-06
+
+### Fixed
+- **Revise textarea horizontal overflow** — Long URLs in the AdminBar revision textarea no longer break the grid layout. Added `min-w-0` to the Revise column (prevents CSS grid items from expanding beyond their fraction) and `overflow-wrap: break-word` to the textarea (forces URL wrapping).
+
 ## [1.14.8.0] - 2026-03-05
 
 ### Changed

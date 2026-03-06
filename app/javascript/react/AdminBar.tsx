@@ -1355,7 +1355,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           )}
 
           {/* RIGHT: Revise */}
-          <div className={`${layoutMode !== 'mobile' ? 'pl-4' : ''} ${layoutMode === 'mobile' && activeTab !== 'revise' ? 'hidden' : ''}`}>
+          <div className={`min-w-0 ${layoutMode !== 'mobile' ? 'pl-4' : ''} ${layoutMode === 'mobile' && activeTab !== 'revise' ? 'hidden' : ''}`}>
             {layoutMode !== 'mobile' && <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2">Revise</div>}
 
             {post.can_regenerate ? (
@@ -1387,7 +1387,7 @@ The author is John Smith, not Jane Doe
 https://x.com/garrytan/status/123456
 Make the tone more measured`}
                   className="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40 resize-vertical"
-                  style={{ fieldSizing: 'content' as any, minHeight: '8rem' }}
+                  style={{ fieldSizing: 'content' as any, minHeight: '8rem', overflowWrap: 'break-word' }}
                   disabled={isGenerating}
                 />
 

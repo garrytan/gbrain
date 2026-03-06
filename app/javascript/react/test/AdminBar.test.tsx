@@ -2121,6 +2121,22 @@ describe('AdminBar', () => {
     });
   });
 
+  describe('Revision textarea overflow prevention', () => {
+    it('has word-wrap style to prevent long URL horizontal overflow', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ can_regenerate: true });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/) as HTMLTextAreaElement;
+      expect(textarea.style.overflowWrap).toBe('break-word');
+
+      // Parent Revise column should have min-width: 0 to constrain grid item
+      const reviseColumn = textarea.closest('[class*="min-w-0"]');
+      expect(reviseColumn).not.toBeNull();
+    });
+  });
+
   describe('SourceFinder polling error handling', () => {
     it('stops polling after 5 consecutive errors', async () => {
       const { AdminBar } = await import('../AdminBar');
