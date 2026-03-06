@@ -1,52 +1,195 @@
 <style>
-  .embeds-ref { font-size: 11px; color: var(--earth-mid, #4A4840); }
-  .embeds-ref-title { font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--earth-dark, #2F2C27); }
-  .embeds-ref-section { margin-bottom: 14px; }
-  .embeds-ref-label { font-size: 10px; font-weight: 500; color: var(--hills, #7A7570); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+  /* ═══ Embeds Reference — Asset Palette ═══ */
+  .embeds-ref { font-size: 11px; color: var(--color-earth-mid, #4A4840); }
+  .embeds-ref-title { font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--color-earth-dark, #2F2C27); }
 
-  .embed-card {
-    border: 1px solid var(--fog-dark, #C9C5C0);
-    border-radius: 4px;
-    padding: 8px;
-    margin-bottom: 6px;
-    background: white;
-    position: relative;
+  /* Section headers (collapsible) */
+  .embeds-ref details { margin-bottom: 12px; }
+  .embeds-ref summary {
+    font-size: 10px; font-weight: 500; color: var(--color-hills, #7A7570);
+    text-transform: uppercase; letter-spacing: 0.5px;
+    cursor: pointer; list-style: none; display: flex; align-items: center; gap: 4px;
+    user-select: none; padding: 2px 0;
   }
-  .embed-card:hover { border-color: var(--bridge, #B04A32); }
-
-  .embed-card-copy {
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    background: var(--fog, #E2DFDA);
-    border: none;
-    border-radius: 3px;
-    padding: 3px 5px;
-    cursor: pointer;
-    color: var(--hills, #7A7570);
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    font-size: 9px;
-    transition: all 0.15s;
+  .embeds-ref summary::-webkit-details-marker { display: none; }
+  .embeds-ref summary::before {
+    content: "▸"; font-size: 10px; color: var(--color-hills, #7A7570);
+    transition: transform 0.15s ease; display: inline-block;
   }
-  .embed-card-copy:hover { background: var(--bridge, #B04A32); color: white; }
-  .embed-card-copy svg { width: 12px; height: 12px; }
-  .embed-card-copy.copied { background: #16a34a; color: white; }
+  .embeds-ref details[open] > summary::before { transform: rotate(90deg); }
 
-  .embed-card-meta { font-size: 10px; color: var(--hills, #7A7570); }
-  .embed-card-text { font-size: 11px; line-height: 1.4; color: var(--earth-dark, #2F2C27); margin-top: 4px; }
+  /* ─── Media thumbnail grid ─── */
+  .embed-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    margin-top: 6px; overflow: visible;
+  }
+  .embed-thumb {
+    position: relative; aspect-ratio: 1; border-radius: 4px;
+    overflow: visible; cursor: pointer;
+    border: 2px solid transparent; transition: border-color 0.15s ease;
+  }
+  .embed-thumb:hover { border-color: var(--color-bridge, #B04A32); }
+  .embed-thumb-img-wrap {
+    position: absolute; inset: 0; border-radius: 4px; overflow: hidden;
+  }
+  .embed-thumb-img-wrap img {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  .embed-thumb-placeholder {
+    width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+    background: var(--color-fog, #E2DFDA); color: var(--color-hills, #7A7570); font-size: 10px;
+  }
+  .embed-thumb-id {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    background: linear-gradient(transparent, rgba(0,0,0,0.7));
+    color: white; font-size: 9px; font-family: ui-monospace, monospace;
+    padding: 8px 4px 3px; line-height: 1; text-align: left;
+  }
+  .embed-thumb-video-icon {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 20px; height: 20px; background: rgba(0,0,0,0.6); border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .embed-thumb-video-icon svg { width: 10px; height: 10px; fill: white; margin-left: 1px; }
 
-  .embed-media-thumb {
-    width: 100%;
-    max-height: 80px;
-    object-fit: cover;
-    border-radius: 3px;
-    margin-bottom: 4px;
+  /* Copy flash animation */
+  @keyframes embed-copied-flash {
+    0% { border-color: #16a34a; }
+    100% { border-color: transparent; }
+  }
+  .embed-thumb.copied {
+    animation: embed-copied-flash 0.6s ease-out;
+  }
+  .embed-thumb.copied .embed-thumb-id {
+    background: #16a34a; font-weight: 600;
   }
 
-  .embed-tweet-author { font-weight: 600; font-size: 11px; }
-  .embed-tweet-handle { color: var(--hills, #7A7570); font-size: 10px; }
+  /* ─── Hover preview (media) ─── */
+  .embed-preview {
+    position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+    width: 200px; background: white; border-radius: 6px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.18); z-index: 10;
+    opacity: 0; pointer-events: none; transition: opacity 0.15s ease;
+    padding: 6px; overflow: hidden;
+  }
+  .embed-thumb:hover .embed-preview,
+  .embed-thumb.active-preview .embed-preview { opacity: 1; pointer-events: auto; }
+
+  .embed-preview::after {
+    content: ""; position: absolute; bottom: -6px; left: 50%; transform: translateX(-50%);
+    border-left: 6px solid transparent; border-right: 6px solid transparent;
+    border-top: 6px solid white;
+  }
+  .embed-preview img {
+    width: 100%; max-height: 140px; object-fit: cover; border-radius: 3px; display: block;
+  }
+  .embed-preview-code {
+    font-family: ui-monospace, monospace; font-size: 9px; color: var(--color-bridge, #B04A32);
+    margin-top: 4px; word-break: break-all;
+  }
+  .embed-preview-desc {
+    font-size: 10px; color: var(--color-earth, #4A4840); margin-top: 3px;
+    line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical; overflow: hidden;
+  }
+
+  /* First row: preview below instead of above */
+  .embed-thumb:nth-child(-n+3) .embed-preview {
+    bottom: auto; top: calc(100% + 8px);
+  }
+  .embed-thumb:nth-child(-n+3) .embed-preview::after {
+    bottom: auto; top: -6px;
+    border-top: none; border-bottom: 6px solid white;
+  }
+
+  /* Right column: shift preview left */
+  .embed-thumb:nth-child(3n) .embed-preview {
+    left: auto; right: -4px; transform: none;
+  }
+  .embed-thumb:nth-child(3n) .embed-preview::after {
+    left: auto; right: 16px; transform: none;
+  }
+
+  /* Left column: shift preview right */
+  .embed-thumb:nth-child(3n+1) .embed-preview {
+    left: -4px; transform: none;
+  }
+  .embed-thumb:nth-child(3n+1) .embed-preview::after {
+    left: 16px; transform: none;
+  }
+
+  /* ─── Compact rows (tweets, youtube) ─── */
+  .embed-row {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 6px; border-radius: 4px; cursor: pointer;
+    position: relative; transition: background 0.1s ease;
+    margin-bottom: 1px;
+  }
+  .embed-row:hover { background: var(--color-fog, #E2DFDA); }
+  .embed-row.copied { background: rgba(22, 163, 74, 0.1); }
+
+  .embed-row-icon {
+    flex-shrink: 0; width: 16px; height: 16px;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--color-hills, #7A7570);
+  }
+  .embed-row-handle {
+    flex-shrink: 0; width: 72px; font-weight: 600; font-size: 10px;
+    font-family: ui-monospace, monospace;
+    color: var(--color-earth-dark, #2F2C27);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .embed-row-text {
+    flex: 1; min-width: 0; font-size: 11px; color: var(--color-earth, #4A4840);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    line-height: 1.4;
+  }
+  .embed-row-copy {
+    flex-shrink: 0; background: none; border: none; padding: 2px;
+    cursor: pointer; color: var(--color-hills, #7A7570);
+    border-radius: 3px; display: flex; align-items: center;
+    transition: color 0.1s;
+  }
+  .embed-row:hover .embed-row-copy { color: var(--color-bridge, #B04A32); }
+  .embed-row-copy svg { width: 12px; height: 12px; }
+
+  /* ─── Row hover preview ─── */
+  .embed-row-preview {
+    position: absolute; bottom: calc(100% + 6px); left: 8px;
+    width: 220px; background: white; border-radius: 6px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.18); z-index: 10;
+    opacity: 0; pointer-events: none; transition: opacity 0.15s ease;
+    padding: 8px; font-size: 11px; line-height: 1.4;
+  }
+  .embed-row:hover .embed-row-preview,
+  .embed-row.active-preview .embed-row-preview { opacity: 1; pointer-events: auto; }
+
+  .embed-row-preview::after {
+    content: ""; position: absolute; bottom: -6px; left: 20px;
+    border-left: 6px solid transparent; border-right: 6px solid transparent;
+    border-top: 6px solid white;
+  }
+  /* First row: preview below instead of above */
+  .embed-row:first-child .embed-row-preview {
+    bottom: auto; top: calc(100% + 6px);
+  }
+  .embed-row:first-child .embed-row-preview::after {
+    bottom: auto; top: -6px;
+    border-top: none; border-bottom: 6px solid white;
+  }
+  .embed-row-preview-author {
+    font-weight: 600; color: var(--color-earth-dark, #2F2C27); margin-bottom: 4px;
+  }
+  .embed-row-preview-text {
+    color: var(--color-earth, #4A4840); white-space: normal;
+  }
+  .embed-row-preview-meta {
+    font-size: 10px; color: var(--color-hills, #7A7570); margin-top: 4px;
+  }
+  .embed-row-preview-code {
+    font-family: ui-monospace, monospace; font-size: 9px; color: var(--color-bridge, #B04A32);
+    margin-top: 4px; word-break: break-all;
+  }
 </style>
 
 <div class="embeds-ref">
@@ -55,94 +198,192 @@
   <%# ═══ MEDIA ═══ %>
   <% all_media = ContentBundleFormatter.new(post.content_bundle).all_bundle_media %>
   <% if all_media.any? %>
-    <div class="embeds-ref-section">
-      <div class="embeds-ref-label">Media (<%= all_media.count %>)</div>
-      <% all_media.each do |media| %>
-        <% embed_code = media.respond_to?(:virtual_youtube?) && media.virtual_youtube? ? "{{youtube:#{media.source_url}}}" : "{{media:#{media.id}}}" %>
-        <div class="embed-card">
-          <button class="embed-card-copy" onclick="copyEmbed(this, '<%= j embed_code %>')" title="Copy embed code">
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
-          </button>
-          <% if media.media_type.in?(%w[photo pdf_page pdf_chart uploaded_image]) %>
-            <%= image_tag media.display_image_url, class: "embed-media-thumb", loading: "lazy" rescue nil %>
-          <% elsif media.media_type == "video" %>
-            <div style="background: var(--fog); border-radius: 3px; padding: 8px; text-align: center; margin-bottom: 4px;">
-              <svg style="width: 20px; height: 20px; color: var(--hills);" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+    <details open>
+      <summary>Media (<%= all_media.count %>)</summary>
+      <div class="embed-grid">
+        <% all_media.each do |media| %>
+          <% embed_code = media.respond_to?(:virtual_youtube?) && media.virtual_youtube? ? "{{youtube:#{media.source_url}}}" : "{{media:#{media.id}}}" %>
+          <% is_video = media.media_type.in?(%w[video animated_gif]) || (media.respond_to?(:virtual_youtube?) && media.virtual_youtube?) %>
+          <% description = media.visual_description.presence || media.extracted_text.presence %>
+          <div class="embed-thumb" data-embed-code="<%= embed_code %>" onclick="embedThumbCopy(this)">
+            <div class="embed-thumb-img-wrap">
+              <% if media.media_type.in?(%w[photo pdf_page pdf_chart uploaded_image]) || (media.respond_to?(:virtual_youtube?) && media.virtual_youtube?) %>
+                <%= image_tag media.display_image_url, loading: "lazy" rescue nil %>
+              <% elsif media.media_type == "video" %>
+                <% if media.display_image_url.present? %>
+                  <%= image_tag media.display_image_url, loading: "lazy" rescue nil %>
+                <% else %>
+                  <div class="embed-thumb-placeholder">Video</div>
+                <% end %>
+              <% else %>
+                <div class="embed-thumb-placeholder"><%= media.media_type %></div>
+              <% end %>
             </div>
-          <% end %>
-          <div class="embed-card-meta">
-            #<%= media.id %> &middot; <%= media.media_type %>
-            <% if media.visual_description.present? %>
-              <div class="embed-card-text"><%= media.visual_description.truncate(80) %></div>
-            <% elsif media.extracted_text.present? %>
-              <div class="embed-card-text"><%= media.extracted_text.truncate(80) %></div>
+            <% if is_video %>
+              <div class="embed-thumb-video-icon">
+                <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+              </div>
             <% end %>
+            <div class="embed-thumb-id">#<%= media.id %></div>
+
+            <%# Hover preview %>
+            <div class="embed-preview">
+              <% if media.display_image_url.present? %>
+                <%= image_tag media.display_image_url, loading: "lazy" rescue nil %>
+              <% end %>
+              <div class="embed-preview-code"><%= embed_code %></div>
+              <% if description.present? %>
+                <div class="embed-preview-desc"><%= description.truncate(150) %></div>
+              <% end %>
+            </div>
           </div>
-        </div>
-      <% end %>
-    </div>
+        <% end %>
+      </div>
+    </details>
   <% end %>
 
   <%# ═══ TWEETS ═══ %>
-  <% tweet_sources = post.content_bundle.content_sources.where(source_type: "tweet") %>
+  <% tweet_sources = post.content_bundle.content_sources.where(source_type: "tweet").where.not(source_url: [nil, '']) %>
   <% if tweet_sources.any? %>
-    <div class="embeds-ref-section">
-      <div class="embeds-ref-label">Tweets (<%= tweet_sources.count %>)</div>
-      <% tweet_sources.each do |source| %>
-        <% tweet_url = source.source_url %>
-        <% next unless tweet_url.present? %>
-        <div class="embed-card">
-          <button class="embed-card-copy" onclick="copyEmbed(this, '{{tweet:<%= j tweet_url %> }}')" title="Copy embed code">
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
-          </button>
-          <div>
-            <span class="embed-tweet-author"><%= source.author || source.metadata&.dig("author_name") || "Unknown" %></span>
-            <span class="embed-tweet-handle">@<%= source.metadata&.dig("author_username") || "?" %></span>
+    <details open>
+      <summary>Tweets (<%= tweet_sources.count %>)</summary>
+      <div style="margin-top: 4px;">
+        <% tweet_sources.each do |source| %>
+          <% tweet_url = source.source_url %>
+          <% tweet_embed = "{{tweet:#{tweet_url}}}" %>
+          <% handle = source.metadata&.dig("author_username") || "?" %>
+          <% author_name = source.author || source.metadata&.dig("author_name") || "Unknown" %>
+          <div class="embed-row" data-embed-code="<%= tweet_embed %>" onclick="embedRowCopy(this)">
+            <div class="embed-row-icon">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+            </div>
+            <div class="embed-row-handle">@<%= handle.truncate(10) %></div>
+            <div class="embed-row-text"><%= source.raw_content&.truncate(60) %></div>
+            <div class="embed-row-copy">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+            </div>
+
+            <%# Hover preview %>
+            <div class="embed-row-preview">
+              <div class="embed-row-preview-author"><%= author_name %> <span style="font-weight: 400; color: var(--color-hills);">@<%= handle %></span></div>
+              <div class="embed-row-preview-text"><%= source.raw_content&.truncate(280) %></div>
+              <% if source.published_at.present? || source.created_at.present? %>
+                <div class="embed-row-preview-meta"><%= (source.published_at || source.created_at).strftime("%b %d, %Y") %></div>
+              <% end %>
+              <div class="embed-row-preview-code"><%= tweet_embed %></div>
+            </div>
           </div>
-          <div class="embed-card-text"><%= source.raw_content&.truncate(120) %></div>
-          <% if source.published_at.present? || source.created_at.present? %>
-            <div class="embed-card-meta" style="margin-top: 3px;"><%= (source.published_at || source.created_at).strftime("%b %d, %Y") %></div>
-          <% end %>
-        </div>
-      <% end %>
-    </div>
+        <% end %>
+      </div>
+    </details>
   <% end %>
 
-  <%# ═══ ARTICLES - disabled for now, revisit later ═══ %>
-
   <%# ═══ YOUTUBE ═══ %>
-  <% yt_sources = post.content_bundle.content_sources.where(source_type: "article").select { |s| s.source_url&.match?(/youtube\.com|youtu\.be/) } %>
+  <% yt_sources = post.content_bundle.content_sources.where(source_type: "article").where("source_url LIKE '%youtube.com%' OR source_url LIKE '%youtu.be%'") %>
   <% if yt_sources.any? %>
-    <div class="embeds-ref-section">
-      <div class="embeds-ref-label">YouTube (<%= yt_sources.count %>)</div>
-      <% yt_sources.each do |source| %>
-        <div class="embed-card">
-          <button class="embed-card-copy" onclick="copyEmbed(this, '{{youtube:<%= j source.source_url %> }}')" title="Copy YouTube embed">
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
-          </button>
-          <div style="background: #dc2626; border-radius: 3px; padding: 6px; text-align: center; margin-bottom: 4px;">
-            <svg style="width: 16px; height: 16px; color: white;" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+    <details open>
+      <summary>YouTube (<%= yt_sources.count %>)</summary>
+      <div style="margin-top: 4px;">
+        <% yt_sources.each do |source| %>
+          <% yt_embed = "{{youtube:#{source.source_url}}}" %>
+          <div class="embed-row" data-embed-code="<%= yt_embed %>" onclick="embedRowCopy(this)">
+            <div class="embed-row-icon" style="color: #dc2626;">
+              <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+            </div>
+            <div class="embed-row-text" style="font-weight: 500;"><%= source.title&.truncate(50) || "YouTube Video" %></div>
+            <div class="embed-row-copy">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+            </div>
+
+            <%# Hover preview %>
+            <div class="embed-row-preview">
+              <div class="embed-row-preview-author"><%= source.title || "YouTube Video" %></div>
+              <div class="embed-row-preview-meta" style="word-break: break-all;"><%= source.source_url %></div>
+              <div class="embed-row-preview-code"><%= yt_embed %></div>
+            </div>
           </div>
-          <div style="font-weight: 500; font-size: 11px; line-height: 1.3;"><%= source.title&.truncate(50) || "YouTube Video" %></div>
-        </div>
-      <% end %>
-    </div>
+        <% end %>
+      </div>
+    </details>
   <% end %>
 </div>
 
 <script>
-  function copyEmbed(btn, text) {
-    navigator.clipboard.writeText(text.trim());
-    showCopied(btn);
+  /* ═══ Copy handlers ═══ */
+  function embedThumbCopy(el) {
+    if (el.classList.contains('copied')) return;
+    var code = el.dataset.embedCode;
+    navigator.clipboard.writeText(code).then(function() {
+      el.classList.add('copied');
+      var idEl = el.querySelector('.embed-thumb-id');
+      var orig = idEl ? idEl.textContent : null;
+      if (idEl) idEl.textContent = 'Copied!';
+      setTimeout(function() {
+        el.classList.remove('copied');
+        if (idEl) idEl.textContent = orig;
+      }, 600);
+    }).catch(function() {
+      el.style.outline = '2px solid #dc2626';
+      setTimeout(function() { el.style.outline = ''; }, 1000);
+    });
   }
 
-function showCopied(btn) {
-    btn.classList.add('copied');
-    var orig = btn.innerHTML;
-    btn.innerHTML = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" style="width:12px;height:12px"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg> Copied';
-    setTimeout(() => {
-      btn.classList.remove('copied');
-      btn.innerHTML = orig;
-    }, 1500);
+  function embedRowCopy(el) {
+    if (el.classList.contains('copied')) return;
+    var code = el.dataset.embedCode;
+    navigator.clipboard.writeText(code).then(function() {
+      el.classList.add('copied');
+      setTimeout(function() { el.classList.remove('copied'); }, 600);
+    }).catch(function() {
+      el.style.outline = '2px solid #dc2626';
+      setTimeout(function() { el.style.outline = ''; }, 1000);
+    });
   }
+
+  /* ═══ Touch/tap preview ═══ */
+  (function() {
+    var container = document.querySelector('.embeds-ref');
+    if (!container) return;
+
+    function clearPreviews() {
+      container.querySelectorAll('.active-preview').forEach(function(el) {
+        el.classList.remove('active-preview');
+      });
+    }
+
+    container.addEventListener('touchstart', function(e) {
+      var item = e.target.closest('.embed-thumb, .embed-row');
+      if (!item) { clearPreviews(); return; }
+
+      if (item.classList.contains('active-preview')) {
+        /* Second tap — copy */
+        item.classList.remove('active-preview');
+        if (item.classList.contains('embed-thumb')) {
+          embedThumbCopy(item);
+        } else {
+          embedRowCopy(item);
+        }
+      } else {
+        /* First tap — show preview */
+        e.preventDefault();
+        clearPreviews();
+        item.classList.add('active-preview');
+      }
+    }, { passive: false });
+
+    /* Tear down any previous registrations (Turbo Drive keeps document alive) */
+    if (container._scrollHandler) document.removeEventListener('scroll', container._scrollHandler);
+    if (container._outsideTouchHandler) document.removeEventListener('touchstart', container._outsideTouchHandler);
+
+    function handleScroll() { clearPreviews(); }
+    function handleOutsideTouch(e) {
+      if (!e.target.closest('.embeds-ref')) clearPreviews();
+    }
+
+    container._scrollHandler = handleScroll;
+    container._outsideTouchHandler = handleOutsideTouch;
+
+    document.addEventListener('scroll', handleScroll, { passive: true });
+    document.addEventListener('touchstart', handleOutsideTouch, { passive: true });
+  })();
 </script>

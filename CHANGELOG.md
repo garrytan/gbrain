@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.9.0] - 2026-03-06
+
+### Changed
+- **Embeds reference redesign** — Replaced tall stacked card layout with compact asset palette: 3-column thumbnail grid for media (56×56px), single-line rows for tweets and YouTube. CSS hover previews show larger image + metadata. Click-to-copy with green flash feedback. Collapsible `<details>` sections. ~4x vertical space reduction.
+- **AdminBar collapsed mode** — Status badges render as plain text instead of colored pills. Added action buttons (View Post, Versions, Approve/Reject/Hide/Archive) directly in collapsed bar so admins can take actions without expanding.
+- **Edit post sidebar** — Removed sticky positioning from right sidebar for simpler scroll behavior. Added `overflow: visible` to embeds card wrapper for hover previews.
+
+### Fixed
+- **Post to X modal z-index** — Modal now renders above site navbar (`z-[60]` vs `z-50`) so it's no longer hidden behind the nav bar.
+
 ## [1.14.8.1] - 2026-03-06
 
 ### Fixed

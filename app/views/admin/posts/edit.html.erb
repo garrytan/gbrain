@@ -52,8 +52,8 @@
       .edit-layout .edit-right { order: 1; display: flex; flex-direction: column; gap: 16px; }
       @media (min-width: 768px) {
         .edit-layout { display: grid; grid-template-columns: 3fr 1fr; align-items: start; }
-        .edit-layout .edit-left { order: 1; position: relative; z-index: 1; }
-        .edit-layout .edit-right { order: 2; position: sticky; top: 68px; z-index: 0; }
+        .edit-layout .edit-left { order: 1; }
+        .edit-layout .edit-right { order: 2; }
       }
       /* When preview pane is active, stack columns vertically */
       .preview-active .edit-layout {
@@ -61,7 +61,7 @@
         flex-direction: column;
       }
       .preview-active .edit-layout .edit-left { order: 1; }
-      .preview-active .edit-layout .edit-right { order: 2; position: static; }
+      .preview-active .edit-layout .edit-right { order: 2; }
     </style>
     <div class="edit-layout">
       <%# ═══ LEFT COLUMN: Title → Media → Form (appears second on mobile) ═══ %>
@@ -254,7 +254,7 @@
         </div>
 
         <% if @post.content_bundle.present? %>
-          <div class="admin-card" style="padding: 16px;">
+          <div class="admin-card" style="padding: 16px; overflow: visible;">
             <%= render "admin/posts/embeds_reference", post: @post %>
           </div>
         <% end %>

@@ -1863,9 +1863,9 @@ describe('AdminBar', () => {
       expect(screen.getByText('Draft')).toBeInTheDocument();
       expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
 
-      // Action buttons are hidden when collapsed
-      expect(screen.queryByText('Approve')).not.toBeInTheDocument();
-      expect(screen.queryByText('Reject')).not.toBeInTheDocument();
+      // Action buttons are visible in collapsed mode (compact form)
+      expect(screen.getByText('Approve')).toBeInTheDocument();
+      expect(screen.getByText('Reject')).toBeInTheDocument();
     });
 
     it('expands when expand button clicked', async () => {
@@ -1895,8 +1895,8 @@ describe('AdminBar', () => {
 
       fireEvent.click(screen.getByTestId('adminbar-toggle'));
 
-      // Action buttons hidden after collapse
-      expect(screen.queryByText('Approve')).not.toBeInTheDocument();
+      // Action buttons remain visible in collapsed mode (compact form)
+      expect(screen.getByText('Approve')).toBeInTheDocument();
       expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
       expect(mockLocalStorage.setItem).toHaveBeenCalledWith('adminbar-expanded', '0');
     });
@@ -1926,6 +1926,290 @@ describe('AdminBar', () => {
 
       expect(screen.getByText(/Bundle #999/)).toBeInTheDocument();
       expect(screen.getByText(/5 items/)).toBeInTheDocument();
+    });
+  });
+
+  describe('Collapsed bar action buttons', () => {
+    // All tests in this block render collapsed (localStorage empty)
+    beforeEach(() => {
+      mockLocalStorage.getItem.mockReturnValue(null);
+    });
+
+    it('shows View Post link in collapsed edit context', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'published' });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      const link = screen.getByText('View Post');
+      expect(link).toBeInTheDocument();
+      expect(link.closest('a')).toHaveAttribute('href', post.view_url);
+    });
+
+    it('shows View Draft link for draft posts in collapsed edit context', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      render(<AdminBar post={post} context="edit" csrfToken={mockCsrfToken} />);
+
+      const link = screen.getByText('View Draft');
+      expect(link).toBeInTheDocument();
+      expect(link.closest('a')).toHaveAttribute('href', post.view_url);
+    });
+
+    it('shows Edit link in collapsed show context', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'published' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const link = screen.getByText('Edit');
+      expect(link).toBeInTheDocument();
+      expect(link.closest('a')).toHaveAttribute('href', post.edit_url);
+    });
+
+    it('shows Versions link in collapsed state', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', versions_url: '/admin/posts/1/versions', versions_count: 3 });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      const link = screen.getByText('Versions (3)');
+      expect(link).toBeInTheDocument();
+      expect(link.closest('a')).toHaveAttribute('href', '/admin/posts/1/versions');
+    });
+
+    it('collapsed Approve button calls approve action (draft post)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'published' } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Verify collapsed state
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Approve'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/approve'),
+          expect.objectContaining({ method: 'PATCH' })
+        );
+        expect(screen.getByText('Published')).toBeInTheDocument();
+      });
+    });
+
+    it('collapsed Reject button calls reject action with confirm (draft post)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'rejected' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValueOnce(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Reject'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/reject'),
+          expect.objectContaining({ method: 'PATCH' })
+        );
+        expect(screen.getByText('Rejected')).toBeInTheDocument();
+      });
+    });
+
+    it('collapsed Hide button calls hide action (published post)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'published' });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'hidden' } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Hide'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/hide'),
+          expect.objectContaining({ method: 'PATCH' })
+        );
+        expect(screen.getByText('Hidden')).toBeInTheDocument();
+      });
+    });
+
+    it('collapsed Archive button calls archive action with confirm (published post)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'published' });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'archived' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValueOnce(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Archive'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/archive'),
+          expect.objectContaining({ method: 'PATCH' })
+        );
+        expect(screen.getByText('Archived')).toBeInTheDocument();
+      });
+    });
+
+    it('collapsed Unhide button calls unhide action (hidden post)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'hidden' });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'published' } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Unhide'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/unhide'),
+          expect.objectContaining({ method: 'PATCH' })
+        );
+        expect(screen.getByText('Published')).toBeInTheDocument();
+      });
+    });
+
+    it('collapsed Unreject button calls unreject action (rejected post)', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'rejected' });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'draft' } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Unreject'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/unreject'),
+          expect.objectContaining({ method: 'PATCH' })
+        );
+        expect(screen.getByText('Draft')).toBeInTheDocument();
+      });
+    });
+
+    it('collapsed action buttons do not expand the bar when clicked', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'published' });
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, status: 'hidden' } }),
+      } as Response);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Hide'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Hidden')).toBeInTheDocument();
+      });
+
+      // Bar should still be collapsed after action
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+    });
+
+    it('status badges render as plain text in collapsed state', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'published', generation_status: 'generated', generation_tier: 'quick' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Status should be plain text (no bg-* class), just text-* colored
+      const published = screen.getByText('Published');
+      expect(published.className).toContain('text-green-400');
+      expect(published.className).not.toContain('bg-');
+
+      const generated = screen.getByText('Generated');
+      expect(generated.className).not.toContain('bg-');
+
+      const quick = screen.getByText('Quick');
+      expect(quick.className).toContain('text-sky-400');
+      expect(quick.className).not.toContain('bg-');
+    });
+
+    it('hides collapsed action buttons during generation', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        status: 'draft',
+        generation_status: 'generating',
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // During generation, collapsed action buttons are hidden via !isGenerating guard.
+      // The expanded bar may still show Approve/Versions, but the collapsed
+      // pipe divider is unique to the collapsed block.
+      expect(screen.queryByText('|')).not.toBeInTheDocument();
+    });
+
+    it('does not render Versions link when versions_url is absent', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      // createMockPost omits versions_url by default
+      const post = createMockPost({ status: 'draft' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+      expect(screen.queryByText(/Versions/)).not.toBeInTheDocument();
+    });
+
+    it('collapsed action buttons show descriptive loading text', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      // Never resolve so the button stays in loading state
+      vi.mocked(fetch).mockReturnValueOnce(new Promise(() => {}));
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      fireEvent.click(screen.getByText('Approve'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Publishing...')).toBeInTheDocument();
+      });
     });
   });
 

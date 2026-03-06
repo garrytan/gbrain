@@ -115,7 +115,7 @@ function ActionButton({ onClick, loading, loadingText, className, children, conf
   );
 }
 
-function StatusBadge({ status }: { status: PostStatus }) {
+function StatusBadge({ status, plain }: { status: PostStatus; plain?: boolean }) {
   const colors: Record<PostStatus, string> = {
     draft: 'bg-amber-500',
     published: 'bg-green-500',
@@ -123,29 +123,43 @@ function StatusBadge({ status }: { status: PostStatus }) {
     rejected: 'bg-red-500',
     hidden: 'bg-orange-500',
   };
+  const textColors: Record<PostStatus, string> = {
+    draft: 'text-amber-400',
+    published: 'text-green-400',
+    archived: 'text-gray-400',
+    rejected: 'text-red-400',
+    hidden: 'text-orange-400',
+  };
 
+  const label = status.charAt(0).toUpperCase() + status.slice(1);
+  if (plain) {
+    return <span className={`text-xs font-medium ${textColors[status]}`}>{label}</span>;
+  }
   return (
     <span className={`px-2 py-1 text-xs font-medium rounded ${colors[status]}`}>
-      {status.charAt(0).toUpperCase() + status.slice(1)}
+      {label}
     </span>
   );
 }
 
-function TierBadge({ tier }: { tier: Tier | null | undefined }) {
+function TierBadge({ tier, plain }: { tier: Tier | null | undefined; plain?: boolean }) {
   if (!tier) return null;
 
-  const config: Record<string, { label: string; bg: string }> = {
-    quick: { label: 'Quick', bg: 'bg-sky-600/80' },
-    lfg: { label: 'LFG', bg: 'bg-violet-600/80' },
-    mega: { label: 'MEGA', bg: 'bg-amber-600/80' },
-    lfg_mega: { label: 'LFG\u2192MEGA', bg: 'bg-gradient-to-r from-violet-600/80 to-amber-600/80' },
+  const config: Record<string, { label: string; bg: string; text: string }> = {
+    quick: { label: 'Quick', bg: 'bg-sky-600/80', text: 'text-sky-400' },
+    lfg: { label: 'LFG', bg: 'bg-violet-600/80', text: 'text-violet-400' },
+    mega: { label: 'MEGA', bg: 'bg-amber-600/80', text: 'text-amber-400' },
+    lfg_mega: { label: 'LFG\u2192MEGA', bg: 'bg-gradient-to-r from-violet-600/80 to-amber-600/80', text: 'text-violet-400' },
   };
 
-  const { label, bg } = config[tier] || { label: tier, bg: 'bg-gray-500' };
+  const { label, bg, text } = config[tier] || { label: tier, bg: 'bg-gray-500', text: 'text-gray-400' };
+  if (plain) {
+    return <span className={`text-xs font-medium ${text}`}>{label}</span>;
+  }
   return <span className={`px-2 py-1 text-xs font-medium rounded ${bg}`}>{label}</span>;
 }
 
-function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
+function GenerationStatusBadge({ status, plain }: { status: GenerationStatus; plain?: boolean }) {
   if (!status) return null;
 
   const isProcessing = PROCESSING_STATUSES.includes(status);
@@ -153,12 +167,23 @@ function GenerationStatusBadge({ status }: { status: GenerationStatus }) {
                   status === 'comparing_versions' ? 'bg-indigo-600' :
                   status === 'failed' ? 'bg-red-600' :
                   isProcessing ? 'bg-amber-600' : 'bg-bridge/80';
+  const textColor = status === 'reingesting' ? 'text-purple-400' :
+                    status === 'comparing_versions' ? 'text-indigo-400' :
+                    status === 'failed' ? 'text-red-400' :
+                    isProcessing ? 'text-amber-400' : 'text-white/60';
 
   // Format status for display (step_3_parallel_io -> Step 3 Parallel Io)
   const displayStatus = status.split('_').map(word =>
     word.charAt(0).toUpperCase() + word.slice(1)
   ).join(' ');
 
+  if (plain) {
+    return (
+      <span className={`text-xs font-medium ${textColor} ${isProcessing ? 'animate-pulse' : ''}`}>
+        {displayStatus}
+      </span>
+    );
+  }
   return (
     <span className={`px-2 py-1 text-xs font-medium rounded ${bgColor} ${isProcessing ? 'animate-pulse' : ''}`}>
       {displayStatus}
@@ -506,7 +531,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
 
   return (
     <div
-      className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
+      className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4"
       onClick={handleBackdropClick}
     >
       <div
@@ -1077,10 +1102,14 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     });
   }, []);
 
-  const btnNav ="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors";
+  const btnNav = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-white/20 hover:bg-white/30 rounded transition-colors";
+  const btnNavSm = "inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-white/15 hover:bg-white/25 rounded transition-colors";
   const btnGreen = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-green-600 hover:bg-green-700 rounded transition-colors";
   const btnRed = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-red-600 hover:bg-red-700 rounded transition-colors";
   const btnOrange = "inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium bg-orange-600 hover:bg-orange-700 rounded transition-colors";
+  const btnGreenSm = "inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-green-600 hover:bg-green-700 rounded transition-colors";
+  const btnRedSm = "inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-red-600 hover:bg-red-700 rounded transition-colors";
+  const btnOrangeSm = "inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-orange-600 hover:bg-orange-700 rounded transition-colors";
 
   return (
     <div ref={containerRef} data-layout-mode={layoutMode} className={`bg-earth-dark text-white ${expanded ? 'p-4' : 'px-3 py-1'}`}>
@@ -1118,13 +1147,53 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               </svg>
             )}
           </button>
-          <StatusBadge status={post.status} />
+
+          {/* Collapsed: action buttons + plain-text status */}
+          {!expanded && !isGenerating && (
+            <div className="flex items-center gap-1.5 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+              {context === 'edit' ? (
+                <a href={post.view_url} target="_blank" rel="noopener noreferrer" className={btnNavSm}>View {post.status === 'draft' ? 'Draft' : 'Post'}</a>
+              ) : (
+                <a href={post.edit_url} className={btnNavSm}>Edit</a>
+              )}
+              {post.versions_url && <a href={post.versions_url} className={btnNavSm}>Versions{post.versions_count != null ? ` (${post.versions_count})` : ''}</a>}
+              {post.status === 'draft' && (
+                <>
+                  <ActionButton onClick={handleApprove} loading={loading === 'approve'} loadingText="Publishing..." className={btnGreenSm}>Approve</ActionButton>
+                  <ActionButton onClick={() => performAction('reject')} loading={loading === 'reject'} loadingText="Rejecting..." className={btnRedSm} confirm="Reject this post?">Reject</ActionButton>
+                </>
+              )}
+              {post.status === 'published' && (
+                <>
+                  <ActionButton onClick={() => performAction('hide')} loading={loading === 'hide'} loadingText="Hiding..." className={btnOrangeSm}>Hide</ActionButton>
+                  <ActionButton onClick={() => performAction('archive')} loading={loading === 'archive'} loadingText="Archiving..." className={btnRedSm} confirm="Archive this post?">Archive</ActionButton>
+                </>
+              )}
+              {post.status === 'hidden' && (
+                <>
+                  <ActionButton onClick={() => performAction('unhide')} loading={loading === 'unhide'} loadingText="Unhiding..." className={btnGreenSm}>Unhide</ActionButton>
+                  <ActionButton onClick={() => performAction('archive')} loading={loading === 'archive'} loadingText="Archiving..." className={btnRedSm} confirm="Archive this post?">Archive</ActionButton>
+                </>
+              )}
+              {post.status === 'rejected' && (
+                <ActionButton onClick={() => performAction('unreject')} loading={loading === 'unreject'} loadingText="Moving to drafts..." className={btnNavSm}>Unreject</ActionButton>
+              )}
+            </div>
+          )}
+
+          {/* Divider between actions and status */}
+          {!expanded && !isGenerating && (
+            <span className="text-white/20 flex-shrink-0">|</span>
+          )}
+
+          {/* Status markers as plain text */}
+          <StatusBadge status={post.status} plain={!expanded} />
           {isShowingStepProgress ? (
             <StepProgress step={stepInfo} elapsedTime={elapsedTime} />
           ) : (
             <>
-              <GenerationStatusBadge status={post.generation_status} />
-              <TierBadge tier={post.generation_tier} />
+              <GenerationStatusBadge status={post.generation_status} plain={!expanded} />
+              <TierBadge tier={post.generation_tier} plain={!expanded} />
             </>
           )}
           {!expanded && post.content_bundle && (
