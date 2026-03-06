@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.6.0] - 2026-03-05
+
+### Fixed
+- **Markdown links in image captions** — Captions on hero images and inline media now render markdown links as clickable `<a>` tags instead of showing raw `[text](url)` syntax. New `inline_markdown` helper reuses the existing Redcarpet/SmartyPants pipeline but strips `<p>` wrappers for inline contexts.
+
 ## [1.14.5.1] - 2026-03-05
 
 ### Fixed

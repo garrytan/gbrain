@@ -84,6 +84,18 @@ module ApplicationHelper
     sanitize_markdown(html).html_safe
   end
 
+  # Render markdown for inline contexts (captions, labels).
+  # Reuses the full markdown() pipeline but strips the outer <p> wrapper
+  # and converts inner paragraph breaks to <br> for inline use.
+  def inline_markdown(text)
+    return "" if text.blank?
+    html = markdown(text).strip
+    # Strip outermost <p>...</p>, convert inner </p>\n<p> to <br>
+    html = html.sub(/\A<p[^>]*>/, "").sub(/<\/p>\z/, "")
+    html = html.gsub(/<\/p>\s*<p[^>]*>/, "<br>")
+    html.html_safe
+  end
+
   # Convert HTML <blockquote> tags to markdown > syntax so Redcarpet
   # processes inline markdown (links, bold, italic) inside them.
   def normalize_html_blockquotes(text)

@@ -45,8 +45,8 @@ class InlineMediaRenderer
       # Caption text (user-provided or stored from ingestion)
       caption_text = caption.presence || stored_caption.presence
       if caption_text.present?
-        escaped_caption = ERB::Util.html_escape(caption_text)
-        parts << %(<span class="italic text-gray-600">#{escaped_caption}</span>)
+        rendered_caption = ApplicationController.helpers.inline_markdown(caption_text)
+        parts << %(<span class="italic text-gray-600">#{rendered_caption}</span>)
       end
 
       # Photo credit

@@ -1108,6 +1108,49 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_equal "Some custom tool", tool_display_name("some_custom_tool")
   end
 
+  # ─── inline_markdown tests ──────────────────────────────────
+
+  test "inline_markdown converts markdown link to anchor tag" do
+    result = inline_markdown("[click here](https://example.com)")
+    assert_includes result, '<a href="https://example.com"'
+    assert_includes result, 'target="_blank"'
+    assert_includes result, 'rel="noopener"'
+    assert_includes result, ">click here</a>"
+  end
+
+  test "inline_markdown strips outer p wrapper" do
+    result = inline_markdown("Hello world")
+    refute_match(/\A<p>/, result)
+    refute_match(/<\/p>\z/, result)
+    assert_includes result, "Hello world"
+  end
+
+  test "inline_markdown returns empty string for nil and blank" do
+    assert_equal "", inline_markdown(nil)
+    assert_equal "", inline_markdown("")
+    assert_equal "", inline_markdown("   ")
+  end
+
+  test "inline_markdown sanitizes script tags" do
+    result = inline_markdown("<script>alert('xss')</script>Hello")
+    assert_no_match(/<script/, result)
+    assert_includes result, "Hello"
+  end
+
+  test "inline_markdown handles plain text with smart quotes" do
+    result = inline_markdown("It's a \"test\"")
+    # SmartyPants should convert quotes
+    assert_includes result, "\u2019" # curly apostrophe
+  end
+
+  test "inline_markdown handles multiline text with br instead of nested p" do
+    result = inline_markdown("Line one.\n\nLine two.")
+    assert_includes result, "Line one."
+    assert_includes result, "Line two."
+    assert_includes result, "<br>"
+    refute_match(/<p>/, result)
+  end
+
   # ─── XSS defense: markdown sanitization ────────────────────
 
   test "markdown strips script tags" do

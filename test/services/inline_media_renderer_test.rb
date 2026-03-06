@@ -69,7 +69,8 @@ class InlineMediaRendererTest < ActiveSupport::TestCase
     )
 
     refute_includes result, "<script>"
-    assert_includes result, "&lt;script&gt;"
+    # inline_markdown sanitizes (strips) script tags rather than escaping them
+    refute_includes result, "&lt;script&gt;"
   end
 
   # ─────────────────────────────────────────────────────────
