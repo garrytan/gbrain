@@ -63,7 +63,7 @@
             <% when "quote" %>
               <div class="briefing-item-icon">&#x1F4AC;</div>
               <div class="briefing-item-body">
-                <blockquote class="briefing-blockquote">"<%= item["content"] %>"</blockquote>
+                <blockquote class="briefing-blockquote"><%= inline_markdown(item["content"]) %></blockquote>
                 <div class="briefing-item-meta">
                   <% if item["speaker"].present? %>
                     &mdash; <strong><%= item["speaker"] %></strong>
@@ -191,7 +191,7 @@
           <% end %>
           <% if figure["key_quotes"].present? %>
             <% figure["key_quotes"].each do |quote| %>
-              <blockquote class="briefing-blockquote briefing-blockquote--sm">"<%= quote %>"</blockquote>
+              <blockquote class="briefing-blockquote briefing-blockquote--sm"><%= inline_markdown(quote) %></blockquote>
             <% end %>
           <% end %>
           <% if figure["source_urls"].present? %>

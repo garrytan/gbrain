@@ -148,6 +148,43 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Pragmatism vs Left", response.body
   end
 
+  test "edit renders markdown links in research briefing blockquotes" do
+    post_with_bundle = create_post_with_bundle("Blockquote Links Test")
+    post_with_bundle.update!(research_briefing: {
+      "topic_summary" => "Homelessness trends.",
+      "sections" => [{
+        "title" => "Housing",
+        "summary" => "Homelessness increased.",
+        "items" => [{
+          "type" => "quote",
+          "content" => "\"Families [increased 39%](https://example.com/article) last year.\"",
+          "speaker" => "Jane Doe",
+          "source_url" => "https://example.com/article",
+          "source_label" => "Example News"
+        }],
+        "media" => [],
+        "sources" => [{ "url" => "https://example.com/article", "domain" => "example.com" }]
+      }],
+      "key_figures" => [{
+        "name" => "Jane Doe",
+        "role" => "Analyst",
+        "key_facts" => ["Tracks homelessness"],
+        "key_quotes" => ["\"The [count rose sharply](https://example.com/stats) this year.\""],
+        "source_urls" => ["https://example.com/stats"]
+      }],
+      "open_questions" => [],
+      "narrative_threads" => []
+    })
+
+    get edit_admin_post_path(post_with_bundle, tab: "research")
+
+    assert_response :success
+    # Markdown links in quote items should render as clickable anchor tags
+    assert_select "blockquote.briefing-blockquote a[href='https://example.com/article']", text: /increased 39%/
+    # Markdown links in key figure quotes should render as clickable anchor tags
+    assert_select "blockquote.briefing-blockquote--sm a[href='https://example.com/stats']", text: /count rose sharply/
+  end
+
   test "edit renders research tab as disabled when no briefing" do
     post_with_bundle = create_post_with_bundle("No Briefing Test")
 

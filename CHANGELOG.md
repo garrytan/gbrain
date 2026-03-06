@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.6.1] - 2026-03-05
+
+### Fixed
+- **Markdown links in research briefing blockquotes** — Quote items and key figure quotes now render markdown links as clickable `<a>` tags via `inline_markdown()` instead of showing raw `[text](url)` syntax. Same fix as image captions (v1.14.6.0) applied to blockquote content.
+
 ## [1.14.6.0] - 2026-03-05
 
 ### Fixed
