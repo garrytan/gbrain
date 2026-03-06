@@ -1,0 +1,82 @@
+<% content_for :head do %>
+  <meta name="referrer" content="no-referrer">
+<% end %>
+
+<%# Draft review banner %>
+<div class="mx-auto px-4 sm:px-6 pt-8 pb-4" style="max-width: 1100px;">
+  <div class="bg-bridge/10 border border-bridge/20 rounded-lg px-4 py-3 mb-6">
+    <p class="text-earth-dark text-base font-medium mb-1">This post is in draft format and Garry's List would like to invite you to comment on it.</p>
+    <p class="text-earth text-sm">Click and drag to highlight text and leave comments. We care about sourcing, fact checking, and getting the argument right. Please help us.</p>
+    <% unless authenticated? %>
+      <p class="text-sm">
+        <%= link_to "Log in to leave comments", new_session_path, class: "text-bridge font-medium hover:underline" %>
+      </p>
+    <% end %>
+  </div>
+</div>
+
+<%# Post body with Stimulus controller for draft review — wider container for margin annotations %>
+<div class="mx-auto px-4 sm:px-6" style="max-width: 1100px;"
+     data-controller="draft-review"
+     data-draft-review-token-value="<%= @token %>"
+     data-draft-review-post-url-value="<%= review_comment_path(@token) %>"
+     data-draft-review-logged-in-value="<%= current_user.present? %>"
+     data-draft-review-login-url-value="<%= new_session_path %>"
+     data-draft-review-current-user-id-value="<%= current_user&.id %>"
+     data-draft-review-comment-url-template-value="/review/<%= @token %>/comments/{id}">
+
+  <div class="relative" style="display: grid; grid-template-columns: minmax(0, 768px) minmax(0, 280px); gap: 24px;">
+    <%# Left column: article body %>
+    <div>
+      <% if @post.body.blank? && @post.structured_content.blank? %>
+        <div class="py-12 text-center text-slate-500">
+          <p>This draft doesn't have content yet.</p>
+        </div>
+      <% else %>
+        <div data-draft-review-target="body">
+          <%= render "posts/show_body" %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Right column: margin annotations (desktop only, hidden on mobile) %>
+    <div class="hidden lg:block" data-draft-review-target="annotations" style="position: relative;">
+    </div>
+  </div>
+
+  <%# Existing draft comments data for JS highlighting %>
+  <script type="application/json" id="draft-comments-data">
+    <%= raw json_escape(@draft_comments.map { |c|
+      {
+        id: c.id,
+        body: c.body,
+        highlighted_text: c.highlighted_text,
+        text_context: c.text_context,
+        paragraph_index: c.paragraph_index,
+        author_name: c.public_author_name,
+        user_id: c.user_id,
+        created_at: c.created_at.iso8601
+      }
+    }.to_json) %>
+  </script>
+
+  <%# Mobile fallback: comments list below article (hidden on desktop when annotations are visible) %>
+  <div class="py-8 lg:hidden" data-draft-review-target="commentsList">
+    <% if @draft_comments.any? %>
+      <h3 class="text-lg font-semibold text-earth-dark mb-4">Review Comments (<%= @draft_comments.size %>)</h3>
+      <div class="space-y-4">
+        <% @draft_comments.each do |comment| %>
+          <div class="border-l-2 border-bridge/40 pl-4 py-2" data-draft-comment-id="<%= comment.id %>">
+            <p class="text-sm italic text-hills mb-1 truncate">"<%= truncate(comment.highlighted_text, length: 80) %>"</p>
+            <p class="text-earth-dark mb-1"><%= comment.body %></p>
+            <p class="text-xs text-hills">
+              <span class="font-medium"><%= comment.public_author_name %></span>
+              &middot;
+              <time datetime="<%= comment.created_at.iso8601 %>"><%= time_ago_in_words(comment.created_at) %> ago</time>
+            </p>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+</div>

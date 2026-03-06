@@ -1,2 +1,107 @@
 <% @post = @post_for_preview %>
 <%= render "posts/show_body" %>
+
+<% if @draft_comments.present? %>
+  <script type="application/json" id="draft-comments-data">
+    <%= raw json_escape(@draft_comments.map { |c|
+      {
+        id: c.id,
+        body: c.body,
+        highlighted_text: c.highlighted_text,
+        text_context: c.text_context,
+        paragraph_index: c.paragraph_index,
+        author_name: c.user.name.presence || c.user.email_address,
+        created_at: c.created_at.iso8601
+      }
+    }.to_json) %>
+  </script>
+
+  <style>
+    mark.draft-highlight {
+      background: rgba(176, 74, 50, 0.12);
+      border-bottom: 2px solid rgba(176, 74, 50, 0.4);
+      cursor: pointer;
+    }
+    mark.draft-highlight:hover {
+      background: rgba(176, 74, 50, 0.25);
+    }
+    .draft-preview-grid {
+      display: grid;
+      grid-template-columns: 1fr 260px;
+      gap: 20px;
+    }
+    .draft-annotations-col {
+      position: relative;
+    }
+  </style>
+
+  <%= javascript_include_tag "draft_annotations" %>
+  <script>
+    try {
+      var DA = window.DraftAnnotations;
+      var dataEl = document.getElementById("draft-comments-data");
+      if (dataEl && DA) {
+        var comments = JSON.parse(dataEl.textContent);
+        var body = document.querySelector("[data-preview-section='body']") || document.querySelector(".prose");
+
+        if (body && Array.isArray(comments) && comments.length > 0) {
+          // Wrap existing body content in a grid layout
+          var wrapper = document.createElement("div");
+          wrapper.className = "draft-preview-grid";
+
+          var articleCol = document.createElement("div");
+          while (body.firstChild) {
+            articleCol.appendChild(body.firstChild);
+          }
+          wrapper.appendChild(articleCol);
+
+          var annotationsCol = document.createElement("div");
+          annotationsCol.className = "draft-annotations-col";
+          wrapper.appendChild(annotationsCol);
+
+          body.appendChild(wrapper);
+
+          // Highlight text and create annotation cards using shared module
+          comments.forEach(function(comment) {
+            try {
+              var matchNode = DA.findTextNode(articleCol, comment.highlighted_text);
+              var markEl = null;
+              if (matchNode) {
+                markEl = DA.wrapWithMark(matchNode.node, matchNode.startOffset, matchNode.endOffset, comment.id);
+              }
+
+              var card = DA.buildAnnotationCard(comment, {
+                onCardClick: function() {
+                  if (markEl) {
+                    markEl.style.background = "rgba(176, 74, 50, 0.3)";
+                    setTimeout(function() { markEl.style.background = "rgba(176, 74, 50, 0.12)"; }, 1000);
+                    markEl.scrollIntoView({ behavior: "smooth", block: "center" });
+                  }
+                }
+              });
+              annotationsCol.appendChild(card);
+
+              DA.positionAnnotation(card, comment.id, articleCol, annotationsCol);
+
+              // Click highlight to focus annotation card
+              if (markEl) {
+                markEl.addEventListener("click", function() {
+                  card.style.borderColor = "#B04A32";
+                  card.style.boxShadow = "0 2px 8px rgba(176, 74, 50, 0.15)";
+                  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                });
+              }
+            } catch(e) {
+              // One bad comment shouldn't break others
+            }
+          });
+
+          // Resolve overlapping annotations
+          DA.resolveOverlaps(annotationsCol, articleCol);
+        }
+      }
+    } catch(e) {
+      // Fail silently in preview
+    }
+  </script>
+<% end %>

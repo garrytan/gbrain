@@ -1697,4 +1697,38 @@ class PostTest < ActiveSupport::TestCase
     idea.reload
     assert_equal "generating", idea.status, "Title change should not trigger idea sync"
   end
+
+  # ─── Draft Review Tokens ──────────────────────────────────
+
+  test "generate_review_token returns a string" do
+    token = Post.generate_review_token(post_id: posts(:draft_post).id)
+    assert_kind_of String, token
+    assert token.length > 10
+  end
+
+  test "verify_review_token round-trips correctly" do
+    post = posts(:draft_post)
+    token = Post.generate_review_token(post_id: post.id)
+    payload = Post.verify_review_token(token)
+    assert_equal post.id, payload[:post_id]
+  end
+
+  test "verify_review_token returns nil for tampered tokens" do
+    assert_nil Post.verify_review_token("garbage-token-value")
+    assert_nil Post.verify_review_token("")
+    assert_nil Post.verify_review_token(nil)
+  end
+
+  test "verify_review_token rejects tokens generated without purpose" do
+    # A token generated without the "draft_review" purpose should not verify
+    verifier = Rails.application.message_verifier("draft_review")
+    token_without_purpose = verifier.generate({ post_id: posts(:draft_post).id }, expires_in: 30.days)
+    assert_nil Post.verify_review_token(token_without_purpose)
+  end
+
+  test "draft_comments association" do
+    post = posts(:draft_post)
+    assert_respond_to post, :draft_comments
+    assert_kind_of ActiveRecord::Associations::CollectionProxy, post.draft_comments
+  end
 end

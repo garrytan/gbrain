@@ -114,6 +114,12 @@ Rails.application.routes.draw do
   get "comments/unsubscribe/:token", to: "comments#unsubscribe_page", as: :comment_unsubscribe
   post "comments/unsubscribe/:token", to: "comments#unsubscribe", as: :comment_do_unsubscribe
 
+  # Draft review (token-gated, no login required)
+  get    "review/:token", to: "draft_reviews#show", as: :review
+  post   "review/:token/comments", to: "draft_reviews#create_comment", as: :review_comment
+  patch  "review/:token/comments/:id", to: "draft_reviews#update_comment", as: :review_comment_update
+  delete "review/:token/comments/:id", to: "draft_reviews#destroy_comment", as: :review_comment_destroy
+
   # Blog
   resources :posts, only: %i[index show] do
     collection do
@@ -246,6 +252,8 @@ Rails.application.routes.draw do
         # Editor preview + rendered media
         get :preview
         get "rendered_media/:media_id", action: :rendered_media, as: :rendered_media
+        # Draft review link
+        post :review_link
       end
       resources :post_versions, only: [:index] do
         member do
@@ -587,5 +595,6 @@ Rails.application.routes.draw do
   # Playwright E2E test helpers (test env only)
   if Rails.env.test?
     get "test/magic_link_token", to: "test_support#magic_link_token"
+    get "test/draft_review_token", to: "test_support#draft_review_token"
   end
 end

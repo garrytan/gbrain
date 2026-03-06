@@ -1,0 +1,687 @@
+import { Controller } from "@hotwired/stimulus"
+import {
+  findTextNode,
+  wrapWithMark,
+  buildAnnotationCard,
+  positionAnnotation,
+  resolveOverlaps,
+  timeAgo
+} from "utils/draft_annotations"
+
+// Text Anchoring Strategy:
+// 1. Exact match: find highlighted_text in body via TreeWalker
+// 2. Context match: find text_context string, locate highlight within
+// 3. Paragraph fallback: use paragraph_index to show comment at block level
+// If all three fail, comment still appears in the list below the article.
+//
+// Margin Annotations (desktop):
+// Comments render as cards in the right margin, vertically aligned to their
+// highlighted text — like Google Docs track changes. Clicking a highlight
+// focuses its annotation, clicking an annotation scrolls to its highlight.
+// On mobile (<lg), annotations fall back to the list below the article.
+
+export default class extends Controller {
+  static targets = ["body", "commentsList", "annotations"]
+  static values = {
+    token: String,
+    postUrl: String,
+    loggedIn: Boolean,
+    loginUrl: String,
+    currentUserId: Number,
+    commentUrlTemplate: String
+  }
+
+  // === Selection Detection ===
+
+  connect() {
+    if (!this.hasBodyTarget) return
+
+    this.comments = [] // track all comments for annotation positioning
+    this.boundHandleMouseUp = this.handleMouseUp.bind(this)
+    this.boundHandleKeyDown = this.handleKeyDown.bind(this)
+    this.boundClickOutside = this.clickOutside.bind(this)
+    this.boundHandleScroll = (e) => {
+      if (this.flyoutElement && e.composedPath && e.composedPath().includes(this.flyoutElement)) return
+      this.closeFlyout()
+    }
+    this.boundRepositionAnnotations = this.repositionAnnotations.bind(this)
+
+    this.bodyTarget.addEventListener("mouseup", this.boundHandleMouseUp)
+    this.bodyTarget.addEventListener("touchend", this.boundHandleMouseUp)
+    document.addEventListener("keydown", this.boundHandleKeyDown)
+
+    this.renderExistingComments()
+
+    // Reposition annotations on resize
+    window.addEventListener("resize", this.boundRepositionAnnotations)
+  }
+
+  disconnect() {
+    if (this.hasBodyTarget) {
+      this.bodyTarget.removeEventListener("mouseup", this.boundHandleMouseUp)
+      this.bodyTarget.removeEventListener("touchend", this.boundHandleMouseUp)
+    }
+    document.removeEventListener("keydown", this.boundHandleKeyDown)
+    document.removeEventListener("click", this.boundClickOutside)
+    document.removeEventListener("scroll", this.boundHandleScroll, { capture: true })
+    window.removeEventListener("resize", this.boundRepositionAnnotations)
+    this.closeFlyout()
+  }
+
+  handleMouseUp() {
+    const selection = window.getSelection()
+    if (!selection || selection.isCollapsed) return
+
+    const selectedText = selection.toString().trim()
+    if (selectedText.length < 3 || selectedText.length > 1000) return
+
+    // Ensure selection is within our body target
+    const range = selection.getRangeAt(0)
+    if (!this.bodyTarget.contains(range.commonAncestorContainer)) return
+
+    const rect = range.getBoundingClientRect()
+    const textContext = this.getTextContext(range, 50)
+    const paragraphIndex = this.getParagraphIndex(range)
+
+    this.showFlyout(rect, {
+      selectedText,
+      textContext,
+      paragraphIndex
+    })
+  }
+
+  getTextContext(range, contextLength) {
+    try {
+      const container = range.commonAncestorContainer
+      const fullText = container.nodeType === Node.TEXT_NODE
+        ? container.textContent
+        : container.innerText || container.textContent
+      const selectedText = range.toString()
+      const idx = fullText.indexOf(selectedText)
+      if (idx === -1) return selectedText
+
+      const start = Math.max(0, idx - contextLength)
+      const end = Math.min(fullText.length, idx + selectedText.length + contextLength)
+      return fullText.substring(start, end)
+    } catch {
+      return range.toString()
+    }
+  }
+
+  getParagraphIndex(range) {
+    const node = range.startContainer
+    const blockEl = node.nodeType === Node.TEXT_NODE ? node.parentElement : node
+    const block = blockEl.closest("p, h1, h2, h3, h4, h5, h6, li, blockquote, div[data-preview-section]")
+    if (!block) return 0
+
+    const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote")
+    return Array.from(blocks).indexOf(block)
+  }
+
+  // === Flyout Lifecycle ===
+
+  showFlyout(rect, data) {
+    this.closeFlyout()
+    this.currentSelection = data
+
+    const flyout = document.createElement("div")
+    flyout.className = "draft-review-flyout"
+    flyout.setAttribute("data-draft-review-flyout", "true")
+
+    // Viewport clamping
+    let top = rect.bottom + window.scrollY + 8
+    let left = rect.left + window.scrollX
+
+    // If near bottom of viewport, show above
+    if (rect.bottom > window.innerHeight - 200) {
+      top = rect.top + window.scrollY - 8
+      flyout.style.transform = "translateY(-100%)"
+    }
+
+    // Clamp left/right to viewport
+    left = Math.max(8, Math.min(left, window.innerWidth - 408))
+
+    flyout.style.position = "absolute"
+    flyout.style.top = `${top}px`
+    flyout.style.left = `${left}px`
+    flyout.style.zIndex = "50"
+    flyout.style.background = "white"
+    flyout.style.border = "1px solid #B04A32"
+    flyout.style.borderRadius = "8px"
+    flyout.style.boxShadow = "0 4px 12px rgba(0,0,0,0.15)"
+    flyout.style.padding = "12px 16px"
+    flyout.style.maxWidth = "400px"
+    flyout.style.width = "90vw"
+
+    if (!this.loggedInValue) {
+      const msg = document.createElement("p")
+      msg.style.margin = "0"
+      msg.style.fontSize = "14px"
+      msg.style.color = "#374151"
+
+      const link = document.createElement("a")
+      link.href = this.loginUrlValue
+      link.textContent = "Log in to leave a comment"
+      link.style.color = "#B04A32"
+      link.style.fontWeight = "500"
+      msg.appendChild(link)
+      flyout.appendChild(msg)
+    } else {
+      // Quoted selection
+      const quote = document.createElement("p")
+      quote.style.fontSize = "13px"
+      quote.style.fontStyle = "italic"
+      quote.style.color = "#6B7280"
+      quote.style.margin = "0 0 8px 0"
+      quote.style.borderLeft = "2px solid #B04A32"
+      quote.style.paddingLeft = "8px"
+      quote.textContent = data.selectedText.length > 100
+        ? data.selectedText.substring(0, 100) + "..."
+        : data.selectedText
+      flyout.appendChild(quote)
+
+      // Textarea
+      const textarea = document.createElement("textarea")
+      textarea.placeholder = "Leave your comment..."
+      textarea.style.width = "100%"
+      textarea.style.minHeight = "80px"
+      textarea.style.padding = "8px"
+      textarea.style.border = "1px solid #D1D5DB"
+      textarea.style.borderRadius = "6px"
+      textarea.style.fontSize = "14px"
+      textarea.style.resize = "vertical"
+      textarea.style.fontFamily = "inherit"
+      textarea.style.boxSizing = "border-box"
+      flyout.appendChild(textarea)
+      this.flyoutTextarea = textarea
+
+      // Error area
+      const errorArea = document.createElement("div")
+      errorArea.style.color = "#DC2626"
+      errorArea.style.fontSize = "13px"
+      errorArea.style.marginTop = "4px"
+      errorArea.style.display = "none"
+      flyout.appendChild(errorArea)
+      this.flyoutErrorArea = errorArea
+
+      // Submit button
+      const btn = document.createElement("button")
+      btn.type = "button"
+      btn.textContent = "Submit"
+      btn.style.marginTop = "8px"
+      btn.style.padding = "6px 16px"
+      btn.style.background = "#B04A32"
+      btn.style.color = "white"
+      btn.style.border = "none"
+      btn.style.borderRadius = "6px"
+      btn.style.cursor = "pointer"
+      btn.style.fontSize = "14px"
+      btn.style.fontWeight = "500"
+      btn.addEventListener("click", () => this.submitComment())
+      flyout.appendChild(btn)
+      this.flyoutSubmitBtn = btn
+
+      // Focus textarea after a brief delay
+      setTimeout(() => textarea.focus(), 50)
+    }
+
+    document.body.appendChild(flyout)
+    this.flyoutElement = flyout
+
+    // Attach close listeners
+    setTimeout(() => {
+      document.addEventListener("click", this.boundClickOutside)
+      document.addEventListener("scroll", this.boundHandleScroll, { passive: true, capture: true })
+    }, 100)
+  }
+
+  closeFlyout() {
+    if (this.flyoutElement) {
+      this.flyoutElement.remove()
+      this.flyoutElement = null
+    }
+    this.currentSelection = null
+    this.flyoutTextarea = null
+    this.flyoutErrorArea = null
+    this.flyoutSubmitBtn = null
+    document.removeEventListener("click", this.boundClickOutside)
+    document.removeEventListener("scroll", this.boundHandleScroll, { capture: true })
+  }
+
+  clickOutside(event) {
+    if (this.flyoutElement && !this.flyoutElement.contains(event.target)) {
+      this.closeFlyout()
+    }
+  }
+
+  handleKeyDown(event) {
+    if (event.key === "Escape") {
+      this.closeFlyout()
+    }
+  }
+
+  // === Comment Submission ===
+
+  async submitComment() {
+    if (!this.currentSelection || !this.flyoutTextarea) return
+
+    const body = this.flyoutTextarea.value.trim()
+    if (!body) {
+      this.showFlyoutError("Please enter a comment.")
+      return
+    }
+
+    // Double-submit prevention
+    this.flyoutSubmitBtn.disabled = true
+    this.flyoutSubmitBtn.textContent = "Submitting..."
+
+    try {
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+      const response = await fetch(this.postUrlValue, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-CSRF-Token": csrfToken
+        },
+        body: JSON.stringify({
+          body: body,
+          highlighted_text: this.currentSelection.selectedText,
+          text_context: this.currentSelection.textContext,
+          paragraph_index: this.currentSelection.paragraphIndex
+        })
+      })
+
+      if (!response.ok) {
+        const data = await response.json()
+        if (data.error === "login_required") {
+          window.location.href = data.login_url
+          return
+        } else if (data.error === "expired" || data.error === "not_found") {
+          this.showFlyoutError("This review link is no longer valid.")
+        } else if (data.error === "validation") {
+          this.showFlyoutError(data.messages.join(", "))
+        } else {
+          this.showFlyoutError("Something went wrong. Please try again.")
+        }
+        this.flyoutSubmitBtn.disabled = false
+        this.flyoutSubmitBtn.textContent = "Submit"
+        return
+      }
+
+      const comment = await response.json()
+
+      // Highlight the text
+      this.highlightText(comment)
+
+      // Add annotation or list item (isNew: true adds to mobile list)
+      this.addComment(comment, { isNew: true })
+
+      this.closeFlyout()
+    } catch {
+      this.showFlyoutError("Could not submit comment. Check your connection.")
+      if (this.flyoutSubmitBtn) {
+        this.flyoutSubmitBtn.disabled = false
+        this.flyoutSubmitBtn.textContent = "Submit"
+      }
+    }
+  }
+
+  showFlyoutError(message) {
+    if (this.flyoutErrorArea) {
+      this.flyoutErrorArea.textContent = message
+      this.flyoutErrorArea.style.display = "block"
+    }
+  }
+
+  // === Highlight Rendering ===
+
+  renderExistingComments() {
+    try {
+      const dataEl = document.getElementById("draft-comments-data")
+      if (!dataEl) return
+
+      const comments = JSON.parse(dataEl.textContent)
+      if (!Array.isArray(comments)) return
+
+      comments.forEach(comment => {
+        try {
+          this.highlightText(comment)
+          this.addComment(comment)
+        } catch {
+          // One bad comment shouldn't break others
+        }
+      })
+
+      // After all annotations placed, resolve overlaps
+      this.repositionAnnotations()
+    } catch {
+      // Silently fail if JSON parse fails
+    }
+  }
+
+  highlightText(comment) {
+    if (!this.hasBodyTarget) return
+
+    // Layer 1: Exact match
+    const matchNode = findTextNode(this.bodyTarget, comment.highlighted_text)
+    if (matchNode) {
+      wrapWithMark(matchNode.node, matchNode.startOffset, matchNode.endOffset, comment.id, {
+        onClick: () => this.focusAnnotation(comment.id)
+      })
+      return
+    }
+
+    // Layer 2: Context match
+    if (comment.text_context) {
+      const contextNode = findTextNode(this.bodyTarget, comment.text_context)
+      if (contextNode) {
+        const contextText = comment.text_context
+        const highlightIdx = contextText.indexOf(comment.highlighted_text)
+        if (highlightIdx >= 0) {
+          const absStart = contextNode.startOffset + highlightIdx
+          const absEnd = absStart + comment.highlighted_text.length
+          wrapWithMark(contextNode.node, absStart, absEnd, comment.id, {
+            onClick: () => this.focusAnnotation(comment.id)
+          })
+          return
+        }
+      }
+    }
+
+    // Layer 3: Paragraph fallback — add a subtle indicator
+    if (comment.paragraph_index != null) {
+      const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote")
+      const block = blocks[comment.paragraph_index]
+      if (block && !block.querySelector(`[data-draft-comment-id="${comment.id}"]`)) {
+        block.style.borderLeft = "3px solid rgba(176, 74, 50, 0.3)"
+        block.style.paddingLeft = "8px"
+      }
+    }
+  }
+
+  // === Margin Annotations (Google Docs style) ===
+
+  addComment(comment, { isNew = false } = {}) {
+    this.comments.push(comment)
+
+    // Desktop: margin annotation
+    if (this.hasAnnotationsTarget) {
+      this.addAnnotationCard(comment)
+    }
+
+    // Mobile fallback: only add to list for new comments (server renders existing ones)
+    if (isNew) {
+      this.addCommentToList(comment)
+    }
+  }
+
+  addAnnotationCard(comment) {
+    const card = buildAnnotationCard(comment, {
+      onCardClick: (e) => {
+        // Don't scroll to highlight if clicking edit/delete buttons
+        if (e.target.closest("[data-action]")) return
+        this.focusHighlight(comment.id)
+      },
+      onHighlightHover: (active) => this.highlightMark(comment.id, active)
+    })
+
+    // Add edit/delete actions if current user owns this comment
+    if (this.hasCurrentUserIdValue && comment.user_id === this.currentUserIdValue) {
+      this._addCommentActions(card, comment)
+    }
+
+    this.annotationsTarget.appendChild(card)
+    positionAnnotation(card, comment.id, this.bodyTarget, this.annotationsTarget)
+  }
+
+  repositionAnnotations() {
+    if (!this.hasAnnotationsTarget || !this.hasBodyTarget) return
+    resolveOverlaps(this.annotationsTarget, this.bodyTarget)
+  }
+
+  // === Interaction: highlight <-> annotation ===
+
+  focusAnnotation(commentId) {
+    if (!this.hasAnnotationsTarget) return
+
+    // Remove previous focus
+    this.annotationsTarget.querySelectorAll(".draft-annotation-focused").forEach(el => {
+      el.classList.remove("draft-annotation-focused")
+      el.style.borderColor = "#E5E7EB"
+      el.style.boxShadow = "0 1px 3px rgba(0,0,0,0.06)"
+    })
+
+    const card = this.annotationsTarget.querySelector(`[data-annotation-id="${commentId}"]`)
+    if (!card) return
+
+    card.classList.add("draft-annotation-focused")
+    card.style.borderColor = "#B04A32"
+    card.style.boxShadow = "0 2px 8px rgba(176, 74, 50, 0.15)"
+
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" })
+  }
+
+  focusHighlight(commentId) {
+    const mark = this.bodyTarget.querySelector(`mark[data-draft-comment-id="${commentId}"]`)
+    if (!mark) return
+
+    // Brief flash effect
+    mark.style.background = "rgba(176, 74, 50, 0.3)"
+    setTimeout(() => {
+      mark.style.background = "rgba(176, 74, 50, 0.12)"
+    }, 1000)
+
+    mark.scrollIntoView({ behavior: "smooth", block: "center" })
+  }
+
+  highlightMark(commentId, active) {
+    const mark = this.bodyTarget.querySelector(`mark[data-draft-comment-id="${commentId}"]`)
+    if (!mark) return
+    mark.style.background = active
+      ? "rgba(176, 74, 50, 0.25)"
+      : "rgba(176, 74, 50, 0.12)"
+  }
+
+  // === Comment Actions (Edit / Delete) ===
+
+  _addCommentActions(card, comment) {
+    const actions = document.createElement("div")
+    actions.setAttribute("data-action", "true")
+    Object.assign(actions.style, { display: "flex", gap: "8px", marginTop: "4px", fontSize: "11px" })
+
+    const editBtn = document.createElement("button")
+    editBtn.textContent = "Edit"
+    editBtn.type = "button"
+    Object.assign(editBtn.style, { background: "none", border: "none", color: "#6B7280", cursor: "pointer", padding: "0", fontSize: "11px" })
+    editBtn.addEventListener("mouseenter", () => { editBtn.style.color = "#B04A32" })
+    editBtn.addEventListener("mouseleave", () => { editBtn.style.color = "#6B7280" })
+    editBtn.addEventListener("click", (e) => { e.stopPropagation(); this._startEditComment(card, comment) })
+    actions.appendChild(editBtn)
+
+    const deleteBtn = document.createElement("button")
+    deleteBtn.textContent = "Delete"
+    deleteBtn.type = "button"
+    Object.assign(deleteBtn.style, { background: "none", border: "none", color: "#6B7280", cursor: "pointer", padding: "0", fontSize: "11px" })
+    deleteBtn.addEventListener("mouseenter", () => { deleteBtn.style.color = "#DC2626" })
+    deleteBtn.addEventListener("mouseleave", () => { deleteBtn.style.color = "#6B7280" })
+    deleteBtn.addEventListener("click", (e) => { e.stopPropagation(); this._deleteComment(comment.id) })
+    actions.appendChild(deleteBtn)
+
+    card.appendChild(actions)
+  }
+
+  async _deleteComment(commentId) {
+    const url = this.commentUrlTemplateValue.replace("{id}", commentId)
+    try {
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+      const response = await fetch(url, {
+        method: "DELETE",
+        headers: { "Accept": "application/json", "X-CSRF-Token": csrfToken }
+      })
+      if (!response.ok) return
+
+      // Remove highlight mark (unwrap text back into parent)
+      const mark = this.bodyTarget.querySelector(`mark[data-draft-comment-id="${commentId}"]`)
+      if (mark) {
+        const parent = mark.parentNode
+        while (mark.firstChild) parent.insertBefore(mark.firstChild, mark)
+        mark.remove()
+        parent.normalize()
+      }
+
+      // Remove annotation card
+      const card = this.hasAnnotationsTarget && this.annotationsTarget.querySelector(`[data-annotation-id="${commentId}"]`)
+      if (card) card.remove()
+
+      // Remove mobile list item
+      const listItem = this.hasCommentsListTarget && this.commentsListTarget.querySelector(`[data-draft-comment-id="${commentId}"]`)
+      if (listItem) listItem.remove()
+
+      this._updateMobileCount()
+      this.comments = this.comments.filter(c => c.id !== commentId)
+      this.repositionAnnotations()
+    } catch {
+      // Network error — silently fail
+    }
+  }
+
+  async _startEditComment(card, comment) {
+    const bodyEl = card.querySelector(".ann-body")
+    if (!bodyEl || bodyEl.dataset.editing === "true") return
+    bodyEl.dataset.editing = "true"
+    const originalText = comment.body
+
+    // Replace body text with textarea
+    const textarea = document.createElement("textarea")
+    textarea.value = originalText
+    Object.assign(textarea.style, { width: "100%", minHeight: "50px", padding: "4px", border: "1px solid #D1D5DB", borderRadius: "4px", fontSize: "12px", fontFamily: "inherit", resize: "vertical", boxSizing: "border-box" })
+    bodyEl.textContent = ""
+    bodyEl.appendChild(textarea)
+    textarea.focus()
+
+    // Save/cancel buttons
+    const btnRow = document.createElement("div")
+    Object.assign(btnRow.style, { display: "flex", gap: "6px", marginTop: "4px" })
+    btnRow.setAttribute("data-action", "true")
+
+    const saveBtn = document.createElement("button")
+    saveBtn.textContent = "Save"
+    saveBtn.type = "button"
+    Object.assign(saveBtn.style, { padding: "2px 8px", background: "#B04A32", color: "white", border: "none", borderRadius: "4px", fontSize: "11px", cursor: "pointer" })
+
+    const cancelBtn = document.createElement("button")
+    cancelBtn.textContent = "Cancel"
+    cancelBtn.type = "button"
+    Object.assign(cancelBtn.style, { padding: "2px 8px", background: "white", color: "#6B7280", border: "1px solid #D1D5DB", borderRadius: "4px", fontSize: "11px", cursor: "pointer" })
+
+    const revert = () => {
+      bodyEl.textContent = originalText
+      delete bodyEl.dataset.editing
+      btnRow.remove()
+    }
+
+    cancelBtn.addEventListener("click", (e) => { e.stopPropagation(); revert() })
+
+    saveBtn.addEventListener("click", async (e) => {
+      e.stopPropagation()
+      const newBody = textarea.value.trim()
+      if (!newBody) return
+      saveBtn.disabled = true
+      saveBtn.textContent = "Saving..."
+
+      try {
+        const url = this.commentUrlTemplateValue.replace("{id}", comment.id)
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+        const response = await fetch(url, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "Accept": "application/json", "X-CSRF-Token": csrfToken },
+          body: JSON.stringify({ body: newBody })
+        })
+        if (!response.ok) { saveBtn.disabled = false; saveBtn.textContent = "Save"; return }
+
+        const updated = await response.json()
+        comment.body = updated.body
+        bodyEl.textContent = updated.body
+        delete bodyEl.dataset.editing
+        btnRow.remove()
+
+        // Update mobile list item body
+        const listItem = this.hasCommentsListTarget && this.commentsListTarget.querySelector(`[data-draft-comment-id="${comment.id}"]`)
+        if (listItem) {
+          const listBody = listItem.querySelector("p:nth-child(2)")
+          if (listBody) listBody.textContent = updated.body
+        }
+      } catch {
+        saveBtn.disabled = false
+        saveBtn.textContent = "Save"
+      }
+    })
+
+    btnRow.appendChild(saveBtn)
+    btnRow.appendChild(cancelBtn)
+    bodyEl.after(btnRow)
+  }
+
+  // === Mobile fallback: bottom list ===
+
+  addCommentToList(comment) {
+    if (!this.hasCommentsListTarget) return
+    const container = this.commentsListTarget
+
+    let heading = container.querySelector("h3")
+    if (!heading) {
+      heading = document.createElement("h3")
+      heading.className = "text-lg font-semibold text-earth-dark mb-4"
+      heading.textContent = "Review Comments (1)"
+      container.appendChild(heading)
+
+      const list = document.createElement("div")
+      list.className = "space-y-4"
+      container.appendChild(list)
+    } else {
+      this._updateMobileCount()
+    }
+
+    const list = container.querySelector("div.space-y-4") || container
+    const card = document.createElement("div")
+    card.className = "border-l-2 pl-4 py-2"
+    card.style.borderColor = "rgba(176, 74, 50, 0.4)"
+    card.setAttribute("data-draft-comment-id", comment.id)
+
+    const quote = document.createElement("p")
+    quote.className = "text-sm italic mb-1"
+    quote.style.color = "#6B7280"
+    const highlightPreview = comment.highlighted_text.length > 80
+      ? comment.highlighted_text.substring(0, 80) + "..."
+      : comment.highlighted_text
+    quote.textContent = `"${highlightPreview}"`
+    card.appendChild(quote)
+
+    const body = document.createElement("p")
+    body.className = "mb-1"
+    body.style.color = "#1F2937"
+    body.textContent = comment.body
+    card.appendChild(body)
+
+    const meta = document.createElement("p")
+    meta.className = "text-xs"
+    meta.style.color = "#6B7280"
+    const author = document.createElement("span")
+    author.className = "font-medium"
+    author.textContent = comment.author_name
+    meta.appendChild(author)
+    meta.appendChild(document.createTextNode(" \u00b7 just now"))
+    card.appendChild(meta)
+
+    list.appendChild(card)
+  }
+
+  _updateMobileCount() {
+    if (!this.hasCommentsListTarget) return
+    const heading = this.commentsListTarget.querySelector("h3")
+    if (!heading) return
+    const items = this.commentsListTarget.querySelectorAll("[data-draft-comment-id]")
+    heading.textContent = `Review Comments (${items.length})`
+  }
+}

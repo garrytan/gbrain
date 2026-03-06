@@ -3296,4 +3296,56 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert json.dig("post", "bookmarked")
     assert_equal "Check this", json.dig("post", "bookmark", "body")
   end
+
+  # ─── Draft Review Link ──────────────────────────────────
+
+  test "review_link returns URL for draft post" do
+    post review_link_admin_post_path(@new_post), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["url"].include?("/review/")
+  end
+
+  test "review_link returns 422 for published post" do
+    @new_post.update!(status: "published", published_at: Time.current)
+    post review_link_admin_post_path(@new_post), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "preview loads draft comments" do
+    draft = posts(:draft_post)
+    # Ensure there's at least one draft comment
+    draft.draft_comments.create!(
+      user: users(:verified_user),
+      body: "Preview test comment",
+      highlighted_text: "civic engagement"
+    )
+
+    get preview_admin_post_path(draft)
+    assert_response :success
+    assert_includes response.body, "draft-comments-data"
+  end
+
+  test "preview escapes script-closing payload in draft comment JSON" do
+    draft = posts(:draft_post)
+    xss_body = '</script><img src=x onerror=alert(1)>'
+    draft.draft_comments.create!(
+      user: users(:verified_user),
+      body: xss_body,
+      highlighted_text: "civic engagement"
+    )
+
+    get preview_admin_post_path(draft)
+    assert_response :success
+
+    json_match = response.body.match(%r{<script type="application/json" id="draft-comments-data">\s*(.*?)\s*</script>}m)
+    assert json_match, "Expected draft-comments-data script tag in response"
+    json_str = json_match[1]
+
+    refute_includes json_str, "</script>"
+
+    parsed = JSON.parse(json_str)
+    assert parsed.is_a?(Array)
+    assert_equal xss_body, parsed.last["body"]
+  end
 end

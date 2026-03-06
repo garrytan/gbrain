@@ -4,7 +4,7 @@ class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link]
 
   def index
     posts = Post.newest_first.includes(:author, :post_notes, post_authors: :user)
@@ -212,7 +212,18 @@ class Admin::PostsController < Admin::BaseController
 
   def preview
     @post_for_preview = @post
+    @draft_comments = @post.draft_comments.oldest_first.includes(:user)
     render layout: "preview"
+  end
+
+  def review_link
+    unless @post.draft?
+      return render json: { error: "Only draft posts can have review links" }, status: :unprocessable_entity
+    end
+
+    token = Post.generate_review_token(post_id: @post.id)
+    Rails.logger.info "[DraftReview] Review link generated post=#{@post.id} by=#{current_user.id}"
+    render json: { url: review_url(token) }
   end
 
   def rendered_media

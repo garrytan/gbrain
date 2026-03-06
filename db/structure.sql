@@ -1574,6 +1574,42 @@ ALTER SEQUENCE public.districts_id_seq OWNED BY public.districts.id;
 
 
 --
+-- Name: draft_comments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.draft_comments (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    body text NOT NULL,
+    highlighted_text text NOT NULL,
+    text_context text,
+    paragraph_index integer,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: draft_comments_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.draft_comments_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: draft_comments_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.draft_comments_id_seq OWNED BY public.draft_comments.id;
+
+
+--
 -- Name: elections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4255,6 +4291,13 @@ ALTER TABLE ONLY public.districts ALTER COLUMN id SET DEFAULT nextval('public.di
 
 
 --
+-- Name: draft_comments id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.draft_comments ALTER COLUMN id SET DEFAULT nextval('public.draft_comments_id_seq'::regclass);
+
+
+--
 -- Name: elections id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4952,6 +4995,14 @@ ALTER TABLE ONLY public.digest_runs
 
 ALTER TABLE ONLY public.districts
     ADD CONSTRAINT districts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: draft_comments draft_comments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.draft_comments
+    ADD CONSTRAINT draft_comments_pkey PRIMARY KEY (id);
 
 
 --
@@ -6378,6 +6429,27 @@ CREATE INDEX index_districts_on_jurisdiction_id ON public.districts USING btree 
 --
 
 CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_code ON public.districts USING btree (jurisdiction_id, district_type, code);
+
+
+--
+-- Name: index_draft_comments_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_draft_comments_on_post_id ON public.draft_comments USING btree (post_id);
+
+
+--
+-- Name: index_draft_comments_on_post_id_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_draft_comments_on_post_id_and_created_at ON public.draft_comments USING btree (post_id, created_at);
+
+
+--
+-- Name: index_draft_comments_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_draft_comments_on_user_id ON public.draft_comments USING btree (user_id);
 
 
 --
@@ -8388,6 +8460,14 @@ ALTER TABLE ONLY public.publications
 
 
 --
+-- Name: draft_comments fk_rails_39d062c66b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.draft_comments
+    ADD CONSTRAINT fk_rails_39d062c66b FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: publication_insights fk_rails_3bc2ce27eb; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8657,6 +8737,14 @@ ALTER TABLE ONLY public.takedown_hashes
 
 ALTER TABLE ONLY public.spam_tests
     ADD CONSTRAINT fk_rails_79de5584d8 FOREIGN KEY (triggered_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: draft_comments fk_rails_7b6e676beb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.draft_comments
+    ADD CONSTRAINT fk_rails_7b6e676beb FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -9290,6 +9378,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260305200001'),
 ('20260305200000'),
 ('20260304193054'),
 ('20260304175016'),

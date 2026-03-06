@@ -12,6 +12,7 @@ class Post < ApplicationRecord
   has_many :post_authors, dependent: :destroy
   has_many :byline_users, through: :post_authors, source: :user
   has_many :comments, dependent: :destroy
+  has_many :draft_comments, dependent: :destroy
   has_many :comment_subscriptions, dependent: :destroy
   has_many :article_views, dependent: :destroy
   has_many :post_classifications, dependent: :destroy
@@ -460,6 +461,28 @@ class Post < ApplicationRecord
   def visible_to?(_user)
     true
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Draft Review Tokens
+  # ─────────────────────────────────────────────────────────
+
+  def self.generate_review_token(post_id:)
+    review_verifier.generate({ post_id: post_id }, expires_in: 30.days, purpose: "draft_review")
+  end
+
+  def self.verify_review_token(token)
+    return nil if token.blank?
+    payload = review_verifier.verified(token, purpose: "draft_review")
+    return nil unless payload.is_a?(Hash) && payload["post_id"]
+    { post_id: payload["post_id"] }
+  rescue ActiveSupport::MessageVerifier::InvalidSignature, ArgumentError, TypeError
+    nil
+  end
+
+  def self.review_verifier
+    Rails.application.message_verifier("draft_review")
+  end
+  private_class_method :review_verifier
 
   # ─────────────────────────────────────────────────────────
   # User Prompt & Content Additions

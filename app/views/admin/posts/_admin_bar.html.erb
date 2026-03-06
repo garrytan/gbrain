@@ -65,7 +65,9 @@
         summary = fc["summary"] || {}
         { status: fc["status"], actionable: summary["actionable"] || 0, advisory: summary["advisory"] || 0, red: summary["red"] || 0, yellow: summary["yellow"] || 0 }
       end
-    end
+    end,
+    review_link_url: post.draft? ? review_link_admin_post_path(post) : nil,
+    draft_comments_count: post.draft? ? post.draft_comments.count : 0
   }
 %>
 

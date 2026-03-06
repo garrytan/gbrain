@@ -61,6 +61,8 @@ interface Post {
   } | null;
   bookmarked?: boolean;
   bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
+  review_link_url?: string;
+  draft_comments_count?: number;
 }
 
 type SearchStatus = 'idle' | 'searching' | 'clustering' | 'complete' | 'failed';
@@ -1054,6 +1056,42 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     performAction('approve');
   }, [post.fact_check_summary, performAction]);
 
+  // Copy Review Link
+  const [reviewLinkCopied, setReviewLinkCopied] = useState(false);
+  const handleCopyReviewLink = useCallback(async () => {
+    if (!post.review_link_url) return;
+    setLoading('review_link');
+    try {
+      const response = await fetch(post.review_link_url, {
+        method: 'POST',
+        headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrfToken },
+      });
+      if (!response.ok) throw new Error('Failed to generate review link');
+      const data = await response.json();
+      if (data.url) {
+        try {
+          await navigator.clipboard.writeText(data.url);
+        } catch {
+          // Fallback for clipboard API denial
+          const textarea = document.createElement('textarea');
+          textarea.value = data.url;
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textarea);
+        }
+        setReviewLinkCopied(true);
+        setTimeout(() => setReviewLinkCopied(false), 3000);
+      }
+    } catch {
+      setError('Failed to generate review link');
+    } finally {
+      setLoading(null);
+    }
+  }, [post.review_link_url, csrfToken]);
+
   // Bookmark note editing state
   const [bookmarkNoteOpen, setBookmarkNoteOpen] = useState(false);
   const [noteBody, setNoteBody] = useState(post.bookmark?.body || '');
@@ -1286,6 +1324,14 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                     <>
                       <ActionButton onClick={handleApprove} loading={loading === 'approve'} loadingText="Publishing..." className={btnGreen}>Approve</ActionButton>
                       <ActionButton onClick={() => performAction('reject')} loading={loading === 'reject'} loadingText="Rejecting..." className={btnRed} confirm="Reject this post?">Reject</ActionButton>
+                      {post.review_link_url && (
+                        <ActionButton onClick={handleCopyReviewLink} loading={loading === 'review_link'} loadingText="Generating..." className={btnNav}>
+                          {reviewLinkCopied ? 'Copied!' : 'Copy Review Link'}
+                          {(post.draft_comments_count ?? 0) > 0 && !reviewLinkCopied && (
+                            <span className="ml-1 inline-flex items-center justify-center w-4 h-4 rounded-full bg-bridge text-[10px] font-semibold">{post.draft_comments_count}</span>
+                          )}
+                        </ActionButton>
+                      )}
                     </>
                   )}
                   {/* Published actions */}

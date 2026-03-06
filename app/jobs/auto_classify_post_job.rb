@@ -11,7 +11,8 @@ class AutoClassifyPostJob < ApplicationJob
     channels = Channel.real.active.pluck(:name)
     return if channels.empty?
 
-    content = [post.title, post.body&.to_plain_text].compact.join("\n\n").truncate(500)
+    body_text = post.body.is_a?(String) ? post.body : post.body&.to_plain_text
+    content = [post.title, body_text].compact.join("\n\n").truncate(500)
     return if content.blank?
 
     adapter = AnthropicAdapter.new(model: "claude-haiku")

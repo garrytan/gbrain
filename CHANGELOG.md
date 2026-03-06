@@ -4,7 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.10.0] - 2026-03-06
+
+### Added
+- **Draft comment editing/deletion** — Reviewers can edit or delete their own comments via inline Edit/Delete buttons on annotation cards. PATCH/DELETE API endpoints with owner + admin authorization. E2E test coverage for both flows.
+
+### Changed
+- **JS module extraction** — Extracted shared DOM utilities (TreeWalker text matching, highlight wrapping, annotation card building, overlap resolution) from Stimulus controller and admin preview into `draft_annotations.js`. Stimulus loads via importmap; preview loads IIFE bundle. Eliminates ~150 lines of duplication.
+- **DraftComment#public_author_name** — Moved author display logic (`name || "Anonymous"`) to model method, replacing inline conditionals in 3 call sites. Fixes email leak in server-rendered mobile comment list.
+
+### Fixed
+- **Email leak in mobile comment list** — Server-rendered comments exposed `user.email_address` for users without names. Now uses `public_author_name` (returns "Anonymous").
+- **Published post review error** — Split generic "post unavailable" into specific messages: "published and no longer accepting review comments" vs "no longer available for review".
+- **Removed `define_singleton_method` hack** — `_show_body.html.erb` already handles nil dates; singleton override was unnecessary.
+- **Removed `with_lock` from DraftComment validation** — Rate limiting makes row-level locking unnecessary for comment cap check.
+
 ## [1.14.9.0] - 2026-03-06
+
+### Added
+- **Draft post review with inline commenting** — Token-gated draft review page (`/review/:token`) lets external reviewers highlight text and leave comments. Three-layer text anchoring (exact match → context → paragraph fallback) for robust highlight placement. Flyout comment UI with viewport clamping, scroll/escape dismissal, and double-submit prevention.
+- **DraftComment model** — New model with post/user associations, body (max 2000 chars), highlighted_text (max 1000), text_context, and paragraph_index for positional anchoring.
+- **Admin "Copy Review Link" button** — Draft posts show a Copy Review Link button in the AdminBar that generates a 30-day signed token URL. Draft comment count badge when comments exist.
+- **Margin annotations** — Google Docs-style annotation cards in the right margin on both the review page and admin preview, with click-to-scroll interaction between highlights and cards.
 
 ### Changed
 - **Embeds reference redesign** — Replaced tall stacked card layout with compact asset palette: 3-column thumbnail grid for media (56×56px), single-line rows for tweets and YouTube. CSS hover previews show larger image + metadata. Click-to-copy with green flash feedback. Collapsible `<details>` sections. ~4x vertical space reduction.
@@ -12,6 +33,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Edit post sidebar** — Removed sticky positioning from right sidebar for simpler scroll behavior. Added `overflow: visible` to embeds card wrapper for hover previews.
 
 ### Fixed
+- **XSS defense-in-depth** — Wrap embedded JSON in `json_escape()` in both review page and admin preview to prevent `</script>` injection regardless of `ActiveSupport.escape_html_entities_in_json` setting.
+- **Mobile comment duplication** — Server-rendered mobile comment list was duplicated by JS `renderExistingComments()`. Added `isNew` flag to `addComment()` so only newly submitted comments append to the mobile list.
+- **Scroll handler closing flyout during textarea scroll** — Window scroll listener now checks if scroll originated inside the flyout before closing it.
+- **Token purpose mismatch** — Added explicit `purpose: "draft_review"` to both token generation and verification to prevent cross-purpose token reuse.
+- **Redundant `/review` redirect prefix** — Removed from `ALLOWED_REDIRECT_PREFIXES` since trailing `/` already matches all paths.
+- **Unnecessary draft_comments.count query** — Gated admin bar count query on `post.draft?` to avoid COUNT on published posts.
 - **Post to X modal z-index** — Modal now renders above site navbar (`z-[60]` vs `z-50`) so it's no longer hidden behind the nav bar.
 
 ## [1.14.8.1] - 2026-03-06
@@ -26,6 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **FactCheckService searches all 9 datasets** — Removed national-only restriction (`datasets_for_group(:national)`) so fact-checking finds local sources (SF Chronicle, Mercury News, etc.), not just WaPo/NYT/New Yorker/Atlantic.
 
 ### Fixed
+- **Duplicate citation markers** — Each source now gets only one inline `[N]` marker at its first cited position instead of repeating at every citation point. Multiple different sources at the same position are sorted by number.
 - **Captain API caller tracking** — All "Unknown" entries in the Captain admin dashboard traced to missing `caller_name` on `SourceAuditService`, `FactCheckTool`, and `AnalyzeArticleTool`. `caller_name` is now a required kwarg — future callers get `ArgumentError` instead of silently going untracked.
 - **Chat table rendering** — Markdown tables in chat messages now render as styled HTML tables with proper padding, borders, and hover states instead of unstyled `<table>` elements.
 

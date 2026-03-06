@@ -1,0 +1,316 @@
+import { test, expect } from '@playwright/test';
+import { signIn, signInAsAdmin } from './helpers/auth';
+
+const MEMBER_EMAIL = 'verified@example.com';
+const DRAFT_SLUG = 'draft-post';
+
+// Helper to get a review token from the test support endpoint
+async function getReviewToken(page: import('@playwright/test').Page): Promise<string> {
+  const response = await page.request.get(`/test/draft_review_token?post_slug=${DRAFT_SLUG}`);
+  const data = await response.json();
+  return data.token;
+}
+
+test.describe.serial('Draft review', () => {
+  let reviewToken: string;
+
+  test('get review token via test endpoint', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    expect(reviewToken).toBeTruthy();
+    expect(reviewToken.length).toBeGreaterThan(10);
+  });
+
+  test('expired/invalid token shows error page', async ({ page }) => {
+    await page.goto('/review/garbage-invalid-token');
+    await expect(page.locator('text=Review Unavailable')).toBeVisible({ timeout: 5000 });
+  });
+
+  test('unauthenticated user sees banner and post content', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Should see the draft review banner
+    await expect(page.locator('text=This post is in draft format')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('text=Click and drag to highlight text')).toBeVisible();
+
+    // Should see post title
+    await expect(page.getByRole('heading', { name: 'Draft Post' })).toBeVisible();
+
+    // Should see login prompt
+    await expect(page.locator('text=Log in to leave comments')).toBeVisible();
+  });
+
+  test('login redirect flow back to review page', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Sign in
+    await signIn(page, MEMBER_EMAIL);
+
+    // Navigate back to review URL
+    await page.goto(`/review/${reviewToken}`);
+
+    // Should be authenticated now — no login prompt
+    await expect(page.locator('text=Log in to leave comments')).toHaveCount(0);
+    await expect(page.locator('text=This post is in draft format')).toBeVisible();
+  });
+
+  test('text selection and comment submission', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+
+    // Sign in first
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Wait for post body to load
+    await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
+
+    // Programmatic text selection
+    await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      const textNode = body?.querySelector('p')?.firstChild;
+      if (!textNode) return;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(20, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    // Wait for flyout to appear
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+
+    // Fill comment
+    const commentText = `E2E draft review comment ${Date.now()}`;
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(commentText);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+
+    // Flyout should close
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+
+    // Comment should appear (annotation card or mobile list)
+    await expect(page.locator(`text=${commentText}`).first()).toBeVisible({ timeout: 5000 });
+  });
+
+  test('comment highlights text in the body', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Previous test's comment should have created a highlight
+    await expect(page.locator('mark.draft-highlight').first()).toBeVisible({ timeout: 5000 });
+  });
+
+  test('XSS prevention — script tags rendered as text', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Wait for body to load
+    await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
+
+    // Select text and submit XSS payload
+    await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      const paragraphs = body?.querySelectorAll('p');
+      const textNode = paragraphs?.[1]?.firstChild || paragraphs?.[0]?.firstChild;
+      if (!textNode) return;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(10, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+
+    const xssPayload = '<script>alert("xss")</script>';
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(xssPayload);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+
+    // Flyout should close
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+
+    // XSS payload should be rendered as text, not executed
+    await expect(page.locator(`text=${xssPayload}`).first()).toBeVisible({ timeout: 5000 });
+    // No script element should exist with this content
+    const scriptCount = await page.locator('script:has-text("xss")').count();
+    expect(scriptCount).toBe(0);
+  });
+
+  test('mobile view does not duplicate existing comments', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    // Set mobile viewport
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+
+    // Wait for body to load
+    await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
+
+    // Wait for JS to finish rendering
+    await page.waitForTimeout(1000);
+
+    // Each comment should appear exactly once in the mobile list (not duplicated by JS)
+    const mobileList = page.locator('[data-draft-review-target="commentsList"]');
+    const commentIds = await mobileList.locator('[data-draft-comment-id]').evaluateAll(
+      (elements: Element[]) => elements.map(el => el.getAttribute('data-draft-comment-id'))
+    );
+    const uniqueIds = new Set(commentIds);
+    expect(commentIds.length).toBe(uniqueIds.size);
+    expect(commentIds.length).toBeGreaterThan(0);
+  });
+
+  test('owner can delete their own comment', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
+
+    // Create a comment to delete
+    await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      const paragraphs = body?.querySelectorAll('p');
+      const textNode = (paragraphs && paragraphs.length > 2 ? paragraphs[2] : paragraphs?.[0])?.firstChild;
+      if (!textNode) return;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(15, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+    const deleteTestComment = `Delete-me-comment-${Date.now()}`;
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(deleteTestComment);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+
+    // Verify the comment card appeared
+    const card = page.locator(`.draft-annotation-card:has-text("${deleteTestComment}")`);
+    await expect(card).toBeVisible({ timeout: 5000 });
+
+    // Click Delete button on the card
+    await card.locator('button:has-text("Delete")').click();
+
+    // Card and highlight should be removed
+    await expect(card).toHaveCount(0, { timeout: 5000 });
+  });
+
+  test('owner can edit their own comment', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
+
+    // Create a comment to edit
+    await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      const paragraphs = body?.querySelectorAll('p');
+      const textNode = (paragraphs && paragraphs.length > 2 ? paragraphs[2] : paragraphs?.[0])?.firstChild;
+      if (!textNode) return;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(12, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+    const originalText = `Edit-me-comment-${Date.now()}`;
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(originalText);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+
+    // Verify the comment card appeared
+    const card = page.locator(`.draft-annotation-card:has-text("${originalText}")`);
+    await expect(card).toBeVisible({ timeout: 5000 });
+
+    // Click Edit button on the card
+    await card.locator('button:has-text("Edit")').click();
+
+    // After clicking Edit, text moves from DOM textContent to textarea value,
+    // so :has-text() no longer matches. Locate textarea globally (only one edit at a time).
+    const editTextarea = page.locator('.draft-annotation-card textarea');
+    await expect(editTextarea).toBeVisible({ timeout: 5000 });
+    await expect(editTextarea).toHaveValue(originalText);
+
+    // Clear and type new text
+    const updatedText = `Updated-comment-${Date.now()}`;
+    await editTextarea.fill(updatedText);
+    await page.locator('.draft-annotation-card button:has-text("Save")').click();
+
+    // Textarea should be gone, updated text should show
+    await expect(page.locator('.draft-annotation-card textarea')).toHaveCount(0, { timeout: 5000 });
+    const updatedCard = page.locator(`.draft-annotation-card:has-text("${updatedText}")`);
+    await expect(updatedCard.locator('.ann-body')).toHaveText(updatedText, { timeout: 5000 });
+  });
+
+  test('admin sees comments in editor preview', async ({ page }) => {
+    await signInAsAdmin(page);
+
+    // Navigate directly to the draft post edit page via slug
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
+
+    // Click Preview button in toolbar
+    await page.getByRole('button', { name: 'Preview' }).click({ timeout: 10000 });
+    await page.waitForTimeout(2000);
+
+    // Preview opens in a new frame — check for draft comments data
+    const previewFrame = page.frameLocator('iframe').first();
+    await expect(previewFrame.locator('#draft-comments-data')).toBeAttached({ timeout: 10000 });
+  });
+
+  test('admin sees Copy Review Link button and draft comment count', async ({ page }) => {
+    await signInAsAdmin(page);
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
+
+    // Wait for React AdminBar to mount
+    await expect(page.locator('[data-react-component="AdminBar"][data-react-mounted]')).toBeAttached({ timeout: 10000 });
+
+    // Expand the admin bar to reveal action buttons
+    await page.locator('[data-testid="adminbar-toggle"]').click();
+
+    // Copy Review Link button should be visible (React-rendered for draft posts)
+    await expect(page.locator('text=Copy Review Link')).toBeVisible({ timeout: 10000 });
+
+    // Draft comment count badge should be visible (previous tests created comments)
+    const badge = page.locator('text=Copy Review Link').locator('..').locator('span.rounded-full');
+    await expect(badge).toBeVisible({ timeout: 5000 });
+  });
+
+  test('non-admin user cannot access admin post edit page', async ({ page }) => {
+    await signIn(page, MEMBER_EMAIL);
+
+    // Try to access admin edit page — should redirect away
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
+
+    // Should NOT be on the admin page — redirected to root with auth error
+    await expect(page).not.toHaveURL(/\/admin\/posts/);
+    await expect(page.locator('text=You are not authorized')).toBeVisible({ timeout: 5000 });
+  });
+
+  test('non-admin user cannot access admin preview', async ({ page }) => {
+    await signIn(page, MEMBER_EMAIL);
+
+    // Try to access preview directly — should redirect away from admin
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/preview`);
+    await expect(page).not.toHaveURL(/\/admin\/posts/);
+    await expect(page.locator('text=You are not authorized')).toBeVisible({ timeout: 5000 });
+  });
+
+  test('unauthenticated user cannot access admin post pages', async ({ page }) => {
+    // Try to access admin edit page without signing in
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
+
+    // Should be redirected to login
+    await expect(page).not.toHaveURL(/\/admin\/posts/);
+  });
+});

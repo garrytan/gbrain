@@ -1,0 +1,9 @@
+# Draft comments fixtures for testing
+
+test_draft_comment:
+  post: draft_post
+  user: verified_user
+  body: "This claim needs a source citation."
+  highlighted_text: "Draft Post"
+  text_context: "This is a Draft Post about civic engagement"
+  paragraph_index: 0

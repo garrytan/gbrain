@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx --minify",
+    "build:react": "esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx --minify",
+    "build:utils": "esbuild app/javascript/utils/draft_annotations.js --bundle --format=iife --outdir=app/assets/builds --global-name=DraftAnnotations --minify --sourcemap",
+    "build": "npm run build:react && npm run build:utils",
     "build:dev": "esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx",
     "watch": "esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx --watch",
     "test": "vitest",
