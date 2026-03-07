@@ -2,13 +2,15 @@
 # Used by ApplicationHelper#render_excerpt_cutout
 class ExcerptRenderer
   class << self
+    include ApplicationHelper
+
     # Render an article excerpt as a styled cutout/pullquote with highlighter effect
     # post: - preferred, iterates through all bundles (main + associated) to match article IDs
     # bundle: - legacy, only searches single bundle
     def render(text, article_id: nil, speaker: nil, post: nil, bundle: nil)
       # Strip leading/trailing quotes - LLM sometimes includes them but we add our own
       cleaned_text = text.to_s.gsub(/\A["'""]+|["'""]+\z/, "").strip
-      escaped_text = ERB::Util.html_escape(cleaned_text)
+      rendered_text = inline_markdown(cleaned_text)
 
       # Get all bundles to search (same as PostPromptBuilder.all_bundles)
       all_bundles = collect_bundles(post: post, bundle: bundle)
@@ -29,7 +31,7 @@ class ExcerptRenderer
       <<~HTML
         <aside class="my-6 px-4 py-3 bg-amber-50 border-l-4 border-amber-300 rounded-r-lg">
           <p class="text-gray-800 text-lg leading-relaxed font-serif italic m-0">
-            "#{escaped_text}"
+            "#{rendered_text}"
           </p>
           #{attribution}
         </aside>

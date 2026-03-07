@@ -34,11 +34,11 @@ class ExcerptRendererTest < ActiveSupport::TestCase
     refute_includes result, 'text""'
   end
 
-  test "render escapes HTML in text" do
+  test "render sanitizes HTML in text" do
     result = ExcerptRenderer.render("<script>alert('xss')</script>")
 
     refute_includes result, "<script>"
-    assert_includes result, "&lt;script&gt;"
+    refute_includes result, "</script>"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -207,7 +207,7 @@ class ExcerptRendererTest < ActiveSupport::TestCase
 
     assert_includes result, "David Kramer"
     refute_includes result, "Paul Graham"
-    assert_includes result, "This isn&#39;t a wealth tax"
+    assert_includes result, "This isn\u2019t a wealth tax"
   end
 
   test "render with speaker and no article_id shows speaker with no other attribution" do
@@ -216,6 +216,39 @@ class ExcerptRendererTest < ActiveSupport::TestCase
     assert_includes result, "Someone Special"
     assert_includes result, "Some quote text"
     assert_includes result, "—"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Inline markdown rendering
+  # ─────────────────────────────────────────────────────────
+
+  test "render converts markdown links to anchor tags" do
+    result = ExcerptRenderer.render("Here is a [link](https://example.com) in a quote")
+
+    assert_includes result, '<a href="https://example.com"'
+    assert_includes result, ">link</a>"
+    refute_includes result, "[link]"
+  end
+
+  test "render converts bold and italic markdown" do
+    result = ExcerptRenderer.render("Some **bold** and *italic* text")
+
+    assert_includes result, "<strong>bold</strong>"
+    assert_includes result, "<em>italic</em>"
+  end
+
+  test "render autolinks bare URLs" do
+    result = ExcerptRenderer.render("Visit https://example.com for more")
+
+    assert_includes result, '<a href="https://example.com"'
+    assert_includes result, "https://example.com</a>"
+  end
+
+  test "render sanitizes javascript: URIs in markdown links" do
+    result = ExcerptRenderer.render("[click me](javascript:alert(1))")
+
+    refute_includes result, "javascript:"
+    refute_includes result, "alert(1)"
   end
 
   # ─────────────────────────────────────────────────────────

@@ -404,11 +404,11 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_includes result, "italic"  # Italic text
   end
 
-  test "render_excerpt_cutout escapes HTML in text" do
+  test "render_excerpt_cutout sanitizes HTML in text" do
     result = render_excerpt_cutout("Quote with <script>alert('xss')</script> injection")
 
-    assert_includes result, "&lt;script&gt;"
-    refute_includes result, "<script>alert"
+    refute_includes result, "<script>"
+    refute_includes result, "</script>"
   end
 
   # markdown_with_embeds excerpt tests

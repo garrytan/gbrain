@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.1.1] - 2026-03-07
+
+### Fixed
+- **Markdown links in excerpt blockquotes** — Links like `[text](url)` in `{{excerpt:...}}` pullquotes now render as clickable `<a>` tags instead of raw text. Reuses `ApplicationHelper#inline_markdown` for DRY rendering with full sanitization.
+
 ## [1.15.1.0] - 2026-03-07
 
 ### Added
