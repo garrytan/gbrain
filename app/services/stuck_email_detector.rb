@@ -58,11 +58,20 @@ class StuckEmailDetector
     affected_run_ids = Set.new
 
     stuck_emails.find_each do |email|
-      Rails.logger.warn("[StuckEmailDetector] UserEmail ##{email.id} stuck in generating since #{email.updated_at}, marking failed")
-      email.mark_failed!("Stuck in generating for >#{GENERATING_EMAIL_THRESHOLD.inspect} (auto-recovered)")
-      DigestRun.increment_counter(:skipped_count, email.digest_run_id)
-      affected_run_ids << email.digest_run_id
-      count += 1
+      DigestRun.transaction do
+        rows = UserEmail.where(id: email.id, status: "generating")
+                        .update_all(
+                          status: "failed",
+                          updated_at: Time.current,
+                          error_message: "Stuck in generating for >#{GENERATING_EMAIL_THRESHOLD.inspect} (auto-recovered)"
+                        )
+        next unless rows > 0
+
+        Rails.logger.warn("[StuckEmailDetector] UserEmail ##{email.id} stuck in generating since #{email.updated_at}, marking failed")
+        DigestRun.where(id: email.digest_run_id).update_all("skipped_count = skipped_count + 1")
+        affected_run_ids << email.digest_run_id
+        count += 1
+      end
     end
 
     # Check if any affected runs are now complete

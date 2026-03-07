@@ -513,6 +513,8 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   const [elapsed, setElapsed] = useState(0);
   const [errorCount, setErrorCount] = useState(0);
   const [totalSwept, setTotalSwept] = useState(0);
+  const completionLog = useRef<{ completed: number; time: number }[]>([]);
+  const prevCompletedRef = useRef(run.generated_count + run.skipped_count);
 
   // Elapsed time ticker — uses server-provided generation_started_at so it survives page reloads
   const startedAt = useMemo(
@@ -536,9 +538,15 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const updated = { ...status, ...data };
+        const newCompleted = (data.generated_count ?? 0) + (data.skipped_count ?? 0);
+        if (newCompleted !== prevCompletedRef.current) {
+          completionLog.current.push({ completed: newCompleted, time: Date.now() });
+          if (completionLog.current.length > 10) completionLog.current.shift();
+          prevCompletedRef.current = newCompleted;
+        }
         setStatus(updated);
         setErrorCount(0);
-        if ((data.swept_count ?? 0) > 0) setTotalSwept(prev => prev + data.swept_count);
+        if ((data.swept_count ?? 0) > 0) setTotalSwept(prev => Math.max(prev, data.swept_count));
         if (data.status !== 'generating') {
           if (intervalRef.current) clearInterval(intervalRef.current);
           onComplete(updated);
@@ -554,14 +562,25 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   const completed = status.generated_count + status.skipped_count;
   const pct = status.total_count > 0 ? Math.min(Math.round((completed / status.total_count) * 100), 100) : 0;
 
-  // Rate estimate: only show after 10+ emails to avoid noisy early estimates.
-  // Note: rate is anchored to generation_started_at, so after queue starvation
-  // (long idle period before emails start completing) the ETA will be pessimistic.
+  // ETA: prefer rolling rate over last ~10 polls (handles queue starvation gracefully).
+  // Falls back to global rate when < 3 data points.
   const remaining = status.total_count - completed;
   let etaText: string | null = null;
   if (completed > 10 && remaining > 0 && elapsed > 0) {
-    const secsPerEmail = elapsed / completed;
-    const etaSecs = Math.round(secsPerEmail * remaining);
+    const log = completionLog.current;
+    let etaSecs: number;
+    if (log.length >= 3) {
+      const oldest = log[0];
+      const newest = log[log.length - 1];
+      const rollingRate = (newest.time - oldest.time) / 1000 / (newest.completed - oldest.completed);
+      if (!isFinite(rollingRate) || rollingRate <= 0) {
+        etaSecs = Math.round((elapsed / completed) * remaining);
+      } else {
+        etaSecs = Math.round(rollingRate * remaining);
+      }
+    } else {
+      etaSecs = Math.round((elapsed / completed) * remaining);
+    }
     etaText = `~${formatElapsed(etaSecs)} remaining`;
   }
 

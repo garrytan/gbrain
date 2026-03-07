@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.5.0] - 2026-03-07
+
+### Fixed
+- **`increment_counter` → `update_all` in digest sweep** — Replaced `DigestRun.increment_counter(:skipped_count, id)` with `DigestRun.where(id: id).update_all("skipped_count = skipped_count + 1")` in both `DigestRun#sweep_stale_generating_emails!` and `StuckEmailDetector`, consolidating two SQL statements into one atomic counter increment.
+- **Swept count double-counting** — `generation_status` endpoint now returns cumulative swept count (DB query for failed emails with sweep error message) instead of per-poll count. Client sets value directly instead of accumulating, preventing double-counting on retried/re-rendered polls.
+- **Naive ETA calculation** — Replaced global `elapsed / completed` rate with a rolling rate over the last ~10 completion data points. Falls back to global rate when fewer than 3 data points. Handles queue starvation gracefully — ETA converges quickly once emails start completing.
+
+### Added
+- **E2E tests for GenerationProgress** — 3 new Playwright tests using `page.route()` to mock `generation_status` responses: progress bar with elapsed time, stuck warning (3+ min no completions), and swept recovery notification.
+
 ## [1.15.4.2] - 2026-03-07
 
 ### Fixed

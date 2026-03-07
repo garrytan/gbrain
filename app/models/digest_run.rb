@@ -83,7 +83,7 @@ class DigestRun < ApplicationRecord
   # Uses atomic WHERE to prevent TOCTOU race: if the job completes between
   # detection and update, the WHERE clause won't match and we skip it.
   #
-  # Returns the number of emails swept.
+  # Returns the number of emails swept (used in tests and logging).
   STALE_EMAIL_THRESHOLD = 15.minutes
 
   def sweep_stale_generating_emails!
@@ -109,7 +109,7 @@ class DigestRun < ApplicationRecord
         # Increment skipped_count (not generated_count) because generation_complete?
         # uses generated_count + skipped_count >= total_count for progress tracking.
         # skipped_count covers all non-generated completions (skipped, failed, timed-out).
-        DigestRun.increment_counter(:skipped_count, id)
+        DigestRun.where(id: id).update_all("skipped_count = skipped_count + 1")
         swept += 1
         Rails.logger.warn("[DigestStaleSweep] Marked UserEmail ##{email.id} as failed for DigestRun ##{id}")
       end

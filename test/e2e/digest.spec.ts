@@ -238,6 +238,111 @@ test.describe('Digest Admin - Email actions', () => {
   });
 });
 
+// ─── Generation Progress ──────────────────────────────────────
+
+/**
+ * Navigate to the generating_run show page via the index.
+ * Uses the "Generating" status badge to find the row.
+ */
+async function navigateToGeneratingRun(page: import('@playwright/test').Page) {
+  await page.goto('/admin/digests');
+  const table = page.locator('table.admin-table');
+  const row = table.locator('tr', {
+    has: page.locator('span.admin-badge', { hasText: 'Generating' }),
+  }).first();
+  await expect(row).toBeVisible({ timeout: 5000 }); // fail fast if no generating run in fixtures
+  await row.getByRole('link', { name: 'Review' }).click();
+  await expect(page.locator('#digest_reviewer')).toBeVisible({ timeout: 10000 });
+}
+
+test.describe('Digest Admin - Generation progress', () => {
+  test.beforeEach(async ({ page }) => {
+    await signInAsAdmin(page);
+  });
+
+  test('shows progress bar and elapsed time during generation', async ({ page }) => {
+    // Intercept generation_status to return a controlled generating state
+    await page.route('**/admin/digests/*/generation_status.json', async (route) => {
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'generating',
+          total_count: 10,
+          generated_count: 5,
+          skipped_count: 0,
+          approved_count: 0,
+          sent_count: 0,
+          progress: 50.0,
+          complete: false,
+          generation_started_at: new Date(Date.now() - 60_000).toISOString(),
+          last_email_completed_at: new Date().toISOString(),
+          swept_count: 0,
+        }),
+      });
+    });
+
+    await navigateToGeneratingRun(page);
+    const rv = reviewer(page);
+
+    await expect(rv.getByText('Generating emails...')).toBeVisible({ timeout: 10000 });
+    await expect(rv.getByText(/5 \/ 10/)).toBeVisible({ timeout: 5000 });
+    await expect(rv.getByText(/50%/)).toBeVisible({ timeout: 5000 });
+    await expect(rv.getByText(/Elapsed:/)).toBeVisible({ timeout: 5000 });
+  });
+
+  test('shows stuck warning when no completions for 3+ minutes', async ({ page }) => {
+    await page.route('**/admin/digests/*/generation_status.json', async (route) => {
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'generating',
+          total_count: 10,
+          generated_count: 2,
+          skipped_count: 0,
+          approved_count: 0,
+          sent_count: 0,
+          progress: 20.0,
+          complete: false,
+          generation_started_at: new Date(Date.now() - 300_000).toISOString(),
+          last_email_completed_at: new Date(Date.now() - 200_000).toISOString(), // 3+ min ago
+          swept_count: 0,
+        }),
+      });
+    });
+
+    await navigateToGeneratingRun(page);
+    const rv = reviewer(page);
+
+    await expect(rv.getByText(/may be stuck/)).toBeVisible({ timeout: 10000 });
+  });
+
+  test('shows swept recovery notification', async ({ page }) => {
+    await page.route('**/admin/digests/*/generation_status.json', async (route) => {
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'generating',
+          total_count: 10,
+          generated_count: 5,
+          skipped_count: 3,
+          approved_count: 0,
+          sent_count: 0,
+          progress: 80.0,
+          complete: false,
+          generation_started_at: new Date(Date.now() - 120_000).toISOString(),
+          last_email_completed_at: new Date().toISOString(),
+          swept_count: 3,
+        }),
+      });
+    });
+
+    await navigateToGeneratingRun(page);
+    const rv = reviewer(page);
+
+    await expect(rv.getByText(/Recovered 3 stuck emails/)).toBeVisible({ timeout: 10000 });
+  });
+});
+
 // ─── Generate Modal ────────────────────────────────────────────
 
 test.describe('Digest Admin - Generate modal', () => {
