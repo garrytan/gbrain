@@ -319,6 +319,112 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_equal [], @digest_email.post_data["article_selections"]
   end
 
+  # ─── Section 6: Negative-tier static listing ──────────────
+
+  test "generates static listing for negative-tier user without LLM call" do
+    user = users(:negative_tier_user)
+    assert_equal :negative, user.engagement_tier, "Precondition: user should be negative tier"
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      user_context: {},
+      post_data: {}
+    )
+
+    # LLM should NOT be called
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    DigestWriterService.new(email).generate!
+
+    email.reload
+    assert_equal "generated", email.status
+    assert_includes email.generated_body, "Hi #{user.first_name}"
+    assert_includes email.generated_body, "-Garry"
+    assert_includes email.generated_body, "Founder, garryslist.org"
+    assert_includes email.generated_body, "Test Post"
+    assert_nil email.llm_prompt, "No LLM call should be made for negative-tier users"
+    assert_nil email.llm_model, "No LLM model should be recorded"
+    assert_nil email.error_message, "Should not be an error — this is intentional"
+    assert_not_nil email.generated_at
+    assert_equal "active", email.membership_status
+    # Verify context fields are saved (exits before normal save point)
+    assert_not_nil email.user_context, "user_context should be persisted"
+    assert email.post_data.key?("posts") || email.post_data.key?(:posts), "post_data should contain posts"
+  end
+
+  test "negative-tier static email uses correct subject for daily frequency" do
+    user = users(:negative_tier_user)
+    @run.update!(frequency: "daily")
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      user_context: {},
+      post_data: {}
+    )
+
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    DigestWriterService.new(email).generate!
+    email.reload
+
+    assert_equal "Today on Garry's List", email.generated_subject
+  end
+
+  test "negative-tier static email uses correct subject for weekly frequency" do
+    user = users(:negative_tier_user)
+    @run.update!(frequency: "weekly")
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      user_context: {},
+      post_data: {}
+    )
+
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    DigestWriterService.new(email).generate!
+    email.reload
+
+    assert_equal "This week on Garry's List", email.generated_subject
+  end
+
+  test "negative-tier user with all posts deduped is skipped" do
+    user = users(:negative_tier_user)
+    assert_equal :negative, user.engagement_tier, "Precondition"
+
+    # Mark the only post in the catalog as already sent
+    sent_run = DigestRun.create!(frequency: "daily", status: "sent", period_start: 2.days.ago, period_end: 1.day.ago)
+    UserEmail.create!(
+      user: user, digest_run: sent_run, email_type: "digest", status: "sent", sent_at: 1.day.ago,
+      post_data: { "posts" => [{ "id" => 1, "title" => "Test Post" }] }
+    )
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      user_context: {},
+      post_data: {}
+    )
+
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    DigestWriterService.new(email).generate!
+    email.reload
+
+    assert_equal "skipped", email.status, "Should skip when all posts are already sent, even for negative-tier"
+  end
+
   private
 
   def stub_digest_writer_response(subject:, body:, article_selections: [], personal_references: {})

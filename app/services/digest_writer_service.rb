@@ -23,6 +23,12 @@ class DigestWriterService
       return @user_email
     end
 
+    # Negative-tier users get a static listing — no LLM, no personalization
+    if @user.engagement_tier == :negative
+      build_negative_tier_email(context)
+      return @user_email
+    end
+
     prompt = DigestPromptBuilder.new(
       user_context: context[:user_context],
       posts: context[:posts],
@@ -97,12 +103,42 @@ class DigestWriterService
     "https://garryslist.org/membership"
   end
 
+  # Negative-tier users get a static listing email with no LLM call.
+  # Saves user_context/post_data here because this exits before the normal save point (line 40).
+  def build_negative_tier_email(context)
+    log "[DigestWriterService:#{@user_email.id}].generate! - negative-tier user, building static listing"
+
+    static = build_static_email_body(context[:user_context], context[:posts])
+
+    @user_email.update!(
+      status: "generated",
+      user_context: context[:user_context],
+      post_data: { posts: context[:posts] },
+      membership_status: context[:user_context][:membership_status],
+      generated_subject: static[:subject],
+      generated_body: static[:body],
+      generated_at: Time.current
+    )
+  end
+
   def handle_error(error, context, prompt)
     log "[DigestWriterService:#{@user_email.id}].generate! - falling back to static email"
 
-    # Build a simple fallback email
-    first_name = context[:user_context][:first_name] || "there"
-    posts = context[:posts] || []
+    static = build_static_email_body(context[:user_context], context[:posts])
+
+    @user_email.update!(
+      status: "generated",
+      generated_subject: static[:subject],
+      generated_body: static[:body],
+      error_message: error.to_s.truncate(500),
+      generated_at: Time.current
+    )
+  end
+
+  # Shared static email builder used by both negative-tier and error fallback paths.
+  def build_static_email_body(user_context, posts)
+    first_name = user_context[:first_name] || "there"
+    posts = posts || []
     time_ref = @user_email.digest_run.frequency == "weekly" ? "this week" : "today"
     body_lines = ["Hi #{first_name} - here's what's happening #{time_ref} on Garry's List.\n"]
 
@@ -114,12 +150,9 @@ class DigestWriterService
 
     body_lines << "\n-Garry\nFounder, garryslist.org"
 
-    @user_email.update!(
-      status: "generated",
-      generated_subject: FALLBACK_SUBJECTS[@user_email.digest_run.frequency] || FALLBACK_SUBJECTS["daily"],
-      generated_body: body_lines.join("\n"),
-      error_message: error.to_s.truncate(500),
-      generated_at: Time.current
-    )
+    {
+      subject: FALLBACK_SUBJECTS[@user_email.digest_run.frequency] || FALLBACK_SUBJECTS["daily"],
+      body: body_lines.join("\n")
+    }
   end
 end

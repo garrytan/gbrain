@@ -8,7 +8,7 @@
 #
 #   engagement_style_directive(user)
 #        │
-#        ├─ :negative → terse, professional, no proactive engagement
+#        ├─ :negative → nil (chat: separate limited prompt; digest: static listing, no LLM)
 #        ├─ :positive → warm, personal, depth over brevity
 #        └─ :neutral  → nil (default behavior, no injection)
 #
@@ -17,7 +17,7 @@ module EngagementTierConcern
 
   def engagement_style_directive(user)
     case user.engagement_tier
-    # :negative tier uses a separate prompt (garry_agent_limited.txt) — no directive needed
+    # :negative tier — chat uses garry_agent_limited.txt; digest uses static listing (no LLM)
     when :positive
       <<~DIRECTIVE.strip
         ## Engagement Style

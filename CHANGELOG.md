@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.6.2] - 2026-03-07
+
+### Fixed
+- **Blocked users excluded from digest generation** — Blocked users were getting digest emails generated (wasting LLM calls, cluttering admin review). Added `.not_blocked` filter to `eligible_users` scope. `BlockedUserInterceptor` remains as belt-and-suspenders at send time.
+
+### Changed
+- **Negative-tier users get static listing digest** — Users rated 1-2 (negative engagement tier) were previously skipped entirely from digests. Now they receive a minimal static listing email (article links only, no personalized questions, no LLM call). Extracted shared `build_static_email_body` helper used by both negative-tier and error fallback paths (DRY).
+
 ## [1.15.6.1] - 2026-03-07
 
 ### Fixed

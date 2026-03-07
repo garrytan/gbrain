@@ -21,6 +21,14 @@ garry_rates_blocked_low:
   created_at: <%= 1.day.ago.to_fs(:db) %>
   updated_at: <%= 1.day.ago.to_fs(:db) %>
 
+garry_rates_negative_tier_low:
+  user: negative_tier_user
+  author: garry_tan
+  body: "Low engagement quality."
+  rating: 1
+  created_at: <%= 1.day.ago.to_fs(:db) %>
+  updated_at: <%= 1.day.ago.to_fs(:db) %>
+
 admin_rates_verified_high:
   user: verified_user
   author: admin_user

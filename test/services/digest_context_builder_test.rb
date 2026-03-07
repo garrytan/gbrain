@@ -349,10 +349,21 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
 
   # ─── engagement tier ──────────────────────────────────────
 
-  test "returns nil for negative-tier user" do
-    user = users(:blocked_user) # Garry rated 1 in fixtures → negative tier
+  test "returns context for negative-tier user (no longer skipped)" do
+    user = users(:negative_tier_user)
+    assert_equal :negative, user.engagement_tier, "Precondition: user should be negative tier"
+
     result = DigestContextBuilder.build(user, @post_catalog)
-    assert_nil result, "Negative-tier users should be skipped by eligible?"
+    assert_not_nil result, "Negative-tier users should no longer be skipped — writer service handles them"
+    assert_not_nil result[:user_context]
+    assert_not_nil result[:posts]
+  end
+
+  test "does not include engagement_directive for negative-tier user" do
+    user = users(:negative_tier_user)
+    result = DigestContextBuilder.build(user, @post_catalog)
+    assert_not_nil result
+    assert_nil result[:user_context][:engagement_directive]
   end
 
   test "returns result for positive-tier user" do

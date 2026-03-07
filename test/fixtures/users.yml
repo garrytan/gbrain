@@ -67,3 +67,10 @@ blocked_user:
   admin: false
   blocked_at: <%= 1.day.ago.to_fs(:db) %>
   blocked_by: admin_user
+
+negative_tier_user:
+  email_address: negative@example.com
+  password_digest: <%= password_digest %>
+  name: Low Rating User
+  admin: false
+  accepted_tos_at: <%= Time.current %>

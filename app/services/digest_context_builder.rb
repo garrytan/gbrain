@@ -38,7 +38,6 @@ class DigestContextBuilder
     return false if @user.email_address.blank?
     return false if @membership&.rejected?
     return false if EmailEvent.bounced?(@user.email_address)
-    return false if @user.engagement_tier == :negative
     true
   end
 

@@ -55,6 +55,20 @@ applicant_user_two_membership:
   influential_leader: "Libby Schaaf showed what pragmatic urban leadership looks like in Oakland and inspired me to get actively involved in my own community."
   applied_at: <%= 1.day.ago.to_fs(:db) %>
 
+negative_tier_user_membership:
+  user: negative_tier_user
+  status: active
+  membership_type: standard
+  location: "San Francisco, CA"
+  civic_issues: "Housing"
+  civic_engagement: "Voted in local elections"
+  why_join: "Interested in civic engagement"
+  applied_at: <%= 30.days.ago.to_fs(:db) %>
+  approved_at: <%= 25.days.ago.to_fs(:db) %>
+  activated_at: <%= 25.days.ago.to_fs(:db) %>
+  activation_source: receipt
+  expires_at: <%= 1.year.from_now.to_fs(:db) %>
+
 garry_tan_membership:
   user: garry_tan
   status: active

@@ -100,7 +100,32 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "Focus on housing", run.special_instructions
   end
 
-  # ─── Section 3b: Discovered user exclusion ────────────────
+  # ─── Section 3b: Blocked & negative-tier user handling ────────────────
+
+  test "excludes blocked users from eligible_users" do
+    blocked = users(:blocked_user)
+    blocked.update_columns(email_frequency: "daily")
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", audience: "all")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    refute_includes user_ids, blocked.id, "Blocked users should be excluded from eligible_users"
+  end
+
+  test "includes negative-tier users in eligible_users" do
+    neg_user = users(:negative_tier_user)
+    neg_user.update_columns(email_frequency: "daily")
+    assert_equal :negative, neg_user.engagement_tier, "Precondition: user should be negative tier"
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual", audience: "all")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    assert_includes user_ids, neg_user.id, "Negative-tier users should still be included — filtering happens in writer service"
+  end
+
+  # ─── Section 3c: Discovered user exclusion ────────────────
 
   test "excludes discovered users from digest" do
     discovered = ContactDiscoveryService.find_or_discover("discovered-digest@example.com", source: "inbox_cc")

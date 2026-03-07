@@ -181,7 +181,7 @@ class DigestGenerationService
   end
 
   def eligible_users(frequency, audience)
-    scope = User.real.where(email_frequency: frequency)
+    scope = User.real.not_blocked.where(email_frequency: frequency)
       .where.not(email_address: [nil, ""])
 
     if audience == "sample"
