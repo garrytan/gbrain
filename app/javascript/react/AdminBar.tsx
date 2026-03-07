@@ -4,6 +4,7 @@ import type { PostStatus, GenerationStatus, StepInfo, Tier } from './types';
 import { PROCESSING_STATUSES } from './types';
 import { ClusterCard, scoreBadgeColor, domainFromUrl, sourceCountsSummary } from './shared/SourceClusters';
 import type { Cluster, SearchResult, EvidenceItem } from './shared/SourceClusters';
+import { ActionButton, Spinner, PortalOverlay } from './shared/AdminButtons';
 
 interface Channel {
   id: number;
@@ -73,49 +74,6 @@ interface AdminBarProps {
   csrfToken: string;
 }
 
-function Spinner({ className = "h-4 w-4" }: { className?: string }) {
-  return (
-    <svg className={`animate-spin ${className}`} viewBox="0 0 24 24" fill="none">
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-    </svg>
-  );
-}
-
-interface ActionButtonProps {
-  onClick: () => void;
-  loading: boolean;
-  loadingText: string;
-  className: string;
-  children: React.ReactNode;
-  confirm?: string;
-  disabled?: boolean;
-}
-
-function ActionButton({ onClick, loading, loadingText, className, children, confirm, disabled }: ActionButtonProps) {
-  const handleClick = useCallback(() => {
-    if (disabled) return;
-    if (confirm && !window.confirm(confirm)) return;
-    onClick();
-  }, [onClick, confirm, disabled]);
-
-  return (
-    <button
-      onClick={handleClick}
-      disabled={loading || disabled}
-      className={`${className} ${(loading || disabled) ? 'opacity-75 cursor-wait' : ''}`}
-    >
-      {loading ? (
-        <span className="flex items-center gap-2">
-          <Spinner />
-          {loadingText}
-        </span>
-      ) : (
-        children
-      )}
-    </button>
-  );
-}
 
 function StatusBadge({ status, plain }: { status: PostStatus; plain?: boolean }) {
   const colors: Record<PostStatus, string> = {
@@ -533,7 +491,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
 
   return (
     <div
-      className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4"
+      className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
       onClick={handleBackdropClick}
     >
       <div
@@ -1542,20 +1500,22 @@ Make the tone more measured`}
         </>
       )}
 
-      {/* Post to X modal */}
+      {/* Post to X modal — portaled to body to escape stacking context */}
       {postToXModal && post.article_url && (
-        <PostToXModal
-          threadId={postToXModal.threadId}
-          initialText={postToXModal.tweetText}
-          articleUrl={post.article_url}
-          csrfToken={csrfToken}
-          onClose={() => setPostToXModal(null)}
-          onSuccess={() => {
-            setPostToXModal(null);
-            // Reload to update latest_x_thread status
-            window.location.reload();
-          }}
-        />
+        <PortalOverlay>
+          <PostToXModal
+            threadId={postToXModal.threadId}
+            initialText={postToXModal.tweetText}
+            articleUrl={post.article_url}
+            csrfToken={csrfToken}
+            onClose={() => setPostToXModal(null)}
+            onSuccess={() => {
+              setPostToXModal(null);
+              // Reload to update latest_x_thread status
+              window.location.reload();
+            }}
+          />
+        </PortalOverlay>
       )}
     </div>
   );

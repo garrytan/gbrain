@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import twitterText from 'twitter-text';
 const { parseTweet } = twitterText;
 import { useToast, Toast } from './shared/useToast';
+import { ActionButton } from './shared/AdminButtons';
 import { useDebounce } from './shared/useDebounce';
 import { useMediaQuery } from './shared/useMediaQuery';
 import { MobileOverlay } from './shared/MobileLayout';
@@ -632,30 +633,6 @@ function StatusBadge({ status }: { status: ThreadStatus }) {
   );
 }
 
-// ─── Action Button ─────────────────────────────────────────────
-
-function ActionButton({
-  onClick, loading, loadingText, disabled, className, children, title,
-}: {
-  onClick: () => void;
-  loading?: boolean;
-  loadingText?: string;
-  disabled?: boolean;
-  className?: string;
-  children: React.ReactNode;
-  title?: string;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled || loading}
-      className={`${className || ''} ${(disabled || loading) ? 'opacity-50 cursor-not-allowed' : ''}`}
-      title={title}
-    >
-      {loading ? (loadingText || 'Loading...') : children}
-    </button>
-  );
-}
 
 // ─── Media Grid ───────────────────────────────────────────────
 //

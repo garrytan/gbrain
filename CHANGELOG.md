@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.10.1] - 2026-03-06
+
+### Changed
+- **Shared ActionButton, Spinner, PortalOverlay components** — Extracted duplicated `ActionButton` (3 copies) and `Spinner` (2 copies) into `shared/AdminButtons.tsx`. Unified API with `disabled`, `confirm`, `title`, `loading` props and consistent touch styles. 12 new tests.
+- **PostToXModal uses React portal** — Modal renders via `createPortal` to `document.body`, eliminating z-index stacking context issues. Changed from `z-[60]` hack to standard `z-50`.
+
 ## [1.14.10.0] - 2026-03-06
 
 ### Added
