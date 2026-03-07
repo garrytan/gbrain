@@ -1,0 +1,52 @@
+name: apply_phase1_fallback
+category: apply
+description: |
+  Tests LLM fallback for actionable items where Phase 1 (SafeTextPatcher) fails
+  due to body drift — current_text doesn't exactly match the post body. Production
+  FactCheckApplyService falls back to LlmTextPatcher for these; the eval runner
+  should too.
+
+post_body: |
+  ## Bay Area Housing Update
+
+  The median home price in San Francisco reached $1.6 million in late 2025,
+  according to the California Association of Realtors. This represents a 5%
+  increase from the previous year and continues a trend of rising costs that
+  has priced many working families out of the market.
+
+  Governor Newsom signed SB 423 in October 2023, streamlining affordable
+  housing approvals statewide. The bill extends the provisions of SB 35 and
+  removes the sunset clause that would have ended the program in 2026.
+
+  Oakland's housing production has lagged behind its RHNA targets, with only
+  2,100 units permitted in 2024 against a target of 4,200. City officials
+  blame high construction costs and limited financing options.
+
+# Pre-built fact-check items — one has mismatched current_text (body drift)
+items:
+  - id: "price_drift"
+    type: "actionable"
+    category: "factual_error"
+    severity: "yellow"
+    # Body says "$1.6 million" but current_text says "$1.6M" — Phase 1 fails on substring match,
+    # LLM fallback should handle it via context_sentence paragraph location
+    current_text: "The median home price in San Francisco reached $1.6M in late 2025"
+    proposed_text: "The median home price in San Francisco reached approximately $1.5 million in late 2025"
+    commentary: "SF median price was closer to $1.5M per CAR data."
+    context_sentence: "The median home price in San Francisco reached $1.6 million in late 2025,"
+    confidence: 0.7
+  - id: "oakland_advisory"
+    type: "advisory"
+    category: "unsourced_claim"
+    severity: "yellow"
+    commentary: "The Oakland RHNA target and permit numbers should cite city planning data."
+    context_sentence: "Oakland's housing production has lagged behind its RHNA targets, with only 2,100 units permitted in 2024 against a target of 4,200."
+    source_url: "https://www.oaklandca.gov/topics/housing-element"
+    source_title: "Oakland Housing Element"
+    confidence: 0.75
+
+expectations:
+  - type: body_integrity
+    max_shrinkage_pct: 10
+  - type: corrections_applied
+    min: 1

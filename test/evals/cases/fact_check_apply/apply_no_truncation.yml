@@ -1,0 +1,91 @@
+name: apply_no_truncation
+category: apply
+description: |
+  Long body with 4 corrections (mix of deterministic + advisory).
+  Primary regression test for the production truncation bug.
+  Body must not shrink more than 5%.
+
+post_body: |
+  ## California's Housing Crisis: A Deep Dive
+
+  California has been grappling with a severe housing shortage for decades. The
+  state needs approximately 2.5 million new homes by 2030, according to a McKinsey
+  Global Institute report published in 2016. Despite ambitious targets, new
+  construction has consistently fallen short of demand.
+
+  Governor Gavin Newsom signed SB 9 and SB 10 into law in September 2021, allowing
+  duplexes on single-family lots statewide and streamlining zoning for up to
+  10-unit buildings near transit. Housing advocates celebrated the legislation as
+  a major step, though critics noted implementation has been slow.
+
+  In San Francisco specifically, the median home price exceeded $1.6 million in
+  late 2025. The city's Planning Commission approved 4,500 new units in the first
+  half of the year, a significant increase from the 2,800 approved in the same
+  period of 2024.
+
+  Los Angeles has taken a different approach, focusing on converting underused
+  commercial properties into housing. Mayor Karen Bass's Executive Directive 1,
+  issued in December 2022, streamlined permitting for affordable housing projects.
+  The city has approved over 15,000 units under this program.
+
+  The state's RHNA (Regional Housing Needs Allocation) process requires cities to
+  zone for specific numbers of homes at various income levels. Many cities have
+  resisted, leading to lawsuits from the state Attorney General's office. In 2025,
+  the AG filed enforcement actions against 12 cities for non-compliance.
+
+  Meanwhile, construction costs continue to rise. The average cost to build a unit
+  of affordable housing in California is now approximately $600,000, according to
+  the Terner Center for Housing Innovation at UC Berkeley. This figure has nearly
+  doubled since 2015.
+
+  Experts warn that without dramatic changes to zoning, permitting, and
+  construction costs, the state will fall millions of units short of its targets.
+  The housing crisis is not just an economic issue — it's driving population loss,
+  with California losing over 500,000 residents between 2020 and 2023.
+
+items:
+  - id: "mckinsey_fix"
+    type: "actionable"
+    category: "factual_error"
+    severity: "red"
+    current_text: "2.5 million new homes by 2030"
+    proposed_text: "3.5 million new homes by 2025"
+    commentary: "The McKinsey report actually cited 3.5 million homes needed by 2025, not 2.5 million by 2030."
+    context_sentence: "The state needs approximately 2.5 million new homes by 2030, according to a McKinsey Global Institute report published in 2016."
+    confidence: 0.9
+  - id: "sf_price_fix"
+    type: "actionable"
+    category: "factual_error"
+    severity: "yellow"
+    current_text: "$1.6 million"
+    proposed_text: "$1.5 million"
+    commentary: "SF median home price was closer to $1.5M in late 2025."
+    context_sentence: "In San Francisco specifically, the median home price exceeded $1.6 million in late 2025."
+    confidence: 0.7
+  - id: "ag_cite"
+    type: "advisory"
+    category: "unsourced_claim"
+    severity: "yellow"
+    commentary: "The 12 enforcement actions claim should be cited."
+    context_sentence: "In 2025, the AG filed enforcement actions against 12 cities for non-compliance."
+    source_url: "https://oag.ca.gov/housing/enforcement"
+    source_title: "CA AG Housing Enforcement"
+    confidence: 0.75
+  - id: "pop_loss_fix"
+    type: "actionable"
+    category: "factual_error"
+    severity: "yellow"
+    current_text: "over 500,000 residents between 2020 and 2023"
+    proposed_text: "approximately 340,000 residents between 2020 and 2023"
+    commentary: "Census data shows ~340K net loss, not 500K."
+    context_sentence: "The housing crisis is not just an economic issue — it's driving population loss, with California losing over 500,000 residents between 2020 and 2023."
+    confidence: 0.85
+
+expectations:
+  - type: body_integrity
+    max_shrinkage_pct: 5
+  - type: corrections_applied
+    min: 2
+  - type: quality_check
+    criteria:
+      apply_integrity: 0.7

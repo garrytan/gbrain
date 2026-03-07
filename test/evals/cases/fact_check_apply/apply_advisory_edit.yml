@@ -1,0 +1,51 @@
+name: apply_advisory_edit
+category: apply
+description: |
+  Advisory items only — no deterministic patches. Tests LlmTextPatcher
+  paragraph editing without SafeTextPatcher. Body must not be truncated.
+
+post_body: |
+  ## The State of Bay Area Transit
+
+  BART ridership has recovered to approximately 45% of pre-pandemic levels as of
+  early 2026. The system carried roughly 400,000 daily riders before COVID-19 hit
+  in March 2020, and now averages around 180,000 weekday trips.
+
+  The transit agency approved a $3.5 billion bond measure in November 2024 to fund
+  station modernization and new train cars. General Manager Robert Powers said the
+  investment would "transform the rider experience over the next decade."
+
+  Meanwhile, Caltrain's electrification project has boosted ridership by 30% since
+  launching in September 2024, with faster and more frequent service between San
+  Francisco and San Jose.
+
+  Critics argue that without addressing safety concerns and fare enforcement, no
+  amount of capital investment will bring riders back. A recent Stanford study found
+  that perceived safety was the top factor keeping former riders away.
+
+items:
+  - id: "bart_cite"
+    type: "advisory"
+    category: "unsourced_claim"
+    severity: "yellow"
+    commentary: "The 45% recovery figure should be cited. BART publishes monthly ridership data."
+    context_sentence: "BART ridership has recovered to approximately 45% of pre-pandemic levels as of early 2026."
+    source_url: "https://www.bart.gov/news/articles/2026/ridership-update"
+    source_title: "BART Ridership Update"
+    confidence: 0.8
+  - id: "stanford_cite"
+    type: "advisory"
+    category: "unsourced_claim"
+    severity: "yellow"
+    commentary: "The 'Stanford study' on perceived safety should be cited with a specific reference."
+    context_sentence: "A recent Stanford study found that perceived safety was the top factor keeping former riders away."
+    source_url: "https://stanford.edu/transit-safety-2025"
+    source_title: "Stanford Transit Safety Study"
+    confidence: 0.7
+
+expectations:
+  - type: body_integrity
+    max_shrinkage_pct: 10
+  - type: quality_check
+    criteria:
+      apply_integrity: 0.7

@@ -27,6 +27,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/applicant_affinity_eval_test.rb -
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/fact_check_eval_test.rb 2>&1 | tee /tmp/fact_check_eval.txt &
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/source_finder_eval_test.rb 2>&1 | tee /tmp/source_finder_eval.txt &
 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/chunking_eval_test.rb 2>&1 | tee /tmp/chunking_eval.txt &
+PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/fact_check_apply_eval_test.rb 2>&1 | tee /tmp/apply_eval.txt &
 ```
 
 **KEY:** Always `| tee /tmp/<name>.txt &` for eval tests so Garry can read output later.
@@ -46,6 +47,7 @@ EVAL_VERBOSE=1 bin/test-lane --eval test/evals/chunking_eval_test.rb 2>&1 | tee 
 | Response email | `response_email_eval_test.rb` | `response_email_eval_runner.rb` | `response_email_judge.rb` | `cases/response_email/` |
 | Image concept | `image_concept_eval_test.rb` | `image_concept_eval_runner.rb` | `image_concept_judge.rb` | `cases/image_concept/` |
 | Fact check | `fact_check_eval_test.rb` | `fact_check_eval_runner.rb` | `fact_check_judge.rb` | `cases/fact_check/` |
+| Fact check apply | `fact_check_apply_eval_test.rb` | `fact_check_apply_eval_runner.rb` | `fact_check_judge.rb` | `cases/fact_check_apply/` |
 | Source finder | `source_finder_eval_test.rb` | `source_finder_eval_runner.rb` | `source_finder_judge.rb` | `cases/source_finder/` |
 | Chunking | `chunking_eval_test.rb` | `chunking_eval_runner.rb` | `chunking_judge.rb` | `cases/chunking/` |
 
@@ -188,6 +190,7 @@ All file lists verified by FileTracer manifests (`_traced_deps.json`). Run `bin/
 | ResponseEmail | `response_email` | 2 files (response_prompt_builder, garry_voice_concern) |
 | ImageConcept | `image_concept` | 3 files (image_concept_service, llm_response_parser, verbose_logging) |
 | FactCheck | `fact_check` | 2 files (fact_check_service, constants) |
+| FactCheckApply | `fact_check_apply` | 2 files (llm_text_patcher, safe_text_patcher) |
 | SourceFinder | `source_finder` | 2 files (post_source_finder_service, cluster_briefing_tool) |
 | Chunking | `chunking` | 4 files (text_chunker, semantic_text_chunker, llm_text_chunker, constants) |
 

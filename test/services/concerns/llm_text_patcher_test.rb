@@ -177,4 +177,137 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
     assert_includes instruction, "Add a citation"
     assert_includes instruction, 'The sentence to modify: "The Board voted 8-3"'
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Safety guard tests (paragraph cap, shrinkage, body-level)
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_paragraph returns nil when paragraph exceeds size cap" do
+    # Body with no \n\n boundaries — entire body is one "paragraph"
+    giant_body = "A" * 5000
+    item = { "context_sentence" => "A" * 20 }
+
+    result = LlmTextPatcher.extract_paragraph(giant_body, item)
+
+    assert_nil result, "Should reject paragraph exceeding MAX_PARAGRAPH_CHARS (#{LlmTextPatcher::MAX_PARAGRAPH_CHARS})"
+  end
+
+  test "extract_paragraph returns paragraph within size cap" do
+    # Body with \n\n boundaries — each paragraph is well under cap
+    body = "First paragraph with some content.\n\nSecond paragraph with more content.\n\nThird paragraph here."
+    item = { "context_sentence" => "Second paragraph" }
+
+    paragraph, start_idx, end_idx = LlmTextPatcher.extract_paragraph(body, item)
+
+    assert_not_nil paragraph
+    assert_includes paragraph, "Second paragraph"
+    assert paragraph.length < LlmTextPatcher::MAX_PARAGRAPH_CHARS
+  end
+
+  test "apply_llm_patch rejects edit that shrinks paragraph by more than 50 percent" do
+    # Build a body with a 300-char paragraph (above SHRINKAGE_MIN_PARAGRAPH)
+    long_sentence = "The city council passed a comprehensive housing policy that addresses affordability concerns across multiple neighborhoods and includes provisions for tenant protections and developer incentives."
+    body = "Intro paragraph.\n\n#{long_sentence} Additional context with more details about the implementation timeline and stakeholder feedback.\n\nFinal paragraph."
+    target_paragraph = "#{long_sentence} Additional context with more details about the implementation timeline and stakeholder feedback."
+
+    item = {
+      "id" => "shrink_test",
+      "type" => "advisory",
+      "commentary" => "Simplify this.",
+      "context_sentence" => long_sentence[0..40]
+    }
+
+    # LLM returns dramatically shortened version (fragment)
+    fragment = "The city council passed a housing policy."
+    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: fragment })
+
+    result = LlmTextPatcher.apply_llm_patch(body, item)
+
+    refute result[:applied], "Should reject edit that shrinks paragraph >50%"
+    assert_match(/shrink paragraph/, result[:error])
+    assert_equal body, result[:patched_body], "Body should be unchanged"
+    assert_not_nil result[:paragraph_length]
+    assert_not_nil result[:edited_length]
+  end
+
+  test "apply_llm_patch allows edits to short paragraphs even with size reduction" do
+    # Short paragraph (under SHRINKAGE_MIN_PARAGRAPH) — shrinkage guard should NOT trigger
+    body = "Intro.\n\nThe vote was 8-3 on Tuesday.\n\nEnd."
+    item = {
+      "id" => "short_test",
+      "type" => "advisory",
+      "commentary" => "Shorten.",
+      "context_sentence" => "The vote was 8-3"
+    }
+
+    # LLM returns much shorter version — but paragraph is short, so allowed
+    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "8-3 vote." })
+
+    result = LlmTextPatcher.apply_llm_patch(body, item)
+
+    assert result[:applied], "Short paragraphs should allow aggressive edits"
+    assert_includes result[:patched_body], "8-3 vote."
+  end
+
+  test "apply_llm_patch fails gracefully on body with no paragraph breaks" do
+    # No \n\n at all — entire body is one "paragraph" exceeding cap
+    body = "Word " * 700  # ~3500 chars, exceeds MAX_PARAGRAPH_CHARS
+    item = {
+      "id" => "no_breaks",
+      "type" => "advisory",
+      "commentary" => "Fix something.",
+      "context_sentence" => "Word Word Word"
+    }
+
+    result = LlmTextPatcher.apply_llm_patch(body, item)
+
+    refute result[:applied]
+    assert_equal "Could not locate paragraph in body", result[:error]
+    assert_equal body, result[:patched_body]
+  end
+
+  test "apply_llm_patch normalizes CRLF line endings before paragraph detection" do
+    # Windows-style \r\n\r\n paragraph separators
+    body = "First paragraph.\r\n\r\nSecond paragraph with a claim about 50,000 units.\r\n\r\nThird paragraph."
+    item = {
+      "id" => "crlf_test",
+      "type" => "advisory",
+      "commentary" => "Add citation.",
+      "context_sentence" => "50,000 units"
+    }
+
+    edited = "Second paragraph with a claim about 50,000 units, [per the report](https://example.com)."
+    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: edited })
+
+    result = LlmTextPatcher.apply_llm_patch(body, item)
+
+    assert result[:applied], "Should handle CRLF line endings by normalizing to LF"
+    assert_includes result[:patched_body], "per the report"
+    assert_includes result[:patched_body], "First paragraph"
+    assert_includes result[:patched_body], "Third paragraph"
+  end
+
+  test "apply_llm_patch passes all guards with normal edit" do
+    item = {
+      "id" => "normal_edit",
+      "type" => "advisory",
+      "commentary" => "Add source.",
+      "context_sentence" => "The median home price in San Francisco is currently $1.4 million",
+      "source_url" => "https://example.com/data",
+      "source_title" => "Housing Report"
+    }
+
+    edited = "The median home price in San Francisco is currently $1.4 million, [according to the Housing Report](https://example.com/data)."
+    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: edited })
+
+    result = LlmTextPatcher.apply_llm_patch(@body, item)
+
+    assert result[:applied], "Normal edit should pass all guards"
+    assert_nil result[:error]
+    assert_not_nil result[:paragraph_length]
+    assert_not_nil result[:edited_length]
+    # Body structure preserved
+    assert_includes result[:patched_body], "San Francisco's Board of Supervisors"
+    assert_includes result[:patched_body], "according to the Housing Report"
+  end
 end

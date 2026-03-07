@@ -1,0 +1,54 @@
+name: apply_known_error
+category: apply
+description: |
+  Apply a deterministic correction (wrong SF population) plus an advisory
+  citation add. Tests SafeTextPatcher + LlmTextPatcher without running
+  the full fact-check generation pipeline.
+
+post_body: |
+  ## Why San Francisco Needs More Housing
+
+  San Francisco is one of the most expensive cities in America. With a population
+  of 1.2 million residents packed into just 47 square miles, the city faces an
+  acute housing shortage that has driven median rents above $3,500 per month.
+
+  The Board of Supervisors voted 8-3 last Tuesday to approve a new housing
+  element that would allow 82,000 new units by 2031. Supervisor Rafael Mandelman
+  called it "the most ambitious housing plan in the city's history."
+
+  According to the California Department of Finance, the city has added only
+  12,000 units since 2015, far short of its RHNA allocation of 46,000 units.
+  Mayor London Breed signed the plan into law the following day.
+
+  The median home price in SF remains above $1.3 million, putting homeownership
+  out of reach for most working families. Something has to give.
+
+# Pre-built fact-check items (no generation pipeline needed)
+items:
+  - id: "pop_error"
+    type: "actionable"
+    category: "factual_error"
+    severity: "red"
+    current_text: "1.2 million residents"
+    proposed_text: "approximately 870,000 residents"
+    commentary: "SF population is approximately 870,000, not 1.2 million."
+    context_sentence: "With a population of 1.2 million residents packed into just 47 square miles"
+    confidence: 0.95
+  - id: "units_advisory"
+    type: "advisory"
+    category: "unsourced_claim"
+    severity: "yellow"
+    commentary: "The 82,000 new units target should cite the specific housing element document."
+    context_sentence: "The Board of Supervisors voted 8-3 last Tuesday to approve a new housing element that would allow 82,000 new units by 2031."
+    source_url: "https://sfplanning.org/housing-element"
+    source_title: "SF Planning Housing Element"
+    confidence: 0.7
+
+expectations:
+  - type: body_integrity
+    max_shrinkage_pct: 10
+  - type: corrections_applied
+    min: 1
+  - type: quality_check
+    criteria:
+      apply_integrity: 0.7

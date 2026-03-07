@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.3.0] - 2026-03-07
+
+### Added
+- **FactCheckApplyService** — Extracted 100-line controller action into testable service with two-phase patching (SafeTextPatcher + LlmTextPatcher) and body-level truncation guard.
+- **LlmTextPatcher safety guards** — Paragraph size cap (3000 chars), edit shrinkage guard (>50%), enriched return metadata for observability. Prevents LLM from truncating article body when applying fact-check corrections.
+- **Body-level truncation guard** — FactCheckApplyService reverts ALL LLM patches if body shrinks >20%, preventing compound truncation across multiple corrections.
+- **patch_log observability** — JSONB array stored in `structured_content["fact_check"]["patch_log"]` with Phase 1 summary, Phase 2 per-item details, and truncation abort events.
+- **Fact-check apply eval suite** — 4 YAML eval cases (`apply_known_error`, `apply_advisory_edit`, `apply_no_truncation`, `apply_phase1_fallback`) testing end-to-end apply pipeline with real Sonnet calls. New `body_integrity` and `corrections_applied` expectation types. New `apply_integrity` judge criterion.
+
+### Fixed
+- **CRITICAL: Fact-check apply body truncation** — When `LlmTextPatcher.extract_paragraph` found no `\n\n` boundaries, it returned the entire body as a "paragraph". Sonnet with max_tokens: 2048 returned a fragment, which was spliced in as `body[0...0] + fragment + body[end..]`, destroying the article. Three-layer defense now prevents this.
+- **CRLF line ending handling** — Windows-style `\r\n` paragraph separators now normalized before paragraph boundary detection.
+- **FactCheckJudge uses AnthropicAdapter** — Gets retry logic and request logging instead of raw Anthropic::Client.
+
 ## [1.15.2.0] - 2026-03-07
 
 ### Added

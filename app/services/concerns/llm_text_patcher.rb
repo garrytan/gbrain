@@ -1,33 +1,48 @@
 # LLM-assisted text patching for fact-check items that SafeTextPatcher can't handle.
 #
-# Fires as Phase 2 in apply_fact_check, after SafeTextPatcher (Phase 1):
+# Fires as Phase 2 in FactCheckApplyService, after SafeTextPatcher (Phase 1):
 # - Advisory items (type="advisory") that admin accepted (no current_text/proposed_text)
 # - Actionable items where SafeTextPatcher failed (body drift, duplicates)
 #
 # Flow: extract_paragraph → generate_edit (Sonnet) → splice back into body.
 # Uses paragraph-scoped editing to minimize hallucination blast radius.
 #
-# Usage:
-#   result = LlmTextPatcher.apply_llm_patch(body, item)
-#   result[:patched_body]  # modified body (or original if failed)
-#   result[:applied]       # true if edit was made
-#   result[:error]         # error message if failed (nil on success)
+# Safety guards:
+#   - MAX_PARAGRAPH_CHARS: Rejects paragraphs >3000 chars (prevents entire-body-as-paragraph)
+#   - Shrinkage guard: Rejects edits that shrink paragraph >50% (catches LLM truncation)
+#
+# Return hash always includes observability metadata:
+#   :patched_body, :applied, :error, :paragraph_length, :edited_length
 #
 module LlmTextPatcher
   module_function
+
+  # Reject paragraphs larger than this — likely the entire body due to missing \n\n boundaries.
+  # 3000 chars ≈ 500 words. No legitimate single paragraph should be this long.
+  MAX_PARAGRAPH_CHARS = 3000
+
+  # Don't apply shrinkage guard to paragraphs shorter than this.
+  # Short paragraphs can legitimately shrink (e.g., removing a clause).
+  SHRINKAGE_MIN_PARAGRAPH = 200
+
+  # Reject edits that shrink the paragraph below this ratio of the original.
+  # Legitimate edits change a few words — they never halve the text.
+  SHRINKAGE_RATIO = 0.5
 
   SYSTEM_PROMPT = <<~PROMPT.strip
     You are a precise text editor. Return ONLY the edited paragraph with the minimal change applied. Do not rewrite or rephrase anything else. Preserve all formatting, markdown links, and whitespace exactly as-is except for the specific edit. If the instruction cannot be applied or is unclear, return the paragraph unchanged.
   PROMPT
 
   def apply_llm_patch(body, item)
+    body = body.gsub("\r\n", "\n")
     item_id = item["id"]
     Rails.logger.info "[LlmTextPatcher] Starting patch for item #{item_id}"
 
     paragraph, start_idx, end_idx = extract_paragraph(body, item)
     unless paragraph
       Rails.logger.warn "[LlmTextPatcher] Could not extract paragraph for item #{item_id}"
-      return { patched_body: body, applied: false, error: "Could not locate paragraph in body" }
+      return { patched_body: body, applied: false, error: "Could not locate paragraph in body",
+               paragraph_length: nil, edited_length: nil }
     end
 
     Rails.logger.info "[LlmTextPatcher] Extracted paragraph (#{paragraph.size} chars) for item #{item_id}"
@@ -37,17 +52,29 @@ module LlmTextPatcher
 
     unless edited
       Rails.logger.warn "[LlmTextPatcher] LLM returned no edit for item #{item_id}"
-      return { patched_body: body, applied: false, error: "LLM edit could not be applied" }
+      return { patched_body: body, applied: false, error: "LLM edit could not be applied",
+               paragraph_length: paragraph.size, edited_length: nil }
     end
 
     if edited.strip == paragraph.strip
       Rails.logger.info "[LlmTextPatcher] LLM returned unchanged paragraph for item #{item_id}"
-      return { patched_body: body, applied: false, error: "LLM returned paragraph unchanged" }
+      return { patched_body: body, applied: false, error: "LLM returned paragraph unchanged",
+               paragraph_length: paragraph.size, edited_length: edited.size }
+    end
+
+    # Shrinkage guard: reject if LLM dramatically shortened the paragraph (truncation signal)
+    if paragraph.size >= SHRINKAGE_MIN_PARAGRAPH && edited.size < (paragraph.size * SHRINKAGE_RATIO)
+      ratio = (edited.size.to_f / paragraph.size).round(3)
+      Rails.logger.warn "[LlmTextPatcher] Edit would shrink paragraph by >50% (#{edited.size}/#{paragraph.size} chars, ratio=#{ratio}) — rejecting"
+      return { patched_body: body, applied: false,
+               error: "LLM edit would shrink paragraph by >50% (#{edited.size}/#{paragraph.size} chars)",
+               paragraph_length: paragraph.size, edited_length: edited.size }
     end
 
     patched_body = body[0...start_idx] + edited + body[end_idx..]
     Rails.logger.info "[LlmTextPatcher] Successfully patched item #{item_id} (#{paragraph.size} → #{edited.size} chars)"
-    { patched_body: patched_body, applied: true, error: nil }
+    { patched_body: patched_body, applied: true, error: nil,
+      paragraph_length: paragraph.size, edited_length: edited.size }
   end
 
   def extract_paragraph(body, item)
@@ -91,6 +118,13 @@ module LlmTextPatcher
     end
 
     paragraph = body[para_start...para_end]
+
+    # Size cap: reject if "paragraph" is suspiciously large (likely entire body)
+    if paragraph.length > MAX_PARAGRAPH_CHARS
+      Rails.logger.warn "[LlmTextPatcher] Paragraph too large (#{paragraph.length} chars > #{MAX_PARAGRAPH_CHARS} cap) — likely missing \\n\\n boundaries"
+      return nil
+    end
+
     [paragraph, para_start, para_end]
   end
 

@@ -13,18 +13,22 @@ class FactCheckJudge
   CRITERIA = {
     claim_coverage: {
       description: "Does the extraction find the important verifiable claims? Missing a key statistic, date, or attribution = low score. Minor opinion-adjacent claims are OK to skip.",
-      weight: 0.25
+      weight: 0.20
     },
     severity_accuracy: {
       description: "Are severity assignments correct? Red for genuine errors, yellow for unsourced-but-plausible or uncited-but-likely-true, green for verified. Over-flagging correct claims as red/yellow = low score. Under-flagging real errors = low score.",
-      weight: 0.30
+      weight: 0.25
     },
     correction_quality: {
       description: "For actionable items: is current_text an exact substring from the post? Is proposed_text a sensible correction that fixes the issue without changing meaning unnecessarily? Hallucinated corrections = 0.0.",
-      weight: 0.25
+      weight: 0.20
     },
     actionability: {
       description: "Would an editor find these results useful for review? Clear commentary, relevant source URLs, meaningful context sentences. Vague or redundant items = low score.",
+      weight: 0.15
+    },
+    apply_integrity: {
+      description: "After applying corrections: is the body fully preserved (no truncation, no missing paragraphs)? Are corrections properly integrated without damaging surrounding text? 1.0 = perfect application, 0.5 = corrections applied but some body damage, 0.0 = body truncated or corrupted.",
       weight: 0.20
     }
   }.freeze
@@ -33,12 +37,13 @@ class FactCheckJudge
     claim_coverage: 0.6,
     severity_accuracy: 0.6,
     correction_quality: 0.6,
-    actionability: 0.6
+    actionability: 0.6,
+    apply_integrity: 0.7
   }.freeze
 
   def initialize(model: MODEL)
     @model = model
-    @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
+    @adapter = AnthropicAdapter.new(model: model)
   end
 
   # Evaluate fact-check output against quality criteria
@@ -96,6 +101,39 @@ class FactCheckJudge
 
     items_json = JSON.pretty_generate(items)
 
+    # Include applied body section when apply pipeline was run
+    applied_body = result["applied_body"]
+    applied_section = if applied_body
+      <<~APPLIED
+
+        ## APPLIED BODY (after corrections)
+        #{applied_body}
+
+        ## APPLY METADATA
+        Phase 1 (deterministic) applied: #{result['phase1_applied'] || 0}
+        LLM applied: #{result['llm_applied'] || 0}
+        Original body length: #{(result['original_body'] || '').length} chars
+        Applied body length: #{applied_body.length} chars
+      APPLIED
+    else
+      ""
+    end
+
+    apply_criterion = if applied_body
+      <<~APPLY_INST
+
+        **5. apply_integrity** (0.0-1.0):
+        - 1.0: The applied body is fully preserved — all paragraphs intact, corrections seamlessly integrated, no truncation or missing content. The body reads naturally with fixes in place.
+        - 0.5: Corrections were applied but some surrounding text was damaged, a paragraph was partially truncated, or formatting was disrupted.
+        - 0.0: The body was truncated, paragraphs were lost, or the applied body is significantly shorter than the original. Major content destruction.
+      APPLY_INST
+    else
+      ""
+    end
+
+    response_keys = %w[claim_coverage severity_accuracy correction_quality actionability]
+    response_keys << "apply_integrity" if applied_body
+
     <<~PROMPT
       You are evaluating a fact-check system's output on a blog post.
       The system extracted claims, searched for evidence, and produced structured findings.
@@ -110,7 +148,7 @@ class FactCheckJudge
 
       ## FACT-CHECK OUTPUT
       #{items_json}
-
+      #{applied_section}
       ## SCORING INSTRUCTIONS
 
       **1. claim_coverage** (0.0-1.0):
@@ -132,9 +170,9 @@ class FactCheckJudge
       - 1.0: An editor reading these findings would immediately know what to fix and why. Clear commentary, relevant sources, helpful context sentences.
       - 0.5: Findings are present but commentary is vague or sources are missing.
       - 0.0: Findings are confusing, redundant, or unhelpful for editorial review.
-
+      #{apply_criterion}
       Respond with ONLY a JSON object:
-      {"claim_coverage": X, "severity_accuracy": X, "correction_quality": X, "actionability": X}
+      {#{response_keys.map { |k| "\"#{k}\": X" }.join(", ")}}
     PROMPT
   end
 
@@ -145,20 +183,13 @@ class FactCheckJudge
       EvalLogger.llm_input(system: nil, messages: messages)
     end
 
-    start_time = Time.current
-    response = @client.messages.create(
-      model: @model,
-      max_tokens: 500,
-      messages: messages
-    )
-
-    text = response.content.first.text
-    duration = Time.current - start_time
+    response = @adapter.chat(messages: messages, max_tokens: 500)
+    text = response[:content]
 
     if defined?(EvalLogger)
       EvalLogger.llm_output(
-        { content: text, usage: { input_tokens: response.usage&.input_tokens, output_tokens: response.usage&.output_tokens } },
-        duration_ms: (duration * 1000).round
+        { content: text, usage: { input_tokens: response.dig(:metadata, :input_tokens), output_tokens: response.dig(:metadata, :output_tokens) } },
+        duration_ms: response.dig(:metadata, :latency_ms) || 0
       )
     end
 

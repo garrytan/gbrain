@@ -54,6 +54,7 @@
 | `GrokSearchService` | Grok API x_search for real-time X search (capped 10/generation) |
 | `WebSearchService` | Exa API web search for post research and chat |
 | `FactCheckService` | Opus-powered fact-check pipeline: extract claims → parallel evidence blast → Haiku condense → Opus judge |
+| `FactCheckApplyService` | Applies admin-accepted fact-check corrections: Phase 1 (SafeTextPatcher) + Phase 2 (LlmTextPatcher) with body truncation guards |
 | `SafeTextPatcher` | Exact-match safe text patching with unique-occurrence guard |
 | `UrlExtractor` | Extracts URLs from markdown body + related_links |
 | `LinkValidatorService` | Parallel HTTP HEAD link reachability checks |
