@@ -33,6 +33,8 @@ interface DigestRun {
   generation_started_at: string | null;
   generation_completed_at: string | null;
   sent_at: string | null;
+  last_email_completed_at?: string | null;
+  swept_count?: number;
 }
 
 interface EmailSummary {
@@ -492,6 +494,14 @@ function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSucces
   );
 }
 
+function formatElapsed(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+const STUCK_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes with no email completions
+
 function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   run: DigestRun;
   statusUrl: string;
@@ -500,25 +510,69 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
 }) {
   const [status, setStatus] = useState(run);
   const intervalRef = useRef<number | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [errorCount, setErrorCount] = useState(0);
+  const [totalSwept, setTotalSwept] = useState(0);
 
+  // Elapsed time ticker — uses server-provided generation_started_at so it survives page reloads
+  const startedAt = useMemo(
+    () => status.generation_started_at ? new Date(status.generation_started_at).getTime() : Date.now(),
+    [status.generation_started_at]
+  );
+  useEffect(() => {
+    if (status.status !== 'generating') return;
+    const tick = () => setElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [status.status, startedAt]);
+
+  // Poll for generation status
   useEffect(() => {
     if (status.status !== 'generating') return;
     intervalRef.current = window.setInterval(async () => {
-      const res = await apiFetch(statusUrl, csrfToken);
-      const data = await res.json();
-      const updated = { ...status, ...data };
-      setStatus(updated);
-      if (data.status !== 'generating') {
-        if (intervalRef.current) clearInterval(intervalRef.current);
-        onComplete(updated);
+      try {
+        const res = await apiFetch(statusUrl, csrfToken);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const updated = { ...status, ...data };
+        setStatus(updated);
+        setErrorCount(0);
+        if ((data.swept_count ?? 0) > 0) setTotalSwept(prev => prev + data.swept_count);
+        if (data.status !== 'generating') {
+          if (intervalRef.current) clearInterval(intervalRef.current);
+          onComplete(updated);
+        }
+      } catch (e) {
+        console.error('[GenerationProgress] poll error:', e);
+        setErrorCount(prev => prev + 1);
       }
     }, 2000);
     return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
   }, [status.status]);
 
-  const pct = status.total_count > 0
-    ? Math.round(((status.generated_count + status.skipped_count) / status.total_count) * 100)
-    : 0;
+  const completed = status.generated_count + status.skipped_count;
+  const pct = status.total_count > 0 ? Math.min(Math.round((completed / status.total_count) * 100), 100) : 0;
+
+  // Rate estimate: only show after 10+ emails to avoid noisy early estimates.
+  // Note: rate is anchored to generation_started_at, so after queue starvation
+  // (long idle period before emails start completing) the ETA will be pessimistic.
+  const remaining = status.total_count - completed;
+  let etaText: string | null = null;
+  if (completed > 10 && remaining > 0 && elapsed > 0) {
+    const secsPerEmail = elapsed / completed;
+    const etaSecs = Math.round(secsPerEmail * remaining);
+    etaText = `~${formatElapsed(etaSecs)} remaining`;
+  }
+
+  // "May be stuck" detection: if last completed email was > 3 min ago,
+  // or if zero emails have completed and elapsed time exceeds threshold
+  const lastCompletedAt = status.last_email_completed_at ? new Date(status.last_email_completed_at).getTime() : null;
+  const mayBeStuck = completed < status.total_count && (
+    lastCompletedAt != null
+      ? (Date.now() - lastCompletedAt) > STUCK_THRESHOLD_MS
+      : elapsed * 1000 > STUCK_THRESHOLD_MS
+  );
 
   return (
     <div className="p-4 bg-amber-50 rounded-md mb-4">
@@ -526,9 +580,26 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
       <div className="bg-gray-200 rounded h-2 mb-2">
         <div className="bg-amber-600 rounded h-2 transition-[width] duration-300" style={{ width: `${pct}%` }} />
       </div>
-      <div className="text-[13px] text-gray-500">
-        {status.generated_count + status.skipped_count} / {status.total_count} ({pct}%)
+      <div className="text-[13px] text-gray-500 flex flex-wrap items-center gap-x-3">
+        <span>{completed} / {status.total_count} ({pct}%)</span>
+        {elapsed > 0 && <span>Elapsed: {formatElapsed(elapsed)}</span>}
+        {etaText && <span>{etaText}</span>}
       </div>
+      {totalSwept > 0 && (
+        <div className="text-[13px] text-amber-700 mt-1">
+          Recovered {totalSwept} stuck email{totalSwept === 1 ? '' : 's'}.
+        </div>
+      )}
+      {mayBeStuck && (
+        <div className="text-[13px] text-amber-800 bg-amber-100 rounded px-2 py-1 mt-2">
+          No emails have completed in the last 3 minutes. Generation may be stuck — the system will auto-recover, or you can regenerate.
+        </div>
+      )}
+      {errorCount >= 3 && (
+        <div className="text-[13px] text-red-700 mt-1">
+          Having trouble reaching the server. Polling will continue automatically.
+        </div>
+      )}
     </div>
   );
 }

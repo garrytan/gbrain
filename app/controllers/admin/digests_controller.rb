@@ -52,6 +52,8 @@ class Admin::DigestsController < Admin::BaseController
   end
 
   def generation_status
+    swept = @digest_run.sweep_stale_generating_emails!
+
     render json: {
       status: @digest_run.status,
       total_count: @digest_run.total_count,
@@ -60,7 +62,12 @@ class Admin::DigestsController < Admin::BaseController
       approved_count: @digest_run.approved_count,
       sent_count: @digest_run.sent_count,
       progress: @digest_run.generation_progress,
-      complete: @digest_run.generation_complete?
+      complete: @digest_run.generation_complete?,
+      generation_started_at: @digest_run.generation_started_at&.iso8601,
+      last_email_completed_at: @digest_run.user_emails
+        .where(status: %w[generated skipped failed])
+        .maximum(:updated_at)&.iso8601,
+      swept_count: swept
     }
   end
 

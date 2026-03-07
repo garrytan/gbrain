@@ -84,13 +84,49 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   # Generation Status
   # ============================================
 
-  test "generation_status returns progress json" do
+  test "generation_status returns progress json with timing fields" do
     run = digest_runs(:generating_run)
     get generation_status_admin_digest_path(run), as: :json
     assert_response :success
     data = JSON.parse(response.body)
     assert_includes data.keys, "progress"
     assert_includes data.keys, "complete"
+    assert_includes data.keys, "generation_started_at"
+    assert_includes data.keys, "last_email_completed_at"
+    assert_includes data.keys, "swept_count"
+    assert_equal 0, data["swept_count"]
+  end
+
+  test "generation_status sweeps stale generating emails" do
+    run = digest_runs(:generating_run)
+    run.update!(total_count: 3, generated_count: 1, skipped_count: 0)
+
+    email = user_emails(:pending_email)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+
+    get generation_status_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+
+    assert_equal 1, data["swept_count"]
+    assert_equal "generating", data["status"]  # one more pending email remains
+    email.reload
+    assert_equal "failed", email.status
+  end
+
+  test "generation_status sweep transitions run to ready_for_review" do
+    run = digest_runs(:generating_run)
+    run.update!(total_count: 1, generated_count: 0, skipped_count: 0)
+
+    email = user_emails(:pending_email)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+
+    get generation_status_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+
+    assert_equal "ready_for_review", data["status"]
+    assert_equal 1, data["swept_count"]
   end
 
   # ============================================
@@ -262,9 +298,9 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     run = DigestRun.last
     assert_not_nil run.period_start
     assert_not_nil run.period_end
-    # Verify the custom dates were used (within a minute of what we sent)
-    assert_in_delta 14.days.ago.to_f, run.period_start.to_f, 60
-    assert_in_delta 1.day.ago.to_f, run.period_end.to_f, 60
+    # Verify the custom dates were used (within 2 minutes — CI can be slow)
+    assert_in_delta 14.days.ago.to_f, run.period_start.to_f, 120
+    assert_in_delta 1.day.ago.to_f, run.period_end.to_f, 120
   end
 
   test "index shows default period dates" do

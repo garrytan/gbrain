@@ -37,7 +37,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.15.1.1] - 2026-03-07
 
+### Added
+- **Inline stale email sweep** — `DigestRun#sweep_stale_generating_emails!` detects and recovers stuck digest emails during `generation_status` polling. Uses atomic WHERE to prevent TOCTOU races. Transitions run to `ready_for_review` when all emails are accounted for.
+- **Generation timing data** — `generation_status` JSON now includes `generation_started_at`, `last_email_completed_at`, and `swept_count` fields for progress diagnostics.
+
+### Changed
+- **Digest GenerationProgress UX** — Enhanced React component with elapsed time display (from server timestamp, survives reloads), ETA estimate after 10+ emails, "may be stuck" amber warning when no emails complete for 3+ minutes, swept count notification, and network error handling with warning after 3 consecutive failures.
+
 ### Fixed
+- **Digest generation appearing stuck** — When the last few emails in a large digest run were waiting in the SolidQueue behind hundreds of other jobs, the admin UI showed no progress indicators. Now shows elapsed time, estimated completion, and auto-recovers truly stuck emails via inline sweep.
 - **Markdown links in excerpt blockquotes** — Links like `[text](url)` in `{{excerpt:...}}` pullquotes now render as clickable `<a>` tags instead of raw text. Reuses `ApplicationHelper#inline_markdown` for DRY rendering with full sanitization.
 
 ## [1.15.1.0] - 2026-03-07
