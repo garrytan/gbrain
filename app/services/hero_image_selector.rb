@@ -21,6 +21,12 @@ class HeroImageSelector
 
   class SelectionError < StandardError; end
 
+  # Hero score hierarchy (0.0-1.0):
+  SCORE_UNSCORED    = 0.0  # Media never evaluated by selector
+  SCORE_LLM_MISSING = 0.4  # LLM didn't rank this candidate (below AI baseline)
+  SCORE_FALLBACK    = 0.5  # Error fallback / AI-generated default baseline
+  SCORE_PERFECT     = 1.0  # Single candidate or perfect score
+
   def initialize(post)
     @post = post
   end
@@ -34,8 +40,8 @@ class HeroImageSelector
 
     if candidates.size == 1
       return {
-        winner: { media_id: candidates.first.id, rationale: "Only candidate", score: 1.0 },
-        rankings: [{ media_id: candidates.first.id, score: 1.0 }]
+        winner: { media_id: candidates.first.id, rationale: "Only candidate", score: SCORE_PERFECT },
+        rankings: [{ media_id: candidates.first.id, score: SCORE_PERFECT }]
       }
     end
 
@@ -146,7 +152,7 @@ class HeroImageSelector
     # Fill missing candidates with 0.4
     candidates.each do |c|
       next if ranked_ids.include?(c.id)
-      rankings << { media_id: c.id, score: 0.4 }
+      rankings << { media_id: c.id, score: SCORE_LLM_MISSING }
     end
 
     # Winner = highest score
@@ -158,9 +164,9 @@ class HeroImageSelector
   end
 
   def fallback_rankings(candidates, reason)
-    rankings = candidates.map { |c| { media_id: c.id, score: 0.5 } }
+    rankings = candidates.map { |c| { media_id: c.id, score: SCORE_FALLBACK } }
     {
-      winner: { media_id: candidates.first.id, rationale: "Fallback: #{reason}", score: 0.5 },
+      winner: { media_id: candidates.first.id, rationale: "Fallback: #{reason}", score: SCORE_FALLBACK },
       rankings: rankings
     }
   end

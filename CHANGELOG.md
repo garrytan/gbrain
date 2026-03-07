@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.6.1] - 2026-03-07
+
+### Fixed
+- **SQL injection surface in `save_rankings`** — Replaced string interpolation with `sanitize_sql_array` for the CASE SQL in `GenerateFeaturedImageJob#save_rankings`. Functionally identical but prevents copy-paste mistakes.
+- **Concept ranking 0-indexing** — Switched concept selection prompt and parsing from 0-indexed to 1-indexed (`best_index: 1`). LLMs commonly return 1-indexed responses despite 0-indexed instructions; 1-indexing is more robust.
+
+### Changed
+- **Named hero score constants** — Added `SCORE_UNSCORED` (0.0), `SCORE_LLM_MISSING` (0.4), `SCORE_FALLBACK` (0.5), `SCORE_PERFECT` (1.0) to `HeroImageSelector` and referenced them from `ContentBundleFormatter`. Documents the scoring hierarchy in one place.
+
 ## [1.15.6.0] - 2026-03-07
 
 ### Added

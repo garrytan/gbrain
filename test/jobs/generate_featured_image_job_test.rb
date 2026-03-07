@@ -11,7 +11,7 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
 
     # Stub all external services by default
     stub_concept_generation(["A golden key melting into sand", "A house of cards built from bills", "A cracked foundation with a flower"])
-    stub_concept_selection(0)
+    stub_concept_selection(1)
     stub_image_generation
     stub_caption_generation("A conceptual illustration")
     # HeroImageSelector: when only 1 candidate (just the AI image), it returns
@@ -305,6 +305,46 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
     assert_not job.send(:text_heavy_screenshot?, media)
   end
 
+  # ─── parse_ranked_concepts (1-indexed) ───
+
+  test "parse_ranked_concepts with best_index 1 puts first concept in front" do
+    job = GenerateFeaturedImageJob.new
+    concepts = ["Concept A", "Concept B", "Concept C"]
+
+    result = job.send(:parse_ranked_concepts, '{"best_index": 1}', concepts)
+
+    assert_equal "Concept A", result.first
+    assert_equal 3, result.size
+  end
+
+  test "parse_ranked_concepts with best_index 3 puts third concept in front" do
+    job = GenerateFeaturedImageJob.new
+    concepts = ["Concept A", "Concept B", "Concept C"]
+
+    result = job.send(:parse_ranked_concepts, '{"best_index": 3}', concepts)
+
+    assert_equal "Concept C", result.first
+    assert_equal ["Concept C", "Concept A", "Concept B"], result
+  end
+
+  test "parse_ranked_concepts with best_index 0 (invalid 1-indexed) returns original order" do
+    job = GenerateFeaturedImageJob.new
+    concepts = ["Concept A", "Concept B", "Concept C"]
+
+    result = job.send(:parse_ranked_concepts, '{"best_index": 0}', concepts)
+
+    assert_equal concepts, result
+  end
+
+  test "parse_ranked_concepts with out-of-bounds index returns original order" do
+    job = GenerateFeaturedImageJob.new
+    concepts = ["Concept A", "Concept B", "Concept C"]
+
+    result = job.send(:parse_ranked_concepts, '{"best_index": 4}', concepts)
+
+    assert_equal concepts, result
+  end
+
   # ─── save_rankings ───
 
   test "save_rankings writes hero_score to ContentMedia metadata" do
@@ -383,7 +423,8 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
 
   def stub_concept_selection(best_index)
     # Scoped to concept-ranking prompt only — won't intercept HeroImageSelector's
-    # Sonnet call (which uses "selecting the best FEATURED HERO IMAGE")
+    # Sonnet call (which uses "selecting the best FEATURED HERO IMAGE").
+    # best_index is 1-indexed (matching the prompt's expected response format).
     AnthropicAdapter.any_instance.stubs(:chat).with { |opts|
       opts[:system].to_s.include?("selecting the best image concept")
     }.returns({

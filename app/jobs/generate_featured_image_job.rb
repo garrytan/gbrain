@@ -212,7 +212,11 @@ class GenerateFeaturedImageJob < ApplicationJob
 
     ids = rankings.map { |r| r[:media_id] }
     cases = rankings.map { |r|
-      "WHEN id = #{r[:media_id].to_i} THEN jsonb_set(COALESCE(metadata, '{}'), '{hero_score}', '#{r[:score].to_f.round(2)}')"
+      ContentMedia.sanitize_sql_array(
+        ["WHEN id = ? THEN jsonb_set(COALESCE(metadata, '{}'), '{hero_score}', ?)",
+         r[:media_id].to_i,
+         r[:score].to_f.round(2).to_s]
+      )
     }.join(" ")
 
     ContentMedia.where(id: ids).update_all("metadata = CASE #{cases} END")
@@ -229,15 +233,15 @@ class GenerateFeaturedImageJob < ApplicationJob
       Pick the ONE concept that will be most visually striking at both card size (400px)
       and hero size (1536px). Prefer single-metaphor compositions with emotional immediacy.
 
-      Return ONLY a JSON object: {"best_index": 0}
-      (0-indexed, referring to the concept number)
+      Return ONLY a JSON object: {"best_index": 1}
+      (1-indexed, referring to the concept number)
     SYS
   end
 
   def format_concepts_for_selection(concepts)
     parts = ["ARTICLE: #{@post.title}\n"]
     concepts.each_with_index do |c, i|
-      parts << "Concept #{i}: #{c}"
+      parts << "Concept #{i + 1}: #{c}"
     end
     parts.join("\n\n")
   end
@@ -249,7 +253,7 @@ class GenerateFeaturedImageJob < ApplicationJob
     return concepts unless json_match
 
     parsed = JSON.parse(json_match[0])
-    best = parsed["best_index"].to_i
+    best = parsed["best_index"].to_i - 1  # Convert 1-indexed response to 0-based array index
 
     if best >= 0 && best < concepts.size
       # Put best first, keep others in original order
