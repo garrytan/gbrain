@@ -21,7 +21,7 @@ import {
 // On mobile (<lg), annotations fall back to the list below the article.
 
 export default class extends Controller {
-  static targets = ["body", "commentsList", "annotations"]
+  static targets = ["body", "commentsList", "annotations", "overallTextarea", "overallThread", "overallSaveBtn", "overallError"]
   static values = {
     token: String,
     postUrl: String,
@@ -111,11 +111,12 @@ export default class extends Controller {
   getParagraphIndex(range) {
     const node = range.startContainer
     const blockEl = node.nodeType === Node.TEXT_NODE ? node.parentElement : node
-    const block = blockEl.closest("p, h1, h2, h3, h4, h5, h6, li, blockquote, div[data-preview-section]")
+    const block = blockEl.closest("p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div[data-preview-section]")
     if (!block) return 0
 
-    const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote")
-    return Array.from(blocks).indexOf(block)
+    const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption")
+    const idx = Array.from(blocks).indexOf(block)
+    return idx === -1 ? 0 : idx
   }
 
   // === Flyout Lifecycle ===
@@ -391,7 +392,7 @@ export default class extends Controller {
 
     // Layer 3: Paragraph fallback — add a subtle indicator
     if (comment.paragraph_index != null) {
-      const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote")
+      const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption")
       const block = blocks[comment.paragraph_index]
       if (block && !block.querySelector(`[data-draft-comment-id="${comment.id}"]`)) {
         block.style.borderLeft = "3px solid rgba(176, 74, 50, 0.3)"
@@ -623,17 +624,233 @@ export default class extends Controller {
     bodyEl.after(btnRow)
   }
 
+  // === Overall Comments ===
+
+  async saveOverallComment() {
+    if (!this.hasOverallTextareaTarget) return
+
+    const body = this.overallTextareaTarget.value.trim()
+    if (!body) return
+
+    const btn = this.hasOverallSaveBtnTarget ? this.overallSaveBtnTarget : null
+    if (btn) { btn.disabled = true; btn.textContent = "Saving..." }
+    this._hideOverallError()
+
+    try {
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+      const response = await fetch(this.postUrlValue, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "X-CSRF-Token": csrfToken
+        },
+        body: JSON.stringify({ body })
+      })
+
+      if (!response.ok) {
+        const data = await response.json()
+        if (data.error === "login_required") {
+          window.location.href = data.login_url
+          return
+        }
+        this._showOverallError(data.messages ? data.messages.join(", ") : "Something went wrong. Please try again.")
+        return
+      }
+
+      const comment = await response.json()
+      this._appendOverallCard(comment)
+      this.overallTextareaTarget.value = ""
+      // Reset autosize height
+      this.overallTextareaTarget.style.height = "auto"
+      this.overallTextareaTarget.dispatchEvent(new Event("input"))
+    } catch {
+      this._showOverallError("Could not save comment. Check your connection.")
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Save" }
+    }
+  }
+
+  _appendOverallCard(comment) {
+    if (!this.hasOverallThreadTarget) return
+
+    const card = document.createElement("div")
+    card.className = "flex gap-3 text-sm"
+    card.setAttribute("data-overall-comment-id", comment.id)
+    card.setAttribute("data-overall-comment-user", comment.user_id)
+
+    const inner = document.createElement("div")
+    inner.className = "flex-1 min-w-0"
+
+    const header = document.createElement("div")
+    header.className = "flex items-baseline gap-2 mb-0.5"
+    const authorSpan = document.createElement("span")
+    authorSpan.className = "font-medium text-earth-dark"
+    authorSpan.textContent = comment.author_name
+    const timeEl = document.createElement("time")
+    timeEl.className = "text-xs text-hills"
+    timeEl.setAttribute("datetime", comment.created_at)
+    timeEl.textContent = "just now"
+    header.appendChild(authorSpan)
+    header.appendChild(timeEl)
+    inner.appendChild(header)
+
+    const bodyEl = document.createElement("p")
+    bodyEl.className = "text-earth whitespace-pre-wrap break-words overall-comment-body"
+    bodyEl.textContent = comment.body
+    inner.appendChild(bodyEl)
+
+    // Add edit/delete if current user owns this comment
+    if (this.hasCurrentUserIdValue && comment.user_id === this.currentUserIdValue) {
+      const actions = document.createElement("div")
+      actions.className = "mt-1 flex gap-2 overall-comment-actions"
+
+      const editBtn = document.createElement("button")
+      editBtn.type = "button"
+      editBtn.className = "text-xs text-hills hover:text-earth-dark"
+      editBtn.textContent = "Edit"
+      editBtn.setAttribute("data-action", "draft-review#editOverallComment")
+      editBtn.setAttribute("data-comment-id", comment.id)
+      actions.appendChild(editBtn)
+
+      const deleteBtn = document.createElement("button")
+      deleteBtn.type = "button"
+      deleteBtn.className = "text-xs text-hills hover:text-bridge"
+      deleteBtn.textContent = "Delete"
+      deleteBtn.setAttribute("data-action", "draft-review#deleteOverallComment")
+      deleteBtn.setAttribute("data-comment-id", comment.id)
+      actions.appendChild(deleteBtn)
+
+      inner.appendChild(actions)
+    }
+
+    card.appendChild(inner)
+    this.overallThreadTarget.appendChild(card)
+  }
+
+  async editOverallComment(event) {
+    const commentId = event.currentTarget.getAttribute("data-comment-id")
+    const card = this.overallThreadTarget.querySelector(`[data-overall-comment-id="${commentId}"]`)
+    if (!card) return
+
+    const bodyEl = card.querySelector(".overall-comment-body")
+    const actionsEl = card.querySelector(".overall-comment-actions")
+    if (!bodyEl || bodyEl.dataset.editing === "true") return
+    bodyEl.dataset.editing = "true"
+
+    const originalText = bodyEl.textContent
+    if (actionsEl) actionsEl.style.display = "none"
+
+    const textarea = document.createElement("textarea")
+    textarea.value = originalText
+    textarea.className = "w-full text-sm border border-fog-dark/30 rounded-md px-2 py-1 text-earth-dark resize-none"
+    textarea.style.minHeight = "50px"
+    bodyEl.textContent = ""
+    bodyEl.appendChild(textarea)
+    textarea.focus()
+
+    const btnRow = document.createElement("div")
+    btnRow.className = "flex gap-2 mt-1"
+
+    const saveBtn = document.createElement("button")
+    saveBtn.type = "button"
+    saveBtn.textContent = "Save"
+    saveBtn.className = "text-xs px-2 py-0.5 bg-bridge text-white rounded"
+
+    const cancelBtn = document.createElement("button")
+    cancelBtn.type = "button"
+    cancelBtn.textContent = "Cancel"
+    cancelBtn.className = "text-xs px-2 py-0.5 border border-fog-dark/30 text-hills rounded"
+
+    const revert = () => {
+      bodyEl.textContent = originalText
+      delete bodyEl.dataset.editing
+      btnRow.remove()
+      if (actionsEl) actionsEl.style.display = ""
+    }
+
+    cancelBtn.addEventListener("click", revert)
+
+    saveBtn.addEventListener("click", async () => {
+      const newBody = textarea.value.trim()
+      if (!newBody) return
+      saveBtn.disabled = true
+      saveBtn.textContent = "Saving..."
+
+      try {
+        const url = this.commentUrlTemplateValue.replace("{id}", commentId)
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+        const response = await fetch(url, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "Accept": "application/json", "X-CSRF-Token": csrfToken },
+          body: JSON.stringify({ body: newBody })
+        })
+        if (!response.ok) { saveBtn.disabled = false; saveBtn.textContent = "Save"; return }
+
+        const updated = await response.json()
+        bodyEl.textContent = updated.body
+        delete bodyEl.dataset.editing
+        btnRow.remove()
+        if (actionsEl) actionsEl.style.display = ""
+      } catch {
+        saveBtn.disabled = false
+        saveBtn.textContent = "Save"
+      }
+    })
+
+    btnRow.appendChild(saveBtn)
+    btnRow.appendChild(cancelBtn)
+    bodyEl.after(btnRow)
+  }
+
+  async deleteOverallComment(event) {
+    const commentId = event.currentTarget.getAttribute("data-comment-id")
+    const card = this.overallThreadTarget.querySelector(`[data-overall-comment-id="${commentId}"]`)
+    if (!card) return
+
+    try {
+      const url = this.commentUrlTemplateValue.replace("{id}", commentId)
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+      const response = await fetch(url, {
+        method: "DELETE",
+        headers: { "Accept": "application/json", "X-CSRF-Token": csrfToken }
+      })
+      if (!response.ok) {
+        this._showOverallError("Could not delete comment. Please try again.")
+        return
+      }
+      card.remove()
+    } catch {
+      this._showOverallError("Could not delete comment. Please try again.")
+    }
+  }
+
+  _showOverallError(message) {
+    if (this.hasOverallErrorTarget) {
+      this.overallErrorTarget.textContent = message
+      this.overallErrorTarget.classList.remove("hidden")
+    }
+  }
+
+  _hideOverallError() {
+    if (this.hasOverallErrorTarget) {
+      this.overallErrorTarget.classList.add("hidden")
+    }
+  }
+
   // === Mobile fallback: bottom list ===
 
   addCommentToList(comment) {
     if (!this.hasCommentsListTarget) return
+    // Overall comments are shown in the banner, not the mobile list
+    if (!comment.highlighted_text) return
     const container = this.commentsListTarget
 
     let heading = container.querySelector("h3")
     if (!heading) {
       heading = document.createElement("h3")
       heading.className = "text-lg font-semibold text-earth-dark mb-4"
-      heading.textContent = "Review Comments (1)"
+      heading.textContent = "Inline Comments (1)"
       container.appendChild(heading)
 
       const list = document.createElement("div")
@@ -682,6 +899,6 @@ export default class extends Controller {
     const heading = this.commentsListTarget.querySelector("h3")
     if (!heading) return
     const items = this.commentsListTarget.querySelectorAll("[data-draft-comment-id]")
-    heading.textContent = `Review Comments (${items.length})`
+    heading.textContent = `Inline Comments (${items.length})`
   }
 }

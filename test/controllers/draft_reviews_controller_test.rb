@@ -122,6 +122,72 @@ class DraftReviewsControllerTest < ActionDispatch::IntegrationTest
     assert_equal xss_body, comment.body
   end
 
+  # ── overall comments (no highlighted_text) ───────────────
+
+  test "create_comment: overall comment (no highlighted_text) succeeds" do
+    sign_in_as(@verified_user)
+
+    assert_difference "DraftComment.count", 1 do
+      post review_comment_path(@token), params: {
+        body: "Overall, this draft needs more supporting evidence."
+      }, as: :json
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "Overall, this draft needs more supporting evidence.", json["body"]
+    assert_nil json["highlighted_text"]
+    assert json["id"].present?
+
+    comment = DraftComment.find(json["id"])
+    assert comment.overall?
+  end
+
+  test "create_comment: overall comment with blank body fails" do
+    sign_in_as(@verified_user)
+
+    assert_no_difference "DraftComment.count" do
+      post review_comment_path(@token), params: {
+        body: ""
+      }, as: :json
+    end
+
+    assert_response :unprocessable_entity
+  end
+
+  test "update_comment: can edit overall comment body" do
+    sign_in_as(@verified_user)
+    comment = DraftComment.create!(post: @draft_post, user: @verified_user, body: "Original overall")
+
+    patch review_comment_update_path(@token, comment.id), params: { body: "Updated overall" }, as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "Updated overall", json["body"]
+    assert_nil json["highlighted_text"]
+  end
+
+  test "destroy_comment: can delete overall comment" do
+    sign_in_as(@verified_user)
+    comment = DraftComment.create!(post: @draft_post, user: @verified_user, body: "Delete this overall")
+
+    assert_difference "DraftComment.count", -1 do
+      delete review_comment_destroy_path(@token, comment.id), as: :json
+    end
+
+    assert_response :success
+  end
+
+  test "show: overall comments included in page" do
+    sign_in_as(@verified_user)
+    DraftComment.create!(post: @draft_post, user: @verified_user, body: "Overall feedback here")
+
+    get review_path(@token)
+    assert_response :success
+    assert_includes response.body, "Overall Comments"
+    assert_includes response.body, "Overall feedback here"
+  end
+
   # ── destroy_comment ──────────────────────────────────────
 
   test "destroy_comment: owner can delete own comment" do

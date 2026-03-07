@@ -8,6 +8,7 @@ class DraftReviewsController < ApplicationController
 
   def show
     @draft_comments = @post.draft_comments.oldest_first.includes(:user)
+    @overall_comments = @post.draft_comments.overall.oldest_first.includes(:user)
   end
 
   def create_comment
@@ -24,7 +25,7 @@ class DraftReviewsController < ApplicationController
     )
 
     if comment.save
-      Rails.logger.info "[DraftReview] Comment created post=#{@post.id} user=#{current_user.id}"
+      Rails.logger.info "[DraftReview] Comment created post=#{@post.id} user=#{current_user.id} type=#{comment.overall? ? 'overall' : 'inline'}"
       render json: {
         id: comment.id,
         body: comment.body,
@@ -54,7 +55,7 @@ class DraftReviewsController < ApplicationController
     end
 
     if comment.update(body: params[:body])
-      Rails.logger.info "[DraftReview] Comment updated id=#{comment.id} post=#{@post.id} user=#{current_user.id}"
+      Rails.logger.info "[DraftReview] Comment updated id=#{comment.id} post=#{@post.id} user=#{current_user.id} type=#{comment.overall? ? 'overall' : 'inline'}"
       render json: {
         id: comment.id,
         body: comment.body,
@@ -84,7 +85,7 @@ class DraftReviewsController < ApplicationController
     end
 
     comment.destroy!
-    Rails.logger.info "[DraftReview] Comment deleted id=#{comment.id} post=#{@post.id} user=#{current_user.id}"
+    Rails.logger.info "[DraftReview] Comment deleted id=#{comment.id} post=#{@post.id} user=#{current_user.id} type=#{comment.overall? ? 'overall' : 'inline'}"
     render json: { success: true, id: comment.id }
   rescue ActiveRecord::RecordNotFound
     render json: { error: "not_found" }, status: :not_found

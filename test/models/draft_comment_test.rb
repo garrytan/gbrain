@@ -21,14 +21,25 @@ class DraftCommentTest < ActiveSupport::TestCase
     assert_includes comment.errors[:body], "can't be blank"
   end
 
-  test "invalid without highlighted_text" do
+  test "valid without highlighted_text (overall comment)" do
     comment = DraftComment.new(
       post: posts(:draft_post),
       user: users(:verified_user),
-      body: "This needs work."
+      body: "Overall, this draft needs more sources."
     )
-    assert_not comment.valid?
-    assert_includes comment.errors[:highlighted_text], "can't be blank"
+    assert comment.valid?
+    assert comment.overall?
+  end
+
+  test "valid with blank highlighted_text (overall comment)" do
+    comment = DraftComment.new(
+      post: posts(:draft_post),
+      user: users(:verified_user),
+      body: "The thesis is weak.",
+      highlighted_text: ""
+    )
+    assert comment.valid?
+    assert comment.overall?
   end
 
   test "enforces max length on body" do
@@ -78,5 +89,36 @@ class DraftCommentTest < ActiveSupport::TestCase
     assert_difference "DraftComment.count", -1 do
       post.destroy
     end
+  end
+
+  test "overall scope returns comments with nil highlighted_text" do
+    post = posts(:draft_post)
+    overall = DraftComment.create!(post: post, user: users(:verified_user), body: "Overall note")
+    assert_includes DraftComment.overall, overall
+    assert_not_includes DraftComment.inline, overall
+  end
+
+  test "overall scope returns comments with blank highlighted_text" do
+    post = posts(:draft_post)
+    overall = DraftComment.create!(post: post, user: users(:verified_user), body: "Overall note", highlighted_text: "")
+    assert_includes DraftComment.overall, overall
+    assert_not_includes DraftComment.inline, overall
+  end
+
+  test "inline scope returns comments with highlighted_text" do
+    inline = draft_comments(:test_draft_comment)
+    assert_includes DraftComment.inline, inline
+    assert_not_includes DraftComment.overall, inline
+    assert_not inline.overall?
+  end
+
+  test "overall? returns true for nil highlighted_text" do
+    comment = DraftComment.new(highlighted_text: nil)
+    assert comment.overall?
+  end
+
+  test "overall? returns false for present highlighted_text" do
+    comment = DraftComment.new(highlighted_text: "some text")
+    assert_not comment.overall?
   end
 end

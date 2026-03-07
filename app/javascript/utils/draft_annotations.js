@@ -114,17 +114,20 @@ export function buildAnnotationCard(comment, { onCardClick, onHighlightHover } =
     transition: "border-color 0.15s, box-shadow 0.15s"
   })
 
-  const highlightPreview = comment.highlighted_text.length > 60
-    ? comment.highlighted_text.substring(0, 60) + "..."
-    : comment.highlighted_text
+  const ht = comment.highlighted_text || ""
+  const highlightPreview = ht.length > 60
+    ? ht.substring(0, 60) + "..."
+    : ht
   const authorName = comment.author_name || "Anonymous"
   const timeStr = comment.created_at ? timeAgo(comment.created_at) : "just now"
 
-  // Quote line
-  const quote = document.createElement("span")
-  Object.assign(quote.style, { display: "block", fontStyle: "italic", color: "#9CA3AF", fontSize: "11px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginBottom: "3px" })
-  quote.textContent = `\u201C${highlightPreview}\u201D`
-  card.appendChild(quote)
+  // Quote line (skip for overall comments with no highlighted text)
+  if (ht) {
+    const quote = document.createElement("span")
+    Object.assign(quote.style, { display: "block", fontStyle: "italic", color: "#9CA3AF", fontSize: "11px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginBottom: "3px" })
+    quote.textContent = `\u201C${highlightPreview}\u201D`
+    card.appendChild(quote)
+  }
 
   // Author
   const author = document.createElement("span")

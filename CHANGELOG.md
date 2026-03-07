@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.2.0] - 2026-03-07
+
+### Added
+- **Overall reviewer comments on post show** — Admins viewing draft posts at `/posts/<slug>` now see overall reviewer comments above the article title. Draft-only, admin-only.
+- **Shared overall comments partial** — Extracted read-only overall comments display into `shared/_draft_overall_comments.html.erb`, used by admin preview and post show.
+- **Figcaption commenting** — Reviewers can select and comment on image captions (featured media, inline figures) on the draft review page.
+
+### Changed
+- **Admin preview layout** — Overall comments moved above article (was below). Two-variable search scope: `searchRoot` (whole article) for text matching in title/subtitle/TLDR/captions, `body` (prose only) for grid layout.
+- **Annotation positioning for header elements** — Comments on title, subtitle, TLDR, and captions now position annotation cards aligned with the highlighted element instead of at the body text.
+
+### Fixed
+- **Safe navigation in admin preview** — Added `&.` operator to prevent NoMethodError when comment author has been deleted.
+
 ## [1.15.1.1] - 2026-03-07
 
 ### Fixed

@@ -3,15 +3,19 @@ class DraftComment < ApplicationRecord
   belongs_to :user
 
   validates :body, presence: true, length: { maximum: 2000 }
-  validates :highlighted_text, presence: true, length: { maximum: 1000 }
+  validates :highlighted_text, length: { maximum: 1000 }
   validates :text_context, length: { maximum: 2000 }
   validate :within_per_user_post_limit, on: :create
 
   scope :oldest_first, -> { order(created_at: :asc) }
+  scope :inline, -> { where.not(highlighted_text: [nil, ""]) }
+  scope :overall, -> { where(highlighted_text: [nil, ""]) }
+
+  def overall? = highlighted_text.blank?
 
   # Public-facing author display — never exposes email
   def public_author_name
-    user.name.presence || "Anonymous"
+    user&.name.presence || "Anonymous"
   end
 
   private

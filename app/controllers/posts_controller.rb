@@ -73,6 +73,11 @@ class PostsController < ApplicationController
         engaged_readers: @post.article_views.fully_read.select(:user_id).distinct.count,
         median_read_time: @post.median_time_on_page
       }
+
+      # Draft review comments visible to admins above article
+      if @post.draft?
+        @draft_overall_comments = @post.draft_comments.overall.oldest_first.includes(:user).load
+      end
     else
       # Everyone else (anonymous + members): cached post content
       cache_hit = true

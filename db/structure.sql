@@ -1582,7 +1582,7 @@ CREATE TABLE public.draft_comments (
     post_id bigint NOT NULL,
     user_id bigint NOT NULL,
     body text NOT NULL,
-    highlighted_text text NOT NULL,
+    highlighted_text text,
     text_context text,
     paragraph_index integer,
     created_at timestamp(6) without time zone NOT NULL,
@@ -9415,6 +9415,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260307025650'),
 ('20260306183138'),
 ('20260306010001'),
 ('20260306010000'),

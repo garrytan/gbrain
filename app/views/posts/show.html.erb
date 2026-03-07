@@ -55,6 +55,10 @@
 <% end %>
 
 <article class="max-w-5xl mx-auto px-4 sm:px-6 py-8">
+  <% if current_user&.admin? && @draft_overall_comments&.any? %>
+    <%= render "shared/draft_overall_comments", comments: @draft_overall_comments %>
+  <% end %>
+
   <% if @show_cached %>
     <%= @show_cached.html_safe %>
   <% else %>

@@ -450,6 +450,43 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Draft Overall Comments (admin-only)
+  # ─────────────────────────────────────────────────────────
+
+  test "admin viewing draft post sees overall draft comments" do
+    sign_in_as(@admin)
+
+    draft = posts(:draft_post)
+    DraftComment.create!(post: draft, user: users(:verified_user), body: "Overall feedback here", highlighted_text: nil)
+
+    get post_path(draft.slug)
+    assert_response :success
+    assert_includes response.body, "Overall Reviewer Comments"
+    assert_includes response.body, "Overall feedback here"
+  end
+
+  test "admin viewing published post does not see draft comments" do
+    sign_in_as(@admin)
+
+    DraftComment.create!(post: @new_post, user: users(:verified_user), body: "Stale overall comment", highlighted_text: nil)
+
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_not_includes response.body, "Overall Reviewer Comments"
+  end
+
+  test "non-admin does not see draft overall comments" do
+    sign_in_as(@regular)
+
+    draft = posts(:draft_post)
+    DraftComment.create!(post: draft, user: users(:verified_user), body: "Secret reviewer note", highlighted_text: nil)
+
+    # Non-admins get 404 for draft posts
+    get post_path(draft.slug)
+    assert_response :not_found
+  end
+
   test "feed includes tldr as description" do
     post_with_tldr = Post.create!(
       title: "Post With TLDR",

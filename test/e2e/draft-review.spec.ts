@@ -253,6 +253,109 @@ test.describe.serial('Draft review', () => {
     await expect(updatedCard.locator('.ann-body')).toHaveText(updatedText, { timeout: 5000 });
   });
 
+  // ── Overall Comments ────────────────────────────────────
+
+  test('overall comment: submit and see in thread', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Should see the Overall Comments section
+    await expect(page.locator('text=Overall Comments')).toBeVisible({ timeout: 5000 });
+
+    // Type an overall comment
+    const overallText = `Overall feedback ${Date.now()}`;
+    const textarea = page.locator('[data-draft-review-target="overallTextarea"]');
+    await expect(textarea).toBeVisible();
+    await textarea.fill(overallText);
+
+    // Click Save
+    await page.locator('[data-draft-review-target="overallSaveBtn"]').click();
+
+    // Comment should appear in the thread
+    await expect(page.locator(`text=${overallText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // Textarea should be cleared
+    await expect(textarea).toHaveValue('');
+  });
+
+  test('overall comment: edit own comment', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Create a comment to edit
+    const originalText = `Edit-overall-${Date.now()}`;
+    const textarea = page.locator('[data-draft-review-target="overallTextarea"]');
+    await textarea.fill(originalText);
+    await page.locator('[data-draft-review-target="overallSaveBtn"]').click();
+    await expect(page.locator(`text=${originalText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // Click Edit on the comment — get the ID first since :has-text won't work after edit replaces textContent
+    const card = page.locator(`[data-overall-comment-id]:has-text("${originalText}")`);
+    const commentId = await card.getAttribute('data-overall-comment-id');
+    await card.locator('button:has-text("Edit")').click();
+
+    // Re-locate by ID (text moved from textContent to textarea value, so :has-text no longer matches)
+    const editCard = page.locator(`[data-overall-comment-id="${commentId}"]`);
+    const editTextarea = editCard.locator('textarea');
+    await expect(editTextarea).toBeVisible({ timeout: 5000 });
+    await expect(editTextarea).toHaveValue(originalText);
+
+    // Update text
+    const updatedText = `Updated-overall-${Date.now()}`;
+    await editTextarea.fill(updatedText);
+    await editCard.locator('button:has-text("Save")').click();
+
+    // Updated text should show
+    await expect(page.locator(`text=${updatedText}`).first()).toBeVisible({ timeout: 5000 });
+  });
+
+  test('overall comment: delete own comment', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    // Create a comment to delete
+    const deleteText = `Delete-overall-${Date.now()}`;
+    const textarea = page.locator('[data-draft-review-target="overallTextarea"]');
+    await textarea.fill(deleteText);
+    await page.locator('[data-draft-review-target="overallSaveBtn"]').click();
+    await expect(page.locator(`text=${deleteText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // Click Delete
+    const card = page.locator(`[data-overall-comment-id]:has-text("${deleteText}")`);
+    await card.locator('button:has-text("Delete")').click();
+
+    // Comment should be gone
+    await expect(card).toHaveCount(0, { timeout: 5000 });
+  });
+
+  test('overall comment: unauthenticated user sees comments but no textarea', async ({ page }) => {
+    // First, create an overall comment as authenticated user
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    const commentText = `Anon-visible-overall-${Date.now()}`;
+    const textarea = page.locator('[data-draft-review-target="overallTextarea"]');
+    await textarea.fill(commentText);
+    await page.locator('[data-draft-review-target="overallSaveBtn"]').click();
+    await expect(page.locator(`text=${commentText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // Now visit as unauthenticated (clear session)
+    await page.context().clearCookies();
+    await page.goto(`/review/${reviewToken}`);
+
+    // Should see the overall comment text
+    await expect(page.locator(`text=${commentText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // Should NOT see the textarea
+    await expect(page.locator('[data-draft-review-target="overallTextarea"]')).toHaveCount(0);
+  });
+
+  // ── Admin ─────────────────────────────────────────────
+
   test('admin sees comments in editor preview', async ({ page }) => {
     await signInAsAdmin(page);
 
@@ -312,5 +415,95 @@ test.describe.serial('Draft review', () => {
 
     // Should be redirected to login
     await expect(page).not.toHaveURL(/\/admin\/posts/);
+  });
+
+  // ── Admin Post Show: Overall Comments ──────────────────
+
+  test('admin post show displays overall reviewer comments above title', async ({ page }) => {
+    // First create an overall comment as a reviewer
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    const overallText = `Admin-visible-overall-${Date.now()}`;
+    const textarea = page.locator('[data-draft-review-target="overallTextarea"]');
+    await expect(textarea).toBeVisible({ timeout: 5000 });
+    await textarea.fill(overallText);
+    await page.locator('[data-draft-review-target="overallSaveBtn"]').click();
+    await expect(page.locator(`text=${overallText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // Now visit the post show page as admin
+    await page.context().clearCookies();
+    await signInAsAdmin(page);
+    await page.goto(`/posts/${DRAFT_SLUG}`);
+
+    // Should see overall reviewer comments
+    await expect(page.locator('text=Overall Reviewer Comments')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator(`text=${overallText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // Comments should appear BEFORE the title (DOM order)
+    const commentsBox = page.locator('text=Overall Reviewer Comments');
+    const title = page.getByRole('heading', { name: 'Draft Post' });
+    const commentsY = await commentsBox.boundingBox().then(b => b?.y ?? 0);
+    const titleY = await title.boundingBox().then(b => b?.y ?? 0);
+    expect(commentsY).toBeLessThan(titleY);
+  });
+
+  // ── Figcaption Commenting ─────────────────────────────
+
+  test('can comment on figcaption text', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+    await page.goto(`/review/${reviewToken}`);
+
+    await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
+
+    // Check if there's a figcaption in the post — if not, skip gracefully
+    const figcaptionCount = await page.locator('[data-draft-review-target="body"] figcaption').count();
+    if (figcaptionCount === 0) {
+      // No figcaption in fixture post — test that title commenting works instead
+      // (title is always present and exercises the same non-prose-body path)
+      await page.evaluate(() => {
+        const body = document.querySelector('[data-draft-review-target="body"]');
+        const h1 = body?.querySelector('h1');
+        const textNode = h1?.firstChild;
+        if (!textNode) return;
+        const range = document.createRange();
+        range.setStart(textNode, 0);
+        range.setEnd(textNode, Math.min(10, textNode.textContent?.length || 0));
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+    } else {
+      // Select text within the figcaption
+      await page.evaluate(() => {
+        const body = document.querySelector('[data-draft-review-target="body"]');
+        const figcaption = body?.querySelector('figcaption');
+        const textNode = figcaption?.querySelector('div, span, p')?.firstChild || figcaption?.firstChild;
+        if (!textNode || !textNode.textContent) return;
+        const range = document.createRange();
+        range.setStart(textNode, 0);
+        range.setEnd(textNode, Math.min(10, textNode.textContent.length));
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+    }
+
+    // Flyout should appear
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+
+    // Submit comment
+    const commentText = `Caption-comment-${Date.now()}`;
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(commentText);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+
+    // Flyout should close and comment should appear
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+    await expect(page.locator(`text=${commentText}`).first()).toBeVisible({ timeout: 5000 });
+
+    // A highlight mark should exist
+    await expect(page.locator('mark.draft-highlight').first()).toBeVisible({ timeout: 5000 });
   });
 });

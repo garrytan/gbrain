@@ -1,0 +1,15 @@
+<%# Read-only overall reviewer comments display (admin preview + post show) %>
+<% if comments.any? %>
+  <div class="max-w-3xl mb-6 bg-bridge/10 border border-bridge/20 rounded-lg px-4 py-3">
+    <p class="text-earth-dark text-sm font-semibold mb-2">Overall Reviewer Comments</p>
+    <% comments.each do |comment| %>
+      <div class="mb-3 pb-3 border-b border-bridge/10 last:border-b-0 last:mb-0 last:pb-0">
+        <div class="text-sm mb-0.5">
+          <span class="font-medium text-earth-dark"><%= comment.user&.name.presence || comment.user&.email_address || "Unknown" %></span>
+          <time class="text-xs text-hills ml-2"><%= time_ago_in_words(comment.created_at) %> ago</time>
+        </div>
+        <p class="text-earth text-sm whitespace-pre-wrap"><%= comment.body %></p>
+      </div>
+    <% end %>
+  </div>
+<% end %>
