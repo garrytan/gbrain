@@ -70,6 +70,7 @@ const createMockThread = (overrides = {}) => ({
   error_count: 0,
   atoms: [],
   avatar_url: null,
+  posting_mode: 'auto',
   created_at: '2026-02-22T00:00:00Z',
   updated_at: '2026-02-22T00:00:00Z',
   ...overrides,
@@ -946,7 +947,7 @@ describe('XThreadDesigner', () => {
   });
 
   it('auto-detects tweet URL in text and shows preview', async () => {
-    const baseThread = createMockThread();
+    const baseThread = createMockThread({ posting_mode: 'manual' });
     const previewResponse = {
       found: true,
       author_username: 'sfstandard',
@@ -995,8 +996,9 @@ describe('XThreadDesigner', () => {
   });
 
   it('removes preview when tweet URL is deleted from text', async () => {
-    const baseThread = createMockThread();
+    const baseThread = createMockThread({ posting_mode: 'manual' });
     const threadWithUrlInText = createMockThread({
+      posting_mode: 'manual',
       tweets: [
         { ...baseThread.tweets[0], text: 'Look at this https://x.com/test/status/555', quote_tweet_url: 'https://x.com/test/status/555' },
         baseThread.tweets[1],
@@ -1032,8 +1034,9 @@ describe('XThreadDesigner', () => {
   });
 
   it('shows rich quote preview when tweet has quote_tweet_url', async () => {
-    const baseThread = createMockThread();
+    const baseThread = createMockThread({ posting_mode: 'manual' });
     const threadWithQuote = createMockThread({
+      posting_mode: 'manual',
       tweets: [
         { ...baseThread.tweets[0], quote_tweet_url: 'https://x.com/sfstandard/status/456' },
         baseThread.tweets[1],
@@ -1072,8 +1075,9 @@ describe('XThreadDesigner', () => {
   });
 
   it('shows fallback when quote tweet is not found', async () => {
-    const baseThread = createMockThread();
+    const baseThread = createMockThread({ posting_mode: 'manual' });
     const threadWithQuote = createMockThread({
+      posting_mode: 'manual',
       tweets: [
         { ...baseThread.tweets[0], quote_tweet_url: 'https://x.com/nobody/status/999' },
         baseThread.tweets[1],
@@ -1102,8 +1106,9 @@ describe('XThreadDesigner', () => {
   });
 
   it('removes quote tweet when clicking remove button', async () => {
-    const baseThread = createMockThread();
+    const baseThread = createMockThread({ posting_mode: 'manual' });
     const threadWithQuote = createMockThread({
+      posting_mode: 'manual',
       tweets: [
         { ...baseThread.tweets[0], quote_tweet_url: 'https://x.com/test/status/789' },
         baseThread.tweets[1],

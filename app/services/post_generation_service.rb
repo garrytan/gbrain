@@ -76,6 +76,9 @@ class PostGenerationService
       # Save channel classifications
       save_channel_classifications(post, result[:structured][:channels])
 
+      # Phase 4: Auto-generate X thread (non-fatal)
+      auto_generate_x_thread!(post, author)
+
       # Notify author that their draft is ready for review
       AdminMailer.post_draft_ready(post).deliver_later
 
@@ -111,6 +114,28 @@ class PostGenerationService
   end
 
   private
+
+  # Phase 4: Auto-generate X thread after post generation.
+  # Non-fatal — post generation succeeds regardless of X thread outcome.
+  def auto_generate_x_thread!(post, creator)
+    return if post.outline_only?
+    return if post.x_threads.where.not(generation_status: "failed").exists?
+
+    x_thread = XThread.create!(
+      post: post,
+      created_by: creator,
+      tweets: [],
+      posting_mode: "auto",
+      generation_status: "generating",
+      generation_started_at: Time.current,
+      source_content_hash: Digest::SHA256.hexdigest(post.structured_content.to_json)
+    )
+    XThreadAutoDesignJob.perform_later(x_thread.id)
+    Rails.logger.info("[PostGeneration] Auto-generated XThread##{x_thread.id} for Post##{post.id}")
+  rescue StandardError => e
+    Rails.logger.error("[PostGeneration] Auto X thread failed for Post##{post.id}: #{e.class}: #{e.message}")
+    Sentry.capture_exception(e, extra: { post_id: post.id }) if defined?(Sentry)
+  end
 
   # Derive author from the bundle's X pipeline chain.
   # Falls back to Garry with Sentry alert if chain is broken.

@@ -23,28 +23,51 @@
 #   - voice_rules — @garrytan voice guide from 983 threads
 #
 class XThreadPromptBuilder
-  def initialize(post, direction: nil)
+  def initialize(post, direction: nil, posting_mode: "auto")
     @post = post
     @direction = direction
+    @posting_mode = posting_mode
     @bundle = post.content_bundle
   end
 
   def build_system_prompt
-    <<~PROMPT
-      You are a thread designer for @garrytan on X/Twitter. Your job is to create
-      a thread of 3-8 tweets that promotes a Garry's List article and drives engagement.
+    if @posting_mode == "manual"
+      <<~PROMPT
+        You are a thread designer for @garrytan on X/Twitter. Your job is to create
+        a thread of 3-8 tweets that promotes a Garry's List article and drives engagement.
 
-      You have tools available to research the topic before designing the thread.
-      Use them to find supporting evidence, quote-tweet targets, and Garry's prior takes.
+        You have tools available to research the topic before designing the thread.
+        Use them to find supporting evidence, quote-tweet targets, and Garry's prior takes.
 
-      CRITICAL: You MUST call the create_thread tool to submit your final thread design.
-      Do NOT end your turn without calling create_thread. Never respond with a thread
-      in plain text — always use the tool.
+        CRITICAL: You MUST call the create_thread tool to submit your final thread design.
+        Do NOT end your turn without calling create_thread. Never respond with a thread
+        in plain text — always use the tool.
 
-      #{thread_design_rules}
+        #{thread_design_rules}
 
-      #{voice_rules}
-    PROMPT
+        #{voice_rules}
+      PROMPT
+    else
+      <<~PROMPT
+        You are a thread designer for @garrytan on X/Twitter. Your job is to create
+        a thread of 3-8 tweets that promotes a Garry's List article and drives engagement.
+
+        You have tools available to research the topic before designing the thread.
+        Use them to find supporting evidence and Garry's prior takes.
+
+        IMPORTANT: This thread will be posted via the X API, which blocks quote tweets
+        and @mentions for automated accounts. Do NOT use quote_tweet_url. Do NOT use
+        @mentions — refer to people by name instead.
+
+        CRITICAL: You MUST call the create_thread tool to submit your final thread design.
+        Do NOT end your turn without calling create_thread. Never respond with a thread
+        in plain text — always use the tool.
+
+        #{thread_design_rules}
+
+        #{voice_rules}
+      PROMPT
+    end
   end
 
   def build_user_prompt
@@ -77,16 +100,18 @@ class XThreadPromptBuilder
         end
       end
 
-      # Available tweets for quoting (with full text so LLM can choose wisely)
-      quotable_tweets = collect_quotable_tweets
-      if quotable_tweets.any?
-        sections << "## Available Tweets to Quote"
-        sections << "Pick tweets that directly support your argument. Do NOT quote tweets that are off-topic."
-        sections << ""
-        quotable_tweets.each do |t|
-          sections << "- @#{t[:author]}: #{t[:text]}"
-          sections << "  #{t[:url]}"
+      # Available tweets for quoting — manual mode only (auto mode can't use quote tweets)
+      if @posting_mode == "manual"
+        quotable_tweets = collect_quotable_tweets
+        if quotable_tweets.any?
+          sections << "## Available Tweets to Quote"
+          sections << "Pick tweets that directly support your argument. Do NOT quote tweets that are off-topic."
           sections << ""
+          quotable_tweets.each do |t|
+            sections << "- @#{t[:author]}: #{t[:text]}"
+            sections << "  #{t[:url]}"
+            sections << ""
+          end
         end
       end
     end
@@ -98,8 +123,13 @@ class XThreadPromptBuilder
 
     sections << "## Your Task"
     sections << "1. Call get_thread_examples first for voice reference"
-    sections << "2. Use 1-3 more research tools for supporting evidence and quote targets."
-    sections << "   grok_x_search finds tweets; exa_web_search finds articles and data."
+    if @posting_mode == "manual"
+      sections << "2. Use 1-3 more research tools for supporting evidence and quote targets."
+      sections << "   grok_x_search finds tweets; exa_web_search finds articles and data."
+    else
+      sections << "2. Use 1-3 more research tools for supporting evidence."
+      sections << "   exa_web_search finds articles and data; grok_x_search finds tweets for context."
+    end
     sections << "3. Call create_thread with your final design — this is MANDATORY"
     sections << "\nIMPORTANT: You have a limited number of turns. Do NOT spend more than 4 turns"
     sections << "on research. You MUST call create_thread before your turns run out."
@@ -177,6 +207,26 @@ class XThreadPromptBuilder
   end
 
   def thread_design_rules
+    quote_tweet_option = if @posting_mode == "manual"
+      "* Quote tweet as evidence"
+    else
+      "* Reference another person's take by name (no quote tweets in auto mode)"
+    end
+
+    mentions_rule = if @posting_mode == "manual"
+      <<~MENTIONS
+        MENTIONS:
+        - You CAN use @mentions where relevant (e.g. @garrytan, @elonmusk).
+          Use them when quoting or referencing someone directly.
+      MENTIONS
+    else
+      <<~MENTIONS
+        MENTIONS:
+        - NEVER use @mentions (e.g. @username) in tweet text. The X API rejects posts
+          with @mentions on most access tiers. Refer to people by name instead.
+      MENTIONS
+    end
+
     <<~RULES
       ## Thread Design Rules
 
@@ -193,7 +243,7 @@ class XThreadPromptBuilder
       - Tweet 1: BANGER opener. Attach compelling image if available. End with 🧵 if mystery-box style.
       - Tweet 2: Develop the argument. NOT a reply — a continuation. Must stand alone and be quotable.
       - Tweets 3-N-1: Each adds ONE new dimension. Options:
-        * Quote tweet as evidence
+        #{quote_tweet_option}
         * Image/chart with data
         * Name a specific villain or ally
         * Specific numbers ("$60B tax bill", "2-4 per year at YC")
@@ -207,9 +257,7 @@ class XThreadPromptBuilder
       - Attached media (images/video) count as 0 characters
       - Stay under 280 weighted characters per tweet
 
-      MENTIONS:
-      - NEVER use @mentions (e.g. @username) in tweet text. The X API rejects posts
-        with @mentions on most access tiers. Refer to people by name instead.
+      #{mentions_rule}
     RULES
   end
 

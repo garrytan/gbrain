@@ -41,6 +41,8 @@
             <th>Tweets</th>
             <th>Generation</th>
             <th>Scheduled</th>
+            <th>Posted</th>
+            <th>Org</th>
             <th>Created</th>
             <th></th>
           </tr>
@@ -48,11 +50,34 @@
         <tbody>
           <% @x_threads.each do |thread| %>
             <tr>
-              <td><%= link_to thread.post.title, admin_post_path(thread.post), class: "admin-link" %></td>
+              <td>
+                <%= link_to thread.post.title, admin_post_path(thread.post), class: "admin-link" %>
+                <% if thread.stale? %>
+                  <span class="admin-badge admin-badge--warning" style="font-size: 10px; margin-left: 4px;">stale</span>
+                <% end %>
+              </td>
               <td><%= status_badge.call(thread.status) %></td>
               <td><%= thread.tweets.length %></td>
               <td><%= gen_badge.call(thread.generation_status) %></td>
               <td class="admin-text-muted"><%= thread.scheduled_at ? thread.scheduled_at.strftime("%b %d %I:%M %p") : "—" %></td>
+              <td class="admin-text-muted">
+                <% if thread.posted? && thread.posted_at %>
+                  <%= link_to time_ago_in_words(thread.posted_at) + " ago", thread.thread_url, target: "_blank", class: "admin-link" %>
+                <% else %>
+                  —
+                <% end %>
+              </td>
+              <td class="admin-text-muted">
+                <% if thread.org_status == "posted" && thread.org_thread_url.present? %>
+                  <%= link_to "Posted ↗", thread.org_thread_url, target: "_blank", class: "admin-link", style: "font-size: 12px;" %>
+                <% elsif thread.org_status == "failed" %>
+                  <span class="admin-badge admin-badge--danger" style="font-size: 10px;">Failed</span>
+                <% elsif thread.post_to_org %>
+                  <span class="admin-text-muted" style="font-size: 12px;">Pending</span>
+                <% else %>
+                  —
+                <% end %>
+              </td>
               <td class="admin-text-muted"><%= time_ago_in_words(thread.created_at) %> ago</td>
               <td style="white-space: nowrap; text-align: right;">
                 <% if thread.posted? && thread.thread_url %>
@@ -76,6 +101,9 @@
             <div class="flex items-center gap-2">
               <%= status_badge.call(thread.status) %>
               <span class="admin-text-muted" style="font-size: 12px;"><%= thread.tweets.length %> tweets</span>
+              <% if thread.stale? %>
+                <span class="admin-badge admin-badge--warning" style="font-size: 10px;">stale</span>
+              <% end %>
             </div>
             <% if thread.posted? && thread.thread_url %>
               <%= link_to "View on X ↗", thread.thread_url, target: "_blank", class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
@@ -90,6 +118,12 @@
                 <%= time_ago_in_words(thread.created_at) %> ago
                 <% if thread.scheduled_at %>
                   · Sched: <%= thread.scheduled_at.strftime("%b %d %I:%M %p") %>
+                <% end %>
+                <% if thread.posted? && thread.posted_at %>
+                  · Posted <%= time_ago_in_words(thread.posted_at) %> ago
+                <% end %>
+                <% if thread.org_status == "posted" && thread.org_thread_url.present? %>
+                  · <%= link_to "@garryslist ↗", thread.org_thread_url, target: "_blank", class: "admin-link", style: "font-size: 12px;" %>
                 <% end %>
               </div>
             </div>

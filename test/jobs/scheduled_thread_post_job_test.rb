@@ -30,9 +30,9 @@ class ScheduledThreadPostJobTest < ActiveSupport::TestCase
   test "continues processing when one thread enqueue fails" do
     @scheduled_thread.update!(scheduled_at: 1.minute.ago)
 
-    # Create a second ready thread
+    # Create a second ready thread (use a post without existing non-failed threads)
     second_thread = XThread.create!(
-      post: posts(:secondary_post),
+      post: posts(:archived_post),
       created_by: users(:admin_user),
       status: "scheduled",
       scheduled_at: 1.minute.ago,

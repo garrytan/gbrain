@@ -55,7 +55,7 @@ module ToolCallingLoop
     final_response = nil
     accumulated_content = ""
     tool_call_log = []
-    tool_defs = tool_classes.map(&:to_tool_definition)
+    tool_defs = respond_to?(:loop_tool_definitions, true) ? loop_tool_definitions : tool_classes.map(&:to_tool_definition)
     @_document_context_map = {}  # title → context from document blocks (for citation resolution)
 
     loop do

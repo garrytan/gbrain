@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.15.1.0] - 2026-03-07
 
 ### Added
+- **Two-mode X thread generation** — Auto mode (default) generates API-safe threads with no @mentions or quote tweets for automated posting via X API. Manual mode generates optimal tweetstorms with @mentions and quote tweets for copy-and-paste posting. Mode is set at generation time so the LLM gets different instructions for each mode.
+- **Mode toggle in thread designer** — Segmented control in sidebar to switch between Auto Post and Manual Copy modes. Switching triggers thread regeneration with mode-appropriate prompts.
+- **Copy Thread button** — Manual mode threads show a "Copy Thread" button that formats tweets as "1/N" numbered text for clipboard pasting into X.
+- **`no_quote_tweets` eval expectation** — New structural check ensures auto mode threads never contain quote_tweet_url fields.
 - **3-provider progressive source finder** — "Find Sources" now runs Perplexity (web), Exa (search), and Captain (newspapers) in parallel. Results appear progressively as each provider resolves (~2s for first results). Cross-provider URL dedup prevents duplicates.
 - **Groq clustering** — After all providers resolve, Groq (Llama 3.3 70B, ~1.2s) clusters articles into scored editorial story angles using the ClusterBriefingTool schema. Falls back to flat provider-grouped results if Groq fails.
 - **GroqClusterService** — Standalone service for fast editorial clustering via Groq's OpenAI-compatible API. Retry once on transient errors. Returns nil on any failure for graceful degradation.
@@ -19,7 +23,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Provider badges** — Flat clusters show provider label pills (Web, Search, Newspapers) in the admin UI.
 - **Groq API smoke test** — 4 tests verifying API connectivity, clustering quality, article separation, and latency benchmarks (<5s).
 
+### Changed
+- **Mode-aware prompt pipeline** — `XThreadPromptBuilder`, `CreateThreadTool`, `XThreadDesignerService`, and `ContentAtomMinerService` all accept `posting_mode` to conditionally include/exclude quote tweet instructions, tool schema fields, and atom extraction.
+- **Posting service guard** — `XThreadPostingService` rejects manual mode threads with a clear error. Auto-approve of draft posts runs before the guard so drafts always get approved.
+- **Eval runner** — Supports `posting_mode` in YAML test cases and includes it in cache keys.
+
 ## [1.15.0.0] - 2026-03-07
+
+### Added
+- **Org account dual-posting** — X threads can now also post to the @garryslist org account. New "Also post to @garryslist" checkbox (default: on) in both thread designer and quick compose. Org posting is fully isolated — personal posting succeeds even if org fails. Org OAuth flow with admin-only guard at `/auth/x/org`.
+- **Phase 4 auto-generation** — X threads are auto-generated after post generation completes (non-fatal). Uses `XThreadAutoDesignJob` with content hash staleness detection so threads regenerate only when actual post content changes, not metadata updates.
+- **AdminBar X posting status tracking** — Social section now shows real-time thread status: draft (with tweet count), scheduled (with countdown + editable time), posting (spinner), posted (linked to actual X URL with time), and failed (with error + retry). Includes staleness warning when post content changed since thread generation, with one-click regenerate.
+- **Org posting status in AdminBar and thread index** — Shows org post status (posted with link, failed, pending) in both AdminBar and X Threads admin index page.
 
 ### Changed
 - **Perplexity-powered source finder** — Replaced Exa + Haiku LLM clustering with Perplexity Sonar for the "Find Sources" feature in admin post editor. Perplexity does web search + editorial synthesis in a single API call, running in parallel with Captain newspaper archives. Parallel metadata fetch (og:title) for citation URLs. Total latency drops from ~8-13s to ~3-5s.
@@ -27,6 +42,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Unified PostSourceFinderService pipeline** — Removed duplicate `search!`/`standalone_search!` methods. Single pipeline: Perplexity + Captain in parallel → metadata fetch → deterministic assembly.
 - **Simplified PostSourceSearchJob** — Removed "clustering" status from lifecycle. Updated error rescue from ExaService to PerplexityService error classes.
 - **Frontend cleanup** — Removed "Clustering..." status from AdminBar search polling.
+- **X Threads index page** — Added Posted column (linked to X URL), Org column (status with links), and stale badge indicators.
+- **Schedule validation** — `schedule!` and `reschedule!` enforce 5-minute minimum lead time.
+- **Thread supersede on re-create** — Creating or quick-composing a new X thread for a post that already has one marks the old thread as failed ("Superseded") before creating the new one, enforced by a unique partial index.
+
+### Fixed
+- **Staleness false positives** — Thread staleness now uses SHA256 content hash instead of timestamp comparison, eliminating false warnings from post status changes (approve, archive) that don't modify content.
 
 ### Removed
 - **ExaService dependency in source finder** — ExaService is no longer used by PostSourceFinderService (still used by NewsScan and chat tools).

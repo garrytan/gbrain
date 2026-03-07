@@ -333,7 +333,7 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
 
   # ─── Quote tweet in create_tweet call ──────────────────────────
 
-  test "passes quote_tweet_id when tweet has quote_tweet_url" do
+  test "does not pass quote_tweet_id even when tweet has quote_tweet_url" do
     tweets = @draft_thread.tweets.deep_dup
     tweets[1]["quote_tweet_url"] = "https://x.com/elonmusk/status/9876543210"
     @draft_thread.update!(tweets: tweets)
@@ -352,10 +352,10 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     service.stubs(:fetch_oauth_token!).returns("test_token")
     service.post!
 
-    # Second tweet should have quote_tweet_id
-    assert_equal "9876543210", create_calls[1][:quote_tweet_id]
-    # First and third should not
-    assert_nil create_calls[0][:quote_tweet_id]
+    # X API blocks quote_tweet_id for automated accounts — should never be passed
+    create_calls.each_with_index do |call, i|
+      assert_nil call[:quote_tweet_id], "Tweet #{i} should not have quote_tweet_id"
+    end
   end
 
   # ─── Missing media errors (fail-fast, not silent skip) ────────
@@ -629,6 +629,113 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert_match(/not published/, result.last_error)
   end
 
+  # ─── Always auto-approve (unconditional, all flows) ────────────
+
+  test "always auto-approves draft post even without auto_approve_post flag" do
+    draft_post = posts(:draft_post)
+    thread = XThread.create!(
+      post: draft_post,
+      created_by: users(:admin_user),
+      tweets: [{ "position" => 0, "text" => "Test tweet\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: false,
+      generation_status: "generated"
+    )
+    thread.update_column(:status, "draft")
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "always_001", "text" => "posted" } }
+    )
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    draft_post.reload
+    assert_equal "published", draft_post.status
+    assert draft_post.published_at.present?
+    assert draft_post.approved_at.present?
+  end
+
+  test "scheduled thread with draft post auto-approves before posting" do
+    draft_post = posts(:draft_post)
+    thread = XThread.create!(
+      post: draft_post,
+      created_by: users(:admin_user),
+      tweets: [{ "position" => 0, "text" => "Scheduled tweet\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: false,
+      generation_status: "generated",
+      scheduled_at: 1.hour.from_now
+    )
+    thread.update_column(:status, "scheduled")
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "sched_001", "text" => "posted" } }
+    )
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    draft_post.reload
+    assert_equal "published", draft_post.status
+  end
+
+  test "fails for rejected post without auto_approve_post flag" do
+    rejected_post = posts(:rejected_post)
+    thread = XThread.create!(
+      post: rejected_post,
+      created_by: users(:admin_user),
+      tweets: [{ "position" => 0, "text" => "Test\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: false,
+      generation_status: "generated"
+    )
+    thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+    assert_equal "failed", result.status
+    assert_match(/not published/, result.last_error)
+  end
+
+  test "fails for archived post without auto_approve_post flag" do
+    archived_post = posts(:archived_post)
+    thread = XThread.create!(
+      post: archived_post,
+      created_by: users(:admin_user),
+      tweets: [{ "position" => 0, "text" => "Test\n\nhttps://garryslist.org/posts/test" }],
+      auto_approve_post: false,
+      generation_status: "generated"
+    )
+    thread.update_column(:status, "draft")
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+    assert_equal "failed", result.status
+    assert_match(/not published/, result.last_error)
+  end
+
+  test "already published posts are unaffected by always-approve" do
+    thread = x_threads(:draft_thread) # uses published_post
+    thread.update_column(:auto_approve_post, false)
+
+    original_published_at = thread.post.published_at
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "noop_001", "text" => "posted" } }
+    )
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    thread.post.reload
+    assert_equal original_published_at.to_i, thread.post.published_at.to_i
+  end
+
   test "raises if post not published after auto-approve attempt" do
     # hidden post: not draft, not published
     hidden_post = posts(:hidden_post) rescue posts(:archived_post)
@@ -647,5 +754,66 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     result = service.post!
     assert_equal "failed", result.status
     assert_match(/not published/, result.last_error)
+  end
+
+  # ─── Manual mode guard ───────────────────────────────────────────
+
+  test "rejects manual mode threads — error raised before transition" do
+    @draft_thread.update_column(:posting_mode, "manual")
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    # The error is raised before transition_to_posting!, so the rescue
+    # catches it but doesn't mark_failed! (thread stays draft).
+    # No tweets are sent.
+    XApiService.any_instance.expects(:create_tweet).never
+
+    result = service.post!
+    # Thread stays draft since transition never happened
+    assert_equal "draft", result.status
+  end
+
+  test "auto-approves draft post before manual mode guard runs" do
+    draft_post = posts(:draft_post)
+    thread = XThread.create!(
+      post: draft_post,
+      created_by: users(:admin_user),
+      tweets: [
+        { "position" => 0, "text" => "First tweet" },
+        { "position" => 1, "text" => "Second tweet" },
+        { "position" => 2, "text" => "Last tweet https://garryslist.org/posts/test" }
+      ],
+      status: "draft",
+      posting_mode: "manual"
+    )
+
+    service = XThreadPostingService.new(thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    service.post!
+
+    # The draft post was auto-approved before the manual mode guard
+    draft_post.reload
+    assert_equal "published", draft_post.status
+    assert draft_post.published_at.present?
+  end
+
+  test "auto mode threads post successfully" do
+    @draft_thread.update_column(:posting_mode, "auto")
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+
+    result = service.post!
+    assert_equal "posted", result.status
   end
 end

@@ -56,6 +56,7 @@ class XThreadDesignerService
     @x_thread = x_thread
     @post = x_thread.post
     @direction = direction || x_thread.direction
+    @posting_mode = x_thread.posting_mode || "auto"
     @grok_service = GrokSearchService.new
     @exa_service = ExaService.new
     @llm = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS)
@@ -77,7 +78,7 @@ class XThreadDesignerService
     response = @llm.chat(
       system: system_prompt,
       messages: [{ role: "user", content: user_prompt }],
-      tools: [XThreadTools::CreateThreadTool.to_tool_definition],
+      tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode)],
       thinking: { type: "enabled", budget_tokens: 10_000 },
       max_tokens: 16_000
     )
@@ -101,7 +102,7 @@ class XThreadDesignerService
           { role: "assistant", content: response[:content].to_s },
           { role: "user", content: "You MUST call the create_thread tool now with your thread design." }
         ],
-        tools: [XThreadTools::CreateThreadTool.to_tool_definition],
+        tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode)],
         thinking: { type: "enabled", budget_tokens: 10_000 },
         max_tokens: 16_000
       )
@@ -123,7 +124,8 @@ class XThreadDesignerService
         tweets: thread_data[:tweets],
         generation_status: "generated",
         generation_response: "Assembled from #{atoms.length} atoms. Rationale: #{thread_data[:rationale]}",
-        generated_at: Time.current
+        generated_at: Time.current,
+        source_content_hash: @post.structured_content.present? ? Digest::SHA256.hexdigest(@post.structured_content.to_json) : nil
       )
       log "[XThreadDesignerService:#{@x_thread.id}].assemble! - success, #{thread_data[:tweets].length} tweets"
     else
@@ -153,7 +155,7 @@ class XThreadDesignerService
 
     @x_thread.update!(generation_status: "generating")
 
-    prompt_builder = XThreadPromptBuilder.new(@post, direction: @direction)
+    prompt_builder = XThreadPromptBuilder.new(@post, direction: @direction, posting_mode: @posting_mode)
     system_prompt = prompt_builder.build_system_prompt
     user_prompt = prompt_builder.build_user_prompt
 
@@ -163,7 +165,7 @@ class XThreadDesignerService
         atom = atom.with_indifferent_access
         line = "#{i + 1}. [#{atom[:type]}] #{atom[:content]}"
         line += " (Media ID: #{atom[:media_id]})" if atom[:media_id].present?
-        line += " (Quote: #{atom[:quote_tweet_url]})" if atom[:quote_tweet_url].present?
+        line += " (Quote: #{atom[:quote_tweet_url]})" if atom[:quote_tweet_url].present? && @posting_mode == "manual"
         line
       end
 
@@ -210,7 +212,7 @@ class XThreadDesignerService
       nudge_response = @llm.chat(
         messages: nudge_messages,
         system: @system_prompt,
-        tools: [XThreadTools::CreateThreadTool.to_tool_definition]
+        tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode)]
       )
 
       if nudge_response[:tool_use].present?
@@ -240,7 +242,8 @@ class XThreadDesignerService
         generation_status: "generated",
         generation_response: result[:content].to_s + "\n\nRationale: #{thread_data[:rationale]}",
         generated_at: Time.current,
-        tool_call_log: telemetry
+        tool_call_log: telemetry,
+        source_content_hash: @post.structured_content.present? ? Digest::SHA256.hexdigest(@post.structured_content.to_json) : nil
       )
       log "[XThreadDesignerService:#{@x_thread.id}].design! - success, #{thread_data[:tweets].length} tweets (#{duration_ms}ms)"
     else
@@ -280,6 +283,17 @@ class XThreadDesignerService
     ]
   end
 
+  # Override tool definitions to pass posting_mode to CreateThreadTool
+  def loop_tool_definitions
+    tool_classes.map do |tc|
+      if tc == XThreadTools::CreateThreadTool
+        tc.to_tool_definition(posting_mode: @posting_mode)
+      else
+        tc.to_tool_definition
+      end
+    end
+  end
+
   def loop_system_prompt
     @system_prompt
   end
@@ -307,7 +321,9 @@ class XThreadDesignerService
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = if tool_class
-        tool = tool_class.new(user: loop_user)
+        tool_kwargs = { user: loop_user }
+        tool_kwargs[:posting_mode] = @posting_mode if tool_class == XThreadTools::CreateThreadTool
+        tool = tool_class.new(**tool_kwargs)
         # Inject shared service instances for search tools
         tool.grok_service = @grok_service if tool.respond_to?(:grok_service=)
         tool.exa_service = @exa_service if tool.respond_to?(:exa_service=)
@@ -336,7 +352,7 @@ class XThreadDesignerService
   # ─── Assemble prompt building ──────────────────────────────
 
   def build_assemble_system_prompt
-    prompt_builder = XThreadPromptBuilder.new(@post)
+    prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode)
     examples = XThreadTools::GetThreadExamplesTool.new(user: @x_thread.created_by).call({})
 
     <<~PROMPT
@@ -352,6 +368,8 @@ class XThreadDesignerService
 
       IRON RULE: The last tweet MUST include the article URL (https://garryslist.org/posts/...).
       The entire point of the thread is driving traffic to our article. No exceptions.
+
+      #{assemble_mode_rules}
 
       You MUST call the create_thread tool with your final thread.
 
@@ -378,7 +396,7 @@ class XThreadDesignerService
   end
 
   def build_assemble_prompt(atoms)
-    prompt_builder = XThreadPromptBuilder.new(@post)
+    prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode)
 
     sections = []
     sections << "## Article\n"
@@ -396,7 +414,7 @@ class XThreadDesignerService
       atom = atom.with_indifferent_access
       line = "#{i + 1}. [#{atom[:type]}] #{atom[:content]}"
       line += " (Media ID: #{atom[:media_id]})" if atom[:media_id].present?
-      line += " (Quote: #{atom[:quote_tweet_url]})" if atom[:quote_tweet_url].present?
+      line += " (Quote: #{atom[:quote_tweet_url]})" if atom[:quote_tweet_url].present? && @posting_mode == "manual"
       sections << line
     end
     sections << ""
@@ -424,8 +442,14 @@ class XThreadDesignerService
     sections << "- Shorter tweets hit harder. Stay under 280 weighted chars."
     sections << "- Hook tweet (tweet 1) should be SHORT and punchy — one claim, one number, or one image"
     sections << "- Last tweet: punchy CTA + article URL: #{@post.article_url}"
-    sections << "- Set media_content_media_ids for image atoms, quote_tweet_url for quote tweets"
-    sections << "- IRON RULE: Each quote tweet URL and each image appears in exactly ONE tweet — never duplicate"
+    if @posting_mode == "manual"
+      sections << "- Set media_content_media_ids for image atoms, quote_tweet_url for quote tweets"
+      sections << "- IRON RULE: Each quote tweet URL and each image appears in exactly ONE tweet — never duplicate"
+    else
+      sections << "- Set media_content_media_ids for image atoms"
+      sections << "- Do NOT use quote_tweet_url (X API blocks it for automated accounts)"
+      sections << "- IRON RULE: Each image appears in exactly ONE tweet — never duplicate"
+    end
     sections << ""
     sections << "Call create_thread when done."
 
@@ -436,6 +460,28 @@ class XThreadDesignerService
     sections.join("\n")
   end
 
+  def assemble_mode_rules
+    if @posting_mode == "manual"
+      <<~RULES
+        MENTIONS & QUOTES:
+        - You CAN use @mentions where relevant (e.g. @garrytan, @elonmusk). Use them when
+          quoting or referencing someone directly — they make tweets feel authentic.
+        - You CAN use quote_tweet_url to quote another tweet as supporting evidence.
+        - Make the thread feel like a real person wrote it — @mentions and quote tweets
+          are what distinguish a great tweetstorm from a generic blog summary.
+      RULES
+    else
+      <<~RULES
+        API RESTRICTIONS (non-negotiable):
+        - NEVER use @mentions (e.g. @username) in tweet text. The X API rejects posts with
+          @mentions on most access tiers. Refer to people by name instead (e.g. "Elon Musk"
+          not "@elonmusk", "Garry Tan" not "@garrytan").
+        - NEVER use quote_tweet_url. The X API blocks quote tweets for automated accounts.
+          Instead, reference other people's takes by describing what they said.
+      RULES
+    end
+  end
+
   # Auto-populate media IDs and quote URLs from atoms onto generated tweets.
   # This is a FALLBACK — if the LLM already set media_content_media_ids or
   # quote_tweet_url on a tweet, we respect those and skip heuristic matching.
@@ -444,10 +490,8 @@ class XThreadDesignerService
 
     # For image atoms, attach media_id to tweets that reference them
     image_atoms = (atoms_by_type["image"] || []).select { |a| (a["media_id"] || a[:media_id]).present? }
-    quote_atoms = (atoms_by_type["quote_tweet"] || []).select { |a| (a["quote_tweet_url"] || a[:quote_tweet_url]).present? }
 
     # IRON RULE: Track used URLs/media to prevent duplicates across tweets
-    used_quote_urls = Set.new(tweets.filter_map { |t| t["quote_tweet_url"] })
     used_media_ids = Set.new(tweets.flat_map { |t| t["media_content_media_ids"] || [] })
 
     tweets.each do |tweet|
@@ -467,17 +511,26 @@ class XThreadDesignerService
           end
         end
       end
+    end
 
-      # Skip quote enrichment if LLM already set quote URL
-      unless tweet["quote_tweet_url"].present?
-        quote_atoms.each do |atom|
-          content = (atom["content"] || atom[:content]).to_s.downcase
-          key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
-          if key_words.any? && key_words.any? { |w| text.include?(w) }
-            url = atom["quote_tweet_url"] || atom[:quote_tweet_url]
-            next if used_quote_urls.include?(url)
-            tweet["quote_tweet_url"] = url
-            used_quote_urls.add(url)
+    # Quote tweet enrichment — manual mode only (auto mode can't use quote tweets)
+    if @posting_mode == "manual"
+      quote_atoms = (atoms_by_type["quote_tweet"] || []).select { |a| (a["quote_tweet_url"] || a[:quote_tweet_url]).present? }
+      used_quote_urls = Set.new(tweets.filter_map { |t| t["quote_tweet_url"] })
+
+      tweets.each do |tweet|
+        text = tweet["text"].to_s.downcase
+
+        unless tweet["quote_tweet_url"].present?
+          quote_atoms.each do |atom|
+            content = (atom["content"] || atom[:content]).to_s.downcase
+            key_words = content.split(/\s+/).select { |w| w.length > 4 }.first(3)
+            if key_words.any? && key_words.any? { |w| text.include?(w) }
+              url = atom["quote_tweet_url"] || atom[:quote_tweet_url]
+              next if used_quote_urls.include?(url)
+              tweet["quote_tweet_url"] = url
+              used_quote_urls.add(url)
+            end
           end
         end
       end
@@ -534,15 +587,17 @@ class XThreadDesignerService
     rationale = input["thread_rationale"] || input[:thread_rationale] || ""
 
     formatted_tweets = tweets.each_with_index.map do |t, i|
-      {
+      tweet = {
         "position" => i,
         "text" => t["text"] || t[:text] || "",
         "media_content_media_ids" => t["media_content_media_ids"] || t[:media_content_media_ids] || [],
-        "quote_tweet_url" => t["quote_tweet_url"] || t[:quote_tweet_url],
         "card_url" => t["card_url"] || t[:card_url],
         "x_tweet_id" => nil,
         "posted_at" => nil
       }
+      # Only include quote_tweet_url in manual mode
+      tweet["quote_tweet_url"] = t["quote_tweet_url"] || t[:quote_tweet_url] if @posting_mode == "manual"
+      tweet
     end
 
     { tweets: formatted_tweets, rationale: rationale }

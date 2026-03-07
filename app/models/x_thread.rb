@@ -36,6 +36,7 @@ class XThread < ApplicationRecord
 
   STATUSES = %w[draft scheduled posting posted failed cancelled].freeze
   GENERATION_STATUSES = %w[generating generated failed].freeze
+  POSTING_MODES = %w[auto manual].freeze
 
   # Shared voice rules for all X thread LLM prompts (designer, editor, prompt builder).
   # Single source of truth — update here, propagates everywhere.
@@ -73,6 +74,7 @@ class XThread < ApplicationRecord
 
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }, allow_nil: true
+  validates :posting_mode, inclusion: { in: POSTING_MODES }
   validates :tweets, presence: true, unless: -> { draft? && tweets == [] }
   validate :status_transition_valid, if: :status_changed?
 
@@ -96,12 +98,25 @@ class XThread < ApplicationRecord
   def failed?() = status == "failed"
   def cancelled?() = status == "cancelled"
 
+  # ─── Posting Mode Predicates ────────────────────────────────
+
+  def auto_mode?() = posting_mode == "auto"
+  def manual_mode?() = posting_mode == "manual"
+
   # ─── State Transitions ──────────────────────────────────────
+
+  MIN_SCHEDULE_LEAD = 5.minutes
 
   def schedule!(time)
     raise_invalid_transition!("scheduled") unless draft?
-    raise ArgumentError, "Cannot schedule in the past" if time <= Time.current
+    raise ArgumentError, "Must be at least 5 minutes in the future" if time < MIN_SCHEDULE_LEAD.from_now
     update!(status: "scheduled", scheduled_at: time)
+  end
+
+  def reschedule!(time)
+    raise ArgumentError, "Can only reschedule scheduled threads" unless scheduled?
+    raise ArgumentError, "Must be at least 5 minutes in the future" if time < MIN_SCHEDULE_LEAD.from_now
+    update!(scheduled_at: time)
   end
 
   def unschedule!
@@ -156,7 +171,11 @@ class XThread < ApplicationRecord
       posted_at: nil,
       last_error: nil,
       error_count: 0,
-      posted_by: nil
+      posted_by: nil,
+      org_root_tweet_id: nil,
+      org_posted_at: nil,
+      org_status: nil,
+      org_last_error: nil
     )
   end
 
@@ -170,8 +189,24 @@ class XThread < ApplicationRecord
   # Uses posted_by user's X uid for the URL; falls back to "i" (X's generic redirect).
   def thread_url
     return nil unless root_tweet_id.present?
-    x_username = (posted_by || created_by)&.social_connections&.active&.x&.first&.uid
+    x_username = (posted_by || created_by)&.social_connections&.active&.personal&.x&.first&.uid
     "https://x.com/#{x_username || 'i'}/status/#{root_tweet_id}"
+  end
+
+  # URL of the org-account thread on X (if dual-posted).
+  def org_thread_url
+    return nil unless org_root_tweet_id.present?
+    org_conn = find_org_social_connection
+    "https://x.com/#{org_conn&.uid || 'i'}/status/#{org_root_tweet_id}"
+  end
+
+  # Whether the post content has changed since this thread was generated.
+  # Uses content hash to avoid false positives from metadata-only updates.
+  def stale?
+    return false unless source_content_hash.present?
+    return false unless post.structured_content.present?
+    current_hash = Digest::SHA256.hexdigest(post.structured_content.to_json)
+    current_hash != source_content_hash
   end
 
   # Tweets that have been posted (have x_tweet_id)
@@ -245,6 +280,12 @@ class XThread < ApplicationRecord
       error_count: error_count,
       atoms: atoms,
       avatar_url: posting_avatar_url,
+      posting_mode: posting_mode,
+      post_to_org: post_to_org,
+      org_status: org_status,
+      org_thread_url: org_thread_url,
+      org_last_error: org_last_error,
+      stale: stale?,
       created_at: created_at.iso8601,
       updated_at: updated_at.iso8601
     }
@@ -256,7 +297,15 @@ class XThread < ApplicationRecord
   # Falls back to created_by if posted_by hasn't been set yet (draft threads).
   def posting_avatar_url
     poster = posted_by || created_by
-    poster&.social_connections&.active&.x&.first&.profile_image_url
+    poster&.social_connections&.active&.personal&.x&.first&.profile_image_url
+  end
+
+  # Find the org's active X social connection (for dual-posting).
+  # Uses the Garry's List org via XAccount.garry_account.
+  def find_org_social_connection
+    org = XAccount.garry_account&.organization
+    return nil unless org
+    org.social_connections.active.x.first
   end
 
   # Valid forward transitions

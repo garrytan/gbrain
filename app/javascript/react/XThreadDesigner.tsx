@@ -57,6 +57,12 @@ interface XThread {
   error_count: number;
   atoms: Record<string, unknown>[];
   avatar_url: string | null;
+  post_to_org: boolean;
+  org_status: string | null;
+  org_thread_url: string | null;
+  org_last_error: string | null;
+  stale: boolean;
+  posting_mode: 'auto' | 'manual';
   created_at: string;
   updated_at: string;
 }
@@ -210,7 +216,9 @@ const EMPTY_THREAD: XThread = {
   generation_status: null, generation_response: null, generation_prompt: null,
   tool_call_log: null, generated_at: null,
   root_tweet_id: null, thread_url: null, last_error: null, error_count: 0,
-  atoms: [], avatar_url: null, created_at: '', updated_at: '',
+  atoms: [], avatar_url: null, post_to_org: true, org_status: null,
+  org_thread_url: null, org_last_error: null, stale: false,
+  posting_mode: 'auto', created_at: '', updated_at: '',
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────
@@ -749,6 +757,7 @@ function TweetCard({
   tweet, isGenerating, isLast, tweetActionLoading, onTextChange, onDelete, onAddAfter,
   onRegenerate, onRewriteToFit, onSplit, onPaste, onUpload, onRemoveMedia, onQuoteUrlChange,
   quotePreviewData, quotePreviewLoading, dragListeners, avatarUrl, charLimit, copiedId, onCopy,
+  postingMode,
 }: {
   tweet: Tweet;
   isGenerating: boolean;
@@ -771,6 +780,7 @@ function TweetCard({
   charLimit?: number;
   copiedId: string | null;
   onCopy: (text: string, id: string) => void;
+  postingMode?: 'auto' | 'manual';
 }) {
   const isPosted = !!tweet.x_tweet_id;
   const isLocked = isPosted || isGenerating;
@@ -883,8 +893,8 @@ function TweetCard({
             onRemove={(mediaId) => onRemoveMedia(tweet.position, mediaId)}
           />
 
-          {/* Quote tweet preview — auto-detected from tweet text URL */}
-          {detectedQuoteUrl && (
+          {/* Quote tweet preview — auto-detected from tweet text URL (manual mode only) */}
+          {postingMode === 'manual' && detectedQuoteUrl && (
             <QuoteTweetPreview
               url={detectedQuoteUrl}
               data={quotePreviewData.get(detectedQuoteUrl) || null}
@@ -1120,7 +1130,7 @@ function MobileActionBar({ thread, threadStats, isPosting, postDisabled, postNow
         </div>
       )}
 
-      {/* ── Primary CTA: Post Now ── */}
+      {/* ── Primary CTA: Post Now (auto mode only on mobile — manual mode uses sidebar Copy) ── */}
       {(thread.status === 'draft' || thread.status === 'scheduled') && (
         <button
           onClick={onPostNow}
@@ -1211,6 +1221,11 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   const saveVersionRef = useRef(0);
   const [postingElapsed, setPostingElapsed] = useState(0);
   const [resetLoading, setResetLoading] = useState(false);
+  const [postToOrg, setPostToOrg] = useState(true);
+  const [orgConnection, setOrgConnection] = useState<{ connected: boolean; username?: string } | null>(null);
+  const [postingMode, setPostingMode] = useState<'auto' | 'manual'>('auto');
+  const [modeChangeLoading, setModeChangeLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const isGenerating = thread.generation_status === 'generating';
   const isPosting = thread.status === 'posting';
@@ -1349,7 +1364,10 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       const data = await response.json();
       dispatch({ type: 'SET_THREAD', thread: data.thread });
       if (data.x_connection) setXConnection(data.x_connection);
+      if (data.org_connection) setOrgConnection(data.org_connection);
       setDirection(data.thread.direction || '');
+      setPostToOrg(data.thread.post_to_org ?? true);
+      setPostingMode(data.thread.posting_mode || 'auto');
       if (data.thread.scheduled_at) {
         setScheduledAt(data.thread.scheduled_at.slice(0, 16));
       }
@@ -1664,16 +1682,17 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     if (!window.confirm('Post this thread to X now?')) return;
     setPostNowLoading(true);
     try {
-      const data = await apiCall(threadActionUrl('post_now'), 'POST');
+      const data = await apiCall(threadActionUrl('post_now'), 'POST', { post_to_org: postToOrg });
       dispatch({ type: 'SET_THREAD', thread: data.thread });
       if (data.x_connection) setXConnection(data.x_connection);
+      if (data.org_connection) setOrgConnection(data.org_connection);
       showToast('Posting started');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Post failed');
     } finally {
       setPostNowLoading(false);
     }
-  }, [apiCall, threadActionUrl, showToast]);
+  }, [apiCall, threadActionUrl, postToOrg, showToast]);
 
   const handleResetToDraft = useCallback(async () => {
     if (!window.confirm('Reset this thread to draft? This clears all posting data so you can re-post.')) return;
@@ -1689,6 +1708,45 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       setResetLoading(false);
     }
   }, [apiCall, threadActionUrl, showToast]);
+
+  const handleModeChange = useCallback(async (mode: 'auto' | 'manual') => {
+    if (mode === postingMode) return;
+    setModeChangeLoading(true);
+    setPostingMode(mode);
+    try {
+      const res = await fetch(`/admin/x_threads/${thread.id}/update_posting_mode`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ posting_mode: mode }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        dispatch({ type: 'SET_THREAD', thread: data.thread });
+        setPostingMode(data.thread.posting_mode || 'auto');
+      } else {
+        setPostingMode(postingMode);
+        showToast('Failed to update posting mode — please try again');
+      }
+    } catch {
+      setPostingMode(postingMode);
+      showToast('Failed to update posting mode — please try again');
+    } finally {
+      setModeChangeLoading(false);
+    }
+  }, [postingMode, thread.id, csrfToken, showToast]);
+
+  const handleCopyThread = useCallback(() => {
+    const text = [...thread.tweets]
+      .sort((a: Tweet, b: Tweet) => a.position - b.position)
+      .map((t: Tweet, i: number, arr: Tweet[]) => `${i + 1}/${arr.length}\n${t.text}`)
+      .join('\n\n');
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }).catch(() => {
+      showToast('Failed to copy — please copy manually');
+    });
+  }, [thread.tweets, showToast]);
 
   // ─── Thread stats ────────────────────────────────────────────
 
@@ -1797,75 +1855,157 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         )}
       </div>
 
+      {/* Staleness warning */}
+      {thread.stale && (
+        <div style={{ padding: '12px 16px', background: '#78350f', borderBottom: `1px solid ${X_BORDER}`, fontSize: '13px', color: '#fbbf24' }}>
+          Thread may be outdated — post content changed since generation.
+          <button
+            onClick={() => { window.location.href = threadActionUrl('regenerate').replace('.json', ''); }}
+            style={{ marginLeft: '8px', textDecoration: 'underline', cursor: 'pointer', color: 'inherit', background: 'none', border: 'none', font: 'inherit' }}
+          >
+            Regenerate
+          </button>
+        </div>
+      )}
+
+      {/* Posting Mode toggle */}
+      {(thread.status === 'draft' || thread.status === 'scheduled' || thread.status === 'failed') && (
+        <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
+          <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '8px' }}>
+            Posting Mode
+          </div>
+          <div style={{ display: 'flex', gap: '4px' }}>
+            {(['auto', 'manual'] as const).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => handleModeChange(mode)}
+                disabled={isGenerating || modeChangeLoading}
+                style={{
+                  flex: 1, padding: '6px 12px', fontSize: '12px', fontWeight: 600, fontFamily: X_FONT,
+                  borderRadius: '9999px', border: 'none', cursor: (isGenerating || modeChangeLoading) ? 'not-allowed' : 'pointer',
+                  background: postingMode === mode ? X_BLUE : X_BORDER,
+                  color: postingMode === mode ? '#fff' : X_TEXT_SECONDARY,
+                  opacity: (isGenerating || modeChangeLoading) ? 0.5 : 1,
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {mode === 'auto' ? 'Auto Post' : 'Manual Copy'}
+              </button>
+            ))}
+          </div>
+          <div style={{ fontSize: '11px', color: X_TEXT_SECONDARY, marginTop: '6px' }}>
+            {postingMode === 'auto'
+              ? 'API-safe: no @mentions, no quote tweets. Posted via API.'
+              : 'Full features: @mentions + quote tweets. Copy & post manually.'}
+          </div>
+        </div>
+      )}
+
       {/* Actions — draft/scheduled */}
       {(thread.status === 'draft' || thread.status === 'scheduled') && (
         <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
-          {/* Post Now — primary action */}
-          <ActionButton
-            onClick={handlePostNow}
-            loading={postNowLoading}
-            loadingText="Posting..."
-            disabled={postDisabled}
-            className=""
-          >
-            <div style={{
-              width: '100%', padding: '10px', fontSize: '15px', fontWeight: 700, fontFamily: X_FONT,
-              background: X_BLUE, color: '#fff', borderRadius: '9999px', textAlign: 'center',
-              opacity: postDisabled ? 0.5 : 1,
-              cursor: postDisabled ? 'not-allowed' : 'pointer',
-            }}>
-              Post Now
-            </div>
-          </ActionButton>
-
-          {xConnection && (!xConnection.connected || !xConnection.has_valid_token) && (
-            <div style={{ fontSize: '12px', color: '#d97706', marginTop: '8px', textAlign: 'center' }}>
-              <a href={xConnection.account_url} style={{ textDecoration: 'underline', color: 'inherit' }}>
-                Connect X
-              </a>{' '}to enable posting
-            </div>
+          {/* Org posting checkbox (auto mode only) */}
+          {postingMode === 'auto' && orgConnection?.connected && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: X_TEXT_SECONDARY, marginBottom: '12px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={postToOrg}
+                onChange={(e) => setPostToOrg(e.target.checked)}
+                disabled={thread.status === 'posting' || thread.status === 'posted'}
+              />
+              Also post to @{orgConnection.username || 'garryslist'}
+            </label>
           )}
 
-          {/* Schedule section */}
-          <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: `1px solid ${X_BORDER}` }}>
-            <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '8px' }}>
-              Schedule
-            </div>
-            <input
-              type="datetime-local"
-              value={scheduledAt}
-              onChange={(e) => setScheduledAt(e.target.value)}
-              style={{
-                width: '100%', fontSize: '13px', border: `1px solid ${X_BORDER}`, borderRadius: '8px',
-                padding: '8px 10px', background: 'transparent', color: X_TEXT, fontFamily: X_FONT,
-                outline: 'none', colorScheme: 'dark', boxSizing: 'border-box',
-              }}
-              disabled={isGenerating}
-            />
-            <div style={{ marginTop: '8px' }}>
-              {thread.status === 'draft' && (
-                <ActionButton onClick={handleSchedule} loading={scheduleLoading} loadingText="Scheduling..." disabled={isGenerating || !scheduledAt} className="">
-                  <div style={{
-                    width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
-                    background: '#ffd400', color: '#0f1419', borderRadius: '9999px', textAlign: 'center',
-                    opacity: (isGenerating || !scheduledAt) ? 0.5 : 1,
-                  }}>
-                    Schedule
-                  </div>
-                </ActionButton>
+          {/* Post Now — primary action (auto mode only) */}
+          {postingMode === 'auto' && (
+            <>
+              <ActionButton
+                onClick={handlePostNow}
+                loading={postNowLoading}
+                loadingText="Posting..."
+                disabled={postDisabled}
+                className=""
+              >
+                <div style={{
+                  width: '100%', padding: '10px', fontSize: '15px', fontWeight: 700, fontFamily: X_FONT,
+                  background: X_BLUE, color: '#fff', borderRadius: '9999px', textAlign: 'center',
+                  opacity: postDisabled ? 0.5 : 1,
+                  cursor: postDisabled ? 'not-allowed' : 'pointer',
+                }}>
+                  Post Now
+                </div>
+              </ActionButton>
+
+              {xConnection && (!xConnection.connected || !xConnection.has_valid_token) && (
+                <div style={{ fontSize: '12px', color: '#d97706', marginTop: '8px', textAlign: 'center' }}>
+                  <a href={xConnection.account_url} style={{ textDecoration: 'underline', color: 'inherit' }}>
+                    Connect X
+                  </a>{' '}to enable posting
+                </div>
               )}
-              {thread.status === 'scheduled' && (
-                <ActionButton onClick={handleUnschedule} loading={scheduleLoading} loadingText="Unscheduling..." className="">
-                  <div style={{
-                    width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
-                    background: X_BORDER, color: X_TEXT, borderRadius: '9999px', textAlign: 'center',
-                  }}>
-                    Unschedule
-                  </div>
-                </ActionButton>
-              )}
-            </div>
-          </div>
+
+              {/* Schedule section (auto mode only) */}
+              <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: `1px solid ${X_BORDER}` }}>
+                <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '8px' }}>
+                  Schedule
+                </div>
+                <input
+                  type="datetime-local"
+                  value={scheduledAt}
+                  onChange={(e) => setScheduledAt(e.target.value)}
+                  style={{
+                    width: '100%', fontSize: '13px', border: `1px solid ${X_BORDER}`, borderRadius: '8px',
+                    padding: '8px 10px', background: 'transparent', color: X_TEXT, fontFamily: X_FONT,
+                    outline: 'none', colorScheme: 'dark', boxSizing: 'border-box',
+                  }}
+                  disabled={isGenerating}
+                />
+                <div style={{ marginTop: '8px' }}>
+                  {thread.status === 'draft' && (
+                    <ActionButton onClick={handleSchedule} loading={scheduleLoading} loadingText="Scheduling..." disabled={isGenerating || !scheduledAt} className="">
+                      <div style={{
+                        width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
+                        background: '#ffd400', color: '#0f1419', borderRadius: '9999px', textAlign: 'center',
+                        opacity: (isGenerating || !scheduledAt) ? 0.5 : 1,
+                      }}>
+                        Schedule
+                      </div>
+                    </ActionButton>
+                  )}
+                  {thread.status === 'scheduled' && (
+                    <ActionButton onClick={handleUnschedule} loading={scheduleLoading} loadingText="Unscheduling..." className="">
+                      <div style={{
+                        width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
+                        background: X_BORDER, color: X_TEXT, borderRadius: '9999px', textAlign: 'center',
+                      }}>
+                        Unschedule
+                      </div>
+                    </ActionButton>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Copy Thread button (manual mode, draft only) */}
+          {postingMode === 'manual' && thread.status === 'draft' && (
+            <>
+              <button
+                onClick={handleCopyThread}
+                style={{
+                  width: '100%', padding: '10px', fontSize: '15px', fontWeight: 700, fontFamily: X_FONT,
+                  background: '#ffd400', color: '#0f1419', borderRadius: '9999px', textAlign: 'center',
+                  border: 'none', cursor: 'pointer',
+                }}
+              >
+                {copied ? 'Copied!' : 'Copy Thread'}
+              </button>
+              <div style={{ fontSize: '11px', color: X_TEXT_SECONDARY, marginTop: '6px', textAlign: 'center' }}>
+                Copy all tweets to clipboard, then paste into X
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1926,6 +2066,27 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
             >
               View on X &rarr;
             </a>
+          )}
+
+          {/* Org posting status */}
+          {thread.org_status === 'posted' && thread.org_thread_url && (
+            <a
+              href={thread.org_thread_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                display: 'block', padding: '8px', fontSize: '12px', fontFamily: X_FONT,
+                color: X_TEXT_SECONDARY, textAlign: 'center', textDecoration: 'underline',
+                marginBottom: '12px',
+              }}
+            >
+              Also posted to @garryslist &rarr;
+            </a>
+          )}
+          {thread.org_status === 'failed' && (
+            <div style={{ fontSize: '12px', color: '#f4212e', textAlign: 'center', marginBottom: '12px' }}>
+              @garryslist post failed{thread.org_last_error ? `: ${thread.org_last_error}` : ''}
+            </div>
           )}
 
           <ActionButton onClick={handleResetToDraft} loading={resetLoading} loadingText="Resetting..." className="">
@@ -2133,6 +2294,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                           charLimit={xConnection?.char_limit || 280}
                           copiedId={copiedId}
                           onCopy={copyToClipboard}
+                          postingMode={postingMode}
                         />
                       )}
                     </SortableTweetCard>

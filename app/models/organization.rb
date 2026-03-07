@@ -4,6 +4,7 @@ class Organization < ApplicationRecord
   has_many :publications, dependent: :nullify
   has_many :content_sources, dependent: :nullify
   has_many :x_accounts, dependent: :nullify
+  has_many :social_connections, dependent: :nullify
 
   has_neighbors :profile_embedding
 

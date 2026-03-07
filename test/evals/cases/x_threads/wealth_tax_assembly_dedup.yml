@@ -6,6 +6,7 @@ description: |
 
 fixture_name: post_wealth_tax
 mode: assembly
+posting_mode: manual
 
 atoms:
   - type: stat

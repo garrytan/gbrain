@@ -820,7 +820,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     refute_includes prompt, "## Available Media for Attachment"
   end
 
-  test "assembly prompt includes media ID and quote URL from atoms" do
+  test "assembly prompt includes media ID and quote URL from atoms in manual mode" do
+    @x_thread.update_column(:posting_mode, "manual")
     service = XThreadDesignerService.new(@x_thread)
     atoms = [
       { type: "image", content: "Chart of tax rates", media_id: 42 },
@@ -831,6 +832,20 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     assert_includes prompt, "(Media ID: 42)"
     assert_includes prompt, "(Quote: https://x.com/sfstandard/status/123)"
+  end
+
+  test "assembly prompt hides quote URL from atom list in auto mode" do
+    @x_thread.update_column(:posting_mode, "auto")
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [
+      { type: "image", content: "Chart of tax rates", media_id: 42 },
+      { type: "quote_tweet", content: "Housing costs at all-time high", quote_tweet_url: "https://x.com/sfstandard/status/123" }
+    ]
+
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    assert_includes prompt, "(Media ID: 42)"
+    refute_includes prompt, "(Quote: https://x.com/sfstandard/status/123)"
   end
 
   # ─── assemble! ──────────────────────────────────────────────
@@ -969,7 +984,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_equal "https://x.com/user/status/999", tweets[0]["quote_tweet_url"]
   end
 
-  test "enrichment adds quote URL when LLM did not set any" do
+  test "enrichment adds quote URL when LLM did not set any (manual mode)" do
+    @x_thread.update_column(:posting_mode, "manual")
     service = XThreadDesignerService.new(@x_thread)
     tweets = [
       { "text" => "Housing costs at all-time high point" }
@@ -984,7 +1000,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   # IRON RULE: same quote URL must not appear on multiple tweets
-  test "enrichment does not duplicate quote URL across tweets" do
+  test "enrichment does not duplicate quote URL across tweets (manual mode)" do
+    @x_thread.update_column(:posting_mode, "manual")
     service = XThreadDesignerService.new(@x_thread)
     tweets = [
       { "text" => "Housing costs at all-time high point" },
@@ -1022,7 +1039,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   # IRON RULE: enrichment respects LLM-set values as "used" for dedup tracking
-  test "enrichment tracks LLM-set quote URLs as used" do
+  test "enrichment tracks LLM-set quote URLs as used (manual mode)" do
+    @x_thread.update_column(:posting_mode, "manual")
     service = XThreadDesignerService.new(@x_thread)
     tweets = [
       { "text" => "Housing costs rising", "quote_tweet_url" => "https://x.com/sfstandard/status/123" },
@@ -1036,6 +1054,22 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     # Second tweet should NOT get the same URL even though it matches
     assert_nil tweets[1]["quote_tweet_url"]
+  end
+
+  test "enrichment skips quote atoms in auto mode" do
+    @x_thread.update_column(:posting_mode, "auto")
+    service = XThreadDesignerService.new(@x_thread)
+    tweets = [
+      { "text" => "Housing costs at all-time high point" }
+    ]
+    atoms = [
+      { "type" => "quote_tweet", "content" => "Housing costs at all-time high", "quote_tweet_url" => "https://x.com/sfstandard/status/123" }
+    ]
+
+    service.send(:enrich_tweets_with_atoms!, tweets, atoms)
+
+    # Auto mode: quote enrichment is skipped entirely
+    assert_nil tweets[0]["quote_tweet_url"]
   end
 
   # ─── ensure_article_url_in_last_tweet! ────────────────────────
@@ -1156,8 +1190,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # ─── CreateThreadTool duplicate validation ───────────────────
 
-  test "create_thread rejects duplicate quote_tweet_url" do
-    tool = XThreadTools::CreateThreadTool.new(user: nil)
+  test "create_thread rejects duplicate quote_tweet_url in manual mode" do
+    tool = XThreadTools::CreateThreadTool.new(user: nil, posting_mode: "manual")
     result = tool.call({
       "tweets" => [
         { "text" => "Tweet 1", "quote_tweet_url" => "https://x.com/user/status/123" },
@@ -1168,6 +1202,20 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     })
 
     assert_includes result, "Duplicate quote_tweet_url"
+  end
+
+  test "create_thread rejects quote_tweet_url in auto mode" do
+    tool = XThreadTools::CreateThreadTool.new(user: nil, posting_mode: "auto")
+    result = tool.call({
+      "tweets" => [
+        { "text" => "Tweet 1", "quote_tweet_url" => "https://x.com/user/status/123" },
+        { "text" => "Tweet 2" },
+        { "text" => "Read more: https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    assert_includes result, "Auto mode threads cannot use quote_tweet_url"
   end
 
   test "create_thread rejects duplicate media_content_media_ids" do
@@ -1184,8 +1232,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_includes result, "Duplicate media_content_media_ids"
   end
 
-  test "create_thread allows unique quote URLs and media IDs" do
-    tool = XThreadTools::CreateThreadTool.new(user: nil)
+  test "create_thread allows unique quote URLs and media IDs in manual mode" do
+    tool = XThreadTools::CreateThreadTool.new(user: nil, posting_mode: "manual")
     result = tool.call({
       "tweets" => [
         { "text" => "Tweet 1", "quote_tweet_url" => "https://x.com/user/status/123", "media_content_media_ids" => [42] },
@@ -1199,6 +1247,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     refute_includes result, "Duplicate"
     parsed = JSON.parse(result)
     assert_equal 3, parsed["tweets"].length
+    # Manual mode preserves quote_tweet_url in output
+    assert_equal "https://x.com/user/status/123", parsed["tweets"][0]["quote_tweet_url"]
   end
 
   # ─── design! atom injection ──────────────────────────────────
@@ -1373,5 +1423,107 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     assert_includes rules, "OPENER ARCHETYPES"
     assert_includes voice, "NO hashtags"
+  end
+
+  # ─── Mode-specific prompt verification ─────────────────────────
+  # These tests ensure auto and manual modes produce genuinely different prompts.
+
+  test "auto mode system prompt forbids @mentions and quote tweets" do
+    builder = XThreadPromptBuilder.new(@x_thread.post, posting_mode: "auto")
+    system = builder.build_system_prompt
+
+    assert_includes system, "Do NOT use quote_tweet_url"
+    assert_includes system, "NEVER use @mentions"
+    refute_includes system, "You CAN use @mentions"
+  end
+
+  test "manual mode system prompt allows @mentions and quote tweets" do
+    builder = XThreadPromptBuilder.new(@x_thread.post, posting_mode: "manual")
+    system = builder.build_system_prompt
+
+    assert_includes system, "You CAN use @mentions"
+    assert_includes system, "quote-tweet targets"
+    refute_includes system, "Do NOT use @mentions"
+  end
+
+  test "auto mode user prompt skips quotable tweets section" do
+    builder = XThreadPromptBuilder.new(@x_thread.post, posting_mode: "auto")
+    prompt = builder.build_user_prompt
+
+    refute_includes prompt, "Available Tweets to Quote"
+    refute_includes prompt, "quote targets"
+  end
+
+  test "auto mode thread design rules forbid mentions and quote tweets" do
+    builder = XThreadPromptBuilder.new(@x_thread.post, posting_mode: "auto")
+    rules = builder.thread_design_rules
+
+    assert_includes rules, "NEVER use @mentions"
+    assert_includes rules, "no quote tweets in auto mode"
+  end
+
+  test "manual mode thread design rules allow mentions and quote tweets" do
+    builder = XThreadPromptBuilder.new(@x_thread.post, posting_mode: "manual")
+    rules = builder.thread_design_rules
+
+    assert_includes rules, "CAN use @mentions"
+    assert_includes rules, "Quote tweet as evidence"
+    refute_includes rules, "NEVER use @mentions"
+  end
+
+  test "auto mode assembly system prompt includes API restriction rules" do
+    @x_thread.update_column(:posting_mode, "auto")
+    service = XThreadDesignerService.new(@x_thread)
+    system = service.send(:build_assemble_system_prompt)
+
+    assert_includes system, "NEVER use @mentions"
+    assert_includes system, "NEVER use quote_tweet_url"
+    assert_includes system, "API RESTRICTIONS"
+    refute_includes system, "CAN use @mentions"
+  end
+
+  test "manual mode assembly system prompt encourages @mentions and quotes" do
+    @x_thread.update_column(:posting_mode, "manual")
+    service = XThreadDesignerService.new(@x_thread)
+    system = service.send(:build_assemble_system_prompt)
+
+    assert_includes system, "CAN use @mentions"
+    assert_includes system, "CAN use quote_tweet_url"
+    refute_includes system, "NEVER use @mentions"
+    refute_includes system, "API RESTRICTIONS"
+  end
+
+  test "auto mode assembly user prompt says not to use quote_tweet_url" do
+    @x_thread.update_column(:posting_mode, "auto")
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [{ type: "stat", content: "test" }]
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    assert_includes prompt, "Do NOT use quote_tweet_url"
+    refute_includes prompt, "quote_tweet_url for quote tweets"
+  end
+
+  test "manual mode assembly user prompt encourages quote_tweet_url" do
+    @x_thread.update_column(:posting_mode, "manual")
+    service = XThreadDesignerService.new(@x_thread)
+    atoms = [{ type: "stat", content: "test" }]
+    prompt = service.send(:build_assemble_prompt, atoms)
+
+    assert_includes prompt, "quote_tweet_url for quote tweets"
+    refute_includes prompt, "Do NOT use quote_tweet_url"
+  end
+
+  test "auto mode CreateThreadTool schema excludes quote_tweet_url" do
+    schema = XThreadTools::CreateThreadTool.input_schema(posting_mode: "auto")
+    tweet_props = schema[:properties][:tweets][:items][:properties]
+
+    refute tweet_props.key?(:quote_tweet_url), "Auto mode schema should not include quote_tweet_url"
+  end
+
+  test "manual mode CreateThreadTool schema includes quote_tweet_url" do
+    schema = XThreadTools::CreateThreadTool.input_schema(posting_mode: "manual")
+    tweet_props = schema[:properties][:tweets][:items][:properties]
+
+    assert tweet_props.key?(:quote_tweet_url), "Manual mode schema should include quote_tweet_url"
   end
 end

@@ -20,6 +20,8 @@ Rails.application.routes.draw do
   # Social verification OAuth
   get "auth/x", to: "social_auth#x", as: :social_auth_x
   get "auth/x/callback", to: "social_auth#x_callback", as: :social_auth_x_callback
+  get "auth/x/org", to: "social_auth#x_org", as: :social_auth_x_org
+  get "auth/x/org/callback", to: "social_auth#x_org_callback", as: :social_auth_x_org_callback
   get "auth/linkedin", to: "social_auth#linkedin", as: :social_auth_linkedin
   get "auth/linkedin/callback", to: "social_auth#linkedin_callback", as: :social_auth_linkedin_callback
   delete "auth/:provider/disconnect", to: "social_auth#disconnect", as: :social_auth_disconnect
@@ -406,6 +408,7 @@ Rails.application.routes.draw do
         post :mine_atoms
         post :assemble
         post :reset_to_draft
+        patch :update_posting_mode
       end
     end
     resources :processing_runs, only: [:index, :show] do

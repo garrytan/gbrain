@@ -205,7 +205,7 @@ class ContentAtomMinerServiceTest < ActiveSupport::TestCase
     @post.update_columns(content_bundle_id: bundle.id)
 
     service = ContentAtomMinerService.new(@post.reload)
-    atoms = service.mine!
+    atoms = service.mine!(posting_mode: "manual")
 
     qt = atoms.select { |a| a[:type] == "quote_tweet" }
     assert_equal 1, qt.length

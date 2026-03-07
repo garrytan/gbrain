@@ -31,13 +31,13 @@ class ContentAtomMinerService
   # @return [Array<Hash>] Ranked atoms, each with:
   #   { id:, type:, content:, source:, source_label:, media_id:, media_url:,
   #     quote_tweet_url:, quote_author:, virality_score: }
-  def mine!
-    log "[ContentAtomMinerService].mine! - post=#{@post.id} (#{@post.title.to_s.truncate(50)})"
+  def mine!(posting_mode: "auto")
+    log "[ContentAtomMinerService].mine! - post=#{@post.id} (#{@post.title.to_s.truncate(50)}) posting_mode=#{posting_mode}"
 
     atoms = []
     atoms += extract_stats
     atoms += extract_banger_takes
-    atoms += extract_quote_tweets
+    atoms += extract_quote_tweets unless posting_mode == "auto"
     atoms += extract_images
     atoms += extract_verbatim_quotes
     atoms += extract_news_facts

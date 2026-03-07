@@ -1,0 +1,50 @@
+name: wealth_tax_assembly_auto
+description: |
+  Tests auto mode assembly: given pre-selected atoms (no quote tweets),
+  assemble! should produce an API-safe thread with no quote_tweet_url fields.
+
+fixture_name: post_wealth_tax
+mode: assembly
+posting_mode: auto
+
+atoms:
+  - type: stat
+    content: "ACA 3 proposes 1.5% annual tax on unrealized gains over $50M. For Larry Page ($130B) and Sergey Brin ($120B), that's ~$3.75B per year in wealth tax — on paper gains they haven't sold."
+    source: "research_context"
+    source_label: "key_facts · wealth tax math"
+
+  - type: banger_take
+    content: "We should have more billionaires, not fewer. They build things. They employ people. They fund the innovation that makes everyone's life better."
+    source: "outline"
+    source_label: "screenshottable_lines · pro-billionaire"
+
+  - type: news_fact
+    content: "France repealed its wealth tax (ISF) in 2017 after 42,000 millionaires fled the country. Every serious economist agrees: wealth taxes cause capital flight."
+    source: "research_context"
+    source_label: "key_facts · France ISF"
+
+  - type: link_card
+    content: "California's Wealth Tax Would Force Founders to Flee"
+    source: "post"
+    source_label: "article CTA"
+
+expectations:
+  - type: has_tweets
+    min_count: 3
+    max_count: 8
+
+  - type: char_limits
+
+  - type: link_in_last_tweet
+
+  - type: no_quote_tweets
+
+  - type: no_at_mentions
+
+  - type: quality_check
+    criteria:
+      hook_quality: 0.6
+      thread_coherence: 0.6
+      voice_fidelity: 0.6
+      engagement_potential: 0.5
+      no_ai_tells: 0.7

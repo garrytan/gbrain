@@ -6,7 +6,7 @@ class Admin::XThreadsController < Admin::BaseController
     :show, :update, :destroy,
     :regenerate, :edit_tweet, :generation_status,
     :upload_media, :schedule, :unschedule, :post_now,
-    :mine_atoms, :assemble, :reset_to_draft
+    :mine_atoms, :assemble, :reset_to_draft, :update_posting_mode
   ]
 
   def index
@@ -25,11 +25,17 @@ class Admin::XThreadsController < Admin::BaseController
     post = find_post_from_params
     return render json: { error: "Post not found" }, status: :not_found unless post
 
+    # Supersede any existing non-failed thread so the unique partial index allows a new one
+    post.x_threads.where.not(generation_status: "failed").update_all(
+      generation_status: "failed", last_error: "Superseded by new thread design"
+    )
+
     x_thread = XThread.create!(
       post: post,
       created_by: current_user,
       tweets: [],
       direction: params[:direction],
+      posting_mode: params[:posting_mode] || "auto",
       generation_status: "generating",
       generation_started_at: Time.current
     )
@@ -48,6 +54,11 @@ class Admin::XThreadsController < Admin::BaseController
   def quick_compose
     post = find_post_from_params
     return render json: { error: "Post not found" }, status: :not_found unless post
+
+    # Supersede existing threads
+    post.x_threads.where.not(generation_status: "failed").update_all(
+      generation_status: "failed", last_error: "Superseded by quick compose"
+    )
 
     tweet_text = XTweetComposerService.new(post).compose!
     full_text = "#{tweet_text}\n\n#{post.article_url}"
@@ -161,7 +172,11 @@ class Admin::XThreadsController < Admin::BaseController
     time = Time.zone.parse(params[:scheduled_at])
     return render json: { error: "Invalid time" }, status: :unprocessable_entity unless time
 
-    @x_thread.schedule!(time)
+    if @x_thread.scheduled?
+      @x_thread.reschedule!(time)
+    else
+      @x_thread.schedule!(time)
+    end
     render_thread_json(@x_thread)
   rescue ArgumentError => e
     render json: { error: e.message }, status: :unprocessable_entity
@@ -173,7 +188,13 @@ class Admin::XThreadsController < Admin::BaseController
   end
 
   def post_now
-    @x_thread.update!(posted_by: current_user)
+    if @x_thread.manual_mode?
+      return render json: { error: "Manual mode threads cannot be posted via API — copy and post manually" }, status: :unprocessable_entity
+    end
+
+    attrs = { posted_by: current_user }
+    attrs[:post_to_org] = ActiveModel::Type::Boolean.new.cast(params[:post_to_org]) unless params[:post_to_org].nil?
+    @x_thread.update!(attrs)
     @x_thread.post_now!
     XThreadPostJob.perform_later(@x_thread.id)
     render_thread_json(@x_thread.reload)
@@ -182,6 +203,31 @@ class Admin::XThreadsController < Admin::BaseController
   def reset_to_draft
     @x_thread.reset_to_draft!
     render_thread_json(@x_thread)
+  end
+
+  def update_posting_mode
+    if @x_thread.posting? || @x_thread.posted?
+      return render json: { error: "Cannot change posting mode on a #{@x_thread.status} thread" }, status: :unprocessable_entity
+    end
+
+    new_mode = params[:posting_mode]
+    unless XThread::POSTING_MODES.include?(new_mode)
+      return render json: { error: "Invalid posting mode: #{new_mode}" }, status: :unprocessable_entity
+    end
+
+    old_mode = @x_thread.posting_mode
+    @x_thread.update!(posting_mode: new_mode)
+
+    # Trigger regeneration if mode changed (different prompts needed)
+    if old_mode != new_mode
+      @x_thread.update!(
+        generation_status: "generating",
+        generation_started_at: Time.current
+      )
+      XThreadAutoDesignJob.perform_later(@x_thread.id)
+    end
+
+    render_thread_json(@x_thread.reload)
   end
 
   # Fetch quote tweet preview data for rich inline display
@@ -230,10 +276,11 @@ class Admin::XThreadsController < Admin::BaseController
 
   # Extract content atoms from the post's research data (cached 1 hour per post)
   def mine_atoms
-    cache_key = "post_atoms/#{@x_thread.post_id}/v2"
+    posting_mode = @x_thread.posting_mode || "auto"
+    cache_key = "post_atoms/#{@x_thread.post_id}/v2/#{posting_mode}"
     atoms = Rails.cache.fetch(cache_key, expires_in: 1.hour) do
       service = ContentAtomMinerService.new(@x_thread.post)
-      service.mine!
+      service.mine!(posting_mode: posting_mode)
     end
 
     render json: { atoms: atoms }
@@ -260,11 +307,13 @@ class Admin::XThreadsController < Admin::BaseController
   # All JSON endpoints that return thread data should use this helper
   # so the React component always has fresh x_connection info.
   def render_thread_json(x_thread, status: :ok)
-    conn = current_user.social_connections.active.x.first
+    conn = current_user.social_connections.active.personal.x.first
     maybe_backfill_x_user_info(conn)
+    org_conn = x_thread.send(:find_org_social_connection)
     render json: {
       thread: x_thread.as_json_for_editor,
-      x_connection: x_connection_status(conn)
+      x_connection: x_connection_status(conn),
+      org_connection: org_conn ? { connected: true, username: org_conn.username } : { connected: false }
     }, status: status
   end
 
@@ -296,7 +345,7 @@ class Admin::XThreadsController < Admin::BaseController
   end
 
   def x_thread_params
-    permitted = params.require(:x_thread).permit(:direction)
+    permitted = params.require(:x_thread).permit(:direction, :posting_mode)
     # tweets is a JSONB array of hashes — can't use standard strong params
     if params[:x_thread][:tweets].present?
       permitted[:tweets] = params[:x_thread][:tweets].map do |tweet|

@@ -3181,7 +3181,8 @@ CREATE TABLE public.social_connections (
     disconnected_at timestamp(6) without time zone,
     access_token text,
     refresh_token text,
-    token_expires_at timestamp(6) without time zone
+    token_expires_at timestamp(6) without time zone,
+    organization_id bigint
 );
 
 
@@ -4029,7 +4030,14 @@ CREATE TABLE public.x_threads (
     tool_call_log jsonb DEFAULT '{}'::jsonb,
     posted_by_id bigint,
     auto_approve_post boolean DEFAULT false,
-    generation_started_at timestamp(6) without time zone
+    generation_started_at timestamp(6) without time zone,
+    post_to_org boolean DEFAULT true,
+    org_root_tweet_id character varying,
+    org_posted_at timestamp(6) without time zone,
+    org_status character varying,
+    org_last_error text,
+    source_content_hash character varying,
+    posting_mode character varying DEFAULT 'auto'::character varying NOT NULL
 );
 
 
@@ -5592,6 +5600,13 @@ CREATE UNIQUE INDEX idx_social_connections_active_user_provider ON public.social
 
 
 --
+-- Name: idx_social_connections_org_provider_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_social_connections_org_provider_active ON public.social_connections USING btree (organization_id, provider) WHERE ((disconnected_at IS NULL) AND (organization_id IS NOT NULL));
+
+
+--
 -- Name: idx_story_channels_unique; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5617,6 +5632,13 @@ CREATE UNIQUE INDEX idx_user_emails_unique_event_invitation_context ON public.us
 --
 
 CREATE INDEX idx_worthy_needs_bundle ON public.x_posts USING btree (garrylist_worthy, content_bundle_id) WHERE ((garrylist_worthy = true) AND (content_bundle_id IS NULL));
+
+
+--
+-- Name: idx_x_threads_one_active_per_post; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_x_threads_one_active_per_post ON public.x_threads USING btree (post_id) WHERE ((generation_status)::text <> 'failed'::text);
 
 
 --
@@ -7496,6 +7518,13 @@ CREATE INDEX index_sessions_on_user_id ON public.sessions USING btree (user_id);
 
 
 --
+-- Name: index_social_connections_on_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_social_connections_on_organization_id ON public.social_connections USING btree (organization_id);
+
+
+--
 -- Name: index_social_connections_on_user_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9244,6 +9273,14 @@ ALTER TABLE ONLY public.figures
 
 
 --
+-- Name: social_connections fk_rails_ee730c1296; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.social_connections
+    ADD CONSTRAINT fk_rails_ee730c1296 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+
+--
 -- Name: user_channel_preferences fk_rails_ef26e8572f; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9378,6 +9415,9 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260306183138'),
+('20260306010001'),
+('20260306010000'),
 ('20260305200001'),
 ('20260305200000'),
 ('20260304193054'),

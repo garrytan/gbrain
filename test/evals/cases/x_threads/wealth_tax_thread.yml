@@ -5,6 +5,7 @@ description: |
   and drive controversy + engagement.
 
 fixture_name: post_wealth_tax
+posting_mode: auto
 
 expectations:
   - type: has_tweets
@@ -14,6 +15,10 @@ expectations:
   - type: char_limits
 
   - type: link_in_last_tweet
+
+  - type: no_quote_tweets
+
+  - type: no_at_mentions
 
   - type: quality_check
     criteria:

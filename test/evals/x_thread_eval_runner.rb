@@ -99,10 +99,12 @@ class XThreadEvalRunner
       log "Cache MISS — running XThreadDesignerService (mode: #{mode})"
 
       # Create XThread
+      posting_mode = @test_case["posting_mode"] || "auto"
       x_thread = XThread.create!(
         post: post,
         created_by: user,
         tweets: [],
+        posting_mode: posting_mode,
         generation_status: "generating"
       )
 
@@ -190,6 +192,10 @@ class XThreadEvalRunner
       evaluate_link_in_last_tweet(tweets, post)
     when "no_duplicate_content"
       evaluate_no_duplicate_content(tweets)
+    when "no_quote_tweets"
+      evaluate_no_quote_tweets(tweets)
+    when "no_at_mentions"
+      evaluate_no_at_mentions(tweets)
     when "quality_check"
       evaluate_quality_check(expectation, tweets, post)
     else
@@ -262,6 +268,26 @@ class XThreadEvalRunner
     failures.first # Return first failure or nil
   end
 
+  def evaluate_no_quote_tweets(tweets)
+    quote_urls = tweets.filter_map { |t| t["quote_tweet_url"] }
+    return nil if quote_urls.empty?
+
+    { type: :no_quote_tweets, error: "Auto mode thread has #{quote_urls.length} quote tweet(s): #{quote_urls.join(', ')}" }
+  end
+
+  def evaluate_no_at_mentions(tweets)
+    mentions = []
+    tweets.each_with_index do |t, i|
+      text = t["text"].to_s
+      # Match @username patterns (not email addresses)
+      found = text.scan(/(?<!\w)@[A-Za-z0-9_]{1,15}(?!\S*@)/)
+      mentions.concat(found.map { |m| "Tweet #{i + 1}: #{m}" }) if found.any?
+    end
+    return nil if mentions.empty?
+
+    { type: :no_at_mentions, error: "Auto mode thread has @mentions: #{mentions.join(', ')}" }
+  end
+
   def evaluate_quality_check(expectation, tweets, post)
     criteria = (expectation["criteria"] || {}).transform_keys(&:to_sym)
 
@@ -295,6 +321,7 @@ class XThreadEvalRunner
       name: @test_case["name"],
       fixture: @test_case["fixture_name"],
       mode: @test_case["mode"] || "design",
+      posting_mode: @test_case["posting_mode"] || "auto",
       prompt_sha: prompt_sha
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]

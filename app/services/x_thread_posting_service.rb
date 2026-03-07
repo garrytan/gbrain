@@ -13,13 +13,13 @@
 #                 │                          │
 #                 ▼                          ▼
 #   XThreadPostJob#perform ─► XThreadPostingService#post!
-#                              ├─ auto_approve_post! (if flagged)
+#                              ├─ auto_approve_post!
 #                              ├─ fetch_oauth_token!
 #                              ├─ transition_to_posting!
 #                              │  ├─ posting? → noop (already transitioned)
 #                              │  ├─ draft/scheduled? → post_now!
 #                              │  └─ failed? → retry!
-#                              ├─ guard: post must be published (auto-approve only)
+#                              ├─ guard: post must be published
 #                              └─ post tweets...
 #
 # ─── Per-Tweet Pipeline ─────────────────────────────────────
@@ -38,11 +38,6 @@
 #   │                                  │    2. v2 INIT  (media_type, total_bytes)
 #   │                                  │    3. v2 APPEND (binary file data)
 #   │                                  │    4. v2 FINALIZE → media_id
-#   └──────────┬───────────────────────┘
-#              ▼
-#   ┌──────────────────────────────────┐
-#   │  Extract quote_tweet_id          │  Parse URL → tweet ID
-#   │  (if quote_tweet_url set)        │
 #   └──────────┬───────────────────────┘
 #              ▼
 #   ┌──────────────────────────────────┐
@@ -68,16 +63,18 @@ class XThreadPostingService
   def post!
     log "[XThreadPostingService:#{@x_thread.id}].post! - starting (#{@x_thread.tweets.length} tweets)"
 
-    # Auto-approve the post if flagged (single-tweet "Post to X" flow)
-    auto_approve_post! if @x_thread.auto_approve_post
+    # Auto-approve draft posts before posting (all flows, not just quick_compose)
+    auto_approve_post!
+
+    # Guard: manual mode threads must be posted manually (copy & paste)
+    raise "Cannot auto-post manual mode threads — switch to auto mode or post manually" if @x_thread.manual_mode?
 
     token = fetch_oauth_token!
     transition_to_posting!
 
-    # Guard: never post a tweet linking to an unpublished post (auto-approve flow only).
-    # Only checked when auto_approve_post is set — existing thread designer flow assumes
-    # posts are already published (threads are only created for published posts).
-    if @x_thread.auto_approve_post && !@x_thread.post.reload.published?
+    # Guard: never post a tweet linking to an unpublished post.
+    # auto_approve_post! promotes drafts, but rejected/archived/hidden posts stay as-is.
+    unless @x_thread.post.reload.published?
       raise "Post##{@x_thread.post.id} is not published — cannot post to X"
     end
 
@@ -107,6 +104,10 @@ class XThreadPostingService
     )
 
     log "[XThreadPostingService:#{@x_thread.id}].post! - success, root_tweet_id=#{root_tweet_id}"
+
+    # Dual-post to org account (isolated — personal posting is already committed)
+    post_to_org_account!(tweets, token) if @x_thread.post_to_org
+
     @x_thread
   rescue => e
     log "[XThreadPostingService:#{@x_thread.id}].post! - error: #{e.class}: #{e.message}"
@@ -143,14 +144,10 @@ class XThreadPostingService
       # Upload media if needed
       media_ids = upload_tweet_media(tweet, token)
 
-      # Extract quote tweet ID from URL
-      quote_tweet_id = extract_quote_tweet_id(tweet["quote_tweet_url"])
-
-      # Post the tweet
+      # Post the tweet (quote_tweet_id omitted — X API blocks it for automated accounts)
       response = @api.create_tweet(
         text: strip_mentions(tweet["text"]),
         reply_to_tweet_id: previous_tweet_id,
-        quote_tweet_id: quote_tweet_id,
         media_ids: media_ids,
         token: token
       )
@@ -198,7 +195,7 @@ class XThreadPostingService
     poster = @x_thread.posted_by || @x_thread.created_by
     raise "No posting user set on XThread##{@x_thread.id}" unless poster
 
-    connection = poster.social_connections.active.x.first
+    connection = poster.social_connections.active.personal.x.first
     raise "No active X social connection found for #{poster.email}" unless connection
 
     token = connection.fresh_access_token!
@@ -261,6 +258,53 @@ class XThreadPostingService
   # Replaces @username with just username.
   def strip_mentions(text)
     text.gsub(/@(\w+)/, '\1')
+  end
+
+  # Post the same thread to the org X account. Completely isolated — failures here
+  # never affect the personal posting (already marked "posted").
+  def post_to_org_account!(tweets, _personal_token)
+    @x_thread.update!(org_status: "posting")
+
+    org_conn = @x_thread.send(:find_org_social_connection)
+    raise "No active org X social connection found" unless org_conn
+
+    org_token = org_conn.fresh_access_token!
+    raise "Failed to get fresh access token for org account (re-authorize)" unless org_token
+
+    org_root_tweet_id = nil
+    previous_tweet_id = nil
+
+    tweets.sort_by { |t| t["position"] }.each do |tweet|
+      media_ids = upload_tweet_media(tweet, org_token)
+
+      response = @api.create_tweet(
+        text: strip_mentions(tweet["text"]),
+        reply_to_tweet_id: previous_tweet_id,
+        media_ids: media_ids,
+        token: org_token
+      )
+
+      tweet_id = response.dig("data", "id")
+      raise "No tweet ID in org response: #{response.inspect}" unless tweet_id
+
+      org_root_tweet_id ||= tweet_id
+      previous_tweet_id = tweet_id
+      log "[XThreadPostingService:#{@x_thread.id}] org tweet #{tweet["position"]} posted → #{tweet_id}"
+    end
+
+    @x_thread.update!(
+      org_root_tweet_id: org_root_tweet_id,
+      org_posted_at: Time.current,
+      org_status: "posted"
+    )
+    log "[XThreadPostingService:#{@x_thread.id}] org posting success"
+  rescue StandardError => e
+    log "[XThreadPostingService:#{@x_thread.id}] org posting failed: #{e.class}: #{e.message}"
+    Sentry.capture_exception(e, extra: { x_thread_id: @x_thread.id, context: "org_posting" }) if defined?(Sentry)
+    @x_thread.update!(
+      org_status: "failed",
+      org_last_error: e.message.truncate(2000)
+    )
   end
 
   def save_tweets!(tweets)

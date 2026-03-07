@@ -20,9 +20,11 @@ class XThreadAutoDesignJob < ApplicationJob
 
     Rails.logger.info "[XThreadAutoDesignJob] Starting for XThread##{x_thread_id} (Post##{post.id}: #{post.title.to_s.truncate(50)})"
 
-    # Mine all atoms from the post's research data
-    atoms = Rails.cache.fetch("post_atoms/#{post.id}/v2", expires_in: 1.hour) do
-      ContentAtomMinerService.new(post).mine!
+    # Mine all atoms from the post's research data (mode-aware: auto skips quote_tweet atoms)
+    posting_mode = @x_thread.posting_mode || "auto"
+    cache_key = "post_atoms/#{post.id}/v2/#{posting_mode}"
+    atoms = Rails.cache.fetch(cache_key, expires_in: 1.hour) do
+      ContentAtomMinerService.new(post).mine!(posting_mode: posting_mode)
     end
 
     Rails.logger.info "[XThreadAutoDesignJob] Mined #{atoms.length} atoms, assembling thread"

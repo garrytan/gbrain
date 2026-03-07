@@ -4,13 +4,36 @@ module XThreadTools
       "create_thread"
     end
 
-    def self.description
-      "Compile your research and design into a structured thread. This is the TERMINAL tool — " \
-      "calling it ends the design loop and returns the thread. Each tweet must be ≤280 weighted characters. " \
-      "The thread must have 3-8 tweets, and the last tweet must include the article link."
+    def self.description(posting_mode: "auto")
+      base = "Compile your research and design into a structured thread. This is the TERMINAL tool — " \
+        "calling it ends the design loop and returns the thread. Each tweet must be ≤280 weighted characters. " \
+        "The thread must have 3-8 tweets, and the last tweet must include the article link."
+      base += " Do NOT set quote_tweet_url — the X API blocks it for automated accounts." if posting_mode == "auto"
+      base
     end
 
-    def self.input_schema
+    def self.input_schema(posting_mode: "auto")
+      tweet_properties = {
+        text: { type: "string", description: "Tweet text (max 280 weighted chars)" },
+        media_content_media_ids: {
+          type: "array",
+          items: { type: "integer" },
+          description: "ContentMedia IDs to attach (from available media catalog)"
+        },
+        card_url: {
+          type: "string",
+          description: "URL to generate a link card preview"
+        }
+      }
+
+      # Only include quote_tweet_url in manual mode
+      if posting_mode == "manual"
+        tweet_properties[:quote_tweet_url] = {
+          type: "string",
+          description: "URL of tweet to quote (https://x.com/user/status/ID)"
+        }
+      end
+
       {
         type: "object",
         properties: {
@@ -18,22 +41,7 @@ module XThreadTools
             type: "array",
             items: {
               type: "object",
-              properties: {
-                text: { type: "string", description: "Tweet text (max 280 weighted chars)" },
-                media_content_media_ids: {
-                  type: "array",
-                  items: { type: "integer" },
-                  description: "ContentMedia IDs to attach (from available media catalog)"
-                },
-                quote_tweet_url: {
-                  type: "string",
-                  description: "URL of tweet to quote (https://x.com/user/status/ID)"
-                },
-                card_url: {
-                  type: "string",
-                  description: "URL to generate a link card preview"
-                }
-              },
+              properties: tweet_properties,
               required: ["text"]
             },
             description: "Array of 3-8 tweets in thread order"
@@ -47,6 +55,19 @@ module XThreadTools
       }
     end
 
+    def self.to_tool_definition(posting_mode: "auto")
+      {
+        name: name,
+        description: description(posting_mode: posting_mode),
+        input_schema: input_schema(posting_mode: posting_mode)
+      }
+    end
+
+    def initialize(user:, posting_mode: "auto")
+      super(user: user)
+      @posting_mode = posting_mode
+    end
+
     def call(input)
       tweets = input["tweets"] || input[:tweets] || []
       rationale = input["thread_rationale"] || input[:thread_rationale] || ""
@@ -57,15 +78,19 @@ module XThreadTools
       # Return structured JSON for the service to parse
       {
         tweets: tweets.each_with_index.map do |t, i|
-          {
+          tweet = {
             "position" => i,
             "text" => t["text"] || t[:text],
             "media_content_media_ids" => t["media_content_media_ids"] || t[:media_content_media_ids] || [],
-            "quote_tweet_url" => t["quote_tweet_url"] || t[:quote_tweet_url],
             "card_url" => t["card_url"] || t[:card_url],
             "x_tweet_id" => nil,
             "posted_at" => nil
           }
+          # Only include quote_tweet_url in manual mode
+          if @posting_mode == "manual"
+            tweet["quote_tweet_url"] = t["quote_tweet_url"] || t[:quote_tweet_url]
+          end
+          tweet
         end,
         rationale: rationale
       }.to_json
@@ -92,11 +117,19 @@ module XThreadTools
         end
       end
 
-      # Check for duplicate quote tweet URLs
-      quote_urls = tweets.map { |t| t["quote_tweet_url"] || t[:quote_tweet_url] }.compact
-      if quote_urls.length != quote_urls.uniq.length
-        dupes = quote_urls.tally.select { |_, c| c > 1 }.keys
-        errors << "Duplicate quote_tweet_url (each quote must appear once): #{dupes.join(', ')}"
+      if @posting_mode == "manual"
+        # Check for duplicate quote tweet URLs (only relevant in manual mode)
+        quote_urls = tweets.map { |t| t["quote_tweet_url"] || t[:quote_tweet_url] }.compact
+        if quote_urls.length != quote_urls.uniq.length
+          dupes = quote_urls.tally.select { |_, c| c > 1 }.keys
+          errors << "Duplicate quote_tweet_url (each quote must appear once): #{dupes.join(', ')}"
+        end
+      else
+        # Auto mode: reject any quote tweet URLs
+        quote_urls = tweets.map { |t| t["quote_tweet_url"] || t[:quote_tweet_url] }.compact
+        if quote_urls.any?
+          errors << "Auto mode threads cannot use quote_tweet_url (X API blocks it for automated accounts)"
+        end
       end
 
       # Check for duplicate media IDs
