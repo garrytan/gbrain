@@ -30,6 +30,11 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ### Email System
 - [ ] **Rewrite examples scoped by admin** — `ResponsePromptBuilder#rewrite_examples_section` loads 5 most recent edited responses globally. Should scope to editing admin's own rewrites (`.where(edited_by: current_admin)` with fallback to global if <3 rewrites). **Depends on:** enough edits per admin.
+- [ ] **Email open tracking via logo beacon** — Add a per-email tracking pixel at the bottom of digest/welcome emails (use the logo image). Records open events in `LinkClick` with a special `short_link` for the beacon. Note: open tracking is increasingly unreliable (Apple MPP, proxy prefetching) — treat as supplementary signal, not primary metric. **Effort:** M. **Depends on:** gli.st link tracking shipped (v1.15.0.0).
+- [ ] **EventMailer link shortening** — EventMailer uses static HTML templates (not the `body_to_html` pipeline), so `shorten_email_urls` doesn't apply. Needs a separate integration approach — either post-process the rendered HTML or add shortening directly to the ERB templates. **Effort:** M. **Depends on:** gli.st link tracking shipped (v1.15.0.0).
+- [ ] **X post short URLs (6-char codes)** — Generate 6-char short URLs for posts shared on X. `ShortLink.for_url(url, source: "x_post")` with `generate_code(length: 6)`. Wire into X thread posting pipeline. **Effort:** S. **Depends on:** gli.st link tracking shipped (v1.15.0.0).
+- [ ] **Admin sharing dialog with short URLs** — Admin can generate short URLs for manual sharing (copy to clipboard). Small UI in admin post actions. `source: "manual"`. **Effort:** S.
+- [ ] **Link click analytics dashboard** — Admin dashboard showing clicks by link, by user, by email. Aggregated stats in `/admin/links`. **Effort:** M. **Depends on:** gli.st link tracking shipped (v1.15.0.0), enough click data.
 
 ### Admin UI
 - [x] **MembershipReviewer "Sent" tab** — Members has To Review / Skipped / All but no Sent tab. Client-side only — add tab definition + filter in `MembershipReviewer.tsx`. Matches Inbox and Digest reviewer UIs.

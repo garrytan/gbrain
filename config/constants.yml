@@ -20,6 +20,7 @@ default: &default
     host: "garryslist.org"
     base_url: "https://garryslist.org"
     reply_domain: "reply.garryslist.org"
+    short_url_host: "gli.st"
 
   # ===========================================================================
   # EMBEDDING/RAG SYSTEM - Text chunking for vector search
@@ -310,6 +311,7 @@ staging:
     host: "garryslist.dev"
     base_url: "https://garryslist.dev"
     reply_domain: "reply.garryslist.dev"
+    short_url_host: "shorturl.garryslist.dev"
 
 development:
   <<: *default
@@ -318,6 +320,7 @@ development:
     port: 3000
     base_url: "http://localhost:3000"
     reply_domain: "reply.garryslist.org"
+    short_url_host:
   citations:
     enabled: true
 
@@ -328,6 +331,7 @@ test:
     port: 3000
     base_url: "http://localhost:3000"
     reply_domain: "reply.garryslist.org"
+    short_url_host: "short.test"
 
 production:
   <<: *default

@@ -12,7 +12,8 @@ module UserEmailHelper
   # 6b. Convert __text__ → <u>text</u> (section headers)
   # 7. Strip blank lines around <img> tags
   # 8. Convert to Gmail compose format: <div> per line, <div><br></div> for blanks
-  def body_to_html(body, magic_link_urls: {})
+  # 9. (Optional) Shorten garryslist.org links to gli.st with click attribution
+  def body_to_html(body, magic_link_urls: {}, shorten_links: false, link_user: nil, link_context: {})
     return "" if body.blank?
 
     html = body.dup
@@ -68,6 +69,11 @@ module UserEmailHelper
       line.strip.empty? ? "<div><br></div>" : "<div>#{line}</div>"
     end
     html = ([first_line] + divs).join("\n")
+
+    # 10. Shorten garryslist.org links to gli.st with per-email attribution
+    if shorten_links && link_user && AppConstants.short_url_host.present?
+      html = shorten_email_urls(html, link_user, link_context)
+    end
 
     html.html_safe
   end
@@ -252,10 +258,16 @@ module UserEmailHelper
     # Match URLs that are NOT already inside an HTML attribute (href=" or src=")
     html.gsub(/(?<!href=")(?<!src=")(https?:\/\/[^\s<]+)/) do
       url = $1
+      # Strip trailing punctuation that's part of the sentence, not the URL
+      trailing = ""
+      while url.match?(/[.,;:)\]!?]$/) && url.length > 10
+        trailing = url[-1] + trailing
+        url = url[0..-2]
+      end
       # Skip if this URL is already the display text of an <a> tag (e.g., >https://...)
-      next url if html.include?(%(>#{url}</a>))
+      next url + trailing if html.include?(%(>#{url}</a>)) || html.include?(%(>#{url + trailing}</a>))
       tracked_url = append_utm_params(url)
-      %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8;">#{ERB::Util.html_escape(url)}</a>)
+      %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8;">#{ERB::Util.html_escape(url)}</a>#{ERB::Util.html_escape(trailing)})
     end
   end
 
@@ -268,6 +280,34 @@ module UserEmailHelper
   def convert_underline(html)
     html.gsub(/__([^_]+)__/) do
       %(<u>#{$1}</u>)
+    end
+  end
+
+  # Replace href= URLs with gli.st short URLs + attribution token.
+  # Skips magic link URLs, unsubscribe URLs, and non-garryslist.org URLs.
+  # Gracefully falls back to the original URL if shortening fails.
+  def shorten_email_urls(html, user, context)
+    user_email_id = context[:user_email_id].to_i
+
+    html.gsub(/href="(https?:\/\/[^"]+)"/) do |match|
+      url = $1
+
+      # Never shorten magic links, unsubscribe links, or external URLs
+      next match if url.include?("auth/magic_link/")
+      next match if url.include?("unsubscribe")
+      next match unless url.match?(/\Ahttps?:\/\/(garryslist\.org|garryslist\.dev|localhost)/)
+
+      begin
+        short_link = ShortLink.for_url(url)
+        short_url = short_link.short_url_with_attribution(
+          user_id: user.id,
+          user_email_id: user_email_id
+        )
+        %(href="#{ERB::Util.html_escape(short_url)}")
+      rescue => e
+        Rails.logger.error("[ShortLink] Failed to shorten #{url}: #{e.class} #{e.message}")
+        match # fall back to original URL
+      end
     end
   end
 

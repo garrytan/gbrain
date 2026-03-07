@@ -46,9 +46,10 @@ class DigestMailerTest < ActionMailer::TestCase
     html = mail.html_part.body.to_s
     # Markdown [Housing Bill](url) is stripped to plain text "Housing Bill"
     assert_includes html, "Housing Bill"
-    # Bare URL on next line becomes an <a> tag with UTM params
+    # Bare URL on next line becomes a clickable link (display text preserved)
     assert_includes html, "garryslist.org/posts/housing</a>"
-    assert_includes html, "utm_source=digest"
+    # Links are shortened to short URLs with attribution
+    assert_includes html, 'href="https://short.test/'
   end
 
   test "does not use standard mailer layout" do
@@ -84,55 +85,45 @@ class DigestMailerTest < ActionMailer::TestCase
     assert_includes mail.text_part.body.to_s, "Edited body"
   end
 
-  # ─── Magic link injection ───────────────────────────────────
+  # ─── No magic links in digests (security: digests get forwarded) ────
 
-  test "rewrites account URL with magic link" do
+  test "digest does not inject magic links for account URLs" do
     @digest_email.update!(generated_body: "Prefs: https://garryslist.org/account\n\n-Garry")
     mail = DigestMailer.digest(@digest_email)
     text = mail.text_part.body.to_s
 
-    assert_includes text, "/auth/magic_link/"
-    assert_includes text, "redirect_to=%2Faccount"
-    refute_includes text, "garryslist.org/account"
+    refute_includes text, "/auth/magic_link/"
+    assert_includes text, "garryslist.org/account"
   end
 
-  test "rewrites apply URL with magic link" do
+  test "digest does not inject magic links for apply URLs" do
     @digest_email.update!(generated_body: "Apply here: https://garryslist.org/apply\n\n-Garry")
     mail = DigestMailer.digest(@digest_email)
     text = mail.text_part.body.to_s
 
-    assert_includes text, "/auth/magic_link/"
-    assert_includes text, "redirect_to=%2Fapply"
-    refute_includes text, "garryslist.org/apply"
+    refute_includes text, "/auth/magic_link/"
+    assert_includes text, "garryslist.org/apply"
   end
 
-  test "magic link token is a valid digest_auth token" do
-    @digest_email.update!(generated_body: "Prefs: https://garryslist.org/account\n\n-Garry")
+  # ─── Link shortening ──────────────────────────────────────────
+
+  test "digest HTML uses short URLs with attribution" do
+    @digest_email.update!(generated_body: "Read this:\nhttps://garryslist.org/posts/housing\n\n-Garry")
+    mail = DigestMailer.digest(@digest_email)
+    html = mail.html_part.body.to_s
+
+    assert_includes html, 'href="https://short.test/'
+    assert_includes html, '?c='
+    # Display text preserved
+    assert_includes html, 'garryslist.org/posts/housing</a>'
+  end
+
+  test "digest text does not use short URLs" do
+    @digest_email.update!(generated_body: "Read this:\nhttps://garryslist.org/posts/housing\n\n-Garry")
     mail = DigestMailer.digest(@digest_email)
     text = mail.text_part.body.to_s
 
-    # Extract token from URL like /auth/magic_link/TOKEN?redirect_to=...
-    token = text.match(%r{/auth/magic_link/([^?\s]+)})[1]
-    resolved = User.find_by_token_for(:digest_auth, token)
-    assert_equal @digest_email.user.id, resolved.id
-  end
-
-  test "magic link survives full rendering pipeline with pretty display text" do
-    @digest_email.update!(generated_body: "PS update prefs: https://garryslist.org/account\n\n-Garry")
-    mail = DigestMailer.digest(@digest_email)
-    html = mail.html_part.body.to_s
-
-    # The magic link URL should be inside an <a> tag with pretty display text
-    assert_match %r{<a href="[^"]*auth/magic_link/[^"]*redirect_to}, html
-    assert_includes html, "garryslist.org/account</a>"
-  end
-
-  test "apply magic link shows garryslist.org/apply as display text" do
-    @digest_email.update!(generated_body: "Finish it: https://garryslist.org/apply\n\n-Garry")
-    mail = DigestMailer.digest(@digest_email)
-    html = mail.html_part.body.to_s
-
-    assert_match %r{<a href="[^"]*auth/magic_link/[^"]*redirect_to=%2Fapply}, html
-    assert_includes html, "garryslist.org/apply</a>"
+    refute_includes text, "short.test"
+    assert_includes text, "garryslist.org/posts/housing"
   end
 end

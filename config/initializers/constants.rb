@@ -78,6 +78,10 @@ module AppConstants
     site[:reply_domain]
   end
 
+  def self.short_url_host
+    site[:short_url_host]
+  end
+
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]

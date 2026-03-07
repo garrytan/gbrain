@@ -282,6 +282,104 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
     assert_equal "Great take by elonmusk on this garrytan", posted_texts[0]
   end
 
+  # ─── URL shortening ──────────────────────────────────────────────
+
+  test "shortens garryslist.org URLs in tweet text to gli.st" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[2]["text"] = "Read more:\nhttps://garryslist.org/posts/test-post"
+    @draft_thread.update!(tweets: tweets)
+
+    posted_texts = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      posted_texts << kwargs[:text]
+      true
+    }.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    # Last tweet should have short URL
+    assert_match %r{https://short\.test/[a-z0-9]{8}}, posted_texts[2]
+    refute_includes posted_texts[2], "garryslist.org"
+  end
+
+  test "creates ShortLink with source x_post" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[2]["text"] = "Check it out:\nhttps://garryslist.org/posts/housing"
+    @draft_thread.update!(tweets: tweets)
+
+    XApiService.any_instance.stubs(:create_tweet).returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    sl = ShortLink.find_by(original_url: "https://garryslist.org/posts/housing")
+    assert sl.present?, "ShortLink should be created"
+    assert_equal "x_post", sl.source
+  end
+
+  test "shortens URLs with no attribution token" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["text"] = "Read https://garryslist.org/posts/test"
+    @draft_thread.update!(tweets: tweets)
+
+    posted_texts = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      posted_texts << kwargs[:text]
+      true
+    }.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    # No ?c= attribution param for X posts
+    refute_includes posted_texts[0], "?c="
+  end
+
+  test "gracefully falls back when ShortLink creation fails" do
+    tweets = @draft_thread.tweets.deep_dup
+    tweets[0]["text"] = "Read https://garryslist.org/posts/test"
+    @draft_thread.update!(tweets: tweets)
+
+    ShortLink.stubs(:for_url).raises(RuntimeError, "DB error")
+
+    posted_texts = []
+    XApiService.any_instance.stubs(:create_tweet).with { |kwargs|
+      posted_texts << kwargs[:text]
+      true
+    }.returns(
+      { "data" => { "id" => "t1", "text" => "first" } }
+    ).then.returns(
+      { "data" => { "id" => "t2", "text" => "second" } }
+    ).then.returns(
+      { "data" => { "id" => "t3", "text" => "third" } }
+    )
+
+    service = XThreadPostingService.new(@draft_thread)
+    service.stubs(:fetch_oauth_token!).returns("test_token")
+    service.post!
+
+    # Falls back to original URL
+    assert_includes posted_texts[0], "garryslist.org/posts/test"
+  end
+
   # ─── Quote tweet extraction ────────────────────────────────────
 
   test "extracts quote_tweet_id from URL" do

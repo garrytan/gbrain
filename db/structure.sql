@@ -2232,6 +2232,42 @@ ALTER SEQUENCE public.jurisdictions_id_seq OWNED BY public.jurisdictions.id;
 
 
 --
+-- Name: link_clicks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.link_clicks (
+    id bigint NOT NULL,
+    short_link_id bigint NOT NULL,
+    user_id bigint,
+    user_email_id bigint,
+    ip_address character varying,
+    user_agent character varying(500),
+    referrer character varying(2000),
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: link_clicks_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.link_clicks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: link_clicks_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.link_clicks_id_seq OWNED BY public.link_clicks.id;
+
+
+--
 -- Name: login_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3159,6 +3195,40 @@ CREATE SEQUENCE public.sessions_id_seq
 --
 
 ALTER SEQUENCE public.sessions_id_seq OWNED BY public.sessions.id;
+
+
+--
+-- Name: short_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.short_links (
+    id bigint NOT NULL,
+    code character varying(8) NOT NULL,
+    original_url text NOT NULL,
+    source character varying,
+    click_count integer DEFAULT 0 NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: short_links_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.short_links_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: short_links_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.short_links_id_seq OWNED BY public.short_links.id;
 
 
 --
@@ -4418,6 +4488,13 @@ ALTER TABLE ONLY public.jurisdictions ALTER COLUMN id SET DEFAULT nextval('publi
 
 
 --
+-- Name: link_clicks id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.link_clicks ALTER COLUMN id SET DEFAULT nextval('public.link_clicks_id_seq'::regclass);
+
+
+--
 -- Name: login_events id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4576,6 +4653,13 @@ ALTER TABLE ONLY public.races ALTER COLUMN id SET DEFAULT nextval('public.races_
 --
 
 ALTER TABLE ONLY public.sessions ALTER COLUMN id SET DEFAULT nextval('public.sessions_id_seq'::regclass);
+
+
+--
+-- Name: short_links id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.short_links ALTER COLUMN id SET DEFAULT nextval('public.short_links_id_seq'::regclass);
 
 
 --
@@ -5142,6 +5226,14 @@ ALTER TABLE ONLY public.jurisdictions
 
 
 --
+-- Name: link_clicks link_clicks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.link_clicks
+    ADD CONSTRAINT link_clicks_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: login_events login_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5331,6 +5423,14 @@ ALTER TABLE ONLY public.schema_migrations
 
 ALTER TABLE ONLY public.sessions
     ADD CONSTRAINT sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: short_links short_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.short_links
+    ADD CONSTRAINT short_links_pkey PRIMARY KEY (id);
 
 
 --
@@ -6839,6 +6939,41 @@ CREATE INDEX index_jurisdictions_on_parent_id ON public.jurisdictions USING btre
 
 
 --
+-- Name: index_link_clicks_on_short_link_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_link_clicks_on_short_link_id ON public.link_clicks USING btree (short_link_id);
+
+
+--
+-- Name: index_link_clicks_on_short_link_id_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_link_clicks_on_short_link_id_and_created_at ON public.link_clicks USING btree (short_link_id, created_at);
+
+
+--
+-- Name: index_link_clicks_on_user_email_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_link_clicks_on_user_email_id ON public.link_clicks USING btree (user_email_id);
+
+
+--
+-- Name: index_link_clicks_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_link_clicks_on_user_id ON public.link_clicks USING btree (user_id);
+
+
+--
+-- Name: index_link_clicks_on_user_id_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_link_clicks_on_user_id_and_created_at ON public.link_clicks USING btree (user_id, created_at);
+
+
+--
 -- Name: index_login_events_on_ip_address; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7518,6 +7653,20 @@ CREATE INDEX index_sessions_on_user_id ON public.sessions USING btree (user_id);
 
 
 --
+-- Name: index_short_links_on_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_short_links_on_code ON public.short_links USING btree (code);
+
+
+--
+-- Name: index_short_links_on_original_url; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_short_links_on_original_url ON public.short_links USING btree (original_url);
+
+
+--
 -- Name: index_social_connections_on_organization_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8193,6 +8342,14 @@ ALTER TABLE ONLY public.candidacies
 
 
 --
+-- Name: link_clicks fk_rails_029e05d192; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.link_clicks
+    ADD CONSTRAINT fk_rails_029e05d192 FOREIGN KEY (short_link_id) REFERENCES public.short_links(id);
+
+
+--
 -- Name: action_group_memberships fk_rails_0307dc9595; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8438,6 +8595,14 @@ ALTER TABLE ONLY public.article_figure_mentions
 
 ALTER TABLE ONLY public.chat_messages
     ADD CONSTRAINT fk_rails_32ca7a4872 FOREIGN KEY (chat_conversation_id) REFERENCES public.chat_conversations(id);
+
+
+--
+-- Name: link_clicks fk_rails_34570f3ccc; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.link_clicks
+    ADD CONSTRAINT fk_rails_34570f3ccc FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -8694,6 +8859,14 @@ ALTER TABLE ONLY public.user_organization_matches
 
 ALTER TABLE ONLY public.incumbents
     ADD CONSTRAINT fk_rails_6feec7da4b FOREIGN KEY (office_id) REFERENCES public.offices(id);
+
+
+--
+-- Name: link_clicks fk_rails_702f83b480; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.link_clicks
+    ADD CONSTRAINT fk_rails_702f83b480 FOREIGN KEY (user_email_id) REFERENCES public.user_emails(id);
 
 
 --
@@ -9415,6 +9588,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260307055150'),
+('20260307055142'),
 ('20260307025650'),
 ('20260306183138'),
 ('20260306010001'),

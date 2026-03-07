@@ -7,16 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.15.2.0] - 2026-03-07
 
 ### Added
-- **Overall reviewer comments on post show** — Admins viewing draft posts at `/posts/<slug>` now see overall reviewer comments above the article title. Draft-only, admin-only.
-- **Shared overall comments partial** — Extracted read-only overall comments display into `shared/_draft_overall_comments.html.erb`, used by admin preview and post show.
-- **Figcaption commenting** — Reviewers can select and comment on image captions (featured media, inline figures) on the draft review page.
+- **gli.st link tracking** — First-party short URL system replaces Resend click tracking. URL registry (`short_links` table) deduplicates by destination URL (~100-500 rows total). Per-email attribution via compact HMAC-signed `?c=` query param (16-char token, no extra DB rows). Redirect controller at `gli.st/:code` records clicks asynchronously and 302s to original URL. Graceful degradation: click tracking never blocks email delivery or redirects.
+- **ShortLink model** — URL-to-code registry with 8-char codes (email), validation for garryslist.org domains only, race-safe `find_or_create_by!` with unique constraint retry.
+- **ClickAttribution service** — Compact tamper-proof tokens encoding `(user_id, user_email_id)` as 12 bytes with 4-byte HMAC-SHA256 truncation. No DB writes at encode time.
+- **LinkClick model** — Per-click records with short_link, user, user_email, IP, user agent, referrer. Counter cache on `short_links.click_count`.
+- **RecordLinkClickJob** — Async click recording with FK error handling (gracefully drops clicks for deleted users/emails).
+- **ShortUrlConstraint** — Route constraint matching `gli.st` (prod) / `shorturl.garryslist.dev` (staging) / `short.test` (test).
 
 ### Changed
-- **Admin preview layout** — Overall comments moved above article (was below). Two-variable search scope: `searchRoot` (whole article) for text matching in title/subtitle/TLDR/captions, `body` (prose only) for grid layout.
-- **Annotation positioning for header elements** — Comments on title, subtitle, TLDR, and captions now position annotation cards aligned with the highlighted element instead of at the body text.
+- **Digest emails no longer include magic links** — Digests get forwarded, giving recipients auto-login access. Magic links removed from digest emails (kept in welcome/response emails). Users must log in normally from digest links.
+- **Email links shortened to gli.st** — All garryslist.org links in digest, welcome, and response emails are replaced with `gli.st/XXXXXXXX?c=TOKEN` short URLs. Display text preserved (shows original URL). Magic links, unsubscribe links, and external URLs are never shortened.
 
 ### Fixed
-- **Safe navigation in admin preview** — Added `&.` operator to prevent NoMethodError when comment author has been deleted.
+- **Trailing punctuation in email URLs** — `convert_inline_urls` now strips trailing `.`, `,`, `)`, `;`, `:`, `!`, `?` before wrapping in `<a>` tags. Previously produced broken URLs like `garryslist.org.?utm_source=digest`.
 
 ## [1.15.1.1] - 2026-03-07
 

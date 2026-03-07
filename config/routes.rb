@@ -1,4 +1,11 @@
 Rails.application.routes.draw do
+  # Short URL redirects (gli.st in prod, shorturl.garryslist.dev in staging)
+  constraints(ShortUrlConstraint.new) do
+    root to: "short_links#root", as: :short_link_root
+    get "/:code", to: "short_links#redirect", as: :short_link_redirect,
+        constraints: { code: /[a-z0-9]{6,8}/ }
+  end
+
   # Authentication
   resource :session
   resources :passwords, param: :token

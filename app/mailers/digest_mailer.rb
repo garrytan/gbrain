@@ -6,7 +6,7 @@ class DigestMailer < ApplicationMailer
 
   def digest(digest_email)
     @digest_email = digest_email
-    @magic_link_urls = build_magic_link_urls(digest_email.user)
+    @magic_link_urls = {} # No magic links in digests — digests get forwarded
     @body = digest_email.body
     @unsubscribe_token = generate_unsubscribe_token(digest_email.user, "digest")
 

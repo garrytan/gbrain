@@ -145,8 +145,10 @@ class XThreadPostingService
       media_ids = upload_tweet_media(tweet, token)
 
       # Post the tweet (quote_tweet_id omitted — X API blocks it for automated accounts)
+      text = shorten_urls(strip_mentions(tweet["text"]))
+
       response = @api.create_tweet(
-        text: strip_mentions(tweet["text"]),
+        text: text,
         reply_to_tweet_id: previous_tweet_id,
         media_ids: media_ids,
         token: token
@@ -254,6 +256,27 @@ class XThreadPostingService
     match ? match[1] : nil
   end
 
+  # Replace garryslist.org URLs with gli.st short URLs.
+  # No attribution token for X posts — just the bare short URL.
+  # Gracefully falls back to the original URL on any error.
+  def shorten_urls(text)
+    return text if AppConstants.short_url_host.blank?
+
+    text.gsub(%r{https://garryslist\.org/\S+}) do |url|
+      # Strip trailing punctuation that isn't part of the URL
+      trailing = ""
+      while url.match?(/[.,);:!?]\z/)
+        trailing = url[-1] + trailing
+        url = url[0..-2]
+      end
+      short_link = ShortLink.for_url(url, source: "x_post")
+      short_link.short_url + trailing
+    rescue => e
+      log "[XThreadPostingService:#{@x_thread.id}] URL shortening failed for #{url}: #{e.message}"
+      url + trailing
+    end
+  end
+
   # Strip @mentions to avoid X API 403 errors.
   # Replaces @username with just username.
   def strip_mentions(text)
@@ -277,8 +300,10 @@ class XThreadPostingService
     tweets.sort_by { |t| t["position"] }.each do |tweet|
       media_ids = upload_tweet_media(tweet, org_token)
 
+      text = shorten_urls(strip_mentions(tweet["text"]))
+
       response = @api.create_tweet(
-        text: strip_mentions(tweet["text"]),
+        text: text,
         reply_to_tweet_id: previous_tweet_id,
         media_ids: media_ids,
         token: org_token

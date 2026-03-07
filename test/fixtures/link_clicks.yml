@@ -1,0 +1,7 @@
+first_click:
+  short_link: apply_link
+  user: verified_user
+  user_email: approved_email
+  ip_address: "192.168.1.1"
+  user_agent: "Mozilla/5.0"
+  referrer: "https://mail.google.com"

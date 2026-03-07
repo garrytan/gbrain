@@ -263,6 +263,91 @@ class UserEmailHelperTest < ActionView::TestCase
     assert_includes result, "recently"
   end
 
+  # --- trailing punctuation fix in convert_inline_urls ---
+
+  test "inline URL ending with period does not include period in link" do
+    result = body_to_html("Check out https://garryslist.org/posts/housing.")
+    assert_includes result, 'garryslist.org/posts/housing</a>.'
+    refute_includes result, 'housing.</a>'
+    refute_includes result, 'housing.?utm'
+  end
+
+  test "inline URL ending with comma does not include comma in link" do
+    result = body_to_html("See https://garryslist.org/posts/test, and more")
+    assert_includes result, 'garryslist.org/posts/test</a>,'
+  end
+
+  test "inline URL ending with closing paren does not include paren in link" do
+    result = body_to_html("(see https://garryslist.org/posts/test)")
+    assert_includes result, 'garryslist.org/posts/test</a>)'
+  end
+
+  # --- shorten_email_urls tests ---
+
+  test "shorten_email_urls replaces garryslist.org links with gli.st short URLs" do
+    user = users(:verified_user)
+    result = body_to_html(
+      "Read this:\nhttps://garryslist.org/posts/housing",
+      shorten_links: true, link_user: user, link_context: { user_email_id: 42 }
+    )
+    assert_includes result, 'href="https://short.test/'
+    assert_includes result, '?c='
+    # Display text should still show original URL
+    assert_includes result, 'garryslist.org/posts/housing</a>'
+  end
+
+  test "shorten_email_urls does not shorten magic link URLs" do
+    user = users(:verified_user)
+    magic = { apply: "http://localhost/auth/magic_link/TOKEN?redirect_to=%2Fapply" }
+    result = body_to_html(
+      "Apply: https://garryslist.org/apply",
+      magic_link_urls: magic,
+      shorten_links: true, link_user: user, link_context: { user_email_id: 42 }
+    )
+    # Magic link should remain as-is (not shortened)
+    assert_includes result, "magic_link/TOKEN"
+    refute_match %r{href="https://short\.test/[^"]*"[^>]*>garryslist\.org/apply</a>}, result
+  end
+
+  test "shorten_email_urls does not shorten external URLs" do
+    user = users(:verified_user)
+    result = body_to_html(
+      "Check [Click](https://example.com/page)\nhttps://example.com/page",
+      shorten_links: true, link_user: user, link_context: { user_email_id: 42 }
+    )
+    refute_includes result, 'href="https://short.test/'
+  end
+
+  test "shorten_email_urls gracefully falls back on ShortLink error" do
+    user = users(:verified_user)
+    ShortLink.stubs(:for_url).raises(RuntimeError, "DB error")
+    result = body_to_html(
+      "Read:\nhttps://garryslist.org/posts/test",
+      shorten_links: true, link_user: user, link_context: { user_email_id: 42 }
+    )
+    # Should fall back to original URL with UTM params
+    assert_includes result, 'href="https://garryslist.org/posts/test'
+    assert_includes result, 'utm_source=digest'
+  end
+
+  test "shorten_email_urls is skipped when shorten_links is false" do
+    user = users(:verified_user)
+    result = body_to_html(
+      "Read:\nhttps://garryslist.org/posts/housing",
+      shorten_links: false, link_user: user, link_context: { user_email_id: 42 }
+    )
+    refute_includes result, 'href="https://short.test/'
+    assert_includes result, 'garryslist.org/posts/housing'
+  end
+
+  test "shorten_email_urls is skipped when link_user is nil" do
+    result = body_to_html(
+      "Read:\nhttps://garryslist.org/posts/housing",
+      shorten_links: true, link_user: nil, link_context: { user_email_id: 42 }
+    )
+    refute_includes result, 'href="https://short.test/'
+  end
+
   # --- full welcome email pipeline (realistic LLM output) ---
 
   test "realistic welcome email body renders all links correctly" do

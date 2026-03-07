@@ -1,0 +1,11 @@
+post_link:
+  code: "abc12345"
+  original_url: "https://garryslist.org/posts/housing?utm_source=digest&utm_medium=email"
+  source: email
+  click_count: 0
+
+apply_link:
+  code: "def67890"
+  original_url: "https://garryslist.org/apply?utm_source=digest&utm_medium=email"
+  source: email
+  click_count: 3
