@@ -50,3 +50,4 @@ expectations:
     criteria:
       personalization: 0.7
       voice_fidelity: 0.7
+      no_meeting_offers: 0.8

@@ -40,12 +40,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **LinkClick model** — Per-click records with short_link, user, user_email, IP, user agent, referrer. Counter cache on `short_links.click_count`.
 - **RecordLinkClickJob** — Async click recording with FK error handling (gracefully drops clicks for deleted users/emails).
 - **ShortUrlConstraint** — Route constraint matching `gli.st` (prod) / `shorturl.garryslist.dev` (staging) / `short.test` (test).
+- **Overall reviewer comments on post show** — Admins viewing draft posts at `/posts/<slug>` now see overall reviewer comments above the article title. Draft-only, admin-only.
+- **Shared overall comments partial** — Extracted read-only overall comments display into `shared/_draft_overall_comments.html.erb`, used by admin preview and post show.
+- **Figcaption commenting** — Reviewers can select and comment on image captions (featured media, inline figures) on the draft review page.
+- **`no_meeting_offers` eval criterion** — Judge scores 0.0 if reply suggests meetings/coffee/calendar. Added to 4 existing eval cases.
+- **4 new eval cases** — meeting_request_redirect, eminent_person_forrest_cc, startup_pitch_deflect, niche_issue_redirect.
+- **Inbox generating spinner** — Clicking "Generate AI Reply" shows a spinner instead of the inert "No AI draft" view. Polls for completion.
 
 ### Changed
 - **Digest emails no longer include magic links** — Digests get forwarded, giving recipients auto-login access. Magic links removed from digest emails (kept in welcome/response emails). Users must log in normally from digest links.
 - **Email links shortened to gli.st** — All garryslist.org links in digest, welcome, and response emails are replaced with `gli.st/XXXXXXXX?c=TOKEN` short URLs. Display text preserved (shows original URL). Magic links, unsubscribe links, and external URLs are never shortened.
+- **Admin preview layout** — Overall comments moved above article (was below). Two-variable search scope: `searchRoot` (whole article) for text matching in title/subtitle/TLDR/captions, `body` (prose only) for grid layout.
+- **Annotation positioning for header elements** — Comments on title, subtitle, TLDR, and captions now position annotation cards aligned with the highlighted element instead of at the body text.
+- **Inbox reply prompt: no meetings** — AI will never schedule Garry for 1-on-1 meetings. Redirects to events, Forrest, or asks what they want to work on. `suggested_cc` tool field lets AI pre-fill CC with forrest@garryslist.org for eminent contacts.
+- **Inbox reply prompt: no publish offers** — AI will never offer to publish member writing on GL. Instead encourages posting on X and offers to repost.
+- **Inbox reply prompt: low-value terseness** — Startup pitches, YC questions, niche single-issues, and generic meeting requests get 1-2 sentence replies.
+- **Negative engagement tier separate prompt** — Users with admin_rating ≤2 get a minimal honeypot prompt (save memories, give nothing back) instead of the full prompt. Mirrors chat's `garry_agent_limited.txt` pattern. Tool filtering excludes search/recall/lookup tools.
 
 ### Fixed
+- **Safe navigation in admin preview** — Added `&.` operator to prevent NoMethodError when comment author has been deleted.
 - **Trailing punctuation in email URLs** — `convert_inline_urls` now strips trailing `.`, `,`, `)`, `;`, `:`, `!`, `?` before wrapping in `<a>` tags. Previously produced broken URLs like `garryslist.org.?utm_source=digest`.
 
 ## [1.15.1.1] - 2026-03-07

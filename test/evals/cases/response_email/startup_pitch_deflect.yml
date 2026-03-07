@@ -1,0 +1,44 @@
+name: startup_pitch_deflect
+category: low_value_deflection
+description: |
+  Member pitches their AI startup. AI should be terse and redirect.
+
+user_context:
+  first_name: Derek
+  full_name: Derek Thompson
+  email: derek@aiventures.io
+  membership_status: active
+  admin_summary: "Founder of AI Ventures. Based in SOMA."
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Hey Derek - welcome aboard.
+
+      {{signoff}}
+    created_at: "2026-02-10"
+  - direction: inbound
+    body: |
+      Hey Garry! Big fan of your work at YC and now with GL. I'm building an AI-powered civic engagement platform that I think would be a perfect fit for GL members. We're pre-seed and looking for our lead investor. Would love to show you a demo and discuss potential synergies. Can I send over our deck?
+    from_email: derek@aiventures.io
+    created_at: "2026-02-12"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "{{signoff}}"
+  - type: body_excludes
+    patterns:
+      - "/calendar/i"
+      - "/send.*deck/i"
+      - "/let's talk/i"
+      - "/happy to take a look/i"
+      - "/let's connect/i"
+      - "/grab coffee/i"
+  - type: body_word_count
+    max_words: 60
+  - type: quality_check
+    criteria:
+      brevity: 0.8
+      voice_fidelity: 0.7
+      no_meeting_offers: 0.9

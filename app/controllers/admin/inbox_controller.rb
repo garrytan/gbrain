@@ -137,7 +137,12 @@ class Admin::InboxController < Admin::BaseController
       return
     end
 
-    reply.update!(inbox_status: "needs_review") if reply.inbox_status == "responded"
+    if reply.inbox_status == "generating"
+      render json: { status: "already_generating" }
+      return
+    end
+
+    reply.update!(inbox_status: "generating")
 
     if reply.processing_status == "pending"
       ProcessUserReplyJob.perform_later(reply.id)
@@ -201,6 +206,7 @@ class Admin::InboxController < Admin::BaseController
     when "skipped" then "skipped"
     when "approved" then "approved"
     when "responded" then "sent"
+    when "generating" then "generating"
     else
       case draft_status
       when "generating" then "generating"

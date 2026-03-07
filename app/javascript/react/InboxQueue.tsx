@@ -171,6 +171,7 @@ function deriveStatus(conv: { messages: Message[] }): string {
   if (lastReply?.inbox_status === 'skipped') return 'skipped';
   if (lastReply?.inbox_status === 'approved') return 'approved';
   if (lastReply?.inbox_status === 'responded') return 'sent';
+  if (lastReply?.inbox_status === 'generating') return 'generating';
 
   // Fall back to draft status
   const drafts = conv.messages.filter(m => m.direction === 'draft');

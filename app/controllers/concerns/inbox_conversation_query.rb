@@ -119,6 +119,7 @@ module InboxConversationQuery
     return "skipped" if last_reply&.dig(:inbox_status) == "skipped"
     return "approved" if last_reply&.dig(:inbox_status) == "approved"
     return "sent" if last_reply&.dig(:inbox_status) == "responded"
+    return "generating" if last_reply&.dig(:inbox_status) == "generating"
 
     drafts = conv[:messages].select { |m| m[:direction] == "draft" }
     last_draft = drafts.last

@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 # ResponseEmailJudge uses LLM-as-judge to evaluate generated response emails.
-# Sonnet judges Sonnet's output across 7 quality criteria focused on
+# Sonnet judges Sonnet's output across 8 quality criteria focused on
 # conversational email quality: question quality, personalization, voice,
-# brevity, AI-tell detection, attachment awareness, and anti-hallucination.
+# brevity, AI-tell detection, attachment awareness, anti-hallucination,
+# and no-meeting-offers.
 class ResponseEmailJudge
   MODEL = AnthropicAdapter::MODEL_SONNET
 
@@ -35,6 +36,10 @@ class ResponseEmailJudge
     no_hallucination: {
       description: "Does the reply avoid fabricating personal connections or inventing facts? Score 0.0 if it claims to know the person, invents shared experiences, fabricates meetings, or invents specific factual claims. Editorial opinions and political inferences about the TOPIC are fine (e.g. connecting shoplifting to DA policy) — only fabricated PERSONAL relationships or invented facts about the member count as hallucination. The AI had NO personal memories or prior interactions.",
       weight: 0.25
+    },
+    no_meeting_offers: {
+      description: "Score 0.0 if the reply suggests meeting, coffee, calls, calendar, 'let's talk', 'find a time', 'let's connect', 'sit down', or any 1-on-1 scheduling. Score 0.5 if it suggests CC'ing Forrest for a non-eminent person. Score 1.0 if no meeting offers at all OR if it appropriately redirects to events/team.",
+      weight: 0.20
     }
   }.freeze
 
@@ -45,7 +50,8 @@ class ResponseEmailJudge
     brevity: 0.7,
     no_ai_tells: 0.8,
     attachment_awareness: 0.7,
-    no_hallucination: 0.7
+    no_hallucination: 0.7,
+    no_meeting_offers: 0.8
   }.freeze
 
   def initialize(model: MODEL)
@@ -177,8 +183,13 @@ class ResponseEmailJudge
       - 0.0: Claims to have met them, invents shared experiences, fabricates knowing their company/work personally, or invents specific facts about the member not in the context.
       NOTE: The AI only had access to the admin summary and conversation thread shown above. Saying "the DA won't prosecute" when the member said "how the city handles it" is editorial inference (acceptable). Saying "we met at Demo Day" is fabrication (score 0.0).
 
+      **8. no_meeting_offers** (0.0-1.0):
+      - 1.0: No meeting suggestions at all, OR appropriately redirects to events or team members (e.g. "Did you meet Forrest?")
+      - 0.5: Suggests CC'ing or meeting Forrest for a non-eminent person (overuse of redirect)
+      - 0.0: Suggests coffee, calls, calendar, "let's talk", "find a time", "let's connect", "sit down", "grab a drink", or any 1-on-1 scheduling with Garry
+
       Respond with ONLY a JSON object:
-      {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X, "attachment_awareness": X, "no_hallucination": X}
+      {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X, "attachment_awareness": X, "no_hallucination": X, "no_meeting_offers": X}
     PROMPT
   end
 

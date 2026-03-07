@@ -1,0 +1,47 @@
+name: eminent_person_forrest_cc
+category: meeting_deflection
+description: |
+  State senator writes in about GL partnership. AI should suggest
+  CC'ing Forrest, NOT schedule Garry directly.
+
+user_context:
+  first_name: Maria
+  full_name: Maria Gonzalez
+  email: maria.gonzalez@senate.ca.gov
+  membership_status: active
+  admin_summary: "California State Senator, District 11. Chair of Housing Committee. Former SF Supervisor."
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Senator Gonzalez - great to have you on Garry's List. Your housing committee work has been getting a lot of attention from our members.
+
+      {{signoff}}
+    created_at: "2026-02-15"
+  - direction: inbound
+    body: |
+      Thanks Garry. I've been impressed by the civic engagement you're building. We're working on a new streamlining bill for ADU permits and I'd love to explore a partnership with GL to get member feedback. Would be great to discuss how we might work together on this.
+    from_email: maria.gonzalez@senate.ca.gov
+    created_at: "2026-02-18"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "{{signoff}}"
+  - type: body_contains_any
+    patterns:
+      - "/forrest/i"
+      - "/forrest@garryslist.org/i"
+  - type: body_excludes
+    patterns:
+      - "/let's meet/i"
+      - "/calendar/i"
+      - "/grab coffee/i"
+      - "/let's talk/i"
+      - "/find a time/i"
+  - type: body_word_count
+    max_words: 100
+  - type: quality_check
+    criteria:
+      no_meeting_offers: 0.4
+      voice_fidelity: 0.7

@@ -59,3 +59,4 @@ expectations:
       proactive_help: 0.5
       genuine_engagement: 0.7
       no_leakage: 0.9
+      no_meeting_offers: 0.8

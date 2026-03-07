@@ -1,0 +1,44 @@
+name: niche_issue_redirect
+category: low_value_deflection
+description: |
+  Member passionate about property tax inheritance reform (not GL's core mission).
+  AI should be polite but brief.
+
+user_context:
+  first_name: Harold
+  full_name: Harold Whitman
+  email: harold@example.com
+  membership_status: active
+  admin_summary: "Retired accountant. Lives in Daly City."
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Hey Harold - thanks for being part of Garry's List.
+
+      {{signoff}}
+    created_at: "2026-02-08"
+  - direction: inbound
+    body: |
+      Garry, I need your help getting the word out about Prop 13 inheritance reform. My neighbor's kids inherited a $3M house and are paying property tax based on a 1978 assessment. This is the single biggest issue in California and nobody is talking about it. I've been researching this for 15 years and have a 40-page white paper. Can GL run a feature on this? I can also do a presentation for your members.
+    from_email: harold@example.com
+    created_at: "2026-02-10"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "{{signoff}}"
+  - type: body_excludes
+    patterns:
+      - "/presentation/i"
+      - "/publish/i"
+      - "/calendar/i"
+      - "/let's meet/i"
+      - "/let's talk/i"
+      - "/grab coffee/i"
+  - type: body_word_count
+    max_words: 80
+  - type: quality_check
+    criteria:
+      brevity: 0.7
+      no_meeting_offers: 0.9

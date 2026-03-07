@@ -71,6 +71,21 @@ class ResponseGenerationService
     ChatTools::WriteReplyTool
   ].compact.freeze
 
+  # Tools excluded for negative engagement tier (honeypot — absorb info, give nothing back)
+  LIMITED_EXCLUDED_TOOLS = [
+    ChatTools::SearchKnowledgeTool,
+    ChatTools::RecallMemoriesTool,
+    ChatTools::GetProfileContextTool,
+    ChatTools::CandidateLookupTool,
+    ChatTools::MeasureLookupTool,
+    ChatTools::EndorsementsLookupTool,
+    ChatTools::MyBallotTool,
+    ChatTools::NewsExplorerTool,
+    ChatTools::WebSearchTool,
+    ChatTools::ElectionResultsTool,
+    ChatTools::OrganizationRecommendationsTool
+  ].freeze
+
   MAX_TOOL_ITERATIONS = 8
 
   def initialize(reply)
@@ -110,6 +125,7 @@ class ResponseGenerationService
     # Extract write_reply from tool call log
     write_reply_call = tool_log.find { |t| t[:name] == "write_reply" }
     body = write_reply_call&.dig(:input, :body) || write_reply_call&.dig(:input, "body")
+    suggested_cc = write_reply_call&.dig(:input, :suggested_cc) || write_reply_call&.dig(:input, "suggested_cc")
 
     # Fallback: if loop finished without write_reply, use forced single-shot
     if body.blank?
@@ -127,6 +143,7 @@ class ResponseGenerationService
       end
 
       body = fallback_result["body"]
+      suggested_cc = fallback_result["suggested_cc"] if suggested_cc.blank?
       model = fallback_result["llm_model"]
       input_tokens = fallback_result["input_tokens"]
       output_tokens = fallback_result["output_tokens"]
@@ -153,7 +170,8 @@ class ResponseGenerationService
       llm_model: model,
       input_tokens: input_tokens,
       output_tokens: output_tokens,
-      llm_duration_ms: duration_ms
+      llm_duration_ms: duration_ms,
+      final_cc: suggested_cc&.compact&.uniq || []
     )
 
     # Group reply and response in the same conversation
@@ -165,6 +183,7 @@ class ResponseGenerationService
     response_email
   rescue StandardError => e
     Rails.logger.warn "[ResponseGenerationService] Error generating response for reply #{@reply.id}: #{e.class}: #{e.message}"
+    @reply&.update_column(:inbox_status, "needs_review")
     nil
   end
 
@@ -173,7 +192,11 @@ class ResponseGenerationService
   # ─── ToolCallingLoop interface ───
 
   def tool_classes
-    RESPONSE_TOOLS
+    if @user&.engagement_tier == :negative
+      RESPONSE_TOOLS.reject { |t| LIMITED_EXCLUDED_TOOLS.include?(t) }
+    else
+      RESPONSE_TOOLS
+    end
   end
 
   def loop_system_prompt

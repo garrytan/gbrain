@@ -24,6 +24,11 @@ module ChatTools
           reasoning: {
             type: "string",
             description: "Brief explanation of your response strategy (not shown to user)."
+          },
+          suggested_cc: {
+            type: "array",
+            items: { type: "string" },
+            description: "Optional email addresses to CC. Use sparingly — only when redirecting to Forrest (forrest@garryslist.org) for truly eminent or strategic contacts."
           }
         },
         required: ["body", "reasoning"]

@@ -251,13 +251,14 @@ class ResponseEmailEvalRunner
 
   # Ephemeral User that quacks like the real model
   class EphemeralUser
-    attr_accessor :name, :email, :membership, :engagement_tier
+    attr_accessor :name, :email, :membership, :engagement_tier, :id
 
     def initialize(name:, email:, membership:, engagement_tier: :neutral)
       @name = name
       @email = email
       @membership = membership
       @engagement_tier = engagement_tier
+      @id = nil
     end
 
     def generate_token_for(_purpose)
