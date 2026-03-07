@@ -27,7 +27,7 @@ draft_post:
   author: admin_user
   status: draft
   visibility: public
-  structured_content: <%= { "tldr" => "This is a draft post about civic engagement in the Bay Area.", "body" => "Civic engagement is essential for a healthy democracy. When citizens participate in local government, better outcomes follow for everyone in the community.\n\nThe Bay Area has a long history of civic activism, from environmental protection to housing advocacy. Understanding this history helps us build a more engaged future." }.to_json %>
+  structured_content: <%= { "tldr" => "This is a draft post about civic engagement in the Bay Area.", "body" => "Civic engagement is essential for a healthy democracy. When citizens participate in local government, better outcomes follow for everyone in the community.\n\nThe Bay Area has a long history of [civic activism](https://example.com/activism), from **environmental protection** to *housing advocacy*. Understanding this history helps us build a more engaged future." }.to_json %>
 
 # Search test: post with body content (title won't match "zoning", but body will)
 search_body_match_post:

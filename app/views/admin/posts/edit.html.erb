@@ -249,6 +249,12 @@
           <%= render "admin/posts/authors_sidebar", post: @post %>
         </div>
 
+        <% if @post.draft_comments.any? || @post.draft_reviewer_ids.present? %>
+          <div class="admin-card" style="padding: 16px; overflow: visible;">
+            <%= render "admin/posts/reviewers_sidebar", post: @post %>
+          </div>
+        <% end %>
+
         <div class="admin-card" style="padding: 16px; overflow: visible;">
           <%= render "admin/posts/channels_sidebar", post: @post %>
         </div>

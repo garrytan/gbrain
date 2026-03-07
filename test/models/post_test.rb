@@ -89,6 +89,38 @@ class PostTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Draft Reviewer Names
+  # ─────────────────────────────────────────────────────────
+
+  test "draft_reviewer_names returns empty array when no reviewer ids" do
+    post = Post.create!(title: "No Reviewers", author: @author, status: "draft", visibility: "public")
+    assert_equal [], post.draft_reviewer_names
+  end
+
+  test "draft_reviewer_names returns sorted names from stored ids" do
+    user_a = users(:verified_user)  # "Verified User"
+    user_b = users(:admin_user)     # "Admin User"
+    post = Post.create!(title: "With Reviewers", author: @author, status: "draft", visibility: "public",
+                         draft_reviewer_ids: [user_a.id, user_b.id])
+    assert_equal ["Admin User", "Verified User"], post.draft_reviewer_names
+  end
+
+  test "draft_reviewer_names handles duplicate ids" do
+    user = users(:verified_user)
+    post = Post.create!(title: "Dupes Test", author: @author, status: "draft", visibility: "public",
+                         draft_reviewer_ids: [user.id, user.id, user.id])
+    assert_equal ["Verified User"], post.draft_reviewer_names
+  end
+
+  test "draft_reviewer_names excludes users without names" do
+    nameless_user = User.create!(email_address: "nameless@example.com", password: "password123")
+    named_user = users(:verified_user)
+    post = Post.create!(title: "Nameless Test", author: @author, status: "draft", visibility: "public",
+                         draft_reviewer_ids: [nameless_user.id, named_user.id])
+    assert_equal ["Verified User"], post.draft_reviewer_names
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Hidden Status & Scopes
   # ─────────────────────────────────────────────────────────
 

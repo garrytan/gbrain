@@ -61,6 +61,12 @@ class User < ApplicationRecord
   scope :legacy_subscribers, -> { where("signup_metadata->>'signup_source' = ?", "legacy_subscriber") }
   scope :blocked, -> { where.not(blocked_at: nil) }
   scope :not_blocked, -> { where(blocked_at: nil) }
+  scope :eligible_for_byline, -> {
+    not_blocked
+      .where("users.admin = ? OR users.id IN (?)", true, Membership.where.not(status: "rejected").select(:user_id))
+      .where.not(name: [nil, ""])
+      .order(:name)
+  }
   # Users with social connections that have profile images, but no avatar attached yet
   scope :avatar_scrapable, -> {
     where.not(id: ActiveStorage::Attachment.where(record_type: "User", name: "avatar").select(:record_id))

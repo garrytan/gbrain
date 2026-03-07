@@ -1,4 +1,4 @@
-<% eligible_authors = User.where("users.admin = ? OR users.id IN (?)", true, Membership.where(status: %w[approved active]).select(:user_id)).order(:name) %>
+<% eligible_authors = local_assigns[:eligible_users] || @eligible_users || User.eligible_for_byline %>
 <% selected_author_ids = post.post_authors.ordered.map(&:user_id).presence || [post.author_id].compact %>
 <div data-controller="author-select" data-author-select-min-value="1" data-author-select-max-value="10">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/choices.js@11.1.0/public/assets/styles/choices.min.css">

@@ -134,6 +134,21 @@
       <%= markdown_with_embeds(@post.body, post: @post) %>
     </div>
 
+    <%
+      hat_tip_name = @post.article_idea&.user&.name.presence
+      reviewer_names = @post.draft_reviewer_names
+    %>
+    <% if hat_tip_name || reviewer_names.any? %>
+      <div class="max-w-3xl text-sm italic text-hills mb-8">
+        <% if hat_tip_name %>
+          <p>Hat tip to Garry's List member <%= hat_tip_name %> for suggesting this article.</p>
+        <% end %>
+        <% if reviewer_names.any? %>
+          <p>Thanks to <%= reviewer_names.to_sentence %> for reading drafts of this.</p>
+        <% end %>
+      </div>
+    <% end %>
+
     <% if @post.has_call_to_action? %>
       <div class="max-w-3xl bg-bridge/10 border border-bridge/20 rounded-lg p-6 mb-8" data-preview-section="cta">
         <p class="font-semibold text-bridge mb-2">Take Action</p>

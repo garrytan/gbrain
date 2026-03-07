@@ -12,12 +12,15 @@
 // ── TreeWalker text matching ──────────────────────────────
 
 /**
- * Find a text node containing searchText within a container, using TreeWalker
+ * Find text nodes containing searchText within a container, using TreeWalker
  * to concatenate all text nodes for cross-node matching.
+ *
+ * Returns segments array to support matches that span across element boundaries
+ * (e.g., text crossing <a>, <strong>, <em> tags).
  *
  * @param {Element} container - DOM element to search within
  * @param {string} searchText - text to find
- * @returns {{ node: Text, startOffset: number, endOffset: number } | null}
+ * @returns {{ node: Text, startOffset: number, endOffset: number, segments: Array<{node: Text, startOffset: number, endOffset: number}> } | null}
  */
 export function findTextNode(container, searchText) {
   if (!searchText || !container) return null
@@ -34,56 +37,74 @@ export function findTextNode(container, searchText) {
   const idx = fullText.indexOf(searchText)
   if (idx === -1) return null
 
+  const matchEnd = idx + searchText.length
+  const segments = []
+
   for (let i = 0; i < nodes.length; i++) {
     const nodeStart = nodes[i].start
     const nodeEnd = nodeStart + nodes[i].node.textContent.length
-    if (idx >= nodeStart && idx < nodeEnd) {
-      return {
-        node: nodes[i].node,
-        startOffset: idx - nodeStart,
-        endOffset: Math.min(idx - nodeStart + searchText.length, nodes[i].node.textContent.length)
-      }
-    }
+    if (nodeEnd <= idx) continue
+    if (nodeStart >= matchEnd) break
+    segments.push({
+      node: nodes[i].node,
+      startOffset: Math.max(0, idx - nodeStart),
+      endOffset: Math.min(nodes[i].node.textContent.length, matchEnd - nodeStart)
+    })
   }
 
-  return null
+  if (segments.length === 0) return null
+
+  // Backward compatible: first segment's props + segments array
+  return {
+    node: segments[0].node,
+    startOffset: segments[0].startOffset,
+    endOffset: segments[0].endOffset,
+    segments
+  }
 }
 
 // ── Highlight wrapping ────────────────────────────────────
 
 /**
- * Wrap a text range with a <mark> element for highlight display.
+ * Wrap text with <mark> elements for highlight display.
+ * Handles cross-element selections by wrapping each text node segment individually.
  *
- * @param {Text} textNode - the text node containing the match
+ * @param {Text} textNode - the text node containing the match (first segment)
  * @param {number} startOffset - start offset within textNode
  * @param {number} endOffset - end offset within textNode
  * @param {number|string} commentId - comment ID for data attribute
- * @param {{ onClick?: Function }} options - optional click handler
- * @returns {Element|null} the created mark element, or null on failure
+ * @param {{ onClick?: Function, segments?: Array<{node: Text, startOffset: number, endOffset: number}> }} options
+ * @returns {Element|null} the first created mark element, or null on failure
  */
-export function wrapWithMark(textNode, startOffset, endOffset, commentId, { onClick } = {}) {
-  try {
-    const range = document.createRange()
-    range.setStart(textNode, startOffset)
-    range.setEnd(textNode, endOffset)
+export function wrapWithMark(textNode, startOffset, endOffset, commentId, { onClick, segments } = {}) {
+  const segs = segments || [{ node: textNode, startOffset, endOffset }]
+  const marks = []
 
-    const mark = document.createElement("mark")
-    mark.className = "draft-highlight"
-    mark.setAttribute("data-draft-comment-id", commentId)
-    mark.style.background = "rgba(176, 74, 50, 0.12)"
-    mark.style.borderBottom = "2px solid rgba(176, 74, 50, 0.4)"
-    mark.style.cursor = "pointer"
+  for (const seg of segs) {
+    try {
+      const range = document.createRange()
+      range.setStart(seg.node, seg.startOffset)
+      range.setEnd(seg.node, seg.endOffset)
 
-    if (onClick) {
-      mark.addEventListener("click", onClick)
+      const mark = document.createElement("mark")
+      mark.className = "draft-highlight"
+      mark.setAttribute("data-draft-comment-id", commentId)
+      mark.style.background = "rgba(176, 74, 50, 0.12)"
+      mark.style.borderBottom = "2px solid rgba(176, 74, 50, 0.4)"
+      mark.style.cursor = "pointer"
+
+      if (onClick) {
+        mark.addEventListener("click", onClick)
+      }
+
+      range.surroundContents(mark)
+      marks.push(mark)
+    } catch {
+      // Skip segments that fail (e.g., already wrapped)
     }
-
-    range.surroundContents(mark)
-    return mark
-  } catch {
-    // Range manipulation can fail if selection crosses element boundaries
-    return null
   }
+
+  return marks[0] || null
 }
 
 // ── Annotation card building ──────────────────────────────
@@ -91,7 +112,7 @@ export function wrapWithMark(textNode, startOffset, endOffset, commentId, { onCl
 /**
  * Build a margin annotation card DOM element for a comment.
  *
- * @param {Object} comment - { id, body, highlighted_text, author_name, created_at }
+ * @param {Object} comment - { id, body, highlighted_text, author_name, avatar_url, created_at }
  * @param {{ onCardClick?: Function, onHighlightHover?: Function }} options
  * @returns {Element} the card element (not yet appended to DOM)
  */
@@ -129,11 +150,26 @@ export function buildAnnotationCard(comment, { onCardClick, onHighlightHover } =
     card.appendChild(quote)
   }
 
-  // Author
+  // Author row (avatar + name)
+  const authorRow = document.createElement("div")
+  Object.assign(authorRow.style, { display: "flex", alignItems: "center", gap: "6px", marginBottom: "2px" })
+  if (comment.avatar_url) {
+    const avatar = document.createElement("img")
+    avatar.src = comment.avatar_url
+    Object.assign(avatar.style, { width: "20px", height: "20px", borderRadius: "50%", objectFit: "cover", flexShrink: "0" })
+    avatar.alt = authorName
+    authorRow.appendChild(avatar)
+  } else {
+    const fallback = document.createElement("div")
+    Object.assign(fallback.style, { width: "20px", height: "20px", borderRadius: "50%", backgroundColor: "#F3F4F6", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: "0" })
+    fallback.innerHTML = `<svg style="width:10px;height:10px;color:#9CA3AF" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>`
+    authorRow.appendChild(fallback)
+  }
   const author = document.createElement("span")
-  Object.assign(author.style, { display: "block", fontWeight: "600", color: "#1F2937", fontSize: "12px" })
+  Object.assign(author.style, { fontWeight: "600", color: "#1F2937", fontSize: "12px" })
   author.textContent = authorName
-  card.appendChild(author)
+  authorRow.appendChild(author)
+  card.appendChild(authorRow)
 
   // Comment body
   const bodyEl = document.createElement("span")

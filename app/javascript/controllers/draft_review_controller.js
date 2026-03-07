@@ -54,6 +54,10 @@ export default class extends Controller {
 
     // Reposition annotations on resize
     window.addEventListener("resize", this.boundRepositionAnnotations)
+
+    // Reposition when body layout changes (images loading, fonts, lazy content).
+    // ResizeObserver is robust across Turbo navigations (unlike window.load).
+    this._observeBodyResize()
   }
 
   disconnect() {
@@ -65,6 +69,7 @@ export default class extends Controller {
     document.removeEventListener("click", this.boundClickOutside)
     document.removeEventListener("scroll", this.boundHandleScroll, { capture: true })
     window.removeEventListener("resize", this.boundRepositionAnnotations)
+    if (this._bodyResizeObserver) this._bodyResizeObserver.disconnect()
     this.closeFlyout()
   }
 
@@ -364,28 +369,49 @@ export default class extends Controller {
   highlightText(comment) {
     if (!this.hasBodyTarget) return
 
-    // Layer 1: Exact match
+    // Layer 1: Exact match (handles cross-element selections via segments)
     const matchNode = findTextNode(this.bodyTarget, comment.highlighted_text)
     if (matchNode) {
       wrapWithMark(matchNode.node, matchNode.startOffset, matchNode.endOffset, comment.id, {
-        onClick: () => this.focusAnnotation(comment.id)
+        onClick: () => this.focusAnnotation(comment.id),
+        segments: matchNode.segments
       })
       return
     }
 
-    // Layer 2: Context match
+    // Layer 2: Context match — find the context paragraph, then locate highlight within it by offset
     if (comment.text_context) {
-      const contextNode = findTextNode(this.bodyTarget, comment.text_context)
-      if (contextNode) {
-        const contextText = comment.text_context
-        const highlightIdx = contextText.indexOf(comment.highlighted_text)
+      const contextMatch = findTextNode(this.bodyTarget, comment.text_context)
+      if (contextMatch) {
+        const highlightIdx = comment.text_context.indexOf(comment.highlighted_text)
         if (highlightIdx >= 0) {
-          const absStart = contextNode.startOffset + highlightIdx
-          const absEnd = absStart + comment.highlighted_text.length
-          wrapWithMark(contextNode.node, absStart, absEnd, comment.id, {
-            onClick: () => this.focusAnnotation(comment.id)
-          })
-          return
+          // Compute highlight position relative to the context match's position in the full text
+          const contextStartInFullText = contextMatch.segments[0].startOffset === 0
+            ? contextMatch.segments[0].node.parentNode : null
+          // Re-search within the context region using offset arithmetic on segments
+          const hlStart = highlightIdx
+          const hlEnd = hlStart + comment.highlighted_text.length
+          const hlSegments = []
+          let pos = 0
+          for (const seg of contextMatch.segments) {
+            const segLen = seg.endOffset - seg.startOffset
+            const segEnd = pos + segLen
+            if (segEnd > hlStart && pos < hlEnd) {
+              hlSegments.push({
+                node: seg.node,
+                startOffset: seg.startOffset + Math.max(0, hlStart - pos),
+                endOffset: seg.startOffset + Math.min(segLen, hlEnd - pos)
+              })
+            }
+            pos = segEnd
+          }
+          if (hlSegments.length > 0) {
+            wrapWithMark(hlSegments[0].node, hlSegments[0].startOffset, hlSegments[0].endOffset, comment.id, {
+              onClick: () => this.focusAnnotation(comment.id),
+              segments: hlSegments
+            })
+            return
+          }
         }
       }
     }
@@ -441,6 +467,17 @@ export default class extends Controller {
     resolveOverlaps(this.annotationsTarget, this.bodyTarget)
   }
 
+  // Use ResizeObserver to reposition annotations whenever the body layout
+  // changes (images loading, lazy content, fonts). Works across Turbo navigations.
+  _observeBodyResize() {
+    if (!this.hasBodyTarget || !this.hasAnnotationsTarget) return
+
+    this._bodyResizeObserver = new ResizeObserver(() => {
+      this.repositionAnnotations()
+    })
+    this._bodyResizeObserver.observe(this.bodyTarget)
+  }
+
   // === Interaction: highlight <-> annotation ===
 
   focusAnnotation(commentId) {
@@ -464,24 +501,25 @@ export default class extends Controller {
   }
 
   focusHighlight(commentId) {
-    const mark = this.bodyTarget.querySelector(`mark[data-draft-comment-id="${commentId}"]`)
-    if (!mark) return
+    const marks = this.bodyTarget.querySelectorAll(`mark[data-draft-comment-id="${commentId}"]`)
+    if (!marks.length) return
 
-    // Brief flash effect
-    mark.style.background = "rgba(176, 74, 50, 0.3)"
+    // Brief flash effect on all segments
+    marks.forEach(m => { m.style.background = "rgba(176, 74, 50, 0.3)" })
     setTimeout(() => {
-      mark.style.background = "rgba(176, 74, 50, 0.12)"
+      marks.forEach(m => { m.style.background = "rgba(176, 74, 50, 0.12)" })
     }, 1000)
 
-    mark.scrollIntoView({ behavior: "smooth", block: "center" })
+    marks[0].scrollIntoView({ behavior: "smooth", block: "center" })
   }
 
   highlightMark(commentId, active) {
-    const mark = this.bodyTarget.querySelector(`mark[data-draft-comment-id="${commentId}"]`)
-    if (!mark) return
-    mark.style.background = active
-      ? "rgba(176, 74, 50, 0.25)"
-      : "rgba(176, 74, 50, 0.12)"
+    const marks = this.bodyTarget.querySelectorAll(`mark[data-draft-comment-id="${commentId}"]`)
+    marks.forEach(m => {
+      m.style.background = active
+        ? "rgba(176, 74, 50, 0.25)"
+        : "rgba(176, 74, 50, 0.12)"
+    })
   }
 
   // === Comment Actions (Edit / Delete) ===
@@ -522,14 +560,14 @@ export default class extends Controller {
       })
       if (!response.ok) return
 
-      // Remove highlight mark (unwrap text back into parent)
-      const mark = this.bodyTarget.querySelector(`mark[data-draft-comment-id="${commentId}"]`)
-      if (mark) {
+      // Remove highlight marks (unwrap text back into parent) — may be multiple segments
+      const marks = this.bodyTarget.querySelectorAll(`mark[data-draft-comment-id="${commentId}"]`)
+      marks.forEach(mark => {
         const parent = mark.parentNode
         while (mark.firstChild) parent.insertBefore(mark.firstChild, mark)
         mark.remove()
-        parent.normalize()
-      }
+        if (parent) parent.normalize()
+      })
 
       // Remove annotation card
       const card = this.hasAnnotationsTarget && this.annotationsTarget.querySelector(`[data-annotation-id="${commentId}"]`)

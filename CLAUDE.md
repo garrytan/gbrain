@@ -57,6 +57,7 @@ Prompt changes that skip evals break production writing quality. This has happen
 - Avoid boxes/cards, prefer open layouts
 - Left-align text (center alignment rare)
 - Body text: 14px mobile, 16px desktop
+- Editable textareas: always `bg-white` (not transparent/inherited background)
 
 **Visual Hierarchy (least -> most emphasis):**
 1. Spacing & grouping first (20-30px between logical areas)

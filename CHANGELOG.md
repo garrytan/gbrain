@@ -28,13 +28,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.15.5.0] - 2026-03-07
 
+### Added
+- **Draft reviewer acknowledgment** — Editable multi-select sidebar in post editor for "Thanks to X for reading drafts" credit line. Auto-populated from draft commenters, manually editable via Choices.js widget. Stored in `draft_reviewer_ids` jsonb column.
+- **`User.eligible_for_byline` scope** — Shared scope filtering to admins + users with non-rejected memberships, excluding blocked and nameless users. Used by both authors and reviewers dropdowns.
+- **E2E tests for GenerationProgress** — 3 new Playwright tests using `page.route()` to mock `generation_status` responses: progress bar with elapsed time, stuck warning (3+ min no completions), and swept recovery notification.
+
 ### Fixed
+- **Annotation card positioning on draft reviews** — Replaced fragile image-load event listeners with `ResizeObserver` on the body element. Cards now reposition correctly after images load, even with Turbo Drive navigation (which prevents `window.load` from re-firing).
+- **Bold boundary E2E test** — Fixed `afterBold` matching wrong text node by adding `pastStrong` flag to TreeWalker traversal.
 - **`increment_counter` → `update_all` in digest sweep** — Replaced `DigestRun.increment_counter(:skipped_count, id)` with `DigestRun.where(id: id).update_all("skipped_count = skipped_count + 1")` in both `DigestRun#sweep_stale_generating_emails!` and `StuckEmailDetector`, consolidating two SQL statements into one atomic counter increment.
 - **Swept count double-counting** — `generation_status` endpoint now returns cumulative swept count (DB query for failed emails with sweep error message) instead of per-poll count. Client sets value directly instead of accumulating, preventing double-counting on retried/re-rendered polls.
 - **Naive ETA calculation** — Replaced global `elapsed / completed` rate with a rolling rate over the last ~10 completion data points. Falls back to global rate when fewer than 3 data points. Handles queue starvation gracefully — ETA converges quickly once emails start completing.
 
-### Added
-- **E2E tests for GenerationProgress** — 3 new Playwright tests using `page.route()` to mock `generation_status` responses: progress bar with elapsed time, stuck warning (3+ min no completions), and swept recovery notification.
+### Changed
+- **Hat tip rendering** — Moved "Hat tip to member X" from baked-in markdown (injected during generation) to dynamic view rendering alongside reviewer acknowledgment.
+- **Author/reviewer dropdowns** — Both now filter out blocked users, users without memberships, and rejected applicants.
 
 ## [1.15.4.2] - 2026-03-07
 

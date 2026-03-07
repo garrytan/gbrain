@@ -364,6 +364,13 @@ class Post < ApplicationRecord
     call_to_action.present? && call_to_action["text"].present?
   end
 
+  def draft_reviewer_names
+    ids = draft_reviewer_ids.presence || []
+    return [] if ids.empty?
+
+    User.where(id: ids).order(:name).pluck(:name).compact
+  end
+
   def publish!
     update!(status: "published", published_at: Time.current)
   end

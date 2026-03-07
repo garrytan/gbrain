@@ -399,4 +399,41 @@ class UserTest < ActiveSupport::TestCase
     # magic_link token should NOT resolve via :digest_auth
     assert_nil User.find_by_token_for(:digest_auth, magic_token)
   end
+
+  # ─── eligible_for_byline scope ────────────────────────────
+
+  test "eligible_for_byline includes admins" do
+    admin = users(:admin_user)
+    assert_includes User.eligible_for_byline, admin
+  end
+
+  test "eligible_for_byline includes users with active membership" do
+    assert_includes User.eligible_for_byline, users(:verified_user)
+  end
+
+  test "eligible_for_byline includes users with applied membership" do
+    assert_includes User.eligible_for_byline, users(:applicant_user)
+  end
+
+  test "eligible_for_byline excludes blocked users" do
+    refute_includes User.eligible_for_byline, users(:blocked_user)
+  end
+
+  test "eligible_for_byline excludes users with no name" do
+    # Use an existing user with a membership but blank out the name
+    user = users(:applicant_user)
+    user.update_columns(name: nil)
+    refute_includes User.eligible_for_byline, user
+  end
+
+  test "eligible_for_byline excludes users with no membership and not admin" do
+    # regular_user has no membership and is not admin
+    refute_includes User.eligible_for_byline, users(:regular_user)
+  end
+
+  test "eligible_for_byline excludes users with rejected membership" do
+    user = users(:applicant_user)
+    user.membership.update_columns(status: "rejected")
+    refute_includes User.eligible_for_byline.to_a, user
+  end
 end

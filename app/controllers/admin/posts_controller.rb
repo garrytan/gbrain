@@ -168,11 +168,17 @@ class Admin::PostsController < Admin::BaseController
     ).find(@post.id)
     @processing_runs = @post.processing_runs.includes(:outcomes).order(created_at: :desc)
     @channels_by_type = Channel.active.ordered.group_by(&:channel_type)
+    @eligible_users = User.eligible_for_byline
   end
 
   def update
     update_params = post_params
     ordered_author_ids = update_params.delete(:ordered_author_ids)
+
+    # Convert draft_reviewer_ids from strings to integers
+    if update_params[:draft_reviewer_ids].is_a?(Array)
+      update_params[:draft_reviewer_ids] = update_params[:draft_reviewer_ids].map(&:to_i).uniq
+    end
 
     # Merge structured_content to preserve related_links
     if update_params[:structured_content].present?
@@ -212,7 +218,7 @@ class Admin::PostsController < Admin::BaseController
 
   def preview
     @post_for_preview = @post
-    @draft_comments = @post.draft_comments.oldest_first.includes(:user)
+    @draft_comments = @post.draft_comments.oldest_first.includes(user: { avatar_attachment: :blob })
     render layout: "preview"
   end
 
@@ -1131,6 +1137,7 @@ class Admin::PostsController < Admin::BaseController
       :image_caption, :featured_image_source_url, :display_date, :published_at,
       channel_ids: [],
       ordered_author_ids: [],
+      draft_reviewer_ids: [],
       structured_content: [:tldr, :body, call_to_action: [:type, :text, :url, :deadline]]
     )
   end

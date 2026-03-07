@@ -13,9 +13,9 @@
      data-draft-review-comment-url-template-value="/review/<%= @token %>/comments/{id}">
 
   <%# Draft review banner %>
-  <div class="bg-bridge/10 border border-bridge/20 rounded-lg px-4 py-3 mb-6">
-    <p class="text-earth-dark text-base font-medium mb-1">This post is in draft format and Garry's List would like to invite you to comment on it.</p>
-    <p class="text-earth text-sm">Click and drag to highlight text and leave comments. We care about sourcing, fact checking, and getting the argument right. Please help us.</p>
+  <div class="bg-white border border-fog-dark/40 rounded-lg px-5 py-4 mb-6 shadow-sm">
+    <p class="text-earth-dark text-base mb-1"><strong>This post is a draft and not published yet.</strong> Garry's List would like to invite you to comment on it.</p>
+    <p class="text-earth-dark/70 text-sm">Click and drag to highlight text and leave comments. We care about sourcing, fact checking, and getting the argument right. Please help us. Do not forward or share this link.</p>
     <% unless authenticated? %>
       <p class="text-sm">
         <%= link_to "Log in to leave comments", new_session_path, class: "text-bridge font-medium hover:underline" %>
@@ -24,12 +24,13 @@
 
     <%# Overall reviewer comments thread %>
     <% if @overall_comments.any? || authenticated? %>
-      <div class="mt-3 pt-3 border-t border-bridge/20">
+      <div class="mt-3 pt-3 border-t border-fog-dark/30">
         <p class="text-earth-dark text-sm font-medium mb-2">Overall Comments</p>
 
         <div data-draft-review-target="overallThread" class="space-y-3 mb-3">
           <% @overall_comments.each do |comment| %>
             <div class="flex gap-3 text-sm" data-overall-comment-id="<%= comment.id %>" data-overall-comment-user="<%= comment.user_id %>">
+              <div class="flex-shrink-0 pt-0.5"><%= render "shared/avatar", user: comment.user, size: 28 %></div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-baseline gap-2 mb-0.5">
                   <span class="font-medium text-earth-dark"><%= comment.public_author_name %></span>
@@ -53,7 +54,7 @@
               data-draft-review-target="overallTextarea"
               data-controller="autoresize"
               rows="3"
-              class="flex-1 text-sm border border-fog-dark/30 rounded-md px-3 py-2 text-earth-dark placeholder-hills/60 focus:outline-none focus:ring-1 focus:ring-bridge/40 focus:border-bridge/40 resize-none"
+              class="flex-1 text-sm border border-fog-dark/30 rounded-md px-3 py-2 bg-white text-earth-dark placeholder-hills/60 focus:outline-none focus:ring-1 focus:ring-bridge/40 focus:border-bridge/40 resize-none"
               placeholder="Leave an overall comment about this draft..."
             ></textarea>
             <button
@@ -99,6 +100,7 @@
         text_context: c.text_context,
         paragraph_index: c.paragraph_index,
         author_name: c.public_author_name,
+        avatar_url: c.user&.avatar&.attached? ? url_for(c.user.avatar.variant(resize_to_fill: [56, 56])) : nil,
         user_id: c.user_id,
         created_at: c.created_at.iso8601
       }
@@ -115,11 +117,12 @@
           <div class="border-l-2 border-bridge/40 pl-4 py-2" data-draft-comment-id="<%= comment.id %>">
             <p class="text-sm italic text-hills mb-1 truncate">"<%= truncate(comment.highlighted_text, length: 80) %>"</p>
             <p class="text-earth-dark mb-1"><%= comment.body %></p>
-            <p class="text-xs text-hills">
+            <div class="flex items-center gap-2 text-xs text-hills">
+              <div class="flex-shrink-0"><%= render "shared/avatar", user: comment.user, size: 20 %></div>
               <span class="font-medium"><%= comment.public_author_name %></span>
               &middot;
               <time datetime="<%= comment.created_at.iso8601 %>"><%= time_ago_in_words(comment.created_at) %> ago</time>
-            </p>
+            </div>
           </div>
         <% end %>
       </div>

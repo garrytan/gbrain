@@ -203,7 +203,8 @@ CREATE TABLE public.posts (
     fact_check_reviewed_at timestamp(6) without time zone,
     article_idea_id bigint,
     outline_only boolean DEFAULT false NOT NULL,
-    research_briefing jsonb
+    research_briefing jsonb,
+    draft_reviewer_ids jsonb DEFAULT '[]'::jsonb
 );
 
 
@@ -9588,6 +9589,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260307202246'),
 ('20260307082154'),
 ('20260307055150'),
 ('20260307055142'),

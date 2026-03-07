@@ -7,8 +7,8 @@ class DraftReviewsController < ApplicationController
   rate_limit to: 30, within: 1.minute, only: :create_comment
 
   def show
-    @draft_comments = @post.draft_comments.oldest_first.includes(:user)
-    @overall_comments = @post.draft_comments.overall.oldest_first.includes(:user)
+    @draft_comments = @post.draft_comments.oldest_first.includes(user: { avatar_attachment: :blob })
+    @overall_comments = @post.draft_comments.overall.oldest_first.includes(user: { avatar_attachment: :blob })
   end
 
   def create_comment
@@ -25,6 +25,12 @@ class DraftReviewsController < ApplicationController
     )
 
     if comment.save
+      # Auto-add this user to the draft reviewer list
+      ids = (@post.draft_reviewer_ids || []).map(&:to_i)
+      unless ids.include?(current_user.id)
+        @post.update_column(:draft_reviewer_ids, ids + [current_user.id])
+      end
+
       Rails.logger.info "[DraftReview] Comment created post=#{@post.id} user=#{current_user.id} type=#{comment.overall? ? 'overall' : 'inline'}"
       render json: {
         id: comment.id,
