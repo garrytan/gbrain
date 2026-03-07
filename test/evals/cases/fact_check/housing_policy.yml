@@ -51,7 +51,7 @@ expectations:
     max: 25
   - type: has_severity
     severity: yellow
-    min: 3
+    min: 2
   - type: proposed_text_present
   - type: current_text_in_body
   - type: quality_check

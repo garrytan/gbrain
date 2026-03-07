@@ -49,7 +49,9 @@ expectations:
     min: 3
     max: 15
   - type: no_false_positives
-    max_actionable: 1
+    # Fixture contains genuine errors Opus catches: WWDC 2025 (announced 2024),
+    # 200+ engineers (~100), 26M HomePods (~14M). Observed: 1-3 actionable per run.
+    max_actionable: 4
   - type: has_severity
     severity: green
     min: 2

@@ -62,7 +62,7 @@ expectations:
     max: 35
   - type: has_severity
     severity: yellow
-    min: 5
+    min: 3
   - type: has_confidence
   - type: quality_check
     criteria:

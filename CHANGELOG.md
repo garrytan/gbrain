@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.4.1] - 2026-03-07
+
+### Fixed
+- **Fact-check promote filter evidence-quality guard** — Haiku condensation always populates `best_source_url` even for tangential results with "No evidence found", causing the promote filter to silently convert all advisory/unsourced items to verified/green. Added guard that checks whether supporting evidence actually contains real evidence before promoting unsourced claims. Advisory/yellow items now correctly surface for editor review.
+- **Fact-check eval YAML expectations** — Relaxed minimums for LLM non-determinism (yellow/advisory counts vary per run due to dedup + model variance). Fixed `evidence_backed_uncited` defaulting advisory min to 1 when 0 is correct. Fixed `tweet_sourced_claims` max_actionable too restrictive for fixture with genuine errors.
+
 ## [1.15.4.0] - 2026-03-07
 
 ### Changed

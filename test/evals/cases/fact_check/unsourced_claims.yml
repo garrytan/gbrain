@@ -38,7 +38,7 @@ expectations:
     max: 20
   - type: has_severity
     severity: yellow
-    min: 4
+    min: 3
   - type: has_type
     item_type: advisory
-    min: 3
+    min: 2

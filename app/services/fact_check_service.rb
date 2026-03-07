@@ -864,9 +864,17 @@ class FactCheckService
       ev = condensed[item["claim_id"].to_s] || condensed[item["claim_id"]] || {}
       found_url = ev[:best_source_url].presence || ev["best_source_url"].presence
       next unless found_url
+      # Guard: Haiku condensation always populates best_source_url even for tangential
+      # results, so check whether supporting text actually contains real evidence.
+      supporting = (ev[:supporting].presence || ev["supporting"].presence).to_s
+      has_real_evidence = supporting.present? && !supporting.match?(/\ANo\b.*\bevidence\b/im)
+      # unsourced + no real evidence → don't promote (claim unconfirmed)
+      next if item["category"] == "unsourced" && !has_real_evidence
       item["type"] = "verified"
       item["severity"] = "green"
-      item["source_url"] ||= found_url
+      # For uncited (LLM-confirmed true), always attach the URL as its citation.
+      # For unsourced, only attach when supporting evidence actually confirms the claim.
+      item["source_url"] ||= found_url if item["category"] == "uncited" || has_real_evidence
       promoted_count += 1
       item["category"] = "uncited"  # normalize unsourced→uncited (confirmed true, just needs link)
       log "[FactCheckService] Promoted advisory/uncited → verified/green: #{item["claim_id"]} (evidence: #{found_url})"

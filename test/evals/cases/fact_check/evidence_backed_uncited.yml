@@ -54,4 +54,5 @@ expectations:
     min: 2
   - type: has_type
     item_type: advisory
+    min: 0
     max: 4
