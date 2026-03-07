@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.4.2] - 2026-03-07
+
+### Fixed
+- **Fact-check promote filter length threshold** — Added evidence length threshold (>20 chars) to better separate real evidence from garbage responses like "N/A". Added two unit tests for guard negative paths (regex rejection, short-string rejection).
+
 ## [1.15.4.1] - 2026-03-07
 
 ### Fixed

@@ -1735,7 +1735,7 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     service = FactCheckService.new(body: @body, mode: :editor)
     claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
     condensed = {
-      "claim_1" => { supporting: "Confirmed", contradicting: "", best_source_url: "https://source.com", best_source_title: "Source" }
+      "claim_1" => { supporting: "Confirmed by official records", contradicting: "", best_source_url: "https://source.com", best_source_title: "Source" }
     }
     items = [
       { "type" => "advisory", "severity" => "yellow", "category" => "unsourced",
@@ -1749,6 +1749,45 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert_equal "green", item["severity"]
     assert_equal "uncited", item["category"], "Category should be normalized to uncited"
     assert_equal "https://source.com", item["source_url"]
+  end
+
+  test "does NOT promote advisory/unsourced when supporting says No evidence found" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
+    condensed = {
+      "claim_1" => { supporting: "No evidence found for this specific claim in available sources.",
+                     contradicting: "", best_source_url: "https://tangential.com", best_source_title: "Tangential" }
+    }
+    items = [
+      { "type" => "advisory", "severity" => "yellow", "category" => "unsourced",
+        "claim_id" => "claim_1", "confidence" => 0.7, "commentary" => "Can't confirm" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims, condensed)
+
+    item = filtered.first
+    assert_equal "advisory", item["type"], "Unsourced with 'No evidence' should NOT be promoted"
+    assert_equal "yellow", item["severity"]
+    assert_nil item["source_url"], "Should not attach tangential URL"
+  end
+
+  test "does NOT promote advisory/unsourced when supporting text is too short" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+    claims = [{ id: "claim_1", text: "test", has_existing_link: false }]
+    condensed = {
+      "claim_1" => { supporting: "N/A", contradicting: "", best_source_url: "https://tangential.com", best_source_title: "Tangential" }
+    }
+    items = [
+      { "type" => "advisory", "severity" => "yellow", "category" => "unsourced",
+        "claim_id" => "claim_1", "confidence" => 0.7, "commentary" => "Can't confirm" }
+    ]
+
+    filtered = service.send(:apply_post_judgment_filters, items, claims, condensed)
+
+    item = filtered.first
+    assert_equal "advisory", item["type"], "Unsourced with short supporting text should NOT be promoted"
+    assert_equal "yellow", item["severity"]
+    assert_nil item["source_url"], "Should not attach tangential URL"
   end
 
   # ─────────────────────────────────────────────────────

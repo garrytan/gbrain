@@ -867,7 +867,8 @@ class FactCheckService
       # Guard: Haiku condensation always populates best_source_url even for tangential
       # results, so check whether supporting text actually contains real evidence.
       supporting = (ev[:supporting].presence || ev["supporting"].presence).to_s
-      has_real_evidence = supporting.present? && !supporting.match?(/\ANo\b.*\bevidence\b/im)
+      has_real_evidence = supporting.length > 20 &&
+        !supporting.match?(/\ANo\b.*\bevidence\b/im)
       # unsourced + no real evidence → don't promote (claim unconfirmed)
       next if item["category"] == "unsourced" && !has_real_evidence
       item["type"] = "verified"
