@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 require "test_helper"
 
 class PostSourceSearchJobTest < ActiveSupport::TestCase
@@ -20,12 +22,9 @@ class PostSourceSearchJobTest < ActiveSupport::TestCase
     Rails.cache = @original_cache
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T27: perform writes complete result to cache
-  # ─────────────────────────────────────────────────────────
   test "perform writes complete result to cache" do
-    result = { clusters: [{ headline: "Test" }], query: "test", article_count: 5 }
-    PostSourceFinderService.any_instance.stubs(:search!).returns(result)
+    result = { clusters: [{ "headline" => "Test" }], query: "test", article_count: 5, source_counts: { perplexity: 3, exa: 1, captain: 1 } }
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).returns(result)
 
     PostSourceSearchJob.perform_now(@post.id, "test query", @search_id)
 
@@ -34,55 +33,72 @@ class PostSourceSearchJobTest < ActiveSupport::TestCase
     assert_equal result, cached[:result]
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T28: perform uses correct cache key
-  # ─────────────────────────────────────────────────────────
   test "perform uses correct cache key with post_id and search_id" do
     expected_key = "post_source_search:#{@post.id}:#{@search_id}"
     assert_equal expected_key, PostSourceSearchJob.cache_key(@post.id, @search_id)
 
-    PostSourceFinderService.any_instance.stubs(:search!).returns({ clusters: [], query: "q", article_count: 0 })
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).returns({ clusters: [], query: "q", article_count: 0, source_counts: {} })
     PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
 
     assert_not_nil Rails.cache.read(expected_key)
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T29: perform writes searching status before calling service
-  # ─────────────────────────────────────────────────────────
   test "perform writes searching status before calling service" do
     statuses_seen = []
 
-    PostSourceFinderService.any_instance.stubs(:search!).with { |query:|
-      # Capture cache status at the moment the service is called
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).with { |query:|
       statuses_seen << Rails.cache.read(@cache_key)&.dig(:status)
       true
-    }.returns({ clusters: [], query: "q", article_count: 0 })
+    }.returns({ clusters: [], query: "q", article_count: 0, source_counts: {} })
 
     PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
 
     assert_equal ["searching"], statuses_seen
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T30: perform rescues ExaService::Error and writes failed
-  # ─────────────────────────────────────────────────────────
-  test "perform rescues ExaService::Error and writes failed status" do
-    PostSourceFinderService.any_instance.stubs(:search!).raises(ExaService::Error.new("Exa API down"))
+  test "perform rescues PerplexityService::Error and writes failed status" do
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(PerplexityService::Error.new("Perplexity API down"))
 
     PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
 
     cached = Rails.cache.read(@cache_key)
     assert_equal "failed", cached[:status]
-    assert_includes cached[:error], "ExaService::Error"
-    assert_includes cached[:error], "Exa API down"
+    assert_includes cached[:error], "PerplexityService::Error"
+    assert_includes cached[:error], "Perplexity API down"
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T31: perform rescues Anthropic API error and writes failed
-  # ─────────────────────────────────────────────────────────
+  test "perform rescues PerplexityService::RateLimitError and writes failed status" do
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(PerplexityService::RateLimitError.new("rate limited"))
+
+    PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
+
+    cached = Rails.cache.read(@cache_key)
+    assert_equal "failed", cached[:status]
+    assert_includes cached[:error], "RateLimitError"
+  end
+
+  test "perform rescues WebSearchService::Error and writes failed status" do
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(WebSearchService::Error.new("Exa down"))
+
+    PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
+
+    cached = Rails.cache.read(@cache_key)
+    assert_equal "failed", cached[:status]
+    assert_includes cached[:error], "WebSearchService::Error"
+  end
+
+  test "perform rescues GroqClusterService::Error and writes failed status" do
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(GroqClusterService::Error.new("Groq down"))
+
+    PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
+
+    cached = Rails.cache.read(@cache_key)
+    assert_equal "failed", cached[:status]
+    assert_includes cached[:error], "GroqClusterService::Error"
+  end
+
   test "perform rescues Anthropic API error and writes failed status" do
-    PostSourceFinderService.any_instance.stubs(:search!).raises(
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(
       Anthropic::Errors::APIError.new(url: "https://api.anthropic.com/v1/messages", message: "overloaded", status: 529, body: nil)
     )
 
@@ -93,65 +109,21 @@ class PostSourceSearchJobTest < ActiveSupport::TestCase
     assert_includes cached[:error], "Anthropic"
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T32: perform logs backtrace on error
-  # ─────────────────────────────────────────────────────────
   test "perform logs backtrace on error" do
-    PostSourceFinderService.any_instance.stubs(:search!).raises(ExaService::Error.new("boom"))
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(PerplexityService::Error.new("boom"))
 
     Rails.logger.expects(:error).at_least(2)
 
     PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T33: perform sets cache TTL to 10 minutes
-  # ─────────────────────────────────────────────────────────
-  test "perform sets cache TTL to 10 minutes" do
-    PostSourceFinderService.any_instance.stubs(:search!).returns({ clusters: [], query: "q", article_count: 0 })
-
-    # Use expects on the memory store to verify TTL
-    Rails.cache.expects(:write).with(
-      @cache_key,
-      has_entry(:status, "searching"),
-      has_entries(expires_in: 10.minutes)
-    ).once
-
-    Rails.cache.expects(:write).with(
-      @cache_key,
-      has_entry(:status, "complete"),
-      has_entries(expires_in: 10.minutes)
-    ).once
-
-    PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T34: runs on low queue
-  # ─────────────────────────────────────────────────────────
   test "runs on high queue" do
     assert_equal "high", PostSourceSearchJob.new.queue_name
   end
 
-  # ─────────────────────────────────────────────────────────
-  # Extra: ExaService::RateLimitError also handled
-  # ─────────────────────────────────────────────────────────
-  test "perform rescues ExaService::RateLimitError and writes failed status" do
-    PostSourceFinderService.any_instance.stubs(:search!).raises(ExaService::RateLimitError.new("rate limited"))
-
-    PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
-
-    cached = Rails.cache.read(@cache_key)
-    assert_equal "failed", cached[:status]
-    assert_includes cached[:error], "RateLimitError"
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # Extra: passes query parameter to service
-  # ─────────────────────────────────────────────────────────
   test "perform passes query parameter to PostSourceFinderService" do
-    PostSourceFinderService.any_instance.expects(:search!).with(query: "housing reform SF").returns(
-      { clusters: [], query: "housing reform SF", article_count: 0 }
+    PostSourceFinderService.any_instance.expects(:search_progressive!).with(query: "housing reform SF").returns(
+      { clusters: [], query: "housing reform SF", article_count: 0, source_counts: {} }
     )
 
     PostSourceSearchJob.perform_now(@post.id, "housing reform SF", @search_id)

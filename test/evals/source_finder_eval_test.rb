@@ -4,7 +4,11 @@ require "test_helper"
 require_relative "source_finder_eval_runner"
 
 # SourceFinderEvalTest tests PostSourceFinderService.search_and_cluster
-# clustering prompt quality. Gated by PROMPT_EVAL=1 to avoid accidental API costs.
+# assembly quality. Since v1.15, the system uses Perplexity for search+synthesis
+# and deterministic assembly (no LLM clustering). Evals test structural
+# correctness of the assembly pipeline. quality_check expectations (which
+# require PROMPT_EVAL=1 for LLM judge calls) can be added to YAML cases
+# when testing Perplexity prompt quality with real API calls.
 #
 # Usage:
 #   EVAL_VERBOSE=1 bin/test-lane --eval test/evals/source_finder_eval_test.rb 2>&1 | tee /tmp/source_finder_eval.txt &
@@ -14,7 +18,7 @@ class SourceFinderEvalTest < ActiveSupport::TestCase
   # Force immediate output (no buffering) so progress is visible in real-time
   $stdout.sync = true
 
-  # Source finder evals are I/O bound (waiting on Haiku + Sonnet API), so parallelize
+  # Source finder evals are I/O bound (waiting on Sonnet judge API), so parallelize
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
 
   unless ENV["PROMPT_EVAL"] == "1"
@@ -27,7 +31,7 @@ class SourceFinderEvalTest < ActiveSupport::TestCase
 
     setup do
       @@start_time ||= Time.current
-      # Unstub Anthropic for real LLM calls (Haiku for clustering, Sonnet for judge)
+      # Unstub Anthropic for real LLM calls (Sonnet for judge, if quality_check expectations exist)
       AnthropicAdapter.any_instance.unstub(:chat)
     end
 
@@ -68,7 +72,7 @@ class SourceFinderEvalTest < ActiveSupport::TestCase
       puts "  Query: #{test_case['query']&.truncate(80)}"
       puts "  Articles: #{test_case['articles']&.size}"
       puts "  Cache: #{cache_enabled ? 'enabled' : 'disabled'}"
-      puts "  LLM Calls: #{has_quality_check ? '2 (Haiku clustering + Sonnet judge)' : '1 (Haiku clustering)'}"
+      puts "  LLM Calls: #{has_quality_check ? '1 (Sonnet judge)' : '0 (structural only)'}"
 
       runner = SourceFinderEvalRunner.new(test_case, cache_enabled: cache_enabled)
 
@@ -131,10 +135,9 @@ class SourceFinderEvalTest < ActiveSupport::TestCase
       }.join
       prompt_sha = Digest::SHA256.hexdigest(prompt_source)[0..7]
 
-      # Each case: 1 Haiku (clustering); quality_check cases add 1 Sonnet judge
-      service_calls = @@results.count
+      # Assembly is deterministic (no LLM); quality_check cases add 1 Sonnet judge call
       judge_calls = @@results.count { |r| r[:judge_scores].present? }
-      total_llm_calls = service_calls + judge_calls
+      total_llm_calls = judge_calls
 
       summary = {
         timestamp: Time.current.iso8601,
@@ -155,13 +158,13 @@ class SourceFinderEvalTest < ActiveSupport::TestCase
       puts "[SOURCE FINDER EVAL SUMMARY]"
       puts "=" * 70
       puts "  Passed: #{summary[:passed]}/#{summary[:total]}"
-      puts "  LLM API calls: #{total_llm_calls} (#{service_calls} Haiku + #{judge_calls} Sonnet judge)"
+      puts "  LLM API calls: #{total_llm_calls} (#{judge_calls} Sonnet judge)"
       puts "  Duration: #{summary[:duration_seconds]}s"
       puts "  Prompt SHA: #{summary[:prompt_sha]}"
       puts "  Results: #{results_file}"
       puts ""
-      puts "  NOTE: Source-finder evals use Haiku for clustering + Sonnet for judge."
-      puts "  Cost is ~$0.06-0.12 per test case."
+      puts "  NOTE: Source-finder evals test deterministic assembly. Sonnet judge only runs"
+      puts "  for cases with quality_check expectations. Cost is ~$0.03 per judged case."
       puts "=" * 70
     end
 

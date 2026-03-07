@@ -2,6 +2,9 @@ require "test_helper"
 
 class PerplexityServiceTest < ActiveSupport::TestCase
   setup do
+    # Unstub global test_helper stubs — we test at the connection level
+    PerplexityService.unstub(:search_for_sources)
+    PerplexityService.unstub(:verify_claim)
     # Clear memoized state between tests
     PerplexityService.instance_variable_set(:@api_key, nil)
     PerplexityService.instance_variable_set(:@connection, nil)

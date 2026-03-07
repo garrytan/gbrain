@@ -10,6 +10,7 @@ export interface EvidenceItem {
 
 export interface Cluster {
   headline: string;
+  label?: string;
   angle?: string;
   why_interesting?: string;
   worthiness_score: number;
@@ -21,7 +22,7 @@ export interface SearchResult {
   clusters: Cluster[];
   query: string;
   article_count: number;
-  source_counts?: { exa: number; captain: number };
+  source_counts?: { perplexity: number; exa: number; captain: number };
 }
 
 // Map Captain dataset domains to short newspaper labels
@@ -56,13 +57,13 @@ export function newspaperLabel(url: string): string | null {
   return NEWSPAPER_LABELS[domain] || null;
 }
 
-export function sourceCountsSummary(articleCount: number, sourceCounts?: { exa: number; captain: number }): string {
-  if (!sourceCounts || (sourceCounts.exa === 0 && sourceCounts.captain === 0)) {
-    return `${articleCount} articles`;
-  }
+export function sourceCountsSummary(articleCount: number, sourceCounts?: { perplexity: number; exa: number; captain: number }): string {
+  if (!sourceCounts) return `${articleCount} articles`;
   const parts: string[] = [];
-  if (sourceCounts.exa > 0) parts.push(`${sourceCounts.exa} web`);
-  if (sourceCounts.captain > 0) parts.push(`${sourceCounts.captain} newspaper archives`);
+  if (sourceCounts.perplexity > 0) parts.push(`${sourceCounts.perplexity} web`);
+  if (sourceCounts.exa > 0) parts.push(`${sourceCounts.exa} search`);
+  if (sourceCounts.captain > 0) parts.push(`${sourceCounts.captain} newspapers`);
+  if (parts.length === 0) return `${articleCount} articles`;
   return `${articleCount} articles (${parts.join(', ')})`;
 }
 
@@ -103,6 +104,11 @@ export function ClusterCard({ cluster, onAddCluster, onAddUrl }: {
             {cluster.worthiness_score}
           </span>
           <strong className="text-sm truncate">{cluster.headline}</strong>
+          {cluster.label && (
+            <span className="shrink-0 text-[10px] font-medium text-white/60 bg-white/10 px-1.5 py-0.5 rounded" data-testid="provider-badge">
+              {cluster.label === 'web' ? 'Web' : cluster.label === 'search' ? 'Search' : cluster.label === 'newspapers' ? 'Newspapers' : cluster.label}
+            </span>
+          )}
         </div>
         {onAddCluster && (
           <button

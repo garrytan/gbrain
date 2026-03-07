@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
 # SourceFinderJudge uses LLM-as-judge to evaluate PostSourceFinderService
-# clustering output quality. Sonnet judges Haiku's clustering across 4 criteria:
-# source relevance, cluster coherence, editorial value, and scoring accuracy.
+# output quality. Sonnet evaluates across 4 criteria: source relevance,
+# cluster coherence, editorial value, and scoring accuracy.
 #
-# The judge receives the original query, canned articles, known low-value
-# article indices, and the LLM's cluster output so it can verify groupings
-# and scoring calibration.
+# Since v1.15, assembly is deterministic (Perplexity + metadata fetch, no LLM
+# clustering). The judge is primarily useful when testing with real Perplexity
+# API calls (PROMPT_EVAL=1) to evaluate prompt quality.
 class SourceFinderJudge
   MODEL = AnthropicAdapter::MODEL_SONNET
 

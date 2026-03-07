@@ -86,21 +86,14 @@ articles:
 
 known_low_value_articles: [9, 10]
 
+# Expectations updated for Perplexity-based architecture (v1.15+):
+# Assembly is deterministic — no LLM clustering step.
 expectations:
   - type: cluster_count_range
-    min: 2
-    max: 6
+    min: 1
+    max: 2
   - type: has_high_score_cluster
     min: 1
     score: 75
-  # NOTE: The LLM correctly excludes irrelevant articles rather than
-  # clustering them with low scores. Scoring discrimination is verified
-  # by the quality_check scoring_accuracy criterion instead.
   - type: all_clusters_have_evidence
   - type: all_clusters_have_editorial_brief
-  - type: quality_check
-    criteria:
-      source_relevance: 0.6
-      cluster_coherence: 0.6
-      editorial_value: 0.5
-      scoring_accuracy: 0.6

@@ -72,11 +72,13 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Media content in RAG** — Create ContentChunks for video transcripts, image OCR text. Add `content_media_id` to ContentChunk.
 
 ### Fact-Check
-- [ ] **Perplexity in other pipelines** — Use PerplexityService in PostResearchService and chat tools for grounded fact-checking beyond the evidence blast. **Depends on:** Perplexity proving value in fact-check production runs. **Effort:** M.
+- [ ] **Perplexity in other pipelines** — Use PerplexityService in PostResearchService and chat tools for grounded fact-checking beyond the evidence blast. Perplexity now proven in source finder (v1.15). **Effort:** M.
 - [ ] **Perplexity result caching by claim hash** — Cache PerplexityService.verify_claim results by claim text hash to avoid re-querying identical claims across re-runs. Short TTL (24h). **Effort:** S.
 
 ### Content Pipeline
-- [ ] **Story Finder "search for more sources" on post edit page** — Add Exa-powered source discovery to admin post edit. Expandable section with cluster cards + [+] buttons that append URLs to revision textarea. Reuses ExaService, NewsScanClusteringService. **Files:** `app/views/admin/posts/_form.html.erb`, new `search_sources` action on `Admin::PostsController`.
+- [x] **Story Finder "search for more sources" on post edit page** — 3-provider progressive source finder with Groq clustering (v1.15.1.0). Perplexity + Exa + Captain in parallel with progressive rendering. Groq Llama 3.3 70B clusters results into editorial story angles (~1.2s). P50 < 5s total, first results at ~2s.
+- [ ] **Shared OpenAiCompatibleClient concern** — Extract common Net::HTTP + JSON pattern from GrokSearchService + GroqClusterService. Wait for 3rd consumer. **Effort:** S. **Priority:** P3.
+- [ ] **Migrate NewsScanClusteringService to Groq** — Replace Sonnet with Groq for 4x speed, 50x cost savings. Same ClusterBriefingTool schema. **Effort:** M. **Priority:** P2.
 - [ ] **Archive fallback for paywalled sites** — When Firecrawl fails on paywalled sites, try archive.is or archive.org/web as fallback.
 - [ ] **ContentMedia#ai_readable_content** — Duck-typed method for unified AI text access across media types (OCR, transcripts, descriptions). Pattern established by ContentSource#ai_readable_content.
 
@@ -140,7 +142,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ### Content Pipeline
 - [ ] **Non-homepage PagePosition support** — Admin UI for managing positions on pages other than homepage.
-- [ ] **Enrich Exa query with post body/TLDR context** — Append TLDR/entity names to Exa query for better relevance. **Depends on:** SourceFinder v2 usage data.
+- [x] **Enrich source finder query with post context** — Perplexity search includes post title, TLDR, channels, and existing URLs in query context (v1.15.0.0).
 - [ ] **On-demand RAG ingestion from web search results** — Crawl + persist web search results as ContentSource + ContentChunks.
 
 ### Search

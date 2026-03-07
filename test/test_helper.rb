@@ -136,6 +136,20 @@ module ActiveSupport
         # Stub Exa (news scan search)
         ExaService.any_instance.stubs(:search).returns([])
 
+        # Stub Perplexity (source finder, fact-check evidence)
+        PerplexityService.stubs(:search_for_sources).returns({
+          answer: "Stubbed editorial brief", citations: [], usage: {}
+        })
+        PerplexityService.stubs(:verify_claim).returns({
+          answer: "Stubbed verification", citations: [], usage: {}
+        })
+
+        # Stub URL metadata fetcher
+        UrlMetadataService.stubs(:fetch).returns({})
+
+        # Stub Groq clustering (source finder)
+        GroqClusterService.any_instance.stubs(:cluster!).returns(nil)
+
         # Stub LLM adapters (not LlmClient - it's just a wrapper)
         AnthropicAdapter.any_instance.stubs(:chat).returns({
           content: "Stubbed LLM response",

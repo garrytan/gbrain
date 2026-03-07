@@ -4,6 +4,29 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.1.0] - 2026-03-07
+
+### Added
+- **3-provider progressive source finder** — "Find Sources" now runs Perplexity (web), Exa (search), and Captain (newspapers) in parallel. Results appear progressively as each provider resolves (~2s for first results). Cross-provider URL dedup prevents duplicates.
+- **Groq clustering** — After all providers resolve, Groq (Llama 3.3 70B, ~1.2s) clusters articles into scored editorial story angles using the ClusterBriefingTool schema. Falls back to flat provider-grouped results if Groq fails.
+- **GroqClusterService** — Standalone service for fast editorial clustering via Groq's OpenAI-compatible API. Retry once on transient errors. Returns nil on any failure for graceful degradation.
+- **Progressive cache writes** — PostSourceSearchJob writes `partial` status as each provider resolves, `clustering` when Groq starts, and `complete` when done. Frontend polls and renders partial results immediately.
+- **Provider badges** — Flat clusters show provider label pills (Web, Search, Newspapers) in the admin UI.
+- **Groq API smoke test** — 4 tests verifying API connectivity, clustering quality, article separation, and latency benchmarks (<5s).
+
+## [1.15.0.0] - 2026-03-07
+
+### Changed
+- **Perplexity-powered source finder** — Replaced Exa + Haiku LLM clustering with Perplexity Sonar for the "Find Sources" feature in admin post editor. Perplexity does web search + editorial synthesis in a single API call, running in parallel with Captain newspaper archives. Parallel metadata fetch (og:title) for citation URLs. Total latency drops from ~8-13s to ~3-5s.
+- **New UrlMetadataService** — Parallel HTTP GET service for extracting og:title from citation URLs. 500ms per-request timeout, 2s wall timeout, domain name fallback. Follows LinkValidatorService concurrent pattern.
+- **Unified PostSourceFinderService pipeline** — Removed duplicate `search!`/`standalone_search!` methods. Single pipeline: Perplexity + Captain in parallel → metadata fetch → deterministic assembly.
+- **Simplified PostSourceSearchJob** — Removed "clustering" status from lifecycle. Updated error rescue from ExaService to PerplexityService error classes.
+- **Frontend cleanup** — Removed "Clustering..." status from AdminBar search polling.
+
+### Removed
+- **ExaService dependency in source finder** — ExaService is no longer used by PostSourceFinderService (still used by NewsScan and chat tools).
+- **Haiku LLM clustering** — ClusterBriefingTool no longer included in PostSourceFinderService. Perplexity handles synthesis.
+
 ## [1.14.10.1] - 2026-03-06
 
 ### Changed

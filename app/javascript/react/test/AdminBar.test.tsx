@@ -1013,7 +1013,7 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByTestId('source-finder-search-btn'));
 
       await waitFor(() => {
-        expect(screen.getByText('Searching...')).toBeInTheDocument();
+        expect(screen.getByText('Searching 3 providers...')).toBeInTheDocument();
       });
     });
 
@@ -1205,7 +1205,7 @@ describe('AdminBar', () => {
 
       await waitFor(() => {
         expect(screen.queryByText('Housing Reform Impact')).not.toBeInTheDocument();
-        expect(screen.getByText('Searching...')).toBeInTheDocument();
+        expect(screen.getByText('Searching 3 providers...')).toBeInTheDocument();
       });
     });
 

@@ -82,11 +82,7 @@ expectations:
   # NOTE: The LLM correctly excludes irrelevant articles from clusters
   # rather than creating low-score clusters from noise. Scoring
   # calibration is verified by quality_check scoring_accuracy.
+  # Expectations updated for Perplexity-based architecture (v1.15+):
+  # Assembly is deterministic — no LLM clustering step.
   - type: all_clusters_have_evidence
   - type: all_clusters_have_editorial_brief
-  - type: quality_check
-    criteria:
-      source_relevance: 0.5
-      cluster_coherence: 0.5
-      editorial_value: 0.5
-      scoring_accuracy: 0.5

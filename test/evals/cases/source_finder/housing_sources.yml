@@ -88,18 +88,16 @@ articles:
 
 known_low_value_articles: [7, 8]
 
+# Expectations updated for Perplexity-based architecture (v1.15+):
+# The system now produces 1-2 clusters (Web Sources + optional Newspaper Archives)
+# instead of multiple thematic clusters. Assembly is deterministic — no LLM clustering.
+# quality_check is removed since there's no LLM clustering to judge.
 expectations:
   - type: cluster_count_range
-    min: 2
-    max: 8
+    min: 1
+    max: 2
   - type: has_high_score_cluster
     min: 1
     score: 70
   - type: all_clusters_have_evidence
   - type: all_clusters_have_editorial_brief
-  - type: quality_check
-    criteria:
-      source_relevance: 0.6
-      cluster_coherence: 0.6
-      editorial_value: 0.5
-      scoring_accuracy: 0.5

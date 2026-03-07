@@ -66,7 +66,7 @@ interface Post {
   draft_comments_count?: number;
 }
 
-type SearchStatus = 'idle' | 'searching' | 'clustering' | 'complete' | 'failed';
+type SearchStatus = 'idle' | 'searching' | 'partial' | 'clustering' | 'complete' | 'failed';
 
 interface AdminBarProps {
   post: Post;
@@ -287,8 +287,9 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
             stopPolling();
             setStatus('failed');
             setErrorMsg(statusData.error || 'Search failed');
-          } else if (statusData.status === 'clustering') {
-            setStatus('clustering');
+          } else if (statusData.status === 'partial' || statusData.status === 'clustering') {
+            setStatus(statusData.status);
+            if (statusData.result) setResult(statusData.result);
           }
           // 'searching' and 'not_found' continue polling
         } catch {
@@ -306,7 +307,10 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
     }
   }, [post.search_sources_url, post.search_sources_status_url, query, csrfToken, stopPolling]);
 
-  const isSearching = status === 'searching' || status === 'clustering';
+  const isSearching = status === 'searching' || status === 'partial' || status === 'clustering';
+  const statusText = status === 'searching' ? 'Searching 3 providers...' :
+    status === 'partial' ? 'Found sources...' :
+    status === 'clustering' ? 'Organizing results...' : 'Search';
 
   return (
     <div data-testid="source-finder">
@@ -335,7 +339,7 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
           {isSearching ? (
             <span className="flex items-center gap-1.5">
               <Spinner className="h-3 w-3" />
-              {status === 'clustering' ? 'Clustering...' : 'Searching...'}
+              {statusText}
             </span>
           ) : 'Search'}
         </button>
@@ -364,10 +368,12 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
         </div>
       )}
 
-      {status === 'complete' && result && (
+      {(status === 'partial' || status === 'clustering' || status === 'complete') && result && (
         <div data-testid="source-finder-results">
           {result.clusters.length === 0 ? (
-            <p className="text-xs opacity-60">No supplementary sources found ({sourceCountsSummary(result.article_count, result.source_counts)} searched).</p>
+            status === 'complete' ? (
+              <p className="text-xs opacity-60">No supplementary sources found ({sourceCountsSummary(result.article_count, result.source_counts)} searched).</p>
+            ) : null
           ) : (
             <>
               <p className="text-xs opacity-60 mb-2">

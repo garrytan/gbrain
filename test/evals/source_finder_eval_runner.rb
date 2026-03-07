@@ -10,27 +10,34 @@ require_relative "support/eval_cache"
 require_relative "support/file_tracer"
 
 # SourceFinderEvalRunner tests PostSourceFinderService.search_and_cluster
-# clustering prompt quality. Operates on canned article data from YAML —
-# no real Exa/Captain search calls.
+# assembly quality. Operates on canned article data from YAML —
+# no real Perplexity/Exa/Captain/Groq calls.
 #
 # Stubbing strategy:
-#   - ExaService.any_instance.stubs(:search) → returns canned articles from YAML
-#   - CaptainService.available? → false (Captain articles baked into canned set)
+#   - PerplexityService.search_for_sources → canned editorial brief + citations from YAML
+#   - CaptainService.available? → false (no Captain in eval mode)
+#   - WebSearchService.available? → false (no Exa in eval mode)
+#   - UrlMetadataService.fetch → returns titles from canned articles
+#   - GroqClusterService#cluster! → nil (no Groq clustering in eval mode)
 #
-# This means evals test the LLM quality of the clustering prompt (Haiku)
-# in isolation from search integration.
+# Since v1.15.1, 3 providers (Perplexity, Exa, Captain) run in parallel,
+# then Groq clusters the results. Evals stub all providers except Perplexity
+# and disable Groq clustering, testing structural correctness of the assembly.
+# quality_check expectations (optional) invoke the SourceFinderJudge (Sonnet)
+# to evaluate output quality — only needed when testing with real API calls.
 #
 # Data flow:
-#   YAML case → stub ExaService → PostSourceFinderService.search_and_cluster
-#     → build_standalone_prompt → Haiku LLM (real call) → produce_briefing tool
-#     → { clusters, query, article_count } → evaluate_expectations
-#     → SourceFinderJudge (Sonnet, real call) → { passed, scores, failures }
+#   YAML case → stub providers → PostSourceFinderService.search_and_cluster
+#     → deterministic assemble_result → { clusters, query, article_count }
+#     → evaluate_expectations (structural checks)
+#     → [optional] SourceFinderJudge (Sonnet) → { passed, scores, failures }
 class SourceFinderEvalRunner
   SUITE_NAME = "source_finder"
 
   PROMPT_SOURCE_FILES = [
     "app/services/post_source_finder_service.rb",
-    "app/services/concerns/cluster_briefing_tool.rb"
+    "app/services/perplexity_service.rb",
+    "app/services/groq_cluster_service.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
@@ -146,10 +153,25 @@ class SourceFinderEvalRunner
       return cached.deep_stringify_keys
     end
 
-    # Stub external services — we're testing LLM clustering quality, not search
+    # Stub external services — we're testing assembly quality, not real search
     canned = (@test_case["articles"] || []).map(&:symbolize_keys)
-    ExaService.any_instance.stubs(:search).returns(canned)
+    citations = canned.map { |a| a[:url] }.compact
+    answer = canned.map { |a| "#{a[:title]}: #{a[:summary]}" }.join("\n\n")
+    metadata = canned.each_with_object({}) do |a, h|
+      next unless a[:url]
+      domain = begin; URI.parse(a[:url]).host; rescue URI::InvalidURIError; a[:url]; end
+      h[a[:url]] = { title: a[:title], domain: domain }
+    end
+
+    PerplexityService.stubs(:search_for_sources).returns({
+      answer: answer,
+      citations: citations,
+      usage: { "prompt_tokens" => 100, "completion_tokens" => 200 }
+    })
     CaptainService.stubs(:available?).returns(false)
+    WebSearchService.stubs(:available?).returns(false)
+    UrlMetadataService.stubs(:fetch).returns(metadata)
+    GroqClusterService.any_instance.stubs(:cluster!).returns(nil)
 
     result = PostSourceFinderService.search_and_cluster(
       query: @test_case["query"],
@@ -158,7 +180,7 @@ class SourceFinderEvalRunner
 
     if @cache_enabled
       EvalCache.write(SUITE_NAME, cache_key, result)
-      traced = FileTracer.trace(%w[PostSourceFinderService ClusterBriefingTool])
+      traced = FileTracer.trace(%w[PostSourceFinderService PerplexityService])
       FileTracer.write_manifest(SUITE_NAME, traced)
       FileTracer.check_coverage(SUITE_NAME, PROMPT_SOURCE_FILES, traced)
     end

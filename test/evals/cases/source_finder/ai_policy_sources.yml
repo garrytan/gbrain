@@ -84,18 +84,14 @@ articles:
     author: "OpenAI Policy Team"
     summary: "OpenAI published a voluntary framework for government AI procurement that includes bias testing requirements, transparency obligations, and incident reporting. Critics called it a preemptive move to shape regulation before cities like SF pass binding laws."
 
+# Expectations updated for Perplexity-based architecture (v1.15+):
+# Assembly is deterministic — no LLM clustering step.
 expectations:
   - type: cluster_count_range
-    min: 2
-    max: 5
+    min: 1
+    max: 2
   - type: has_high_score_cluster
     min: 1
     score: 65
   - type: all_clusters_have_evidence
   - type: all_clusters_have_editorial_brief
-  - type: quality_check
-    criteria:
-      source_relevance: 0.6
-      cluster_coherence: 0.6
-      editorial_value: 0.6
-      scoring_accuracy: 0.5

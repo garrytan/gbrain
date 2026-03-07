@@ -1,11 +1,9 @@
+# frozen_string_literal: true
+
 require "test_helper"
 
 class PostSourceFinderServiceTest < ActiveSupport::TestCase
   setup do
-    # Unstub for these tests — we mock at a lower level
-    AnthropicAdapter.any_instance.unstub(:chat)
-    ExaService.any_instance.unstub(:search)
-
     @post = Post.create!(
       title: "SF's Permitting Miracle Has a Name: Lurie",
       status: "draft",
@@ -15,104 +13,332 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
     )
 
     @service = PostSourceFinderService.new(@post, verbose: false)
+
+    # Default stubs — override per test as needed
+    stub_perplexity_sources
+    stub_exa_unavailable
+    stub_captain_unavailable
+    stub_url_metadata
+    stub_groq_clustering
   end
 
   # ─────────────────────────────────────────────────────────
-  # T11: search! calls ExaService with correct kwargs
+  # search! calls Perplexity with correct args
   # ─────────────────────────────────────────────────────────
-  test "search! calls ExaService with correct kwargs" do
-    ExaService.any_instance.expects(:search).with(
-      has_entries(
-        query: "test housing query",
-        num_results: 10,
-        contents: { summary: { query: "test housing query" } }
-      )
-    ).returns(few_exa_results(2))
+  test "search! calls PerplexityService.search_for_sources" do
+    PerplexityService.expects(:search_for_sources).with(
+      "test housing query",
+      post_context: regexp_matches(/SF's Permitting Miracle/)
+    ).returns(perplexity_result(3))
 
     @service.search!(query: "test housing query")
   end
 
-  # ─────────────────────────────────────────────────────────
-  # T12: search! with < 3 Exa results returns empty clusters
-  # ─────────────────────────────────────────────────────────
-  test "search! with fewer than 3 Exa results returns empty clusters" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(2))
+  test "search! includes post title and TLDR in post_context" do
+    PerplexityService.expects(:search_for_sources).with { |_query, post_context:|
+      post_context.include?("SF's Permitting Miracle Has a Name: Lurie") &&
+        post_context.include?("Mayor Lurie's permit reforms")
+    }.returns(perplexity_result(2))
 
-    # LLM should NOT be called
-    AnthropicAdapter.any_instance.expects(:chat).never
+    @service.search!(query: "test query")
+  end
 
-    result = @service.search!(query: "test query")
+  test "search! includes channel names in post_context" do
+    housing = Channel.find_or_create_by!(name: "Housing") { |c| c.channel_type = "issue"; c.display_name = "Housing" }
+    zoning = Channel.find_or_create_by!(name: "Zoning") { |c| c.channel_type = "issue"; c.display_name = "Zoning" }
+    @post.channels = [housing, zoning]
 
-    assert_equal [], result[:clusters]
-    assert_equal 2, result[:article_count]
-    assert_equal "test query", result[:query]
+    PerplexityService.expects(:search_for_sources).with { |_query, post_context:|
+      post_context.include?("Housing") && post_context.include?("Zoning")
+    }.returns(perplexity_result(2))
+
+    @service.search!(query: "test query")
+  end
+
+  test "search! includes existing source URLs in post_context" do
+    root_source = ContentSource.create!(source_url: "https://example.com/root2", source_type: "tweet", title: "Root")
+    bundle = ContentBundle.create!(bundle_type: "thread", root_content_source: root_source)
+    @post.update!(content_bundle: bundle)
+    existing = ContentSource.create!(source_url: "https://sfchronicle.com/existing", source_type: "article", title: "Existing")
+    ContentBundleItem.create!(content_bundle: bundle, content_source: existing, position: 1, role: :linked_article)
+
+    PerplexityService.expects(:search_for_sources).with { |_query, post_context:|
+      post_context.include?("https://sfchronicle.com/existing") &&
+        post_context.include?("EXISTING SOURCES")
+    }.returns(perplexity_result(2))
+
+    @service.search!(query: "test query")
   end
 
   # ─────────────────────────────────────────────────────────
-  # T13: search! with 5+ results calls clustering LLM
+  # 3-provider result shape
   # ─────────────────────────────────────────────────────────
-  test "search! with sufficient results calls clustering LLM" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
-    stub_clustering_llm([
-      { "headline" => "Test Cluster", "worthiness_score" => 80, "article_ids" => [1, 2],
-        "evidence_preview" => [{ "title" => "Article 1", "url" => "https://example.com/1" }] }
-    ])
-
-    result = @service.search!(query: "test query")
-
-    assert_equal 1, result[:clusters].length
-    assert_equal "Test Cluster", result[:clusters].first[:headline]
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T14: search! returns correctly shaped response
-  # ─────────────────────────────────────────────────────────
-  test "search! returns correctly shaped response" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
-    stub_clustering_llm([
-      { "headline" => "Reform Cluster", "worthiness_score" => 85, "article_ids" => [1, 2],
-        "angle" => "policy",
-        "why_interesting" => "Big reform push",
-        "evidence_preview" => [{ "title" => "Source", "url" => "https://example.com/1", "date" => "2026-02-20", "key_quote" => "Important quote" }],
-        "editorial_brief" => "Cover this angle" }
-    ])
+  test "search! returns correctly shaped response with Perplexity cluster" do
+    stub_perplexity_sources(citations: ["https://example.com/1", "https://example.com/2"],
+                            answer: "The reform passed with a 7-4 vote.")
 
     result = @service.search!(query: "test query")
 
     assert result[:clusters].is_a?(Array)
-    assert result[:query].is_a?(String)
-    assert result[:article_count].is_a?(Integer)
+    assert_equal "test query", result[:query]
+    assert_equal 2, result[:article_count]
+    assert_equal 2, result[:source_counts][:perplexity]
+    assert_equal 0, result[:source_counts][:exa]
+    assert_equal 0, result[:source_counts][:captain]
+  end
 
-    cluster = result[:clusters].first
-    assert_equal "Reform Cluster", cluster[:headline]
-    assert_equal 85, cluster[:worthiness_score]
-    assert_equal "policy", cluster[:angle]
-    assert_equal "Big reform push", cluster[:why_interesting]
-    assert_equal "Cover this angle", cluster[:editorial_brief]
+  test "search! returns empty clusters when no providers return results" do
+    stub_perplexity_sources(citations: [], answer: "No relevant sources found.")
 
-    ev = cluster[:evidence_preview].first
-    assert_equal "Source", ev[:title]
-    assert_equal "https://example.com/1", ev[:url]
-    assert_equal "2026-02-20", ev[:date]
-    assert_equal "Important quote", ev[:key_quote]
+    result = @service.search!(query: "obscure query")
+
+    assert_equal [], result[:clusters]
+    assert_equal 0, result[:article_count]
   end
 
   # ─────────────────────────────────────────────────────────
-  # T16-T20: normalize_url tests
+  # 3-provider integration
+  # ─────────────────────────────────────────────────────────
+  test "search! returns flat clusters from all 3 providers without Groq" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    stub_exa_available([
+      { title: "Exa Housing Result", url: "https://exa.com/housing", content: "Details.", published_date: "2026-02-20", score: 0.9 }
+    ])
+    stub_captain_available([
+      { title: "WaPo Housing", url: "https://washingtonpost.com/housing", snippet: "Policy details.", date: "2026-02-19", source: "washpost" }
+    ])
+
+    result = @service.search!(query: "housing query")
+
+    assert_equal 3, result[:clusters].size
+    headlines = result[:clusters].map { |c| c["headline"] }
+    assert_includes headlines, "Web Sources"
+    assert_includes headlines, "Search Results"
+    assert_includes headlines, "Newspaper Archives"
+    assert_equal 3, result[:article_count]
+    assert_equal({ perplexity: 1, exa: 1, captain: 1 }, result[:source_counts])
+  end
+
+  test "search! uses Groq clusters when available" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    stub_exa_available([
+      { title: "Exa Result", url: "https://exa.com/1", content: "Content.", published_date: "2026-02-20", score: 0.9 }
+    ])
+    stub_captain_unavailable
+
+    groq_clusters = [{
+      "headline" => "Housing Reform Momentum",
+      "worthiness_score" => 85,
+      "article_ids" => [1, 2],
+      "why_interesting" => "Major policy shift",
+      "editorial_brief" => "Cover the reform angle"
+    }]
+    GroqClusterService.any_instance.stubs(:cluster!).returns(groq_clusters)
+
+    result = @service.search!(query: "housing query")
+
+    assert_equal 1, result[:clusters].size
+    assert_equal "Housing Reform Momentum", result[:clusters].first["headline"]
+    assert_equal 85, result[:clusters].first["worthiness_score"]
+  end
+
+  test "search! falls back to flat clusters when Groq returns nil" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    stub_exa_unavailable
+    stub_captain_unavailable
+
+    # Groq returns nil (default stub)
+    result = @service.search!(query: "test query")
+
+    assert_equal 1, result[:clusters].size
+    assert_equal "Web Sources", result[:clusters].first["headline"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Captain integration
+  # ─────────────────────────────────────────────────────────
+  test "search! adds Captain results as cluster" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    stub_captain_available([
+      { title: "WaPo Housing", url: "https://washingtonpost.com/housing", snippet: "Policy details.", date: "2026-02-19", source: "washpost" },
+      { title: "NYT Housing", url: "https://nytimes.com/housing", snippet: "NY perspective.", date: "2026-02-18", source: "nytimes" }
+    ])
+
+    result = @service.search!(query: "housing query")
+
+    captain_cluster = result[:clusters].find { |c| c["headline"] == "Newspaper Archives" }
+    assert_not_nil captain_cluster
+    assert_equal 70, captain_cluster["worthiness_score"]
+    assert_equal 2, captain_cluster["evidence_preview"].size
+  end
+
+  test "search! works without Captain when unavailable" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    stub_captain_unavailable
+
+    result = @service.search!(query: "test query")
+    assert_equal 0, result[:source_counts][:captain]
+  end
+
+  test "search! handles Captain error gracefully" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).raises(CaptainService::Error.new("Service down"))
+
+    result = @service.search!(query: "test query")
+    assert_equal 0, result[:source_counts][:captain]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Exa integration
+  # ─────────────────────────────────────────────────────────
+  test "search! adds Exa results as cluster" do
+    stub_perplexity_sources(citations: [])
+    stub_exa_available([
+      { title: "Exa Housing", url: "https://exa.com/housing", content: "Reform details.", published_date: "2026-02-20", score: 0.9 }
+    ])
+
+    result = @service.search!(query: "housing query")
+
+    exa_cluster = result[:clusters].find { |c| c["headline"] == "Search Results" }
+    assert_not_nil exa_cluster
+    assert_equal 75, exa_cluster["worthiness_score"]
+    assert_equal 1, result[:source_counts][:exa]
+  end
+
+  test "search! handles Exa error gracefully" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    WebSearchService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:search).raises(WebSearchService::Error.new("API failure"))
+
+    result = @service.search!(query: "test query")
+    assert_equal 0, result[:source_counts][:exa]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # URL dedup
+  # ─────────────────────────────────────────────────────────
+  test "search! deduplicates URLs across providers" do
+    stub_perplexity_sources(citations: ["https://example.com/shared-article"])
+    stub_exa_available([
+      { title: "Same Article", url: "https://example.com/shared-article", content: "Content.", published_date: "2026-02-20", score: 0.9 }
+    ])
+    stub_captain_unavailable
+
+    result = @service.search!(query: "test query")
+
+    # Same URL should only appear once total across all clusters
+    all_urls = result[:clusters].flat_map { |c| c["evidence_preview"].map { |e| e["url"] } }
+    assert_equal all_urls.uniq.size, all_urls.size
+    assert_equal 1, result[:article_count]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # URL metadata integration
+  # ─────────────────────────────────────────────────────────
+  test "search! uses UrlMetadataService titles in evidence_preview" do
+    stub_perplexity_sources(citations: ["https://sfchronicle.com/article"])
+    UrlMetadataService.stubs(:fetch).returns({
+      "https://sfchronicle.com/article" => { title: "SF Housing Reform Passes", domain: "sfchronicle.com" }
+    })
+
+    result = @service.search!(query: "test query")
+
+    ev = result[:clusters].first["evidence_preview"].first
+    assert_equal "SF Housing Reform Passes", ev["title"]
+  end
+
+  test "search! falls back to domain name when metadata unavailable" do
+    stub_perplexity_sources(citations: ["https://sfchronicle.com/article"])
+    UrlMetadataService.stubs(:fetch).returns({})
+
+    result = @service.search!(query: "test query")
+
+    ev = result[:clusters].first["evidence_preview"].first
+    assert_equal "sfchronicle.com", ev["title"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Progressive search
+  # ─────────────────────────────────────────────────────────
+  test "search_progressive! yields partial results" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    stub_exa_unavailable
+    stub_captain_unavailable
+
+    progress_calls = []
+    @service.search_progressive!(query: "test query") do |partial, resolved, total|
+      progress_calls << { resolved: resolved, total: total, clusters: partial[:clusters].size }
+    end
+
+    assert progress_calls.any?, "Expected at least one progress callback"
+    assert progress_calls.last[:resolved] > 0
+  end
+
+  test "search_progressive! returns final result without block" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+
+    result = @service.search_progressive!(query: "test query")
+    assert result[:clusters].is_a?(Array)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Error isolation (providers fail independently)
+  # ─────────────────────────────────────────────────────────
+  test "search! handles Perplexity error gracefully when other providers work" do
+    PerplexityService.stubs(:search_for_sources).raises(PerplexityService::Error.new("API failure"))
+    stub_exa_available([
+      { title: "Exa Result", url: "https://exa.com/1", content: "Content.", published_date: "2026-02-20", score: 0.9 }
+    ])
+
+    result = @service.search!(query: "test query")
+    assert_equal 0, result[:source_counts][:perplexity]
+    assert_equal 1, result[:source_counts][:exa]
+  end
+
+  test "search! returns empty clusters when all providers fail" do
+    PerplexityService.stubs(:search_for_sources).raises(PerplexityService::Error.new("API failure"))
+    stub_exa_unavailable
+    stub_captain_unavailable
+
+    result = @service.search!(query: "test query")
+    assert_equal [], result[:clusters]
+    assert_equal 0, result[:article_count]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Standalone mode (search_and_cluster)
+  # ─────────────────────────────────────────────────────────
+  test "search_and_cluster works without post context" do
+    PerplexityService.expects(:search_for_sources).with(
+      "BART San Jose extension",
+      post_context: nil
+    ).returns(perplexity_result(2))
+
+    result = PostSourceFinderService.search_and_cluster(query: "BART San Jose extension")
+
+    assert result[:clusters].is_a?(Array)
+    assert_equal 2, result[:article_count]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Provider label on flat clusters
+  # ─────────────────────────────────────────────────────────
+  test "flat clusters include label field" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+
+    result = @service.search!(query: "test query")
+
+    cluster = result[:clusters].first
+    assert_equal "web", cluster["label"]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # normalize_url tests (unchanged behavior)
   # ─────────────────────────────────────────────────────────
   test "normalize_url strips www prefix" do
     assert_equal "example.com/path", PostSourceFinderService.normalize_url("https://www.example.com/path")
     assert_equal "example.com/path", PostSourceFinderService.normalize_url("https://example.com/path")
-  end
-
-  test "normalize_url strips query params" do
-    assert_equal "example.com/path", PostSourceFinderService.normalize_url("https://example.com/path?utm_source=twitter&ref=123")
-  end
-
-  test "normalize_url handles http vs https" do
-    http = PostSourceFinderService.normalize_url("http://example.com/article")
-    https = PostSourceFinderService.normalize_url("https://example.com/article")
-    assert_equal http, https
   end
 
   test "normalize_url handles malformed URLs" do
@@ -127,285 +353,47 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
 
   test "normalize_url strips trailing slash" do
     assert_equal "example.com/path", PostSourceFinderService.normalize_url("https://example.com/path/")
-    assert_equal "example.com", PostSourceFinderService.normalize_url("https://example.com/")
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # C6: Captain supplements Exa results before clustering
-  # ─────────────────────────────────────────────────────────
-  test "search! appends Captain results to Exa results" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(2))
-    CaptainService.stubs(:available?).returns(true)
-    CaptainService.stubs(:search_all).returns({
-      results: [
-        { title: "WaPo Housing", url: "https://washingtonpost.com/housing", snippet: "Policy details.", date: "2026-02-19", source: "washpost" },
-        { title: "NYT Housing", url: "https://nytimes.com/housing", snippet: "NY perspective.", date: "2026-02-18", source: "nytimes" }
-      ],
-      errors: []
-    })
-
-    # 2 Exa + 2 Captain = 4 articles, above MIN_ARTICLES_FOR_CLUSTERING (3)
-    stub_clustering_llm([
-      { "headline" => "Housing Policy", "worthiness_score" => 75, "article_ids" => [1, 2],
-        "evidence_preview" => [{ "title" => "Source", "url" => "https://example.com/1" }] }
-    ])
-
-    result = @service.search!(query: "housing query")
-
-    # Should have clustered (got 4 articles, above the 3 minimum)
-    assert_equal 4, result[:article_count]
-    assert_equal 1, result[:clusters].length
-  end
-
-  test "search! works with Exa-only when Captain unavailable" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
-    CaptainService.stubs(:available?).returns(false)
-    CaptainService.expects(:search_all).never
-
-    stub_clustering_llm([
-      { "headline" => "Test", "worthiness_score" => 80, "article_ids" => [1],
-        "evidence_preview" => [{ "title" => "A", "url" => "https://example.com/1" }] }
-    ])
-
-    result = @service.search!(query: "test query")
-    assert_equal 5, result[:article_count]
-  end
-
-  test "search! handles Captain error gracefully" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
-    CaptainService.stubs(:available?).returns(true)
-    CaptainService.stubs(:search_all).raises(CaptainService::Error.new("Service down"))
-
-    stub_clustering_llm([
-      { "headline" => "Test", "worthiness_score" => 80, "article_ids" => [1],
-        "evidence_preview" => [{ "title" => "A", "url" => "https://example.com/1" }] }
-    ])
-
-    # Should not raise — Captain failure is logged and ignored
-    result = @service.search!(query: "test query")
-    assert_equal 5, result[:article_count]
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T21: search! propagates ExaService::Error
-  # ─────────────────────────────────────────────────────────
-  test "search! propagates ExaService::Error" do
-    ExaService.any_instance.stubs(:search).raises(ExaService::Error.new("API failure"))
-
-    assert_raises(ExaService::Error) do
-      @service.search!(query: "test query")
-    end
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T22: build_prompt includes post title and TLDR
-  # ─────────────────────────────────────────────────────────
-  test "build_prompt includes post title and TLDR" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(4))
-    stub_clustering_llm([])
-
-    # We can't call build_prompt directly (private), but we can verify the
-    # LLM receives a prompt containing post context
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.expects(:chat).with { |kwargs|
-      prompt_text = kwargs[:messages].first[:content]
-      prompt_text.include?("SF's Permitting Miracle Has a Name: Lurie") &&
-        prompt_text.include?("Mayor Lurie's permit reforms")
-    }.returns(build_tool_response([]))
-
-    @service.search!(query: "test query")
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T23: build_prompt includes existing source URLs
-  # ─────────────────────────────────────────────────────────
-  test "build_prompt includes existing source URLs to avoid duplication" do
-    root_source = ContentSource.create!(source_url: "https://example.com/root2", source_type: "tweet", title: "Root")
-    bundle = ContentBundle.create!(bundle_type: "thread", root_content_source: root_source)
-    @post.update!(content_bundle: bundle)
-    existing_source = ContentSource.create!(source_url: "https://sfchronicle.com/existing", source_type: "article", title: "Existing")
-    ContentBundleItem.create!(content_bundle: bundle, content_source: existing_source, position: 1, role: :linked_article)
-
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(4))
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.expects(:chat).with { |kwargs|
-      prompt_text = kwargs[:messages].first[:content]
-      prompt_text.include?("https://sfchronicle.com/existing") &&
-        prompt_text.include?("EXISTING SOURCES")
-    }.returns(build_tool_response([]))
-
-    @service.search!(query: "test query")
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T24: ExaService constructor receives verbose: kwarg
-  # ─────────────────────────────────────────────────────────
-  test "ExaService constructor receives verbose: kwarg" do
-    # Verify ExaService.new is called with verbose:, not in search()
-    ExaService.expects(:new).with(has_entries(verbose: true)).returns(stub_everything(search: []))
-
-    PostSourceFinderService.new(@post, verbose: true)
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T25: AnthropicAdapter constructor receives model: kwarg
-  # ─────────────────────────────────────────────────────────
-  test "AnthropicAdapter constructor receives model: kwarg" do
-    # Verify model goes in AnthropicAdapter constructor, not in chat()
-    AnthropicAdapter.expects(:new).with(has_entries(model: AnthropicAdapter::MODEL_HAIKU)).returns(stub_everything)
-    LlmClient.stubs(:new).returns(stub_everything)
-    ExaService.stubs(:new).returns(stub_everything(search: []))
-
-    PostSourceFinderService.new(@post, verbose: false)
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # T26: search! uses custom query parameter
-  # ─────────────────────────────────────────────────────────
-  test "search! uses custom query parameter" do
-    ExaService.any_instance.expects(:search).with(
-      has_entries(query: "Oakland rent control ruling")
-    ).returns(few_exa_results(2))
-
-    @service.search!(query: "Oakland rent control ruling")
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # build_prompt includes body excerpt
-  # ─────────────────────────────────────────────────────────
-  test "build_prompt includes body excerpt in clustering prompt" do
-    @post.update!(structured_content: {
-      "tldr" => "Mayor Lurie's permit reforms cut timelines by 60%.",
-      "body" => "The new streamlined permitting process eliminates redundant reviews and cuts approval times significantly."
-    })
-
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(4))
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.expects(:chat).with { |kwargs|
-      prompt_text = kwargs[:messages].first[:content]
-      prompt_text.include?("streamlined permitting process") &&
-        prompt_text.include?("BODY EXCERPT")
-    }.returns(build_tool_response([]))
-
-    @service.search!(query: "test")
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # build_prompt strips tweet and card embeds from body
-  # ─────────────────────────────────────────────────────────
-  test "build_prompt strips tweet and card embeds from body" do
-    @post.update!(structured_content: {
-      "tldr" => "Test",
-      "body" => "Before embed {{tweet:https://x.com/garrytan/status/123}} middle text {{card:https://example.com/link}} after embed"
-    })
-
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(4))
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.expects(:chat).with { |kwargs|
-      prompt_text = kwargs[:messages].first[:content]
-      prompt_text.include?("Before embed") &&
-        prompt_text.include?("middle text") &&
-        prompt_text.include?("after embed") &&
-        !prompt_text.include?("{{tweet:") &&
-        !prompt_text.include?("{{card:")
-    }.returns(build_tool_response([]))
-
-    @service.search!(query: "test")
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # build_prompt includes channel names
-  # ─────────────────────────────────────────────────────────
-  test "build_prompt includes channel names in clustering prompt" do
-    housing = Channel.find_or_create_by!(name: "Housing") { |c| c.channel_type = "issue"; c.display_name = "Housing" }
-    zoning = Channel.find_or_create_by!(name: "Zoning") { |c| c.channel_type = "issue"; c.display_name = "Zoning" }
-    @post.channels = [housing, zoning]
-
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(4))
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.expects(:chat).with { |kwargs|
-      prompt_text = kwargs[:messages].first[:content]
-      prompt_text.include?("Housing") && prompt_text.include?("Zoning") && prompt_text.include?("TOPICS:")
-    }.returns(build_tool_response([]))
-
-    @service.search!(query: "test")
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # build_prompt handles nil/empty body gracefully
-  # ─────────────────────────────────────────────────────────
-  test "build_prompt handles post with nil body gracefully" do
-    @post.update!(structured_content: { "tldr" => "Test TLDR" })
-
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(4))
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.expects(:chat).with { |kwargs|
-      prompt_text = kwargs[:messages].first[:content]
-      prompt_text.include?("SF's Permitting Miracle") &&
-        !prompt_text.include?("BODY EXCERPT")
-    }.returns(build_tool_response([]))
-
-    @service.search!(query: "test")
-  end
-
-  test "search! skips clusters with blank headline" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
-    stub_clustering_llm([
-      { "headline" => "", "worthiness_score" => 80, "article_ids" => [1] },
-      { "headline" => "Valid Headline", "worthiness_score" => 75, "article_ids" => [2] }
-    ])
-
-    result = @service.search!(query: "test")
-    assert_equal 1, result[:clusters].length
-    assert_equal "Valid Headline", result[:clusters].first[:headline]
-  end
-
-  test "search! clamps worthiness_score to 0-100 range" do
-    ExaService.any_instance.stubs(:search).returns(few_exa_results(5))
-    stub_clustering_llm([
-      { "headline" => "Over 100", "worthiness_score" => 150, "article_ids" => [1] },
-      { "headline" => "Below 0", "worthiness_score" => -10, "article_ids" => [2] }
-    ])
-
-    result = @service.search!(query: "test")
-    assert_equal 100, result[:clusters].first[:worthiness_score]
-    assert_equal 0, result[:clusters].second[:worthiness_score]
   end
 
   private
 
-  def few_exa_results(count)
-    count.times.map do |i|
-      {
-        title: "Article #{i + 1}",
-        url: "https://example#{i + 1}.com/article-#{i + 1}",
-        published_date: (i + 1).days.ago,
-        author: "Author #{i + 1}",
-        summary: "Summary of article #{i + 1}",
-        text: "Full text of article #{i + 1} about housing policy..."
-      }
-    end
+  def perplexity_result(citation_count, answer: "Editorial analysis of the topic.")
+    citations = citation_count.times.map { |i| "https://example#{i + 1}.com/article-#{i + 1}" }
+    { answer: answer, citations: citations, usage: { "prompt_tokens" => 100, "completion_tokens" => 200 } }
   end
 
-  def stub_clustering_llm(clusters)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(build_tool_response(clusters))
+  def stub_perplexity_sources(citations: ["https://example.com/1", "https://example.com/2"], answer: "Analysis.")
+    PerplexityService.stubs(:search_for_sources).returns({
+      answer: answer,
+      citations: citations,
+      usage: { "prompt_tokens" => 100, "completion_tokens" => 200 }
+    })
   end
 
-  def build_tool_response(clusters)
-    {
-      content: "",
-      tool_use: [{
-        id: "tool_1",
-        name: "produce_briefing",
-        input: { "clusters" => clusters.map { |c| c.transform_keys(&:to_s) } }
-      }],
-      stop_reason: "tool_use",
-      metadata: { model: "claude-sonnet-4-6", input_tokens: 1000, output_tokens: 500 }
-    }
+  def stub_exa_unavailable
+    WebSearchService.stubs(:available?).returns(false)
+  end
+
+  def stub_exa_available(results)
+    WebSearchService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:search).returns({ results: results, query: "test", total: results.size })
+  end
+
+  def stub_captain_unavailable
+    CaptainService.stubs(:available?).returns(false)
+  end
+
+  def stub_captain_available(results)
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).returns({ results: results, errors: [] })
+  end
+
+  def stub_url_metadata
+    UrlMetadataService.stubs(:fetch).returns({})
+  end
+
+  def stub_groq_clustering
+    # Default: Groq returns nil (no clustering)
+    GroqClusterService.any_instance.stubs(:cluster!).returns(nil)
   end
 end

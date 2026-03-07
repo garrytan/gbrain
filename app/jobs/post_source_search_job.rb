@@ -1,10 +1,14 @@
-# Async wrapper for PostSourceFinderService.
+# frozen_string_literal: true
+
+# Async wrapper for PostSourceFinderService with progressive cache writes.
 #
 # Writes status updates to Rails.cache for client polling:
 #   key: "post_source_search:#{post_id}:#{search_id}"
 #
 # Status lifecycle:
-#   searching → clustering → complete | failed
+#   searching → partial (×1-3) → clustering → complete | failed
+#
+#   NEVER: partial → failed (any results = complete eventually)
 #
 class PostSourceSearchJob < ApplicationJob
   queue_as :high
@@ -18,11 +22,19 @@ class PostSourceSearchJob < ApplicationJob
     write_status(cache_key, status: "searching")
 
     service = PostSourceFinderService.new(post)
-    result = service.search!(query: query)
 
-    write_status(cache_key, status: "complete", result: result)
-  rescue ExaService::Error, ExaService::RateLimitError, ExaService::ApiKeyMissingError,
-         Anthropic::Errors::APIError => e
+    final_result = service.search_progressive!(query: query) do |partial_result, resolved, total|
+      status = resolved >= total ? "clustering" : "partial"
+      write_status(cache_key,
+        status: status,
+        result: partial_result,
+        providers_resolved: resolved,
+        providers_total: total
+      )
+    end
+
+    write_status(cache_key, status: "complete", result: final_result)
+  rescue StandardError => e
     Rails.logger.error("[PostSourceSearchJob] Failed for post=#{post_id} search=#{search_id}: #{e.class}: #{e.message}")
     Rails.logger.error(e.backtrace.first(5).join("\n"))
 

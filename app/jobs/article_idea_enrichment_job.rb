@@ -1,4 +1,4 @@
-# Pre-computes source clusters for an ArticleIdea using Exa search.
+# Pre-computes source clusters for an ArticleIdea using Perplexity search.
 #
 # Runs on :default queue to avoid competing with post generation on :high.
 # Called when a member submits an idea; results appear in admin inbox.
@@ -24,8 +24,7 @@ class ArticleIdeaEnrichmentJob < ApplicationJob
       status: "enriched",
       enrichment_data: result
     )
-  rescue ExaService::Error, ExaService::RateLimitError, ExaService::ApiKeyMissingError,
-         Anthropic::Errors::APIError => e
+  rescue StandardError => e
     Rails.logger.error("[ArticleIdeaEnrichmentJob] Failed for idea ##{article_idea_id}: #{e.class}: #{e.message}")
     Rails.logger.error(e.backtrace.first(5).join("\n"))
 

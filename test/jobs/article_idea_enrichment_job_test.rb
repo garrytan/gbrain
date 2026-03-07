@@ -66,8 +66,8 @@ class ArticleIdeaEnrichmentJobTest < ActiveSupport::TestCase
 
   # ─── Failure handling ───────────────────────────────────────
 
-  test "sets status to failed on ExaService::Error" do
-    PostSourceFinderService.stubs(:search_and_cluster).raises(ExaService::Error.new("Exa down"))
+  test "sets status to failed on PerplexityService::Error" do
+    PostSourceFinderService.stubs(:search_and_cluster).raises(PerplexityService::Error.new("Perplexity down"))
 
     ArticleIdeaEnrichmentJob.perform_now(@idea.id)
 
@@ -75,8 +75,8 @@ class ArticleIdeaEnrichmentJobTest < ActiveSupport::TestCase
     assert_equal "failed", @idea.status
   end
 
-  test "sets status to failed on ExaService::RateLimitError" do
-    PostSourceFinderService.stubs(:search_and_cluster).raises(ExaService::RateLimitError.new("rate limited"))
+  test "sets status to failed on PerplexityService::RateLimitError" do
+    PostSourceFinderService.stubs(:search_and_cluster).raises(PerplexityService::RateLimitError.new("rate limited"))
 
     ArticleIdeaEnrichmentJob.perform_now(@idea.id)
 
@@ -84,8 +84,8 @@ class ArticleIdeaEnrichmentJobTest < ActiveSupport::TestCase
     assert_equal "failed", @idea.status
   end
 
-  test "sets status to failed on ExaService::ApiKeyMissingError" do
-    PostSourceFinderService.stubs(:search_and_cluster).raises(ExaService::ApiKeyMissingError.new("no key"))
+  test "sets status to failed on CaptainService::Error" do
+    PostSourceFinderService.stubs(:search_and_cluster).raises(CaptainService::Error.new("Captain down"))
 
     ArticleIdeaEnrichmentJob.perform_now(@idea.id)
 
@@ -105,7 +105,7 @@ class ArticleIdeaEnrichmentJobTest < ActiveSupport::TestCase
   end
 
   test "reports error to Sentry on failure" do
-    error = ExaService::Error.new("Exa down")
+    error = PerplexityService::Error.new("Perplexity down")
     PostSourceFinderService.stubs(:search_and_cluster).raises(error)
 
     Sentry.expects(:capture_exception).with(error, extra: { article_idea_id: @idea.id })
@@ -114,21 +114,18 @@ class ArticleIdeaEnrichmentJobTest < ActiveSupport::TestCase
   end
 
   test "does not set failed status if idea is no longer enriching when error occurs" do
-    # Simulate: idea was skipped WHILE enrichment was running, then error occurs
-    PostSourceFinderService.stubs(:search_and_cluster).raises(ExaService::Error.new("boom")).then.returns({})
+    PostSourceFinderService.stubs(:search_and_cluster).raises(PerplexityService::Error.new("boom")).then.returns({})
 
-    # The idea gets skipped between the find and the error
     @idea.update!(status: "skipped")
 
     ArticleIdeaEnrichmentJob.perform_now(@idea.id)
 
     @idea.reload
-    # Should remain skipped, not overwritten to failed
     assert_equal "skipped", @idea.status
   end
 
   test "logs error on failure" do
-    PostSourceFinderService.stubs(:search_and_cluster).raises(ExaService::Error.new("boom"))
+    PostSourceFinderService.stubs(:search_and_cluster).raises(PerplexityService::Error.new("boom"))
 
     Rails.logger.expects(:error).at_least(2)
 

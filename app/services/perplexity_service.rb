@@ -1,17 +1,20 @@
-# Perplexity Sonar API for grounded fact-checking verification.
+# Perplexity Sonar API for grounded web search and fact-checking.
 #
-# Uses the sonar model (cheapest, includes web search) to verify factual claims
-# with cited sources. Returns a grounded answer + citation URLs.
+# Uses the sonar model (cheapest, includes web search) for two use cases:
+#   1. Fact-checking: verify_claim — verify factual claims with cited sources
+#   2. Source finding: search_for_sources — editorial source research with synthesis
 #
 # Class-method service following CaptainService/WebSearchService pattern.
 # Faraday HTTP, retry on 429/timeout, defensive response parsing.
 #
 # Cost: ~$1/1M input, ~$1/1M output, ~$5/1K searches.
-# Per fact-check: ~$0.10-0.15 (15-25 claims × 1 call each).
 #
 # Usage:
 #   PerplexityService.verify_claim("OpenAI restricts OAuth scopes")
 #   # => { answer: "OpenAI does restrict...", citations: ["https://..."] }
+#
+#   PerplexityService.search_for_sources("Matt Dorsey Recovery First ordinance")
+#   # => { answer: "The Recovery First ordinance...", citations: ["https://..."], usage: {} }
 #
 #   PerplexityService.available?
 #   # => true if API key is configured
@@ -46,6 +49,24 @@ class PerplexityService
     If the claim contains specific numbers, dates, or quotes, verify those details exactly.
   PROMPT
 
+  SOURCE_FINDER_PROMPT = <<~PROMPT.strip
+    You are an editorial source researcher for Garry's List, a civic engagement platform covering Bay Area and California politics.
+
+    Your job: find the most relevant, recent web sources for the given topic. Focus on:
+    - News articles with specific facts, dates, and quotes
+    - Government documents, meeting minutes, vote records
+    - Expert analysis and opinion pieces
+    - Data sources and official statistics
+
+    Write a concise editorial brief (3-5 paragraphs) synthesizing what the sources reveal. Structure it as:
+    1. What happened / what's the current state
+    2. Key evidence and data points (with specific numbers/dates)
+    3. Different perspectives or tensions
+    4. What an editor should focus on when writing about this
+
+    Be specific and factual. Include dates, names, vote counts, dollar amounts. Cite your sources inline.
+  PROMPT
+
   class << self
     def available?
       api_key_configured?
@@ -67,7 +88,7 @@ class PerplexityService
 
       Rails.logger.info "[PerplexityService] verify_claim: #{claim_text.truncate(80)}"
 
-      response = call_api_with_retry(user_content)
+      response = call_api_with_retry(user_content, system_prompt: SYSTEM_PROMPT)
 
       answer = response.dig("choices", 0, "message", "content").to_s.strip
       citations = Array(response["citations"]).select(&:present?)
@@ -82,6 +103,33 @@ class PerplexityService
       { answer: "", citations: [], usage: {} }
     end
 
+    # Search for editorial sources using Perplexity's grounded web search.
+    #
+    # @param query [String] The topic to search for
+    # @param post_context [String, nil] Optional post context (title, TLDR, channels, existing URLs)
+    # @return [Hash] { answer:, citations:, usage: }
+    def search_for_sources(query, post_context: nil)
+      raise Error, "Perplexity API key not configured" unless api_key_configured?
+      raise Error, "Query cannot be blank" if query.blank?
+
+      user_content = query
+      user_content = "#{post_context}\n\nSearch for sources about: #{query}" if post_context.present?
+
+      Rails.logger.info "[PerplexityService] search_for_sources: #{query.truncate(80)}"
+
+      response = call_api_with_retry(user_content, system_prompt: SOURCE_FINDER_PROMPT,
+                                     search_recency_filter: "month")
+
+      answer = response.dig("choices", 0, "message", "content").to_s.strip
+      citations = Array(response["citations"]).select(&:present?)
+      usage = response["usage"] || {}
+
+      Rails.logger.info "[PerplexityService] sources: #{answer.size} chars, #{citations.size} citations, " \
+                        "tokens: #{usage["prompt_tokens"]}/#{usage["completion_tokens"]}"
+
+      { answer: answer, citations: citations, usage: usage }
+    end
+
     private
 
     def api_key_configured?
@@ -93,19 +141,21 @@ class PerplexityService
                     ENV["PERPLEXITY_API_KEY"]
     end
 
-    def call_api_with_retry(user_content)
+    def call_api_with_retry(user_content, system_prompt: SYSTEM_PROMPT, search_recency_filter: nil)
       attempts = 0
 
       begin
         attempts += 1
         raw = connection.post do |req|
-          req.body = {
+          body = {
             model: MODEL,
             messages: [
-              { role: "system", content: SYSTEM_PROMPT },
+              { role: "system", content: system_prompt },
               { role: "user", content: user_content }
             ]
           }
+          body[:search_recency_filter] = search_recency_filter if search_recency_filter
+          req.body = body
         end
 
         case raw.status
