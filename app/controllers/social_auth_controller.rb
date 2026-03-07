@@ -34,7 +34,7 @@ class SocialAuthController < ApplicationController
     end
 
     # Exchange code for token
-    token_response = exchange_x_code(params[:code])
+    token_response = exchange_x_code(params[:code], redirect_uri: social_auth_x_callback_url)
     access_token = token_response["access_token"]
 
     # Fetch user profile
@@ -188,6 +188,11 @@ class SocialAuthController < ApplicationController
   end
 
   def x_org_callback
+    unless current_user.admin?
+      redirect_to root_path, alert: "Only admins can connect org X accounts."
+      return
+    end
+
     if params[:error].present?
       redirect_to social_auth_return_path, alert: "X org authentication failed: #{params[:error]}"
       return
@@ -204,7 +209,7 @@ class SocialAuthController < ApplicationController
       return
     end
 
-    token_response = exchange_x_code_for_org(params[:code])
+    token_response = exchange_x_code(params[:code], redirect_uri: social_auth_x_org_callback_url)
     access_token = token_response["access_token"]
 
     user_info = fetch_x_user_info(access_token)
@@ -303,7 +308,7 @@ class SocialAuthController < ApplicationController
     Rails.application.credentials.dig(:x, :oauth_client_secret)
   end
 
-  def exchange_x_code(code)
+  def exchange_x_code(code, redirect_uri:)
     uri = URI("https://api.x.com/2/oauth2/token")
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = true
@@ -314,26 +319,7 @@ class SocialAuthController < ApplicationController
     request.set_form_data(
       grant_type: "authorization_code",
       code: code,
-      redirect_uri: social_auth_x_callback_url,
-      code_verifier: session[:x_oauth_verifier]
-    )
-
-    response = http.request(request)
-    JSON.parse(response.body)
-  end
-
-  def exchange_x_code_for_org(code)
-    uri = URI("https://api.x.com/2/oauth2/token")
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = true
-
-    request = Net::HTTP::Post.new(uri)
-    request["Content-Type"] = "application/x-www-form-urlencoded"
-    request.basic_auth(x_client_id, x_client_secret)
-    request.set_form_data(
-      grant_type: "authorization_code",
-      code: code,
-      redirect_uri: social_auth_x_org_callback_url,
+      redirect_uri: redirect_uri,
       code_verifier: session[:x_oauth_verifier]
     )
 

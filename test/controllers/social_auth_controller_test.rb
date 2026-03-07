@@ -855,4 +855,68 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     end
     assert_redirected_to membership_path
   end
+
+  # ─── X Org OAuth tests ──────────────────────────────────────
+
+  test "GET /auth/x/org redirects non-admin to root with alert" do
+    sign_in_as(@user)
+    org = organizations(:growsf)
+
+    get social_auth_x_org_path(org_id: org.id)
+    assert_redirected_to root_path
+    assert_equal "Only admins can connect org X accounts.", flash[:alert]
+  end
+
+  test "GET /auth/x/org for admin redirects to X OAuth with full scopes" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+    org = organizations(:growsf)
+
+    get social_auth_x_org_path(org_id: org.id)
+    assert_response :redirect
+    location = response.location
+    assert_includes location, "x.com/i/oauth2/authorize"
+    assert_includes location, "tweet.write"
+    assert_includes location, "media.write"
+    assert_includes location, "offline.access"
+  end
+
+  test "GET /auth/x/org for admin with missing org redirects with alert" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+
+    get social_auth_x_org_path(org_id: 999999)
+    assert_redirected_to root_path
+    assert_equal "Organization not found.", flash[:alert]
+  end
+
+  test "GET /auth/x/org/callback redirects non-admin to root with alert" do
+    sign_in_as(@user)
+
+    get social_auth_x_org_callback_path
+    assert_redirected_to root_path
+    assert_equal "Only admins can connect org X accounts.", flash[:alert]
+  end
+
+  test "GET /auth/x/org/callback with error param redirects with error alert" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+
+    get social_auth_x_org_callback_path, params: { error: "access_denied" }
+    assert_response :redirect
+    assert_equal "X org authentication failed: access_denied", flash[:alert]
+  end
+
+  test "GET /auth/x/org/callback with invalid state redirects with alert" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+
+    get social_auth_x_org_callback_path, params: { state: "bad_state", code: "some_code" }
+    assert_response :redirect
+    assert_equal "X org authentication failed: invalid state", flash[:alert]
+  end
 end

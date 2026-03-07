@@ -4101,7 +4101,7 @@ CREATE TABLE public.x_threads (
     posted_by_id bigint,
     auto_approve_post boolean DEFAULT false,
     generation_started_at timestamp(6) without time zone,
-    post_to_org boolean DEFAULT true,
+    post_to_org boolean DEFAULT false,
     org_root_tweet_id character varying,
     org_posted_at timestamp(6) without time zone,
     org_status character varying,
@@ -9588,6 +9588,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260307082154'),
 ('20260307055150'),
 ('20260307055142'),
 ('20260307025650'),

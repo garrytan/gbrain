@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.4.0] - 2026-03-07
+
+### Changed
+- **Deduplicate X OAuth token exchange** — Merged identical `exchange_x_code` and `exchange_x_code_for_org` methods into one with a `redirect_uri:` keyword arg.
+- **Extract `XThread.org_social_connection` class method** — Converted private instance method to public class method; removed `send()` calls from posting service and admin controller.
+- **Default `post_to_org` to false** — New threads created outside the UI (auto-generated, rake tasks) no longer attempt org dual-posting by default. UI checkbox still defaults to checked.
+
+### Fixed
+- **Admin guard on `x_org_callback`** — Added `unless current_user.admin?` check to the org OAuth callback, matching the existing guard on the initiation endpoint. Prevents non-admins from completing org account connections.
+
+### Added
+- **Controller tests for X org OAuth** — 6 new test cases covering admin guard enforcement, error handling, and invalid state for both `x_org` and `x_org_callback` endpoints.
+
 ## [1.15.3.0] - 2026-03-07
 
 ### Added

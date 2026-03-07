@@ -196,7 +196,7 @@ class XThread < ApplicationRecord
   # URL of the org-account thread on X (if dual-posted).
   def org_thread_url
     return nil unless org_root_tweet_id.present?
-    org_conn = find_org_social_connection
+    org_conn = self.class.org_social_connection
     "https://x.com/#{org_conn&.uid || 'i'}/status/#{org_root_tweet_id}"
   end
 
@@ -291,6 +291,14 @@ class XThread < ApplicationRecord
     }
   end
 
+  # Org's active X social connection (for dual-posting).
+  # Class method — no instance state needed, queries XAccount.garry_account's org.
+  def self.org_social_connection
+    org = XAccount.garry_account&.organization
+    return nil unless org
+    org.social_connections.active.x.first
+  end
+
   private
 
   # Avatar from the posting user's X social connection (for tweet composer preview).
@@ -298,14 +306,6 @@ class XThread < ApplicationRecord
   def posting_avatar_url
     poster = posted_by || created_by
     poster&.social_connections&.active&.personal&.x&.first&.profile_image_url
-  end
-
-  # Find the org's active X social connection (for dual-posting).
-  # Uses the Garry's List org via XAccount.garry_account.
-  def find_org_social_connection
-    org = XAccount.garry_account&.organization
-    return nil unless org
-    org.social_connections.active.x.first
   end
 
   # Valid forward transitions

@@ -1366,7 +1366,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       if (data.x_connection) setXConnection(data.x_connection);
       if (data.org_connection) setOrgConnection(data.org_connection);
       setDirection(data.thread.direction || '');
-      setPostToOrg(data.thread.post_to_org ?? true);
+      setPostToOrg(data.thread.post_to_org ?? false);
       setPostingMode(data.thread.posting_mode || 'auto');
       if (data.thread.scheduled_at) {
         setScheduledAt(data.thread.scheduled_at.slice(0, 16));

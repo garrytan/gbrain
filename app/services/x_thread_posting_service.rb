@@ -173,7 +173,7 @@ class XThreadPostingService
 
       delay = e.retry_delay || 60
       log "[XThreadPostingService:#{@x_thread.id}] tweet #{position} rate limited, retry #{retries}/#{MAX_RATE_LIMIT_RETRIES} after #{delay}s"
-      sleep(delay)
+      sleep(delay) # Blocks worker for up to 60s; acceptable on :high queue with multiple workers
       retry
     end
   end
@@ -288,7 +288,7 @@ class XThreadPostingService
   def post_to_org_account!(tweets, _personal_token)
     @x_thread.update!(org_status: "posting")
 
-    org_conn = @x_thread.send(:find_org_social_connection)
+    org_conn = XThread.org_social_connection
     raise "No active org X social connection found" unless org_conn
 
     org_token = org_conn.fresh_access_token!

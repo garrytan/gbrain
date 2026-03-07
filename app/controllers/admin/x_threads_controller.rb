@@ -309,7 +309,7 @@ class Admin::XThreadsController < Admin::BaseController
   def render_thread_json(x_thread, status: :ok)
     conn = current_user.social_connections.active.personal.x.first
     maybe_backfill_x_user_info(conn)
-    org_conn = x_thread.send(:find_org_social_connection)
+    org_conn = XThread.org_social_connection
     render json: {
       thread: x_thread.as_json_for_editor,
       x_connection: x_connection_status(conn),
