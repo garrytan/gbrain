@@ -469,4 +469,49 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     assert_equal 0, tweet_json[:source_affinity]
     assert_equal "neutral", tweet_json[:source_affinity_label]
   end
+
+  # ─── hero_score sort order ───
+
+  test "all_bundle_media sorts by hero_score descending with AI default" do
+    bundle = ContentBundle.create!(root_content_source: @garry_tweet, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: @garry_tweet, position: 0, role: :root)
+
+    # Create 3 media with different hero_scores
+    high_scored = @garry_tweet.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete,
+      metadata: { "hero_score" => 0.9, "width" => 1200, "height" => 800 }
+    )
+    low_scored = @garry_tweet.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete,
+      metadata: { "hero_score" => 0.2, "width" => 800, "height" => 600 }
+    )
+    # AI-generated media with no hero_score → defaults to 0.5
+    ai_source = ContentSource.create!(
+      source_type: :ai_generated_image,
+      source_url: "ai-image://#{SecureRandom.uuid}"
+    )
+    bundle.content_bundle_items.create!(
+      content_source: ai_source,
+      role: :ai_generated_image,
+      position: 1
+    )
+    ai_media = ai_source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete,
+      metadata: { "source" => "ai_generated", "width" => 1536, "height" => 1024 }
+    )
+
+    formatter = ContentBundleFormatter.new(bundle)
+    result = formatter.all_bundle_media
+
+    ids = result.map(&:id)
+    high_idx = ids.index(high_scored.id)
+    ai_idx = ids.index(ai_media.id)
+    low_idx = ids.index(low_scored.id)
+
+    assert high_idx < ai_idx, "high_scored (0.9) should come before AI (0.5 default)"
+    assert ai_idx < low_idx, "AI (0.5 default) should come before low_scored (0.2)"
+  end
 end

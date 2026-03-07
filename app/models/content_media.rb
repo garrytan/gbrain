@@ -245,6 +245,13 @@ class ContentMedia < ApplicationRecord
     media_type.in?(%w[video animated_gif youtube])
   end
 
+  # Was this media created by AI image generation?
+  # Checks metadata first (no query), falls back to content_source association.
+  def ai_generated?
+    metadata&.dig("source") == "ai_generated" ||
+      content_source&.source_type == "ai_generated_image"
+  end
+
   # MIME type from the ActiveStorage blob (e.g., "image/jpeg", "video/mp4").
   # Returns nil if no file attached. Handles duplicates via attached_file → original.file.
   def content_type

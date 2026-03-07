@@ -1,5 +1,5 @@
 # Auto-generates a featured hero image for posts via AI, then uses
-# HeroImageSelector to pick the best image (AI vs existing bundle media).
+# HeroImageSelector to rank ALL candidates and pick the best image.
 #
 # Pipeline:
 #   ┌─────────────────────────────────────────────────────────────┐
@@ -14,10 +14,11 @@
 #   │     Each attempt: new ContentMedia, mark_error! on fail   │
 #   │  4. ImageCaptionService → caption (failure = no caption)   │
 #   ├─────────────────────────────────────────────────────────────┤
-#   │  STAGE B: SELECT BEST OVERALL IMAGE                        │
-#   │  5. Gather ALL candidates (bundle media + AI image)        │
-#   │  6. HeroImageSelector → pick best                          │
-#   │  7. Admin intervention check → attach winner               │
+#   │  STAGE B: SELECT & RANK ALL CANDIDATES                     │
+#   │  5. Gather candidates (pre-filter text_heavy_screenshot?)  │
+#   │  6. HeroImageSelector → rank ALL → {winner:, rankings:}   │
+#   │  7. save_rankings → batch SQL update hero_score metadata   │
+#   │  8. Admin intervention check → attach winner               │
 #   └─────────────────────────────────────────────────────────────┘
 #
 # Cost: ~$0.12-0.17/post (Sonnet concepts + GPT Image 1.5 + Sonnet caption + Sonnet selector)
@@ -40,7 +41,7 @@ class GenerateFeaturedImageJob < ApplicationJob
       ai_media = generate_ai_image
       return unless ai_media # All concepts failed content policy or generation errored
 
-      # Stage B: Select best overall image
+      # Stage B: Rank all candidates and select best
       select_and_attach_hero(ai_media)
     end
   rescue ActiveRecord::RecordNotFound
@@ -157,21 +158,22 @@ class GenerateFeaturedImageJob < ApplicationJob
     )
   end
 
-  # ─── Stage B: Select Best Overall Image ───
+  # ─── Stage B: Select & Rank All Candidates ───
 
   def select_and_attach_hero(ai_media)
     candidates = gather_candidates(ai_media)
-
-    selection = begin
+    result = begin
       HeroImageSelector.new(@post).select(candidates)
     rescue => e
-      Rails.logger.warn("[GenerateFeaturedImageJob] HeroImageSelector failed: #{e.message}, falling back to AI image")
+      Rails.logger.warn("[GenerateFeaturedImageJob] HeroImageSelector crashed: #{e.message} — falling back to AI image")
       nil
     end
 
-    # Always fall back to the AI image we just generated
-    selected_id = selection&.dig(:media_id) || ai_media.id
-    rationale = selection&.dig(:rationale) || "fallback to AI-generated image"
+    # Save rankings regardless of which image wins (for admin gallery sort order)
+    save_rankings(result&.dig(:rankings))
+
+    selected_id = result&.dig(:winner, :media_id) || ai_media.id
+    rationale = result&.dig(:winner, :rationale) || "fallback to AI-generated image"
 
     # Re-check guard: admin may have changed image during job
     @post.reload
@@ -188,12 +190,35 @@ class GenerateFeaturedImageJob < ApplicationJob
     formatter = ContentBundleFormatter.new(@bundle)
     existing = formatter.all_bundle_media.select(&:displayable_as_image?)
 
+    # Pre-filter text-heavy screenshots (>500 chars of extracted text)
+    filtered = existing.reject { |m| text_heavy_screenshot?(m) }
+    filtered = existing if filtered.empty?
+
     # Include AI media if not already in the list
-    unless existing.any? { |m| m.id == ai_media.id }
-      existing << ai_media
+    unless filtered.any? { |m| m.id == ai_media.id }
+      filtered << ai_media
     end
 
-    existing
+    filtered
+  end
+
+  def text_heavy_screenshot?(media)
+    return false if media.ai_generated?
+    media.extracted_text.to_s.length > 500
+  end
+
+  def save_rankings(rankings)
+    return if rankings.blank?
+
+    ids = rankings.map { |r| r[:media_id] }
+    cases = rankings.map { |r|
+      "WHEN id = #{r[:media_id].to_i} THEN jsonb_set(COALESCE(metadata, '{}'), '{hero_score}', '#{r[:score].to_f.round(2)}')"
+    }.join(" ")
+
+    ContentMedia.where(id: ids).update_all("metadata = CASE #{cases} END")
+    Rails.logger.info("[GenerateFeaturedImageJob] Saved hero_score for #{rankings.size} candidates")
+  rescue => e
+    Rails.logger.error("[GenerateFeaturedImageJob] save_rankings failed (non-fatal): #{e.message}")
   end
 
   # ─── Concept Selection Helpers ───

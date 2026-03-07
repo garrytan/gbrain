@@ -1,4 +1,4 @@
-# Selects the best featured/hero image from a set of candidates.
+# Ranks all candidate images for a post's featured/hero image slot.
 #
 # Uses Claude Sonnet to score candidates based on existing metadata
 # (visual_description, extracted_text, dimensions, media_type).
@@ -9,13 +9,15 @@
 #   BAD:     Charts, graphs, screenshots with text, small/low-res, logos
 #
 # Single candidate → returns it directly (skips LLM call).
-# Error handling: malformed JSON → fallback to first candidate.
+# Error handling: malformed JSON → fallback to first candidate with uniform scores.
 #
 # Flow:
-#   post + [ContentMedia] → build_descriptions → Sonnet → {media_id:, rationale:, score:}
+#   post + [ContentMedia] → build_descriptions → Sonnet →
+#     {winner: {media_id:, rationale:, score:}, rankings: [{media_id:, score:}, ...]}
 #
 class HeroImageSelector
   include VerboseLogging
+  include LlmResponseParser
 
   class SelectionError < StandardError; end
 
@@ -24,11 +26,18 @@ class HeroImageSelector
   end
 
   # @param candidates [Array<ContentMedia>] displayable media candidates
-  # @return [Hash] { media_id:, rationale:, score: } or nil if no candidates
+  # @return [Hash, nil] { winner: {media_id:, rationale:, score:}, rankings: [{media_id:, score:}, ...] }
+  #   or nil if no candidates
   def select(candidates)
     candidates = candidates.select(&:displayable_as_image?)
     return nil if candidates.empty?
-    return { media_id: candidates.first.id, rationale: "Only candidate", score: 1.0 } if candidates.size == 1
+
+    if candidates.size == 1
+      return {
+        winner: { media_id: candidates.first.id, rationale: "Only candidate", score: 1.0 },
+        rankings: [{ media_id: candidates.first.id, score: 1.0 }]
+      }
+    end
 
     descriptions = candidates.map { |m| build_candidate_description(m) }
 
@@ -36,14 +45,13 @@ class HeroImageSelector
     response = adapter.chat(
       system: system_prompt,
       messages: [{ role: :user, content: user_message(descriptions) }],
-      max_tokens: 1000
+      max_tokens: 2000
     )
 
-    parse_selection(response[:content], candidates)
+    parse_rankings(response[:content], candidates)
   rescue => e
     log "[HeroImageSelector] Error: #{e.class} - #{e.message}"
-    # Fallback to first candidate (typically the AI-generated image)
-    { media_id: candidates.first.id, rationale: "Fallback after error: #{e.message}", score: 0.5 }
+    fallback_rankings(candidates, "Error: #{e.message}")
   end
 
   private
@@ -51,10 +59,9 @@ class HeroImageSelector
   def build_candidate_description(media)
     desc = { id: media.id, media_type: media.media_type }
 
-    # AI-generated images use concept text as visual description proxy
-    if media.content_source&.source_type == "ai_generated_image"
+    if media.ai_generated?
       desc[:source] = "ai_generated"
-      desc[:concept] = media.content_source.metadata&.dig("concept")
+      desc[:concept] = media.content_source&.metadata&.dig("concept")
     else
       desc[:source] = media.content_source&.source_type || "unknown"
       desc[:visual_description] = media.visual_description if media.visual_description.present?
@@ -76,8 +83,8 @@ class HeroImageSelector
       You are selecting the best FEATURED HERO IMAGE for a blog post. The hero image
       appears at the top of the article and as the card image on the homepage.
 
-      You will receive candidate descriptions with metadata. Pick the ONE that will
-      make the best hero image.
+      You will receive candidate descriptions with metadata. RANK ALL candidates by
+      which would make someone stop scrolling and click.
 
       RANKING CRITERIA (most to least important):
       1. EVOCATIVE PHOTOS of people, places, or events — genuine photojournalism,
@@ -98,8 +105,10 @@ class HeroImageSelector
       - Large dimensions (width > 1000)
       - Photo media_type from a news or social source
 
-      Return ONLY a JSON object:
-      {"media_id": ID, "rationale": "one sentence why", "score": 0.0-1.0}
+      Return ONLY a JSON object with ALL candidates ranked:
+      {"rankings": [{"id": CANDIDATE_ID, "score": 0.0-1.0}, ...], "rationale": "one sentence explaining your top pick"}
+
+      Rankings MUST include every candidate ID. Score 0.0 = terrible hero image, 1.0 = perfect hero image.
     SYS
   end
 
@@ -112,30 +121,47 @@ class HeroImageSelector
     "#{post_context}CANDIDATES:\n#{candidates_text}"
   end
 
-  def parse_selection(raw, candidates)
-    return fallback_result(candidates, "Empty response") if raw.blank?
+  def parse_rankings(raw, candidates)
+    return fallback_rankings(candidates, "Empty response") if raw.blank?
 
-    json_match = raw.match(/\{[^}]+\}/)
-    return fallback_result(candidates, "No JSON in response") unless json_match
+    parsed = extract_json_object(raw, default: nil)
+    return fallback_rankings(candidates, "No valid JSON") unless parsed
 
-    parsed = JSON.parse(json_match[0], symbolize_names: true)
-    media_id = parsed[:media_id].to_i
-    rationale = parsed[:rationale].to_s
-    score = parsed[:score].to_f
+    rankings_data = parsed["rankings"]
+    return fallback_rankings(candidates, "No rankings array") unless rankings_data.is_a?(Array)
 
-    # Verify selected ID is actually a candidate
-    unless candidates.any? { |c| c.id == media_id }
-      log "[HeroImageSelector] Selected ID #{media_id} not in candidates, falling back"
-      return fallback_result(candidates, "Selected ID not in candidates")
+    rationale = parsed["rationale"].to_s
+
+    # Build rankings with clamping and dedup
+    ranked_ids = Set.new
+    rankings = rankings_data.filter_map do |r|
+      id = r["id"].to_i
+      next unless candidates.any? { |c| c.id == id }
+      next if ranked_ids.include?(id)
+      ranked_ids << id
+      score = [[r["score"].to_f, 0.0].max, 1.0].min
+      { media_id: id, score: score }
     end
 
-    { media_id: media_id, rationale: rationale, score: score }
-  rescue JSON::ParserError => e
-    log "[HeroImageSelector] JSON parse error: #{e.message}"
-    fallback_result(candidates, "JSON parse error")
+    # Fill missing candidates with 0.4
+    candidates.each do |c|
+      next if ranked_ids.include?(c.id)
+      rankings << { media_id: c.id, score: 0.4 }
+    end
+
+    # Winner = highest score
+    winner_ranking = rankings.max_by { |r| r[:score] }
+    {
+      winner: { media_id: winner_ranking[:media_id], rationale: rationale, score: winner_ranking[:score] },
+      rankings: rankings
+    }
   end
 
-  def fallback_result(candidates, reason)
-    { media_id: candidates.first.id, rationale: "Fallback: #{reason}", score: 0.5 }
+  def fallback_rankings(candidates, reason)
+    rankings = candidates.map { |c| { media_id: c.id, score: 0.5 } }
+    {
+      winner: { media_id: candidates.first.id, rationale: "Fallback: #{reason}", score: 0.5 },
+      rankings: rankings
+    }
   end
 end

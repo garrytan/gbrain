@@ -136,6 +136,14 @@ class ContentBundleFormatter
       associations: { highlight_set: { composited_file_attachment: :blob } }
     ).call
 
+    # Sort by hero_score (from HeroImageSelector rankings) so best candidates appear first.
+    # AI-generated images default to 0.5 (reliable baseline), unscored media defaults to 0.0.
+    result = result.sort_by do |m|
+      score = m.metadata&.dig("hero_score")
+      score ||= (m.ai_generated? ? 0.5 : 0.0)
+      -score
+    end
+
     result
   end
 

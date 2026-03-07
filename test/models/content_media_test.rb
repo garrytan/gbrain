@@ -2298,4 +2298,43 @@ class ContentMediaTest < ActiveSupport::TestCase
 
     assert_equal "Look for campaign finance connections", media.research_instructions
   end
+
+  # ─────────────────────────────────────────────────────────
+  # ai_generated?
+  # ─────────────────────────────────────────────────────────
+
+  test "ai_generated? returns true when metadata source is ai_generated" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      metadata: { "source" => "ai_generated" }
+    )
+
+    assert media.ai_generated?
+  end
+
+  test "ai_generated? returns true when content_source is ai_generated_image type" do
+    ai_source = ContentSource.create!(
+      source_type: :ai_generated_image,
+      source_url: "ai-image://#{SecureRandom.uuid}"
+    )
+    media = ai_source.content_media.create!(
+      media_type: :photo,
+      position: 0
+    )
+
+    assert media.ai_generated?
+  end
+
+  test "ai_generated? returns false for regular photo media" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :photo,
+      position: 0,
+      metadata: { "width" => 1200, "height" => 800 }
+    )
+
+    assert_not media.ai_generated?
+  end
 end

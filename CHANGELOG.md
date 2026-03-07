@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.6.0] - 2026-03-07
+
+### Added
+- **Hero image ranking & gallery sort** — `HeroImageSelector` now returns full rankings (not just a winner) and stores `hero_score` in ContentMedia metadata. Admin media gallery sorts by hero_score so the best images appear first, above the 14-card fold.
+- **`ContentMedia#ai_generated?` helper** — DRY method checking metadata then content_source, used by pre-filter, sort, and candidate description builder.
+- **Text-heavy screenshot pre-filter** — `GenerateFeaturedImageJob` filters out candidates with >500 chars of extracted text before hero ranking, reducing noise for the LLM call.
+- **Batch `save_rankings`** — Single SQL UPDATE with CASE WHEN persists hero_score for all ranked candidates (non-fatal on failure).
+- **Hero image ranking eval** — `test/evals/hero_image_ranking_eval_test.rb` verifies ranking order (AI art > photos > charts) with real Sonnet calls, gated by `PROMPT_EVAL=1`.
+
+### Changed
+- **`HeroImageSelector` return format** — From `{media_id:, rationale:, score:}` to `{winner: {media_id:, rationale:, score:}, rankings: [{media_id:, score:}, ...]}`. Uses `LlmResponseParser#extract_json_object` for robust JSON extraction.
+- **`ContentBundleFormatter#all_bundle_media` sort** — Results now sorted by hero_score (desc), with AI-generated images defaulting to 0.5 and unscored media to 0.0.
+
 ## [1.15.5.0] - 2026-03-07
 
 ### Fixed

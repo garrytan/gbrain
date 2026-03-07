@@ -167,11 +167,12 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
     existing_photo = create_media_for_bundle(@bundle, visual_desc: "Beautiful sunset over Oakland hills")
 
     # With multiple candidates, hero selector makes an LLM call.
-    # Stub it to return the existing photo.
+    # Stub it to return the existing photo as winner.
     HeroImageSelector.any_instance.stubs(:select).returns({
-      media_id: existing_photo.id,
-      rationale: "Evocative photo",
-      score: 0.95
+      winner: { media_id: existing_photo.id, rationale: "Evocative photo", score: 0.95 },
+      rankings: [
+        { media_id: existing_photo.id, score: 0.95 }
+      ]
     })
 
     GenerateFeaturedImageJob.perform_now(@post.id)
@@ -191,13 +192,18 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
     assert_equal "ai_generated", media.metadata["source"]
   end
 
-  test "falls back to AI image when hero selector raises" do
+  test "falls back to AI image when hero selector crashes" do
+    # HeroImageSelector#select has its own rescue, so this scenario (select raising
+    # past its rescue) is effectively impossible in production. But verify the job's
+    # rescue wrapper still attaches the AI image as fallback.
     HeroImageSelector.any_instance.stubs(:select).raises(StandardError, "LLM call failed")
 
     GenerateFeaturedImageJob.perform_now(@post.id)
 
     @post.reload
     assert @post.featured_content_media_id.present?, "Should fall back to AI image when selector raises"
+    media = ContentMedia.find(@post.featured_content_media_id)
+    assert_equal "ai_generated", media.metadata["source"]
   end
 
   # ─── Race Condition Guard ───
@@ -228,9 +234,8 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
 
     # Hero selector prefers the existing photo
     HeroImageSelector.any_instance.stubs(:select).returns({
-      media_id: existing_photo.id,
-      rationale: "Evocative photo",
-      score: 0.95
+      winner: { media_id: existing_photo.id, rationale: "Evocative photo", score: 0.95 },
+      rankings: [{ media_id: existing_photo.id, score: 0.95 }]
     })
 
     GenerateFeaturedImageJob.perform_now(@post.id)
@@ -261,6 +266,79 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
 
     @post.reload
     assert @post.featured_content_media_id.present?
+  end
+
+  # ─── Pre-filter: text_heavy_screenshot? ───
+
+  test "text_heavy_screenshot filters candidates with long extracted_text" do
+    job = GenerateFeaturedImageJob.new
+    media = ContentMedia.new(
+      media_type: :photo,
+      extracted_text: "A" * 501,
+      metadata: {}
+    )
+    media.stubs(:content_source).returns(ContentSource.new(source_type: :tweet))
+
+    assert job.send(:text_heavy_screenshot?, media)
+  end
+
+  test "text_heavy_screenshot does not filter AI-generated media" do
+    job = GenerateFeaturedImageJob.new
+    media = ContentMedia.new(
+      media_type: :photo,
+      extracted_text: "A" * 501,
+      metadata: { "source" => "ai_generated" }
+    )
+
+    assert_not job.send(:text_heavy_screenshot?, media)
+  end
+
+  test "text_heavy_screenshot does not filter short text" do
+    job = GenerateFeaturedImageJob.new
+    media = ContentMedia.new(
+      media_type: :photo,
+      extracted_text: "Short caption",
+      metadata: {}
+    )
+    media.stubs(:content_source).returns(ContentSource.new(source_type: :tweet))
+
+    assert_not job.send(:text_heavy_screenshot?, media)
+  end
+
+  # ─── save_rankings ───
+
+  test "save_rankings writes hero_score to ContentMedia metadata" do
+    media1 = create_media_for_bundle(@bundle)
+    media2 = create_media_for_bundle(@bundle)
+
+    job = GenerateFeaturedImageJob.new
+    job.send(:save_rankings, [
+      { media_id: media1.id, score: 0.9 },
+      { media_id: media2.id, score: 0.3 }
+    ])
+
+    media1.reload
+    media2.reload
+    assert_equal 0.9, media1.metadata["hero_score"]
+    assert_equal 0.3, media2.metadata["hero_score"]
+  end
+
+  test "save_rankings failure is non-fatal" do
+    job = GenerateFeaturedImageJob.new
+
+    # Pass invalid data — should rescue and not raise
+    assert_nothing_raised do
+      job.send(:save_rankings, [{ media_id: -999, score: 0.5 }])
+    end
+  end
+
+  test "save_rankings with empty input is a no-op" do
+    job = GenerateFeaturedImageJob.new
+
+    assert_nothing_raised do
+      job.send(:save_rankings, [])
+      job.send(:save_rankings, nil)
+    end
   end
 
   private
