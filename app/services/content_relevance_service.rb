@@ -26,6 +26,11 @@
 #              └──────────┬──────────┘
 #                         │
 #              ┌──────────▼──────────┐
+#              │ Preload associations│
+#              │ (content_sources)   │
+#              └──────────┬──────────┘
+#                         │
+#              ┌──────────▼──────────┐
 #              │ Signal boosts       │
 #              │ +affinity, +recency │
 #              └──────────┬──────────┘
@@ -110,6 +115,12 @@ class ContentRelevanceService
 
     # 4. RRF merge all ranked lists
     rrf_scores = rrf_merge(all_ranked_lists)
+
+    # 4.5 Preload content_sources for signal boost (avoids N+1)
+    ActiveRecord::Associations::Preloader.new(
+      records: rrf_scores.keys,
+      associations: :content_source
+    ).call
 
     # 5. Signal boosts (tie-breakers, won't overwhelm RRF)
     apply_signal_boosts(rrf_scores)

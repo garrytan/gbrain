@@ -161,8 +161,12 @@ class Admin::PostsController < Admin::BaseController
     @post = Post.includes(
       :channels,
       :permaslugs,
+      :draft_comments,
+      :post_bundle_associations,
+      associated_bundles: :content_bundle_items,
       post_authors: :user,
       content_bundle: {
+        content_bundle_items: [],
         content_sources: [:content_media, linked_articles: :content_media]
       }
     ).find(@post.id)

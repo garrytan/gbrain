@@ -195,7 +195,7 @@ class PublicationSyncJob < ApplicationJob
 
       # Create content source with markdown from Firecrawl
       # Use find_or_create pattern for idempotent re-ingest
-      source = ContentSource.find_by(source_url: url)
+      source = ContentSource.includes(:article_analysis).find_by(source_url: url)
       if source
         # Update existing source with fresh content
         source.update!(

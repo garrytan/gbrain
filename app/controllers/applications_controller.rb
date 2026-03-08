@@ -36,7 +36,7 @@ class ApplicationsController < ApplicationController
   end
 
   def create
-    email = params[:email_address]&.strip&.downcase
+    email = email_param
     name = params[:name]&.strip
 
     # Validation

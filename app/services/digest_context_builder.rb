@@ -264,8 +264,8 @@ class DigestContextBuilder
         .where("sent_at > ?", 7.days.ago)
 
       ids = Set.new
-      recent.find_each do |email|
-        posts = email.post_data&.dig("posts") || []
+      recent.pluck(:post_data).each do |post_data|
+        posts = post_data&.dig("posts") || []
         posts.each { |p| ids << (p["id"] || p[:id]) }
       end
       ids

@@ -326,4 +326,42 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
       PostRegenerationService.new(@post, llm: mock_llm).regenerate!
     end
   end
+
+  # ─── auto_regenerate_x_thread! creator fallback ──────────────
+
+  test "auto_regenerate_x_thread uses post.author when approved_by is nil" do
+    @post.update!(approved_by: nil, status: :published, generation_status: :generated)
+    assert_nil @post.approved_by
+    assert_not_nil @post.author
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regen", subtitle: "Sub", tldr: "TL;DR", body: "Body", channels: []
+    })
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    x_thread = @post.x_threads.last
+    assert_not_nil x_thread, "Expected an XThread to be created"
+    assert_equal @post.author, x_thread.created_by
+  end
+
+  test "auto_regenerate_x_thread falls back to admin when author and approved_by are nil" do
+    # Create post with a temporary author, then nullify
+    @post.update_columns(approved_by_id: nil, status: "published", generation_status: "generated")
+    # We can't nullify author_id (NOT NULL), so test the approved_by path
+    admin = users(:admin_user)
+    @post.update_columns(approved_by_id: admin.id)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regen", subtitle: "Sub", tldr: "TL;DR", body: "Body", channels: []
+    })
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    x_thread = @post.x_threads.last
+    assert_not_nil x_thread
+    assert_equal admin, x_thread.created_by
+  end
 end

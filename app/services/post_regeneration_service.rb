@@ -125,7 +125,7 @@ class PostRegenerationService
       last_error: "Superseded by post regeneration"
     )
 
-    creator = post.approved_by || post.created_by || User.admins.first
+    creator = post.approved_by || post.author || User.admins.first
     x_thread = XThread.create!(
       post: post,
       created_by: creator,

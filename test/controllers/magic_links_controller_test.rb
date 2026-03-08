@@ -374,4 +374,30 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
     json = JSON.parse(response.body)
     assert_equal "magic_link", json["method"]
   end
+
+  # ─── Parameter injection defense ──────────────────────────────
+
+  test "create handles array email_address param without crashing" do
+    assert_no_difference "User.count" do
+      post magic_link_path, params: { "email_address" => ["evil@example.com"] }
+    end
+    assert_redirected_to magic_link_sent_path
+  end
+
+  test "check_email handles array email_address param without crashing" do
+    assert_no_difference "User.count" do
+      post check_email_path, params: { "email_address" => ["evil@example.com"] }, as: :json
+    end
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "magic_link", json["method"]
+    assert_equal false, json["created"]
+  end
+
+  test "create handles hash email_address param without crashing" do
+    assert_no_difference "User.count" do
+      post magic_link_path, params: { "email_address" => { "a" => "b" } }
+    end
+    assert_redirected_to magic_link_sent_path
+  end
 end

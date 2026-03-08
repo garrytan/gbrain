@@ -38,7 +38,7 @@
                   <% if is_primary %><span class="text-[9px] ml-1">PRIMARY</span><% end %>
                 </div>
                 <div class="admin-text-muted mt-0.5"><%= bundle.bundle_type.humanize %></div>
-                <div class="admin-text-light mt-0.5"><%= bundle.content_bundle_items.count %> items</div>
+                <div class="admin-text-light mt-0.5"><%= bundle.content_bundle_items.size %> items</div>
               <% end %>
             <% end %>
           </div>
@@ -322,7 +322,7 @@
                 <%= link_to admin_content_bundle_path(@post.content_bundle), class: "text-xs admin-link p-1" do %>
                   Bundle #<%= @post.content_bundle.id %><br>
                   <span class="admin-text-muted"><%= @post.content_bundle.bundle_type.humanize %></span><br>
-                  <span class="admin-text-muted"><%= @post.content_bundle.content_bundle_items.count %> items</span>
+                  <span class="admin-text-muted"><%= @post.content_bundle.content_bundle_items.size %> items</span>
                 <% end %>
               <% end %>
             </div>

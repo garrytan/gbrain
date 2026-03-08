@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Optional thread constraints** — `max_tweet_chars` and `target_tweet_count` per-thread settings. Passed through prompt builder and validated by `CreateThreadTool`. Constraint inputs in Thread Designer auto-save.
 - **Constrained thread eval case** — New `constrained_thread.yml` eval verifying `target_tweet_count=4` produces exactly 4 tweets.
 
+### Fixed
+- **Parameter injection crash** — `POST /auth/magic_link` and other auth endpoints crashed when `email_address` was sent as an array (via curl). Extracted `email_param` helper to ApplicationController with `is_a?(String)` guard, applied to all 4 affected controllers.
+- **PostRegenerationService crash** — `post.created_by` → `post.author` (Post has `belongs_to :author`, not `created_by`).
+- **Admin post edit N+1** — Added missing eager-loads for `draft_comments`, `associated_bundles`, `content_bundle_items`; changed `.count` to `.size` in view to use eager-loaded data.
+- **PublicationSyncJob N+1** — Eager-load `article_analysis` when finding existing ContentSources to avoid lazy-load per article.
+- **ContentRelevanceService N+1** — Preload `content_source` associations on all RRF-merged chunks before signal boosting (was firing 20-60 queries per email generation).
+- **Worthiness propagation performance** — Replaced per-row `update!` with `update_all` + batch `ChunkContentJob` enqueue in `propagate_worthiness_to_bundle_items`.
+- **Digest context builder optimization** — Replaced `find_each` with `pluck(:post_data)` in `previously_sent_post_ids` for single-query lookback.
+
 ## [1.16.1.0] - 2026-03-08
 
 ### Fixed

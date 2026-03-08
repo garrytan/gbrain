@@ -803,4 +803,30 @@ class ContentSourceTest < ActiveSupport::TestCase
 
     assert_equal text, result, "Should skip text with reasonable punctuation"
   end
+
+  # ─── propagate_worthiness_to_bundle_items ────────────────────
+
+  test "propagate_worthiness updates bundle items and enqueues chunk jobs" do
+    root = ContentSource.create!(
+      source_url: "https://example.com/root-worthy",
+      source_type: :tweet,
+      raw_content: "Root tweet",
+      garrylist_worthy: false
+    )
+    child = ContentSource.create!(
+      source_url: "https://example.com/child-unworthy",
+      source_type: :tweet,
+      raw_content: "Child tweet",
+      garrylist_worthy: false
+    )
+    bundle = ContentBundle.create!(root_content_source: root, bundle_type: :thread)
+    bundle.content_bundle_items.create!(content_source: root, role: :root, position: 0)
+    bundle.content_bundle_items.create!(content_source: child, role: :thread_item, position: 1)
+
+    # Trigger worthiness propagation by marking root as worthy
+    root.update!(garrylist_worthy: true)
+
+    assert child.reload.garrylist_worthy?, "Child source should be marked worthy"
+    assert_enqueued_with(job: ChunkContentJob, args: ["ContentSource", child.id])
+  end
 end

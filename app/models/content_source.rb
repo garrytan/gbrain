@@ -433,11 +433,15 @@ class ContentSource < ApplicationRecord
   end
 
   def propagate_worthiness_to_bundle_items
-    # Find bundles where this source is the root and propagate worthiness
+    # Find bundles where this source is the root and propagate worthiness.
+    # Uses update_all for efficiency + batch-enqueues ChunkContentJob to preserve RAG indexing.
     ContentBundle.where(root_content_source_id: id).find_each do |bundle|
-      bundle.content_sources.where(garrylist_worthy: [nil, false]).find_each do |source|
-        source.update!(garrylist_worthy: true)
-      end
+      updated_ids = bundle.content_sources.where(garrylist_worthy: [nil, false]).pluck(:id)
+      next if updated_ids.empty?
+      ContentSource.where(id: updated_ids).update_all(garrylist_worthy: true)
+      # Mirror the blog_post? guard from sync_chunks_on_worthiness_change — BlogPostRagService owns those
+      chunkable_ids = updated_ids - ContentSource.where(id: updated_ids, source_type: :blog_post).pluck(:id)
+      chunkable_ids.each { |source_id| ChunkContentJob.perform_later("ContentSource", source_id) }
     end
   end
 

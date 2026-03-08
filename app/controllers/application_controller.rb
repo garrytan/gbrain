@@ -28,6 +28,12 @@ class ApplicationController < ActionController::Base
     }.merge(extra).compact
   end
 
+  # Safe email extraction — returns nil if param is not a String (e.g. array injection via curl)
+  def email_param
+    raw = params[:email_address]
+    raw.is_a?(String) ? raw.strip.downcase : nil
+  end
+
   def capture_external_referrer
     return if session[:external_referrer].present?
     ref = request.referer

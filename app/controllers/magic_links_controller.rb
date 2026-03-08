@@ -9,7 +9,7 @@ class MagicLinksController < ApplicationController
 
   # POST /auth/magic_link — send a magic link email
   def create
-    email = params[:email_address]&.strip&.downcase
+    email = email_param
     user = User.find_by(email_address: email) if email.present?
 
     unless user
@@ -61,7 +61,7 @@ class MagicLinksController < ApplicationController
   # as a signup entry point. Returns `created: true` when a new account
   # was made (used by client-side localStorage rate limiting).
   def check_email
-    email = params[:email_address]&.strip&.downcase
+    email = email_param
     user = User.find_by(email_address: email) if email.present?
     created = false
 
