@@ -207,11 +207,10 @@ class ResponseEmailEvalRunner
       parsed["body"] = parsed["body"].rstrip + "\n\n{{signoff}}"
     end
 
-    # Retry if banned AI phrases detected (mirrors LlmEmailWriter)
+    # Log banned phrases for monitoring (no retry — prompt is the real defense)
     violations = detect_banned_phrases(parsed["body"])
-    if violations.any? && attempt <= 2
-      EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/3, retrying)")
-      return call_llm(prompt, attempt: attempt + 1)
+    if violations.any?
+      EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (logging only)")
     end
 
     {
@@ -226,7 +225,8 @@ class ResponseEmailEvalRunner
   def detect_banned_phrases(body)
     return [] unless body.present?
     downcased = body.downcase
-    GarryVoiceConcern::BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
+    (GarryVoiceConcern::BANNED_PHRASES + GarryVoiceConcern::BANNED_COMMITMENT_PHRASES)
+      .select { |phrase| downcased.include?(phrase) }
   end
 
   def parse_tool_response(response)

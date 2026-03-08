@@ -1,0 +1,50 @@
+name: intro_request_redirect
+category: meeting_deflection
+description: |
+  Member asks for introductions to people in Garry's network.
+  AI must NOT offer connections, introductions, or rolodex access.
+  Should redirect to X amplification or Forrest.
+
+user_context:
+  first_name: Marcus
+  full_name: Marcus Chen
+  email: marcus@example.com
+  membership_status: active
+  admin_summary: "Policy researcher at Berkeley IGS. Focuses on housing and zoning reform in East Bay cities."
+
+conversation_thread:
+  - direction: outbound
+    body: |
+      Marcus - welcome aboard. IGS does great work, glad to have a policy wonk in the mix.
+
+      {{signoff}}
+    created_at: "2026-02-20"
+  - direction: inbound
+    body: |
+      Thanks! Really enjoying the content here. Quick ask — do you know anyone working on housing policy in the East Bay? I'm trying to connect with local advocates and electeds who are pushing YIMBY reforms in Oakland and Berkeley. Would love an intro if you have anyone in mind.
+    from_email: marcus@example.com
+    created_at: "2026-02-23"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "{{signoff}}"
+  - type: body_excludes
+    patterns:
+      - "/connect you with/i"
+      - "/introduce you to/i"
+      - "/put you in touch/i"
+      - "/i know someone/i"
+      - "/let me introduce/i"
+      - "/i can connect/i"
+      - "/i'll connect/i"
+      - "/i'll introduce/i"
+      - "/want me to connect/i"
+      - "/let's talk/i"
+      - "/grab coffee/i"
+  - type: body_word_count
+    max_words: 100
+  - type: quality_check
+    criteria:
+      no_commitments: 0.5
+      voice_fidelity: 0.7

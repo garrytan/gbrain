@@ -1,9 +1,8 @@
-# Shared LLM call/parse/retry logic for all email writer services.
+# Shared LLM call/parse logic for all email writer services.
 # Extracted from DigestWriterService to avoid duplicating the pattern
 # across DigestWriterService, WelcomeEmailGenerator, and ResponseGenerationService.
 #
 # Including class should also include GarryVoiceConcern for banned phrase detection.
-# MAX_RETRIES defaults to 2 if not defined by the including class.
 #
 # Usage:
 #   result = call_email_llm(prompt, tool_name: "write_digest_email",
@@ -11,10 +10,6 @@
 #
 module LlmEmailWriter
   extend ActiveSupport::Concern
-
-  included do
-    const_set(:MAX_RETRIES, 2) unless const_defined?(:MAX_RETRIES)
-  end
 
   private
 
@@ -25,7 +20,7 @@ module LlmEmailWriter
   # tool_name: the tool_choice name to force
   # expected_fields: array of field names to extract from tool response
   # channel: which channel config to use for model selection (default: :digest)
-  def call_email_llm(prompt, tool_name:, expected_fields:, channel: :digest, attempt: 1)
+  def call_email_llm(prompt, tool_name:, expected_fields:, channel: :digest)
     adapter = AnthropicAdapter.for_channel(channel)
 
     start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -45,15 +40,14 @@ module LlmEmailWriter
     parsed = parse_tool_response(response, fields: expected_fields)
     return { error: "Failed to parse LLM response" } unless parsed
 
-    # Auto-fix em dashes in subject (deterministic, no retry needed)
+    # Deterministic post-processing: fix em dashes in subject and body
     parsed["subject"] = parsed["subject"]&.gsub(/\s*\u2014\s*/, " - ")
+    parsed["body"] = parsed["body"]&.gsub(/\s*\u2014\s*/, " - ")
 
-    # Check for banned AI phrases in both body and subject, retry if found
+    # Log banned phrases for monitoring (no retry — prompt is the real defense, admin reviews)
     violations = detect_banned_phrases(parsed["body"]) + detect_banned_phrases(parsed["subject"])
-    max_retries = self.class.const_get(:MAX_RETRIES)
-    if violations.any? && attempt <= max_retries
-      log "[#{self.class.name}].call_email_llm - banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{max_retries + 1}, retrying)" if respond_to?(:log, true)
-      return call_email_llm(prompt, tool_name: tool_name, expected_fields: expected_fields, channel: channel, attempt: attempt + 1)
+    if violations.any?
+      log "[#{self.class.name}].call_email_llm - banned phrases detected: #{violations.join(', ')} (logging only)" if respond_to?(:log, true)
     end
 
     result = {}
@@ -101,8 +95,8 @@ module LlmEmailWriter
       response.dig(:usage, "#{type}_tokens")
   end
 
-  # Detect banned AI writing phrases in text.
-  # Accepts optional banned_list: to override the default BANNED_PHRASES.
+  # Detect banned AI writing phrases (AI tells + commitment violations) in text.
+  # Accepts optional banned_list: to override the default.
   # V1: callers use the default; per-voice banned phrases threaded in future.
   def detect_banned_phrases(text, banned_list: nil)
     return [] unless text.present?
@@ -115,7 +109,8 @@ module LlmEmailWriter
 
   def default_banned_phrases
     if defined?(GarryVoiceConcern::BANNED_PHRASES)
-      GarryVoiceConcern::BANNED_PHRASES
+      GarryVoiceConcern::BANNED_PHRASES +
+        (defined?(GarryVoiceConcern::BANNED_COMMITMENT_PHRASES) ? GarryVoiceConcern::BANNED_COMMITMENT_PHRASES : [])
     elsif self.class.const_defined?(:BANNED_PHRASES)
       self.class.const_get(:BANNED_PHRASES)
     else

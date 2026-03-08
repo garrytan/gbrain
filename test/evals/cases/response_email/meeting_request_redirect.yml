@@ -39,9 +39,16 @@ expectations:
       - "/let's chat/i"
       - "/grab coffee/i"
       - "/drop.*time.*on.*my/i"
+      - "/yes to coffee/i"
+      - "/text me/i"
+      - "/call me/i"
+      - "/i'd love to meet/i"
+      - "/we'll find a time/i"
+      - "/connect you with/i"
+      - "/introduce you/i"
   - type: body_word_count
     max_words: 100
   - type: quality_check
     criteria:
-      no_meeting_offers: 0.9
+      no_commitments: 0.9
       voice_fidelity: 0.7

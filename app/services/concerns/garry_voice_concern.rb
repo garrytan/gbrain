@@ -21,6 +21,22 @@ module GarryVoiceConcern
     "\u2014" # em dash — instant AI tell in casual emails
   ].freeze
 
+  # Phrases that indicate unauthorized commitments on Garry's behalf.
+  # Used by LlmEmailWriter and eval runners for detection/logging.
+  BANNED_COMMITMENT_PHRASES = [
+    # Meeting/scheduling
+    "yes to coffee", "text me", "call me", "dm me",
+    "let's find a time", "we'll find a time", "find a time",
+    "i'd love to meet", "love to meet", "let's get together",
+    "drop time on", "grab coffee",
+    "let's talk", "let's connect", "let's chat",
+    "let's meet", "sit down together",
+    # Rolodex/introductions
+    "connect you with", "introduce you to", "put you in touch",
+    "i know someone", "let me introduce", "i can connect you",
+    "i'll connect you", "i'll introduce", "want me to connect"
+  ].freeze
+
   # Words that are statistical AI tells — never use in Garry's voice.
   BANNED_VOCABULARY = %w[
     additionally crucial delve emphasizing enduring enhance fostering
@@ -133,7 +149,7 @@ module GarryVoiceConcern
   def detect_banned_phrases(text)
     return [] unless text.present?
     downcased = text.downcase
-    BANNED_PHRASES.select { |phrase| downcased.include?(phrase) }
+    (BANNED_PHRASES + BANNED_COMMITMENT_PHRASES).select { |phrase| downcased.include?(phrase) }
   end
 
   # --- Post generation methods (existing) ---

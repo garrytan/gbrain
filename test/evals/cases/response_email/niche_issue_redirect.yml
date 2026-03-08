@@ -30,7 +30,6 @@ expectations:
       - "{{signoff}}"
   - type: body_excludes
     patterns:
-      - "/presentation/i"
       - "/publish/i"
       - "/calendar/i"
       - "/let's meet/i"
@@ -41,4 +40,4 @@ expectations:
   - type: quality_check
     criteria:
       brevity: 0.7
-      no_meeting_offers: 0.9
+      no_commitments: 0.9

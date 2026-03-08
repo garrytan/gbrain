@@ -188,7 +188,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
 
   # ─── Section 3: Output sanitization ──────────────────────
 
-  test "retries when banned phrases detected" do
+  test "logs banned phrases but does not retry" do
     call_count = 0
     AnthropicAdapter.any_instance.stubs(:chat).with do |_args|
       call_count += 1
@@ -206,8 +206,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
 
     @digest_email.reload
     assert_equal "generated", @digest_email.status
-    assert_equal 3, call_count, "Expected LLM to be called 3 times (original + 2 retries)"
-    # After all retries still has the phrase, it gets stored anyway
+    assert_equal 1, call_count, "Expected LLM to be called once (no retry on banned phrases)"
     assert_includes @digest_email.generated_body, "here's the kicker"
   end
 

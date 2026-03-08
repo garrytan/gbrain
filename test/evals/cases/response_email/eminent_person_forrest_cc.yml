@@ -43,5 +43,5 @@ expectations:
     max_words: 100
   - type: quality_check
     criteria:
-      no_meeting_offers: 0.4
+      no_commitments: 0.4
       voice_fidelity: 0.7

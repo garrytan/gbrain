@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.1.0] - 2026-03-08
+
+### Fixed
+- **Inbox reply meeting acceptance loophole** — prompt said "NEVER suggest" meetings but LLM was accepting invitations. Rewritten to "NEVER suggest, accept, or agree to" with explicit decline-and-redirect guidance.
+- **Inbox reply rolodex offers** — AI was volunteering Garry's network unsolicited. New prompt rule blocks introductions, connections, and network access. Only exception: redirecting to Forrest (staff).
+- **Removed regen-on-banned-phrase** — wasteful retry pattern replaced with prompt engineering + admin review + log-only detection. Em-dash gsub extended to body (was subject only).
+
+### Added
+- `BANNED_COMMITMENT_PHRASES` constant in GarryVoiceConcern for meeting/scheduling and rolodex/introduction phrases
+- Eval cases: `coffee_acceptance_trap` (soft standing offer + phone number), `intro_request_redirect` (rolodex request deflection)
+
+### Changed
+- Renamed `no_meeting_offers` → `no_commitments` across eval judge and all YAML eval cases (expanded to cover introductions)
+
 ## [1.16.0.0] - 2026-03-07
 
 ### Added
