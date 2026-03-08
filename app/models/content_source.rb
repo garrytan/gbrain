@@ -152,15 +152,10 @@ class ContentSource < ApplicationRecord
     TokenCounter.needs_summary?(raw_content)
   end
 
-  # Check if summary exists and is actually usable (not error messages)
+  # Check if summary exists and is actually usable (not error messages or garbled LLM output).
+  # Delegates to ContentSummarizer.valid_summary? — single source of truth for summary validation.
   def has_valid_summary?
-    return false unless generated_summary.present?
-    # Reject summaries that are just error messages
-    return false if generated_summary.include?("[Error summarizing chunk")
-    return false if generated_summary.include?("wrong number of arguments")
-    # Reject summaries that are too short to be useful
-    return false if generated_summary.length < 100
-    true
+    ContentSummarizer.valid_summary?(generated_summary)
   end
 
   # Summarize content if over threshold (DRY method - single source of truth)

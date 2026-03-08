@@ -518,6 +518,60 @@ class ContentSourceTest < ActiveSupport::TestCase
     source.summarize_if_needed!  # Should not raise
   end
 
+  # ─────────────────────────────────────────────────────────
+  # has_valid_summary? (delegates to ContentSummarizer.valid_summary?)
+  # ─────────────────────────────────────────────────────────
+
+  test "has_valid_summary? returns true for valid summary" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/valid-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "word " * 20_000,
+      generated_summary: "A" * 150
+    )
+    assert source.has_valid_summary?
+  end
+
+  test "has_valid_summary? returns false for nil summary" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/nil-summary-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "word " * 20_000,
+      generated_summary: nil
+    )
+    assert_not source.has_valid_summary?
+  end
+
+  test "has_valid_summary? returns false for garbled summary" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/garbled-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "word " * 20_000,
+      generated_summary: "It appears the section summaries were not included in your message"
+    )
+    assert_not source.has_valid_summary?
+  end
+
+  test "has_valid_summary? returns false for error chunk summary" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/error-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "word " * 20_000,
+      generated_summary: "[Error summarizing chunk 1: some error message that is long enough to test]"
+    )
+    assert_not source.has_valid_summary?
+  end
+
+  test "has_valid_summary? returns false for short summary" do
+    source = ContentSource.create!(
+      source_url: "https://example.com/short-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      raw_content: "word " * 20_000,
+      generated_summary: "Too short"
+    )
+    assert_not source.has_valid_summary?
+  end
+
   # Affinity label class method
   test "affinity_label returns strongly aligned for 75-100" do
     assert_equal "strongly aligned", ContentSource.affinity_label(75)

@@ -283,10 +283,12 @@ class ContentSummarizerTest < ActiveSupport::TestCase
   test "generate_summary works with duck-type OpenStruct" do
     require "ostruct"
 
-    # ContentMedia uses this pattern to summarize video transcripts
+    # ContentMedia uses this pattern to summarize video transcripts.
+    # ai_readable_content is required — without it, the summarizer gets nil.
     transcript_source = OpenStruct.new(
       id: "ContentMedia:123",
       raw_content: "word " * 3000,
+      ai_readable_content: "word " * 3000,
       source_type: "video_transcript",
       title: "Video transcript",
       needs_summary?: true
@@ -296,6 +298,86 @@ class ContentSummarizerTest < ActiveSupport::TestCase
     result = service.generate_summary
 
     assert_equal "Mocked summary response", result
+  end
+
+  test "generate_summary returns nil for blank content" do
+    require "ostruct"
+
+    transcript_source = OpenStruct.new(
+      id: "ContentMedia:123",
+      raw_content: "",
+      ai_readable_content: "",
+      source_type: "video_transcript",
+      title: "Video transcript",
+      needs_summary?: true
+    )
+
+    service = ContentSummarizer.new(transcript_source)
+    result = service.generate_summary
+
+    assert_nil result
+  end
+
+  test "generate_summary returns nil when ai_readable_content is nil" do
+    require "ostruct"
+
+    transcript_source = OpenStruct.new(
+      id: "ContentMedia:123",
+      raw_content: "some content",
+      ai_readable_content: nil,
+      source_type: "video_transcript",
+      title: "Video transcript",
+      needs_summary?: true
+    )
+
+    service = ContentSummarizer.new(transcript_source)
+    result = service.generate_summary
+
+    assert_nil result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # valid_summary?
+  # ─────────────────────────────────────────────────────────
+
+  test "valid_summary? returns true for a valid summary" do
+    valid = "## Key Quotes\n\n{{verbatim: \"This is a real summary with enough content to pass the length check.\", source: \"Speaker, Title\"}}\n\nMore context here."
+    assert ContentSummarizer.valid_summary?(valid)
+  end
+
+  test "valid_summary? returns false for nil" do
+    assert_not ContentSummarizer.valid_summary?(nil)
+  end
+
+  test "valid_summary? returns false for blank string" do
+    assert_not ContentSummarizer.valid_summary?("")
+  end
+
+  test "valid_summary? rejects error chunk messages" do
+    assert_not ContentSummarizer.valid_summary?("[Error summarizing chunk 1: timeout] Some partial content that is long enough")
+  end
+
+  test "valid_summary? rejects wrong number of arguments errors" do
+    assert_not ContentSummarizer.valid_summary?("wrong number of arguments (given 2, expected 1) - this is a long error message for testing")
+  end
+
+  test "valid_summary? rejects garbled 'not included in your message' output" do
+    garbled = "It appears the section summaries were not included in your message — the area between the dashes is empty."
+    assert_not ContentSummarizer.valid_summary?(garbled)
+  end
+
+  test "valid_summary? rejects garbled 'were empty/blank' output" do
+    garbled = "It appears the section summaries provided were empty/blank. There is no content to combine or synthesize."
+    assert_not ContentSummarizer.valid_summary?(garbled)
+  end
+
+  test "valid_summary? rejects garbled 'were left blank' output" do
+    garbled = "It appears the section summaries were left blank — no content was actually provided for me to combine."
+    assert_not ContentSummarizer.valid_summary?(garbled)
+  end
+
+  test "valid_summary? rejects summaries shorter than 100 chars" do
+    assert_not ContentSummarizer.valid_summary?("Too short to be a real summary")
   end
 
   # ─────────────────────────────────────────────────────────

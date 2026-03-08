@@ -885,7 +885,8 @@ class ContentMediaTest < ActiveSupport::TestCase
   # Token Budget Accessors
   # ─────────────────────────────────────────────────────────
 
-  test "displayable_transcript returns generated_summary when present" do
+  test "displayable_transcript returns generated_summary when present and valid" do
+    valid_summary = "## Key Quotes\n\n{{verbatim: \"Important quote here\", source: \"Speaker, Title\"}}\n\nThis is a valid summary with enough content to pass the 100-char minimum."
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :video,
@@ -894,9 +895,9 @@ class ContentMediaTest < ActiveSupport::TestCase
       extracted_text: "Original long transcript " * 500
     )
     # Set summary separately to avoid before_save callback clearing it
-    media.update_column(:generated_summary, "Short summary of the video content")
+    media.update_column(:generated_summary, valid_summary)
 
-    assert_equal "Short summary of the video content", media.displayable_transcript
+    assert_equal valid_summary, media.displayable_transcript
   end
 
   test "displayable_transcript falls back to extracted_text when no summary" do
@@ -1055,6 +1056,60 @@ class ContentMediaTest < ActiveSupport::TestCase
     media.summarize_transcript_if_needed!
 
     assert_equal "Existing summary", media.generated_summary
+  end
+
+  test "summarize_transcript_if_needed! passes ai_readable_content to summarizer" do
+    transcript = "word " * 3000
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: transcript
+    )
+
+    # Capture the OpenStruct passed to ContentSummarizer
+    captured_source = nil
+    mock_summarizer = mock("summarizer")
+    mock_summarizer.stubs(:generate_summary).returns("A valid summary " * 10)
+    ContentSummarizer.stubs(:new).with { |source, **_opts|
+      captured_source = source
+      true
+    }.returns(mock_summarizer)
+
+    media.summarize_transcript_if_needed!
+
+    assert_not_nil captured_source
+    assert_equal transcript, captured_source.ai_readable_content,
+      "OpenStruct must include ai_readable_content for ContentSummarizer"
+  end
+
+  test "displayable_transcript falls back to extracted_text when summary is garbled" do
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: "This is the real transcript content."
+    )
+    media.update_column(:generated_summary,
+      "It appears the section summaries were not included in your message — the area between the dashes is empty.")
+
+    assert_equal "This is the real transcript content.", media.displayable_transcript
+  end
+
+  test "displayable_transcript uses valid generated_summary when present" do
+    valid_summary = "## Key Quotes\n\n{{verbatim: \"Important quote here\", source: \"Speaker, Title\"}}\n\nThis is a valid summary with enough content."
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      position: 0,
+      original_url: "https://example.com/video.mp4",
+      extracted_text: "Original transcript text."
+    )
+    media.update_column(:generated_summary, valid_summary)
+
+    assert_equal valid_summary, media.displayable_transcript
   end
 
   # ─────────────────────────────────────────────────────────

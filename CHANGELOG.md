@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.16.3.0] - 2026-03-08
 
 ### Fixed
+- **Garbled video transcript summaries** — `ContentMedia#summarize_transcript_if_needed!` OpenStruct duck-type was missing `ai_readable_content`, causing `ContentSummarizer` to receive empty string and produce garbled LLM output ("section summaries were empty..."). The garbled `generated_summary` then poisoned `displayable_transcript`, making post generation receive garbage instead of the actual transcript. Fixed 6 affected videos in production.
+- **Summary validation unified** — Extracted `ContentSummarizer.valid_summary?` class method as single source of truth for detecting garbled/error summaries. Both `ContentSource#has_valid_summary?` and `ContentMedia#displayable_transcript` now delegate to it.
+- **Empty content guard** — `ContentSummarizer#generate_summary` now returns `nil` for blank content instead of sending it to the LLM.
 - **Stuck post recovery gap** — `StaleRunCleanupService` now detects XPosts stuck at "generating" > 2h (Phase 2) and orphaned Posts at "generating" without active async jobs (Phase 3). Previously these fell through all safety nets.
 - **Inner timeout leak** — API-level `Timeout::Error` (e.g. 30s Net::HTTP timeout) no longer triggers the overall job timeout handler. Jobs now use custom `JobTimeout` exception class for the outer `Timeout.timeout` wrapper, preventing premature "timeout" recovery on 3 jobs: `ProcessJob`, `PostReingestJob`, `PostRegenerationJob`.
 - **DB error cascade in ProcessJob** — When the rescue block's `update!` call also fails (e.g. DB connection lost), falls back to `update_columns` (skips validations) instead of leaving XPost permanently stuck at "generating".

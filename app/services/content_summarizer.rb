@@ -76,9 +76,23 @@ class ContentSummarizer
     raise
   end
 
+  # Validates that a generated summary is usable (not garbled LLM output).
+  # Used by ContentSource#has_valid_summary? and ContentMedia#displayable_transcript.
+  def self.valid_summary?(text)
+    return false unless text.present?
+    return false if text.include?("[Error summarizing chunk")
+    return false if text.include?("wrong number of arguments")
+    return false if text.include?("not included in your message")
+    return false if text.include?("were empty/blank")
+    return false if text.include?("were left blank")
+    return false if text.length < 100
+    true
+  end
+
   # Returns summary without saving to source (for ContentMedia duck-type usage)
   def generate_summary
     content = source.ai_readable_content.to_s
+    return nil if content.blank?
 
     # Truncate if over max token limit
     max_chars = self.class.max_input_chars

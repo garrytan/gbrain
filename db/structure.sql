@@ -9991,6 +9991,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260308161832'),
 ('20260308072339'),
 ('20260308042700'),
 ('20260308000001'),

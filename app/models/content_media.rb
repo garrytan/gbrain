@@ -271,9 +271,10 @@ class ContentMedia < ApplicationRecord
     visual_description
   end
 
-  # Returns transcript: summary if available, else full (with token cap)
+  # Returns transcript: validated summary if available, else full (with token cap)
   def displayable_transcript
-    content = generated_summary.presence || extracted_text
+    summary = ContentSummarizer.valid_summary?(generated_summary) ? generated_summary : nil
+    content = summary || extracted_text
     TokenCounter.truncate_to_tokens(content, TRANSCRIPT_TOKEN_CAP)
   end
 
@@ -287,10 +288,14 @@ class ContentMedia < ApplicationRecord
     return unless video? && extracted_text.present? && generated_summary.blank?
     return unless TokenCounter.needs_summary?(extracted_text)
 
-    # Duck-type interface for ContentSummarizer
+    # Duck-type interface for ContentSummarizer. Required methods:
+    #   - ai_readable_content (text to summarize)
+    #   - source_type, title, id (logging/prompt context)
+    #   - needs_summary? (gate check)
     transcript_source = OpenStruct.new(
       id: "ContentMedia:#{id}",
       raw_content: extracted_text,
+      ai_readable_content: extracted_text,
       source_type: "video_transcript",
       title: content_source&.title || "Video transcript",
       needs_summary?: true
