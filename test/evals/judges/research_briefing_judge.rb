@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # ResearchBriefingJudge uses LLM-as-judge to evaluate ResearchBriefingService output
 # Evaluates whether briefings are well-structured, comprehensive, properly attributed,
 # and actionable for an editorial writer.
 class ResearchBriefingJudge
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   CRITERIA = {
     thematic_organization: {
@@ -43,7 +46,7 @@ class ResearchBriefingJudge
     item_type_accuracy: 0.6
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @adapter = AnthropicAdapter.new(model: @model)
   end
@@ -68,6 +71,10 @@ class ResearchBriefingJudge
       max_tokens: 1000
     )
     raw = response[:content]
+
+    if defined?(EvalCostTracker) && response[:metadata]
+      EvalCostTracker.record(@model, response[:metadata][:input_tokens], response[:metadata][:output_tokens])
+    end
 
     if defined?(EvalLogger) && EvalLogger.enabled?
       EvalLogger.llm_output(response, duration_ms: ((Time.current - start) * 1000).round)

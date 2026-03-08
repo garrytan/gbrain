@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # ImageConceptJudge uses LLM-as-judge to evaluate image concept quality
 # Evaluates whether concepts are visceral, specific, and article-relevant
 #
@@ -10,8 +13,8 @@
 #
 # Persona judges run in parallel threads and merge scores into the result.
 class ImageConceptJudge
-  MODEL = "claude-sonnet-4-20250514"
-  OPUS_MODEL = "claude-opus-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
+  OPUS_MODEL = AnthropicAdapter::MODEL_OPUS
 
   # ┌──────────────────────────────────────────────────────────────┐
   # │  PERSONA_JUDGES — Opus-powered persona evaluations          │
@@ -67,7 +70,7 @@ class ImageConceptJudge
     art_director_approval: 0.6
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -99,8 +102,9 @@ class ImageConceptJudge
     persona_critiques = {}
     persona_threads = PERSONA_JUDGES.map do |criterion, config|
       Thread.new(criterion, config) do |crit, cfg|
+        persona_model = EvalJudgeTier.persona_model
         persona_prompt = send(cfg[:prompt_method], concepts, article_text)
-        persona_response = call_judge(persona_prompt, model: cfg[:model], max_tokens: cfg[:max_tokens])
+        persona_response = call_judge(persona_prompt, model: persona_model, max_tokens: cfg[:max_tokens])
         [crit, parse_scores(persona_response), extract_persona_critique(persona_response)]
       end
     end
@@ -116,7 +120,7 @@ class ImageConceptJudge
           criterion: criterion,
           score: 0.0,
           threshold: thresholds[criterion] || 0.5,
-          description: "Persona judge #{criterion} returned no score (API may have failed)"
+          description: "#{EvalJudgeTier.persona_model} persona judge #{criterion} returned no score (API may have failed)"
         }
       end
       persona_critiques[criterion] = critique
@@ -255,6 +259,7 @@ class ImageConceptJudge
       max_tokens: max_tokens,
       messages: [{ role: "user", content: prompt }]
     )
+    EvalCostTracker.record(model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
     response.content.first.text
   rescue => e
     Rails.logger.error("ImageConceptJudge API error: #{e.message}")

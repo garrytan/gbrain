@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # Evaluates generated X threads on voice, structure, and engagement potential.
 #
 # Uses Sonnet as the judge (evaluating Opus-generated threads).
@@ -42,8 +45,9 @@ class XThreadJudge
     no_ai_tells: 0.7
   }.freeze
 
-  def initialize
-    @adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
+  def initialize(model: EvalJudgeTier.structural_model)
+    @model = model
+    @adapter = AnthropicAdapter.new(model: model)
   end
 
   def evaluate(thread_tweets, post_context, criteria = {})
@@ -150,6 +154,9 @@ class XThreadJudge
       system: "You are a social media expert who evaluates X/Twitter threads. Return only JSON scores.",
       max_tokens: 200
     )
+    if defined?(EvalCostTracker) && response[:metadata]
+      EvalCostTracker.record(@model, response[:metadata][:input_tokens], response[:metadata][:output_tokens])
+    end
 
     result = response[:content]
 

@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # ResponseEmailJudge uses LLM-as-judge to evaluate generated response emails.
 # Sonnet judges Sonnet's output across 8 quality criteria focused on
 # conversational email quality: question quality, personalization, voice,
@@ -54,7 +57,7 @@ class ResponseEmailJudge
     no_meeting_offers: 0.8
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -206,6 +209,7 @@ class ResponseEmailJudge
       max_tokens: 500,
       messages: messages
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     text = response.content.first.text
     duration = Time.current - start_time

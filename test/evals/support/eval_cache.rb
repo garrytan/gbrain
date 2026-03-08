@@ -31,6 +31,9 @@ module EvalCache
     ENV["EVAL_CACHE"] != "0"
   end
 
+  # NOTE: EVAL_JUDGE_CACHE is currently dead code — no judges cache their scores.
+  # If ever implemented, cache keys MUST include EvalJudgeTier.tier_label to prevent
+  # cross-tier cache poisoning (e.g. a Haiku score served as if it were Opus).
   def judge_cache_enabled?
     ENV["EVAL_JUDGE_CACHE"] != "0"
   end
@@ -38,9 +41,11 @@ module EvalCache
   # Print eval config state once at the start of a run.
   # Called from each eval test's setup via @@config_printed ||= pattern.
   def print_config_banner
+    tier = defined?(EvalJudgeTier) ? EvalJudgeTier.tier_label : "unknown"
     puts ""
     puts "[EVAL CONFIG] Cache: #{enabled? ? 'ON' : 'OFF'} | " \
          "Judge cache: #{judge_cache_enabled? ? 'ON' : 'OFF'} | " \
+         "Judge tier: #{tier} | " \
          "Clear: #{ENV['EVAL_CACHE_CLEAR'] == '1' ? 'ON' : 'OFF'} | " \
          "Verbose: #{ENV['EVAL_VERBOSE'] == '1' ? 'ON' : 'OFF'}"
     puts ""

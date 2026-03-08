@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 class ChunkingJudge
   MODEL = AnthropicAdapter::MODEL_SONNET
 
@@ -24,7 +27,7 @@ class ChunkingJudge
     context_completeness: 0.4
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -142,6 +145,7 @@ class ChunkingJudge
       max_tokens: 200,
       messages: messages
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     text = response.content.first.text
     duration = Time.current - start_time

@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # StoryClusteringJudge uses LLM-as-judge to evaluate story clustering output
 # Evaluates title specificity, TLDR sharpness, clustering coherence, and admin-edit respect
 class StoryClusteringJudge
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   CRITERIA = {
     title_specificity: {
@@ -36,7 +39,7 @@ class StoryClusteringJudge
     admin_edit_respect: 0.9
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -137,6 +140,7 @@ class StoryClusteringJudge
       max_tokens: max_tokens,
       messages: [{ role: "user", content: prompt }]
     )
+    EvalCostTracker.record(model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     response.content&.first&.text || ""
   end

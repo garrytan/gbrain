@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # DigestEmailJudge uses LLM-as-judge to evaluate generated digest emails
 # Sonnet judges Haiku's output across 9 quality criteria
 class DigestEmailJudge
@@ -56,7 +59,7 @@ class DigestEmailJudge
     no_ai_tells: 0.6
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -226,6 +229,7 @@ class DigestEmailJudge
       max_tokens: 500,
       messages: messages
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     text = response.content.first.text
     duration = Time.current - start_time

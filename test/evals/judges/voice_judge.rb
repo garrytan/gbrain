@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # VoiceJudge uses LLM-as-judge to evaluate subjective voice/tone qualities
 # Uses Sonnet (cheaper) to evaluate Opus responses against rubric criteria
 class VoiceJudge
@@ -58,7 +61,7 @@ class VoiceJudge
     coach_energy: 0.5
   }.freeze
 
-  def initialize(model: AnthropicAdapter::MODEL_SONNET, mode: :default)
+  def initialize(model: EvalJudgeTier.structural_model, mode: :default)
     @model = model
     @mode = mode
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
@@ -207,6 +210,7 @@ class VoiceJudge
       max_tokens: 500,
       messages: [{ role: "user", content: prompt }]
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     response.content.first.text
   rescue => e

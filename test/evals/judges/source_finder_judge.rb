@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # SourceFinderJudge uses LLM-as-judge to evaluate PostSourceFinderService
 # output quality. Sonnet evaluates across 4 criteria: source relevance,
 # cluster coherence, editorial value, and scoring accuracy.
@@ -36,7 +39,7 @@ class SourceFinderJudge
     scoring_accuracy: 0.5
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -153,6 +156,7 @@ class SourceFinderJudge
       max_tokens: 500,
       messages: messages
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     text = response.content.first.text
     duration = Time.current - start_time

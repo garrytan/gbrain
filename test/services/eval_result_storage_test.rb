@@ -1,4 +1,5 @@
 require "test_helper"
+require_relative "../evals/support/eval_judge_tier"
 
 class EvalResultStorageTest < ActiveSupport::TestCase
   setup do
@@ -213,6 +214,42 @@ class EvalResultStorageTest < ActiveSupport::TestCase
     # Should use case_a=0.8 (200s run) and case_b=0.6, mean = 0.7
     # NOT (0.8 + 0.5 + 0.6) / 3 = 0.633
     assert_in_delta 0.7, scores["pg_approval"], 0.001
+  end
+
+  test "auto_label appends _fast suffix when judge tier is fast" do
+    original_label = ENV["EVAL_LABEL"]
+    original_tier = ENV["EVAL_JUDGE_TIER"]
+    ENV.delete("EVAL_LABEL")
+    ENV["EVAL_JUDGE_TIER"] = "fast"
+    EvalResultStorage.stubs(:current_branch).returns("garrytan/fix-thing")
+    assert_equal "garrytan_fix-thing_fast", EvalResultStorage.auto_label
+  ensure
+    original_label ? ENV["EVAL_LABEL"] = original_label : ENV.delete("EVAL_LABEL")
+    original_tier ? ENV["EVAL_JUDGE_TIER"] = original_tier : ENV.delete("EVAL_JUDGE_TIER")
+  end
+
+  test "auto_label appends _full suffix when judge tier is full" do
+    original_label = ENV["EVAL_LABEL"]
+    original_tier = ENV["EVAL_JUDGE_TIER"]
+    ENV.delete("EVAL_LABEL")
+    ENV["EVAL_JUDGE_TIER"] = "full"
+    EvalResultStorage.stubs(:current_branch).returns("main")
+    assert_equal "main_full", EvalResultStorage.auto_label
+  ensure
+    original_label ? ENV["EVAL_LABEL"] = original_label : ENV.delete("EVAL_LABEL")
+    original_tier ? ENV["EVAL_JUDGE_TIER"] = original_tier : ENV.delete("EVAL_JUDGE_TIER")
+  end
+
+  test "auto_label has no suffix at standard tier (default)" do
+    original_label = ENV["EVAL_LABEL"]
+    original_tier = ENV["EVAL_JUDGE_TIER"]
+    ENV.delete("EVAL_LABEL")
+    ENV["EVAL_JUDGE_TIER"] = "standard"
+    EvalResultStorage.stubs(:current_branch).returns("main")
+    assert_equal "main", EvalResultStorage.auto_label
+  ensure
+    original_label ? ENV["EVAL_LABEL"] = original_label : ENV.delete("EVAL_LABEL")
+    original_tier ? ENV["EVAL_JUDGE_TIER"] = original_tier : ENV.delete("EVAL_JUDGE_TIER")
   end
 
   test "sanitize_branch strips special characters but keeps hyphens and underscores" do

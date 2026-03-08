@@ -295,3 +295,5 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 - **"run evals"** = `bin/test-lane --eval test/evals/<suite>.rb`
 - **"run smoke"** = `API_SMOKE=1 bin/test-lane test/smoke/`
 - **"run all"** = all of the above (use 2 lanes for rails + evals simultaneously)
+
+**After running evals:** Check the cost dashboard printed at the end of the run. The HTML version is written to `/tmp/eval_cost_dashboard.html`. Include the cost summary when reporting eval results.

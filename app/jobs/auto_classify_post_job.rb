@@ -15,7 +15,7 @@ class AutoClassifyPostJob < ApplicationJob
     content = [post.title, body_text].compact.join("\n\n").truncate(500)
     return if content.blank?
 
-    adapter = AnthropicAdapter.new(model: "claude-haiku")
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
     response = adapter.chat(
       system: "You are a content classifier. Given a blog post title and excerpt, classify it into 1-3 of the provided channel categories. Return ONLY a JSON array of channel name strings, nothing else.",
       messages: [

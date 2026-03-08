@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # MediaAnalysisJudge uses LLM-as-judge to evaluate MediaAnalysisService output quality.
 # Sonnet judges Sonnet's media analysis output across 4 criteria: completeness,
 # accuracy, relevance, and specificity.
@@ -35,7 +38,7 @@ class MediaAnalysisJudge
     specificity: 0.5
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -153,6 +156,7 @@ class MediaAnalysisJudge
       max_tokens: 500,
       messages: messages
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     text = response.content.first.text
     duration = Time.current - start_time

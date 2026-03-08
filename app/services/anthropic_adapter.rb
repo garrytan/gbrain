@@ -7,6 +7,20 @@ class AnthropicAdapter
   STREAM_MAX_RETRIES = 2  # Lower cap for streaming — retrying a 10+ min request is expensive
   BASE_RETRY_DELAY = 5  # seconds
 
+  # Tier → model mapping (matches Odo VoiceLabRun convention)
+  TIERS = {
+    "fast"     => MODEL_HAIKU,
+    "standard" => MODEL_SONNET,
+    "full"     => MODEL_OPUS
+  }.freeze
+
+  # Per-model pricing ($ per million tokens) — Anthropic March 2026
+  PRICING = {
+    MODEL_OPUS   => { input: 5.0, output: 25.0 },
+    MODEL_SONNET => { input: 3.0, output: 15.0 },
+    MODEL_HAIKU  => { input: 1.0, output: 5.0 }
+  }.freeze
+
   attr_reader :model
 
   def initialize(model: nil)
@@ -25,6 +39,24 @@ class AnthropicAdapter
   def self.for_channel(channel)
     model = AppConstants.channel_model(channel) || MODEL_SONNET
     new(model: model)
+  end
+
+  # Create adapter for a named tier (fast/standard/full).
+  def self.for_tier(tier)
+    model = TIERS[tier.to_s.downcase] || raise("Invalid tier '#{tier}'. Valid: #{TIERS.keys.join(', ')}")
+    new(model: model)
+  end
+
+  # Resolve tier name to model ID without creating an adapter instance.
+  def self.model_for_tier(tier)
+    TIERS[tier.to_s.downcase] || raise("Invalid tier '#{tier}'. Valid: #{TIERS.keys.join(', ')}")
+  end
+
+  # Estimate cost in dollars for a given model and token counts.
+  # Returns nil for unknown models.
+  def self.cost_estimate(model, input_tokens, output_tokens)
+    pricing = PRICING[model] || return
+    (input_tokens * pricing[:input] / 1_000_000.0) + (output_tokens * pricing[:output] / 1_000_000.0)
   end
 
   def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, thinking: nil, effort: nil, output_config: nil, stream: false, &block)

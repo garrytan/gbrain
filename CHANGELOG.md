@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.8.0] - 2026-03-07
+
+### Added
+- **`EVAL_JUDGE_TIER` env var** — Multi-tier judge models for faster & cheaper evals. `fast` (Haiku, 14x faster), `standard` (Sonnet, default, 4x faster), `full` (Sonnet structural + Opus persona). Aliases: `haiku`, `sonnet`, `opus`.
+- **`EvalJudgeTier` module** — Test-only env var reader delegating to `AnthropicAdapter::TIERS` for model resolution.
+- **`EvalCostTracker` module** — Thread-safe token/cost accumulator with ASCII + HTML dashboard. Auto-prints cost summary and opens `/tmp/eval_cost_dashboard.html` after each eval run.
+- **`AnthropicAdapter` tier/pricing infrastructure** — `TIERS`, `PRICING` constants, `for_tier()`, `model_for_tier()`, `cost_estimate()` class methods for Odo Workbench alignment.
+- **Cost tracking in all 15 judges** — Each judge's `call_judge` records token usage via `EvalCostTracker.record`.
+- **S3 label suffix** — Non-default judge tiers append `_fast` or `_full` to eval result labels.
+- **Future design doc** — `docs/designs/EVALS_NEXT_GEN.md` with 9 prioritized eval improvement ideas.
+- **Conditional eval gate in `/ship` skill** — `/ship` now detects prompt-related file changes and runs affected eval suites at `EVAL_JUDGE_TIER=full` before creating PRs. Skips evals when no prompt files changed. PR body includes eval results section.
+
+### Fixed
+- **Production bug: `auto_classify_post_job.rb`** — Changed stale `model: "claude-haiku"` to `AnthropicAdapter::MODEL_HAIKU`. The old string was not a valid Anthropic model ID, causing all manual post auto-classification to silently fail.
+- **Stale model strings** — Fixed hardcoded `"claude-sonnet-4-20250514"` and `"claude-opus-4-20250514"` in `image_concept_judge.rb`, `story_clustering_judge.rb`, `story_regeneration_judge.rb`, `research_briefing_judge.rb` to use `AnthropicAdapter::MODEL_*` constants.
+- **Missing `require_relative` in all 16 judges** — Judges referenced `EvalJudgeTier` and `EvalCostTracker` without requiring them, causing `NameError` at runtime. Added `require_relative` to all judge files.
+- **Fork-safe cost tracking** — `EvalCostTracker` now uses file-based partial persistence so forked workers (`parallelize workers: 8`) flush cost records to tmp JSON files; parent merges them in `at_exit` hook before printing the dashboard.
+
+### Changed
+- **Default judge tier** — All judges now default to `EvalJudgeTier.structural_model` (Sonnet at standard tier) instead of hardcoded model constants. Persona judges use `EvalJudgeTier.persona_model`.
+- **Config banner** — `EvalCache.print_config_banner` now shows judge tier.
+
 ## [1.15.7.0] - 2026-03-07
 
 ### Added

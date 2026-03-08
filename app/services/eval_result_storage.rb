@@ -124,8 +124,24 @@ class EvalResultStorage
   # Smart label detection:
   # 1. EVAL_LABEL env var (explicit override)
   # 2. Sanitized current git branch name
+  # Appends judge tier suffix (_fast or _full) when not "standard" (the default).
   def self.auto_label
-    ENV["EVAL_LABEL"] || sanitize_branch(current_branch)
+    base = ENV["EVAL_LABEL"] || sanitize_branch(current_branch)
+    suffix = judge_tier_suffix
+    suffix ? "#{base}#{suffix}" : base
+  end
+
+  # Returns "_fast" or "_full" when judge tier is non-default, nil otherwise.
+  def self.judge_tier_suffix
+    return nil unless defined?(EvalJudgeTier)
+
+    tier = EvalJudgeTier.tier_label
+    case tier
+    when "fast" then "_fast"
+    when "full" then "_full"
+    end
+  rescue
+    nil
   end
 
   def self.sanitize_branch(branch)

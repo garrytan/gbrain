@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # StoryRegenerationJudge uses LLM-as-judge to evaluate story regeneration output
 # Focuses on commentary quality: narrative threading, specificity, and voice
 class StoryRegenerationJudge
-  MODEL = "claude-sonnet-4-20250514"
+  MODEL = AnthropicAdapter::MODEL_SONNET
 
   CRITERIA = {
     narrative_thread: {
@@ -36,7 +39,7 @@ class StoryRegenerationJudge
     title_quality: 0.6
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -142,6 +145,7 @@ class StoryRegenerationJudge
       max_tokens: max_tokens,
       messages: [{ role: "user", content: prompt }]
     )
+    EvalCostTracker.record(model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     response.content&.first&.text || ""
   end

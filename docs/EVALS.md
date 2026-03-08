@@ -60,7 +60,9 @@ All eval suites share the same patterns and support code:
 | `test/evals/support/eval_cache.rb` | Shared cache read/write with atomic writes, versioned envelope, validation blocks |
 | `test/evals/support/file_tracer.rb` | Auto-discovers which source files influence each suite via `$LOADED_FEATURES` tracing |
 | `test/evals/support/eval_logger.rb` | Persistent file logging with `IN:\|`/`OUT:\|` prefixes |
-| `test/evals/judges/` | LLM-as-judge evaluators (Sonnet judges Sonnet/Opus output) |
+| `test/evals/support/eval_judge_tier.rb` | Judge model tier resolution (`EVAL_JUDGE_TIER` env var → model constants) |
+| `test/evals/support/eval_cost_tracker.rb` | Thread-safe token/cost accumulator across all judge calls |
+| `test/evals/judges/` | LLM-as-judge evaluators (model controlled by `EVAL_JUDGE_TIER`) |
 | `test/evals/results/` | JSON results files (gitignored) |
 
 ## Eval Architecture Pattern (for new eval suites)
@@ -108,6 +110,7 @@ Every eval suite follows this pattern:
 | `EVAL_CACHE=0` | Disable eval cache (cache is ON by default) |
 | `EVAL_CACHE_CLEAR=1` | Clear all cached eval results before running |
 | `EVAL_JUDGE_CACHE=0` | Skip cached judge scores (rerun judges fresh) |
+| `EVAL_JUDGE_TIER=fast\|standard\|full` | Judge model tier (default: `standard`). See Judge Tier section below |
 | `EVAL_TIER=lfg` | Tier for post generation evals: `quick` (default), `lfg`, `mega` |
 
 ## Tier Comparison (Post Generation)
@@ -143,6 +146,35 @@ bin/rails "eval:compare[garrytan_make-smarter,garrytan_make-smarter_lfg]"
 **S3 labels:** Quick runs keep the default branch label (e.g., `garrytan_make-smarter`). LFG/MEGA append the tier name (e.g., `garrytan_make-smarter_lfg`).
 
 **Note:** Only post generation evals support `EVAL_TIER`. Other suites (chat, applicant_affinity, etc.) have fixed model assignments.
+
+## Judge Model Tier (`EVAL_JUDGE_TIER`)
+
+Controls which model judges use to evaluate LLM output. Separate from `EVAL_TIER` (which controls the generation model).
+
+```bash
+# Fast iteration — Haiku judges (14x faster on cached runs)
+EVAL_JUDGE_TIER=fast EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb
+
+# Standard (default) — Sonnet judges (4x faster than full)
+EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb
+
+# Pre-merge gate — Sonnet structural + Opus persona judges
+EVAL_JUDGE_TIER=full EVAL_VERBOSE=1 bin/test-lane --eval test/evals/post_generation_eval_test.rb
+```
+
+| Tier | Structural Judge | Persona Judge | Use Case | Speed (cached) |
+|------|-----------------|---------------|----------|----------------|
+| `fast` | Haiku | Haiku | Iterate fast, smoke test | ~5s (14x) |
+| `standard` **(default)** | Sonnet | Sonnet | Standard dev | ~17s (4x) |
+| `full` | Sonnet | Opus | Pre-merge gate | ~72s (1x) |
+
+**Aliases:** `haiku` → `fast`, `sonnet` → `standard`, `opus` → `full` (case insensitive).
+
+**S3 labels:** Non-default tiers append a suffix: `garrytan_fix-thing_fast`, `garrytan_fix-thing_full`. Standard tier has no suffix.
+
+**Cost dashboard:** After each eval run, a cost summary is printed to stdout showing per-model token usage and estimated cost. An HTML dashboard is auto-written to `/tmp/eval_cost_dashboard.html`.
+
+**Infrastructure:** `EvalJudgeTier` module (`test/evals/support/eval_judge_tier.rb`) reads the env var and delegates to `AnthropicAdapter::TIERS` for model resolution. `EvalCostTracker` (`test/evals/support/eval_cost_tracker.rb`) accumulates token usage across all judge calls.
 
 ## Eval Caching
 

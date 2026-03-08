@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # MembershipGateJudge uses LLM-as-judge to evaluate the Haiku membership gate's
 # per-step evaluation output. Evaluates pass/fail correctness, comment quality,
 # question quality, and voice consistency.
@@ -37,7 +40,7 @@ class MembershipGateJudge
     voice_consistency: 0.6
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -196,6 +199,7 @@ class MembershipGateJudge
       max_tokens: 300,
       messages: messages
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     text = response.content.first.text
     duration = Time.current - start_time

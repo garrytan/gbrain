@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # WelcomeEmailJudge uses LLM-as-judge to evaluate welcome email quality.
 # Evaluates personalization, voice authenticity, article relevance, and more.
 class WelcomeEmailJudge
@@ -41,7 +44,7 @@ class WelcomeEmailJudge
     no_ai_tells: 0.8
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -177,6 +180,7 @@ class WelcomeEmailJudge
       max_tokens: 300,
       messages: messages
     )
+    EvalCostTracker.record(@model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
 
     text = response.content.first.text
     duration = Time.current - start_time

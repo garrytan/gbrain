@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # FactCheckJudge uses LLM-as-judge to evaluate FactCheckService output quality.
 # Sonnet judges Opus's fact-check output across 4 criteria: claim coverage,
 # severity accuracy, correction quality, and actionability.
@@ -41,7 +44,7 @@ class FactCheckJudge
     apply_integrity: 0.7
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @adapter = AnthropicAdapter.new(model: model)
   end
@@ -184,6 +187,9 @@ class FactCheckJudge
     end
 
     response = @adapter.chat(messages: messages, max_tokens: 500)
+    if defined?(EvalCostTracker) && response[:metadata]
+      EvalCostTracker.record(@model, response[:metadata][:input_tokens], response[:metadata][:output_tokens])
+    end
     text = response[:content]
 
     if defined?(EvalLogger)

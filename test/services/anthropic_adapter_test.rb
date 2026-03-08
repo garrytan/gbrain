@@ -847,4 +847,54 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     assert_equal 1, result[:citations].length
     assert_equal "Green grass.", result[:citations][0]["cited_text"]
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Tier + Pricing
+  # ─────────────────────────────────────────────────────────
+
+  test "TIERS maps tier names to model constants" do
+    assert_equal AnthropicAdapter::MODEL_HAIKU, AnthropicAdapter::TIERS["fast"]
+    assert_equal AnthropicAdapter::MODEL_SONNET, AnthropicAdapter::TIERS["standard"]
+    assert_equal AnthropicAdapter::MODEL_OPUS, AnthropicAdapter::TIERS["full"]
+  end
+
+  test "model_for_tier returns correct model for each tier" do
+    assert_equal AnthropicAdapter::MODEL_HAIKU, AnthropicAdapter.model_for_tier("fast")
+    assert_equal AnthropicAdapter::MODEL_SONNET, AnthropicAdapter.model_for_tier("standard")
+    assert_equal AnthropicAdapter::MODEL_OPUS, AnthropicAdapter.model_for_tier("full")
+  end
+
+  test "model_for_tier is case insensitive" do
+    assert_equal AnthropicAdapter::MODEL_OPUS, AnthropicAdapter.model_for_tier("FULL")
+    assert_equal AnthropicAdapter::MODEL_HAIKU, AnthropicAdapter.model_for_tier("Fast")
+  end
+
+  test "model_for_tier raises on invalid tier" do
+    assert_raises(RuntimeError, /Invalid tier/) { AnthropicAdapter.model_for_tier("invalid") }
+  end
+
+  test "for_tier creates adapter with correct model" do
+    adapter = AnthropicAdapter.for_tier("fast")
+    assert_equal AnthropicAdapter::MODEL_HAIKU, adapter.model
+  end
+
+  test "for_tier raises on invalid tier" do
+    assert_raises(RuntimeError, /Invalid tier/) { AnthropicAdapter.for_tier("bogus") }
+  end
+
+  test "cost_estimate calculates correctly for known model" do
+    # Sonnet: $3/MTok input, $15/MTok output
+    cost = AnthropicAdapter.cost_estimate(AnthropicAdapter::MODEL_SONNET, 1_000_000, 100_000)
+    assert_in_delta 4.5, cost, 0.001  # $3.00 + $1.50
+  end
+
+  test "cost_estimate returns nil for unknown model" do
+    assert_nil AnthropicAdapter.cost_estimate("unknown-model", 1000, 500)
+  end
+
+  test "PRICING covers all model constants" do
+    assert AnthropicAdapter::PRICING.key?(AnthropicAdapter::MODEL_OPUS)
+    assert AnthropicAdapter::PRICING.key?(AnthropicAdapter::MODEL_SONNET)
+    assert AnthropicAdapter::PRICING.key?(AnthropicAdapter::MODEL_HAIKU)
+  end
 end

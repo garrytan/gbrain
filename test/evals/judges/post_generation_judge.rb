@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "../support/eval_judge_tier"
+require_relative "../support/eval_cost_tracker"
+
 # PostGenerationJudge uses LLM-as-judge to evaluate generated blog posts
 # Evaluates subjective quality dimensions like voice fidelity, embed usage, and attribution
 class PostGenerationJudge
@@ -156,7 +159,7 @@ class PostGenerationJudge
     source_linking: 0.6
   }.freeze
 
-  def initialize(model: MODEL)
+  def initialize(model: EvalJudgeTier.structural_model)
     @model = model
     @client = Anthropic::Client.new(api_key: Rails.application.credentials.anthropic[:api_key])
   end
@@ -190,8 +193,9 @@ class PostGenerationJudge
     persona_threads = PERSONA_JUDGES.filter_map do |criterion, config|
       next unless applicable_criteria.include?(criterion)
       Thread.new(criterion, config) do |crit, cfg|
+        persona_model = EvalJudgeTier.persona_model
         prompt = send(cfg[:prompt_method], post, article_type: article_type)
-        response = call_judge(prompt, model: cfg[:model], max_tokens: cfg[:max_tokens])
+        response = call_judge(prompt, model: persona_model, max_tokens: cfg[:max_tokens])
         [crit, parse_scores(response), extract_persona_critique(response)]
       end
     end
@@ -207,7 +211,7 @@ class PostGenerationJudge
           criterion: criterion,
           score: 0.0,
           threshold: thresholds[criterion] || 0.5,
-          description: "Persona judge #{criterion} returned no score (API may have failed)"
+          description: "#{EvalJudgeTier.persona_model} persona judge #{criterion} returned no score (API may have failed)"
         }
       end
       persona_critiques[criterion] = critique
@@ -673,6 +677,7 @@ class PostGenerationJudge
       messages: [{ role: "user", content: prompt }]
     )
 
+    EvalCostTracker.record(model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
     response.content.first.text
   rescue => e
     Rails.logger.error("PostGenerationJudge API error (#{model}): #{e.message}")
