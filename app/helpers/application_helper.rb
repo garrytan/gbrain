@@ -10,6 +10,10 @@ module ApplicationHelper
     href src alt title target rel class width height style
   ].freeze
 
+  # Restricted allowlist for user comments — no images, headings, code, tables, etc.
+  COMMENT_SANITIZE_TAGS = %w[p a em strong b i br ul ol li].freeze
+  COMMENT_SANITIZE_ATTRS = %w[href target rel].freeze
+
   # Validate that a URL is safe for use in link_to href (prevents javascript: XSS)
   # Returns the URL if it's HTTP(S), nil otherwise
   def safe_external_url(url)
@@ -57,6 +61,33 @@ module ApplicationHelper
     # Italic: *text*  (single *, not adjacent to another *)
     escaped = escaped.gsub(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/m, '<em>\1</em>')
     simple_format(escaped, {}, sanitize: false)
+  end
+
+  # Render user-submitted comment text with limited markdown.
+  # escape_html: true prevents raw HTML passthrough — only Redcarpet-generated
+  # markup appears in output, guaranteeing nofollow on every link.
+  def comment_markdown(text)
+    return "" if text.blank?
+
+    renderer = Redcarpet::Render::HTML.new(
+      escape_html: true,
+      hard_wrap: true,
+      link_attributes: { target: "_blank", rel: "nofollow noopener" }
+    )
+
+    md = Redcarpet::Markdown.new(renderer,
+      autolink: true,
+      no_intra_emphasis: true
+    )
+
+    html = md.render(text)
+    html = Redcarpet::Render::SmartyPants.render(html)
+    sanitize_comment_markdown(html).html_safe
+  end
+
+  def sanitize_comment_markdown(html)
+    @_comment_sanitizer ||= Rails::Html::SafeListSanitizer.new
+    @_comment_sanitizer.sanitize(html, tags: COMMENT_SANITIZE_TAGS, attributes: COMMENT_SANITIZE_ATTRS)
   end
 
   def markdown(text)

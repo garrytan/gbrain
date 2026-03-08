@@ -16,7 +16,15 @@
   </div>
 
   <div class="flex items-center justify-between">
-    <%= form.submit "Post Comment", class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md text-sm font-medium cursor-pointer transition-colors" %>
+    <div class="flex items-center gap-2">
+      <%= form.submit "Post Comment", class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-md text-sm font-medium cursor-pointer transition-colors" %>
+      <span class="relative group">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="w-4 h-4 text-gray-300 cursor-help">
+          <path fill-rule="evenodd" d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM8.94 6.94a.75.75 0 1 1-1.061-1.061 3 3 0 1 1 2.871 5.026v.345a.75.75 0 0 1-1.5 0v-.5c0-.72.57-1.172 1.081-1.287A1.5 1.5 0 1 0 8.94 6.94ZM10 15a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd" />
+        </svg>
+        <span class="absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2.5 py-1.5 text-xs text-white bg-gray-800 rounded shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">Supports **bold**, *italic*, [links](url), and auto-linked URLs</span>
+      </span>
+    </div>
     <label class="flex items-center gap-2 text-sm text-earth cursor-pointer">
       <%= check_box_tag :subscribe_to_replies, "1", local_assigns.fetch(:subscribed, true), class: "w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge" %>
       Keep me updated on replies

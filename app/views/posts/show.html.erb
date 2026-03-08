@@ -92,7 +92,7 @@
       </div>
     <% end %>
 
-    <div id="comments_list" class="space-y-6">
+    <div id="comments_list" class="mt-4">
       <% @comments.each do |comment| %>
         <%= render "comments/comment", comment: comment, post: @post %>
       <% end %>

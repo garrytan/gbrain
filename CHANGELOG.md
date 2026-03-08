@@ -7,9 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.16.4.0] - 2026-03-08
 
 ### Added
+- **Comment markdown rendering** — Comments now support **bold**, *italic*, [links](url), and auto-linked bare URLs via `comment_markdown()` helper. All user-generated links enforce `rel="nofollow noopener"` and `target="_blank"`. Raw HTML is escaped (XSS-safe), and only `p`, `a`, `em`, `strong`, `b`, `i`, `br`, `ul`, `ol`, `li` tags are allowed through sanitization.
+- **Markdown format hint** — Subtle info icon with hover tooltip next to Post Comment button shows supported formatting syntax.
 - `/retro` Claude Code skill — engineering retrospective from git history with persistent history tracking, streak counter, tweetable summary, focus score, and compare mode
 - Persistent retro history in `.context/retros/` (JSON snapshots with sequence-numbered filenames)
 - macOS-compatible grep commands (replaced GNU-only `grep -oP` with portable `grep -oE`)
+
+### Changed
+- **Comment layout cleanup** — Replaced card-style comment containers (white bg, border, shadow, rounded) with subtle horizontal rule dividers (`border-t`) for top-level comments and left-border thread indicators (`border-l-2`) for nested replies. Added `mt-4` spacing between comment form and comment list.
 
 ## [1.16.3.3] - 2026-03-08
 

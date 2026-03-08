@@ -1,4 +1,4 @@
-<div id="<%= dom_id(comment) %>" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 <%= comment.parent_id.present? ? 'ml-8' : '' %><%= ' opacity-50' if current_user&.admin? && !comment.visible? %>">
+<div id="<%= dom_id(comment) %>" class="<%= comment.parent_id.present? ? 'ml-8 py-3 border-l-2 border-fog-dark/20 pl-4' : 'border-t border-fog-dark/30 py-4' %><%= ' opacity-50' if current_user&.admin? && !comment.visible? %>">
   <div class="flex items-start justify-between mb-2">
     <div class="flex items-center flex-wrap gap-y-1">
       <%= render "shared/avatar", user: comment.user, size: 32 %>
@@ -61,7 +61,7 @@
       <% end %>
     </div>
   </div>
-  <p class="text-gray-700 whitespace-pre-wrap"><%= comment.body %></p>
+  <div class="text-gray-700 [&_p]:mb-2 [&_p:last-child]:mb-0 [&_a]:underline [&_a]:text-bridge"><%= comment_markdown(comment.body) %></div>
 
   <% visible_replies = comment.replies.select { |r| r.visible? || current_user&.admin? || r.user_id == current_user&.id } %>
   <% if visible_replies.any? %>

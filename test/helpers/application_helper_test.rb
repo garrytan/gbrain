@@ -1207,4 +1207,63 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_match(/<blockquote>/, result)
     assert_match(/<a href="https:\/\/example\.com"/, result)
   end
+
+  # ── comment_markdown ──
+
+  test "comment_markdown returns empty string for blank input" do
+    assert_equal "", comment_markdown(nil)
+    assert_equal "", comment_markdown("")
+  end
+
+  test "comment_markdown renders bold" do
+    result = comment_markdown("this is **bold** text")
+    assert_includes result, "<strong>bold</strong>"
+  end
+
+  test "comment_markdown renders italic" do
+    result = comment_markdown("this is *italic* text")
+    assert_includes result, "<em>italic</em>"
+  end
+
+  test "comment_markdown renders links with nofollow" do
+    result = comment_markdown("[click here](https://example.com)")
+    assert_includes result, 'rel="nofollow noopener"'
+    assert_includes result, 'target="_blank"'
+    assert_includes result, 'href="https://example.com"'
+  end
+
+  test "comment_markdown auto-links bare URLs with nofollow" do
+    result = comment_markdown("visit https://example.com/page today")
+    assert_includes result, 'href="https://example.com/page"'
+    assert_includes result, 'rel="nofollow noopener"'
+  end
+
+  test "comment_markdown escapes script tags" do
+    result = comment_markdown('<script>alert("xss")</script>')
+    assert_not_includes result, "<script>"
+    assert_includes result, "&lt;script&gt;"
+  end
+
+  test "comment_markdown strips image tags" do
+    result = comment_markdown('![evil](http://evil.com/img.png)')
+    assert_not_includes result, "<img"
+    assert_not_includes result, "evil.com"
+  end
+
+  test "comment_markdown strips headings" do
+    result = comment_markdown("# Big Heading")
+    assert_not_includes result, "<h1"
+    assert_not_includes result, "<h1>"
+  end
+
+  test "comment_markdown produces hard wraps" do
+    result = comment_markdown("line one\nline two")
+    assert_includes result, "<br>"
+  end
+
+  test "comment_markdown escapes raw HTML to prevent nofollow bypass" do
+    result = comment_markdown('<a href="https://evil.com" rel="dofollow">click</a>')
+    assert_not_includes result, 'rel="dofollow"'
+    assert_includes result, "&lt;a"
+  end
 end
