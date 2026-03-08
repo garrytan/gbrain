@@ -439,6 +439,7 @@ class ContentBundleFormatterTest < ActiveSupport::TestCase
     formatter = ContentBundleFormatter.new(bundle)
     tweet_json = formatter.send(:format_tweet_json, @garry_tweet)
 
+    assert_equal @garry_tweet.source_url, tweet_json[:url]
     assert_equal 80, tweet_json[:source_affinity]
     assert_equal "strongly aligned", tweet_json[:source_affinity_label]
   end

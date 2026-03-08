@@ -840,7 +840,8 @@ class PostPromptBuilder
       data = {
         username: username,
         url: tweet.source_url,
-        char_count: char_count
+        char_count: char_count,
+        preview: full_text.truncate(120)
       }
       data[:is_long] = true if is_long
       data[:type] = "quote_tweet" if is_quote

@@ -225,6 +225,7 @@ class ContentBundleFormatter
 
     tweet = {
       username: author_info[:username],
+      url: source.source_url,
       content: source.raw_content,
       posted_at: format_date(source.published_at),
       engagement: {

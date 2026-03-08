@@ -222,7 +222,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     refute_includes result, "status/999"
   end
 
-  test "format_available_tweets does not include tweet text (text is in Source Content)" do
+  test "format_available_tweets includes preview and char_count but not full text" do
     short_tweet = ContentSource.create!(
       source_url: "https://x.com/garrytan/status/777",
       source_type: :tweet,
@@ -240,8 +240,9 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
 
     short_entry = parsed.find { |t| t["url"]&.include?("status/777") }
     assert_not_nil short_entry, "Should have the short tweet"
-    refute short_entry.key?("text"), "tweet text should not be in available tweets"
+    assert short_entry.key?("preview"), "should have preview for tweet identification"
     assert short_entry.key?("char_count"), "should have char_count for embed decisions"
+    refute short_entry.key?("text"), "should use 'preview' not full 'text'"
   end
 
   test "format_available_tweets marks long tweets in JSON" do
@@ -265,6 +266,8 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_not_nil long_entry, "Should have a tweet with 300 chars"
     assert_equal true, long_entry["is_long"]
     assert_includes long_entry["embed_note"], "LONG"
+    assert long_entry.key?("preview"), "long tweets should have preview"
+    assert_equal 120, long_entry["preview"].length, "preview should be truncated to 120 chars"
   end
 
   # format_available_links tests
@@ -524,7 +527,7 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
 
     rag_entry = parsed.find { |t| t["username"] == "someone" }
     assert_not_nil rag_entry, "rag_discovered tweet should appear in available tweets"
-    refute rag_entry.key?("text"), "tweet text should not be in available tweets (it's already in Source Content)"
+    assert rag_entry.key?("preview"), "rag_discovered tweet should have preview for identification"
   end
 
   test "rag_discovered articles included in linked articles JSON (not duplicated in formatter)" do

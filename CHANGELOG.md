@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.3.3] - 2026-03-08
+
+### Fixed
+- **Phase 2 tweet URL cross-referencing** — Added `url` to Source Content tweets (ContentBundleFormatter) and `preview` to Available Tweets (PostPromptBuilder), so the Phase 2 writer can match tweet content to embed URLs without guessing across 40+ tweets by username alone.
+
 ## [1.16.3.2] - 2026-03-08
 
 ### Fixed
