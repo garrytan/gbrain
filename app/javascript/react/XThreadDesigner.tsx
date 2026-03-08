@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef, useReducer, useMemo } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import twitterText from 'twitter-text';
 const { parseTweet } = twitterText;
 import { useToast, Toast } from './shared/useToast';
@@ -2739,8 +2739,7 @@ function mountXThreadDesigner(elementId: string) {
     return;
   }
 
-  const root = createRoot(container);
-  root.render(<XThreadDesigner postId={postId} initialThreadId={initialThreadId} csrfToken={csrfToken} />);
+  mountReactComponent(container, <XThreadDesigner postId={postId} initialThreadId={initialThreadId} csrfToken={csrfToken} />, 'XThreadDesigner');
 }
 
 function initXThreadDesigner() {

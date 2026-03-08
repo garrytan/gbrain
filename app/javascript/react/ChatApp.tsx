@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useReducer } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ModelSelector, getDefaultSelection } from './ModelSelector';
@@ -1313,8 +1313,7 @@ function mountChatApp() {
       readingTopics: container.dataset.readingTopics ? JSON.parse(container.dataset.readingTopics) : undefined,
     };
 
-    const root = createRoot(container);
-    root.render(<ChatApp {...props} />);
+    mountReactComponent(container, <ChatApp {...props} />, 'ChatApp');
   });
 }
 

@@ -1317,6 +1317,63 @@ describe('AdminBar', () => {
 
       expect(screen.getByText('Linked Post')).toBeInTheDocument();
     });
+
+    it('A2: renders without crash when missing_info is a string instead of array', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: 'some string value' as any,
+          confusion: [],
+        },
+      });
+
+      // Should render without throwing — the string is silently skipped
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByText('Good')).toBeInTheDocument();
+      expect(screen.queryAllByTestId('quality-missing-item')).toHaveLength(0);
+    });
+
+    it('A5: renders without crash when confusion is a string instead of array', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        generation_meta: {
+          confidence: 'medium' as const,
+          confidence_reason: 'Gaps exist',
+          missing_info: [],
+          confusion: 'conflicting information found' as any,
+        },
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      expect(screen.getByText('Gaps exist')).toBeInTheDocument();
+      expect(screen.queryAllByTestId('quality-unclear-item')).toHaveLength(0);
+    });
+
+    it('A7: renders without crash when suggested_searches is a string instead of array', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        can_regenerate: true,
+        search_sources_url: '/admin/posts/1/search_sources',
+        search_sources_status_url: '/admin/posts/1/search_sources/status',
+        generation_meta: {
+          confidence: 'high' as const,
+          confidence_reason: 'Good',
+          missing_info: [],
+          confusion: [],
+          suggested_searches: 'a search query' as any,
+        },
+      });
+
+      // Should render without throwing — suggested_searches falls back to []
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // The SourceFinder should render with empty suggestions (no crash)
+      expect(screen.getByText('Good')).toBeInTheDocument();
+    });
   });
 
   describe('Elapsed time', () => {

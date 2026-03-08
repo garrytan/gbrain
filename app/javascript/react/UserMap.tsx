@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import { APIProvider, Map, useMap } from '@vis.gl/react-google-maps';
 import { GoogleMapsOverlay } from '@deck.gl/google-maps';
 import { HeatmapLayer } from '@deck.gl/aggregation-layers';
@@ -587,8 +587,7 @@ function mountUserMap(containerId: string) {
   const dataUrl = container.dataset.dataUrl || '';
   const googleMapsApiKey = container.dataset.googleMapsApiKey || '';
 
-  const root = createRoot(container);
-  root.render(<UserMap dataUrl={dataUrl} googleMapsApiKey={googleMapsApiKey} />);
+  mountReactComponent(container, <UserMap dataUrl={dataUrl} googleMapsApiKey={googleMapsApiKey} />, 'UserMap');
 }
 
 function initUserMapComponents() {

@@ -120,6 +120,10 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ## P3: Nice to Have / Future
 
+### React Infrastructure
+- [ ] **Wire ReactMountErrorBoundary to error reporting service** — When Sentry/Honeybadger is added, update `componentDidCatch` in `app/javascript/react/shared/reactMount.tsx` to forward errors. Currently only logs to console.error which is invisible in prod without DevTools open.
+- [ ] **Consider migrating modal React components to shared mount utility** — VideoThumbnailSelector, HighlighterModal, and UserNotesWidget use a create-container/destroy-on-close pattern that differs from the page-mount lifecycle in `mountReactComponent`. Evaluate whether the utility can be extended with a `mountReactModal` helper or if their existing cleanup-on-close pattern is sufficient. **Files:** `app/javascript/react/VideoThumbnailSelector.tsx`, `app/javascript/react/HighlighterModal.tsx`, `app/javascript/react/shared/UserNotesWidget.tsx`.
+
 ### Admin Chat
 - [ ] **S3 lifecycle policy for `chat-exports/` prefix** — CSV exports accumulate in S3 indefinitely. Add a 30-day auto-delete lifecycle rule to the bucket. Low urgency (CSVs are small, ~KB each) but good hygiene.
 

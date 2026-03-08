@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 
 interface PendingPost {
   id: number;
@@ -231,15 +231,7 @@ function mountPendingReviewWidget(elementId: string) {
 
   const posts: PendingPost[] = JSON.parse(postsData);
 
-  const root = createRoot(container);
-  root.render(
-    <PendingReviewWidget
-      initialPosts={posts}
-      totalCount={totalCount}
-      csrfToken={csrfToken}
-      draftsUrl={draftsUrl}
-    />
-  );
+  mountReactComponent(container, <PendingReviewWidget initialPosts={posts} totalCount={totalCount} csrfToken={csrfToken} draftsUrl={draftsUrl} />, 'PendingReviewWidget');
 }
 
 // Auto-mount on DOMContentLoaded and Turbo navigations

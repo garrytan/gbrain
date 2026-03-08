@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { apiFetch } from './shared/helpers';
@@ -2065,8 +2065,7 @@ function mountInboxQueue(el: Element) {
     filter: htmlEl.dataset.filter || 'needs_review',
   };
 
-  const root = createRoot(el);
-  root.render(<InboxQueue {...props} />);
+  mountReactComponent(el as HTMLElement, <InboxQueue {...props} />, 'InboxQueue');
 }
 
 function initInboxQueue() {

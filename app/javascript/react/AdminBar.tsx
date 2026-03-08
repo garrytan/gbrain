@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import type { PostStatus, GenerationStatus, StepInfo, Tier } from './types';
 import { PROCESSING_STATUSES } from './types';
 import { ClusterCard, scoreBadgeColor, domainFromUrl, sourceCountsSummary } from './shared/SourceClusters';
@@ -222,7 +222,7 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
   csrfToken: string;
   onAddToRevision: (text: string) => void;
 }) {
-  const suggestions = post.generation_meta?.suggested_searches || [];
+  const suggestions = Array.isArray(post.generation_meta?.suggested_searches) ? post.generation_meta.suggested_searches : [];
   const initialQuery = suggestions[0] || post.title;
   const [query, setQuery] = useState(initialQuery);
   const [status, setStatus] = useState<SearchStatus>('idle');
@@ -872,7 +872,7 @@ function QualityColumn({ post, onAddToRevision }: { post: Post; onAddToRevision:
           {post.generation_meta.confidence_reason && (
             <div className="opacity-80">{post.generation_meta.confidence_reason}</div>
           )}
-          {post.generation_meta.missing_info && post.generation_meta.missing_info.length > 0 && (
+          {Array.isArray(post.generation_meta.missing_info) && post.generation_meta.missing_info.length > 0 && (
             <div className="space-y-0.5">
               {post.generation_meta.missing_info.map((item, i) => (
                 <button
@@ -887,7 +887,7 @@ function QualityColumn({ post, onAddToRevision }: { post: Post; onAddToRevision:
               ))}
             </div>
           )}
-          {post.generation_meta.confusion && post.generation_meta.confusion.length > 0 && (
+          {Array.isArray(post.generation_meta.confusion) && post.generation_meta.confusion.length > 0 && (
             <div className="space-y-0.5">
               {post.generation_meta.confusion.map((item, i) => (
                 <button
@@ -1792,8 +1792,7 @@ function mountAdminBar(elementId: string) {
 
   const post: Post = JSON.parse(postData);
 
-  const root = createRoot(container);
-  root.render(<AdminBar post={post} context={context} csrfToken={csrfToken} />);
+  mountReactComponent(container, <AdminBar post={post} context={context} csrfToken={csrfToken} />, 'AdminBar');
 }
 
 // Auto-mount

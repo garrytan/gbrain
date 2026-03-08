@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import { apiFetch } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch, LoadMoreButton } from './shared/ItemList';
@@ -1424,8 +1424,7 @@ function mountMembershipReviewer(el: Element) {
     initialId: (el as HTMLElement).dataset.initialId ? Number((el as HTMLElement).dataset.initialId) : undefined,
   };
 
-  const root = createRoot(el);
-  root.render(<MembershipReviewer {...props} />);
+  mountReactComponent(el as HTMLElement, <MembershipReviewer {...props} />, 'MembershipReviewer');
 }
 
 function initMembershipReviewer() {

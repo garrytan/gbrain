@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import type { PostStatus, GenerationStatus, Tier } from './types';
 import { ActionButton, Spinner } from './shared/AdminButtons';
 
@@ -920,14 +920,7 @@ function mountAdminPostTable(elementId: string) {
 
   const posts: Post[] = JSON.parse(postsData);
 
-  const root = createRoot(container);
-  root.render(
-    <AdminPostTable
-      initialPosts={posts}
-      context={context}
-      csrfToken={csrfToken}
-    />
-  );
+  mountReactComponent(container, <AdminPostTable initialPosts={posts} context={context} csrfToken={csrfToken} />, 'AdminPostTable');
 }
 
 // Auto-mount on DOMContentLoaded and Turbo navigations

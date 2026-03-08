@@ -29,9 +29,9 @@
     generation_meta: meta ? {
       confidence: meta["confidence"],
       confidence_reason: meta["confidence_reason"],
-      missing_info: meta["missing_info"],
-      confusion: meta["confusion"],
-      suggested_searches: meta["suggested_searches"]
+      missing_info: Array.wrap(meta["missing_info"]),
+      confusion: Array.wrap(meta["confusion"]),
+      suggested_searches: Array.wrap(meta["suggested_searches"])
     } : nil,
     linked_bundles: post.associated_bundles.map do |bundle|
       linked_post = bundle.post

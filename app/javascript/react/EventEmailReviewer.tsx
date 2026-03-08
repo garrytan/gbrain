@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import autosize from 'autosize';
 import { apiFetch, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
@@ -1257,8 +1257,7 @@ function mountEventEmailReviewer(elementId: string) {
     csrfToken: el.dataset.csrfToken || '',
   };
 
-  const root = createRoot(el);
-  root.render(<EventEmailReviewer {...props} />);
+  mountReactComponent(el, <EventEmailReviewer {...props} />, 'EventEmailReviewer');
 }
 
 document.addEventListener('DOMContentLoaded', () => {

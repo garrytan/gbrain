@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 import autosize from 'autosize';
 import { apiFetch, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor } from './shared/helpers';
 import type { EmbeddableMedia } from './shared/helpers';
@@ -1623,8 +1623,7 @@ function mountDigestReviewer(elementId: string) {
     csrfToken: el.dataset.csrfToken || '',
   };
 
-  const root = createRoot(el);
-  root.render(<DigestReviewer {...props} />);
+  mountReactComponent(el, <DigestReviewer {...props} />, 'DigestReviewer');
 }
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { createRoot } from 'react-dom/client';
+import { mountReactComponent } from './shared/reactMount';
 
 // ─────────────────────────────────────────────────
 // Types
@@ -1119,13 +1119,7 @@ function mountHighlighter(el: Element) {
     document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
   const highlightSetId = el.getAttribute('data-highlight-set-id');
 
-  const root = createRoot(el);
-  root.render(
-    <Highlighter
-      csrfToken={csrfToken}
-      highlightSetId={highlightSetId ? parseInt(highlightSetId, 10) : undefined}
-    />
-  );
+  mountReactComponent(el as HTMLElement, <Highlighter csrfToken={csrfToken} highlightSetId={highlightSetId ? parseInt(highlightSetId, 10) : undefined} />, 'Highlighter');
 }
 
 function initHighlighterComponents() {
