@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.6.4] - 2026-03-07
+
+### Added
+- **Pre-landing PR review in `/ship` workflow** — New Step 3.5 reviews diff against a structured checklist (SQL safety, LLM trust boundary, conditional side effects, test gaps, etc.) before version bump. CRITICAL findings (SQL injection, data corruption) gate the ship; informational findings are included in the PR body.
+- **Standalone `/review` skill** — Run the same review checklist independently on any branch without shipping. Uses AskUserQuestion for critical findings.
+- **Shared review checklist** — Single source of truth (`checklist.md`) with two-pass review (CRITICAL first, then informational), gate classification, and suppression rules to reduce noise.
+
 ## [1.15.6.3] - 2026-03-07
 
 ### Fixed

@@ -1,8 +1,8 @@
 ---
 name: ship
-version: 3.1.0
+version: 4.0.0
 description: |
-  Ship workflow: merge main, run tests, bump VERSION, update CHANGELOG, commit, push, create PR.
+  Ship workflow: merge main, run tests, review diff, bump VERSION, update CHANGELOG, commit, push, create PR.
 allowed-tools:
   - Bash
   - Read
@@ -21,6 +21,7 @@ You are running the `/ship` workflow. This is a **non-interactive, fully automat
 - On `main` branch (abort)
 - Merge conflicts that can't be auto-resolved (stop, show conflicts)
 - Test failures (stop, show failures)
+- Pre-landing review finds CRITICAL issues and user chooses to fix (not acknowledge or skip)
 - MINOR or MAJOR version bump needed (ask — see Step 4)
 
 **Never stop for:**
@@ -78,12 +79,42 @@ After both complete, read the output files and check pass/fail.
 
 ---
 
+## Step 3.5: Pre-Landing Review
+
+Review the diff for structural issues that tests don't catch.
+
+1. Read `.claude/skills/review/checklist.md`. If the file cannot be read, **STOP** and report the error.
+
+2. Run `git diff origin/main` to get the full diff (scoped to feature changes against the freshly-fetched remote main).
+
+3. Apply the review checklist in two passes:
+   - **Pass 1 (CRITICAL):** SQL & Data Safety, LLM Output Trust Boundary
+   - **Pass 2 (INFORMATIONAL):** All remaining categories
+
+4. **Always output ALL findings** — both critical and informational. The user must see every issue found.
+
+5. Output a summary header: `Pre-Landing Review: N issues (X critical, Y informational)`
+
+6. **If CRITICAL issues found:** For EACH critical issue, use a separate AskUserQuestion with:
+   - The problem (`file:line` + description)
+   - Your recommended fix
+   - Options: A) Fix it now (recommend), B) Acknowledge and ship anyway, C) It's a false positive — skip
+   After resolving all critical issues: if the user chose A (fix) on any issue, apply the recommended fixes, then commit them (`git add -A && git commit -m "fix: apply pre-landing review fixes"`), then **STOP** and tell the user to run `/ship` again to re-test with the fixes applied. If the user chose only B (acknowledge) or C (false positive) on all issues, continue with Step 4.
+
+7. **If only non-critical issues found:** Output them and continue. They will be included in the PR body at Step 8.
+
+8. **If no issues found:** Output `Pre-Landing Review: No issues found.` and continue.
+
+Save the review output — it goes into the PR body in Step 8.
+
+---
+
 ## Step 4: Version bump (auto-decide)
 
 1. Read the current `VERSION` file (4-digit format: `MAJOR.MINOR.PATCH.MICRO`)
 
 2. **Auto-decide the bump level based on the diff:**
-   - Count lines changed (`git diff main...HEAD --stat | tail -1`)
+   - Count lines changed (`git diff origin/main...HEAD --stat | tail -1`)
    - **MICRO** (4th digit): < 50 lines changed, trivial tweaks, typos, config
    - **PATCH** (3rd digit): 50+ lines changed, bug fixes, small-medium features
    - **MINOR** (2nd digit): **ASK the user** — only for major features or significant architectural changes
@@ -176,6 +207,9 @@ gh pr create --title "<type>: <summary>" --body "$(cat <<'EOF'
 ## Summary
 <bullet points from CHANGELOG>
 
+## Pre-Landing Review
+<findings from Step 3.5, or "No issues found.">
+
 ## Test plan
 - [x] All Rails tests pass (N runs, 0 failures)
 - [x] All Vitest tests pass (N tests)
@@ -192,9 +226,10 @@ EOF
 ## Important Rules
 
 - **Never skip tests.** If tests fail, stop.
+- **Never skip the pre-landing review.** If checklist.md is unreadable, stop.
 - **Never force push.** Use regular `git push` only.
-- **Never ask for confirmation** except for MINOR/MAJOR version bumps.
+- **Never ask for confirmation** except for MINOR/MAJOR version bumps and CRITICAL review findings (one AskUserQuestion per critical issue with fix recommendation).
 - **Always use the 4-digit version format** from the VERSION file.
 - **Date format in CHANGELOG:** `YYYY-MM-DD`
 - **Split commits for bisectability** — each commit = one logical change.
-- **The goal is: user says `/ship`, next thing they see is the PR URL.**
+- **The goal is: user says `/ship`, next thing they see is the review + PR URL.**
