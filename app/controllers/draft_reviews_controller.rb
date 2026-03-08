@@ -28,7 +28,7 @@ class DraftReviewsController < ApplicationController
       # Auto-add this user to the draft reviewer list
       ids = (@post.draft_reviewer_ids || []).map(&:to_i)
       unless ids.include?(current_user.id)
-        @post.update_column(:draft_reviewer_ids, ids + [current_user.id])
+        @post.update!(draft_reviewer_ids: ids + [current_user.id])
       end
 
       Rails.logger.info "[DraftReview] Comment created post=#{@post.id} user=#{current_user.id} type=#{comment.overall? ? 'overall' : 'inline'}"

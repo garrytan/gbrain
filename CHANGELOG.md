@@ -7,7 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.15.6.3] - 2026-03-07
 
 ### Fixed
+- **Layer 2 context-match dead code** — Removed unused `contextStartInFullText` variable in annotation highlight fallback.
+- **`update_column` bypass** — Draft reviewer auto-add now uses `update!` so validations/callbacks aren't skipped.
 - **Add URL assertion to negative-tier static email test** — Verify article URLs (not just titles) appear in generated body for negative-tier users.
+
+### Changed
+- **DRY Choices.js sidebar styles** — Extracted 70 lines of duplicated inline `<style>` blocks from authors and reviewers partials into shared `.sidebar-choices` class in `application.css`.
+- **O(n+m) user lookups** — Both sidebar partials now use `index_by(&:id)` hash instead of O(n*m) array scan.
+- **Choices.js CDN link** — Moved from `_authors_sidebar.html.erb` to `post_editor` layout so both sidebars load independently.
 
 ## [1.15.6.2] - 2026-03-07
 

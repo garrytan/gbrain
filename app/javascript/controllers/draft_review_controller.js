@@ -385,9 +385,6 @@ export default class extends Controller {
       if (contextMatch) {
         const highlightIdx = comment.text_context.indexOf(comment.highlighted_text)
         if (highlightIdx >= 0) {
-          // Compute highlight position relative to the context match's position in the full text
-          const contextStartInFullText = contextMatch.segments[0].startOffset === 0
-            ? contextMatch.segments[0].node.parentNode : null
           // Re-search within the context region using offset arithmetic on segments
           const hlStart = highlightIdx
           const hlEnd = hlStart + comment.highlighted_text.length

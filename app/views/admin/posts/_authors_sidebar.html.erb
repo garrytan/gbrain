@@ -1,60 +1,13 @@
 <% eligible_authors = local_assigns[:eligible_users] || @eligible_users || User.eligible_for_byline %>
+<% authors_by_id = eligible_authors.index_by(&:id) %>
 <% selected_author_ids = post.post_authors.ordered.map(&:user_id).presence || [post.author_id].compact %>
 <div data-controller="author-select" data-author-select-min-value="1" data-author-select-max-value="10">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/choices.js@11.1.0/public/assets/styles/choices.min.css">
-  <style>
-    .sidebar-authors .choices { margin-bottom: 8px; }
-    .sidebar-authors .choices__inner {
-      font-size: 12px;
-      border-color: var(--fog-dark, #C9C5C0);
-      border-radius: 4px;
-      min-height: 38px;
-      padding: 4px 6px !important;
-      display: flex !important;
-      align-items: center !important;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-    .sidebar-authors .choices__list--multiple {
-      display: inline-flex !important;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 4px;
-      margin: 0;
-      padding: 0;
-    }
-    .sidebar-authors .choices__list--multiple .choices__item {
-      background-color: var(--earth-dark, #2F2C27);
-      border: none;
-      border-radius: 3px;
-      color: white;
-      font-size: 11px;
-      margin: 0 !important;
-      padding: 3px 6px;
-      cursor: grab;
-    }
-    .sidebar-authors .choices__list--multiple .choices__item.dragging {
-      opacity: 0.4;
-    }
-    .sidebar-authors .choices__input {
-      font-size: 12px;
-      margin: 0 !important;
-      padding: 0 !important;
-      min-width: 80px;
-      background: transparent !important;
-    }
-    .sidebar-authors .choices__list--dropdown { font-size: 12px; }
-    .sidebar-authors .choices__item--selectable { padding: 6px 8px; }
-    .sidebar-authors .choices__item--choice.is-highlighted { background-color: var(--fog, #E2DFDA); }
-    .sidebar-authors .choices__button { border-left-color: rgba(255,255,255,0.3); }
-  </style>
-
-  <div class="sidebar-authors">
+  <div class="sidebar-choices sidebar-authors">
     <div class="form-label" style="font-size: 13px; font-weight: 600; margin-bottom: 12px; color: var(--earth-dark, #2F2C27);">Authors</div>
 
     <select multiple data-author-select-target="select" style="width: 100%;">
       <%# Render selected authors first (in order) to preserve ordering %>
-      <% selected_authors = selected_author_ids.filter_map { |id| eligible_authors.find { |u| u.id == id } } %>
+      <% selected_authors = selected_author_ids.filter_map { |id| authors_by_id[id] } %>
       <% unselected_authors = eligible_authors.reject { |u| selected_author_ids.include?(u.id) } %>
       <% selected_authors.each do |user| %>
         <option value="<%= user.id %>" selected><%= user.name.presence || user.email_address %></option>

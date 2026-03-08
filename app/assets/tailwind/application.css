@@ -1099,3 +1099,49 @@
     border-color: var(--color-water-light);
   }
 }
+
+/* ═══ Sidebar Choices.js widgets (authors, reviewers) ═══ */
+.sidebar-choices .choices { margin-bottom: 8px; }
+.sidebar-choices .choices__inner {
+  font-size: 12px;
+  border-color: var(--color-fog-dark, #C9C5C0);
+  border-radius: 4px;
+  min-height: 38px;
+  padding: 4px 6px !important;
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.sidebar-choices .choices__list--multiple {
+  display: inline-flex !important;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+.sidebar-choices .choices__list--multiple .choices__item {
+  background-color: var(--color-earth-dark, #2F2C27);
+  border: none;
+  border-radius: 3px;
+  color: white;
+  font-size: 11px;
+  margin: 0 !important;
+  padding: 3px 6px;
+}
+.sidebar-choices .choices__input {
+  font-size: 12px;
+  margin: 0 !important;
+  padding: 0 !important;
+  min-width: 80px;
+  background: transparent !important;
+}
+.sidebar-choices .choices__list--dropdown { font-size: 12px; }
+.sidebar-choices .choices__item--selectable { padding: 6px 8px; }
+.sidebar-choices .choices__item--choice.is-highlighted { background-color: var(--color-fog, #E2DFDA); }
+.sidebar-choices .choices__button { border-left-color: rgba(255,255,255,0.3); }
+
+/* Author-specific: drag-to-reorder */
+.sidebar-authors .choices__list--multiple .choices__item { cursor: grab; }
+.sidebar-authors .choices__list--multiple .choices__item.dragging { opacity: 0.4; }

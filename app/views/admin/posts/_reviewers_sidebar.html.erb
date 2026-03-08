@@ -1,12 +1,13 @@
 <% reviewer_ids = post.draft_reviewer_ids || [] %>
 <% all_users = local_assigns[:eligible_users] || @eligible_users || User.eligible_for_byline %>
+<% users_by_id = all_users.index_by(&:id) %>
 
 <div data-controller="reviewer-select">
-  <div class="sidebar-reviewers">
+  <div class="sidebar-choices sidebar-reviewers">
     <div class="form-label" style="font-size: 13px; font-weight: 600; margin-bottom: 12px; color: var(--earth-dark, #2F2C27);">Draft Reviewers</div>
 
     <select multiple data-reviewer-select-target="select" style="width: 100%;">
-      <% selected_users = reviewer_ids.filter_map { |id| all_users.find { |u| u.id == id } } %>
+      <% selected_users = reviewer_ids.filter_map { |id| users_by_id[id] } %>
       <% unselected_users = all_users.reject { |u| reviewer_ids.include?(u.id) } %>
       <% selected_users.each do |user| %>
         <option value="<%= user.id %>" selected><%= user.name %></option>
@@ -22,47 +23,4 @@
       Select who to thank for reading drafts. Auto-populated from draft commenters.
     </div>
   </div>
-
-  <style>
-    .sidebar-reviewers .choices { margin-bottom: 8px; }
-    .sidebar-reviewers .choices__inner {
-      font-size: 12px;
-      border-color: var(--fog-dark, #C9C5C0);
-      border-radius: 4px;
-      min-height: 38px;
-      padding: 4px 6px !important;
-      display: flex !important;
-      align-items: center !important;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-    .sidebar-reviewers .choices__list--multiple {
-      display: inline-flex !important;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 4px;
-      margin: 0;
-      padding: 0;
-    }
-    .sidebar-reviewers .choices__list--multiple .choices__item {
-      background-color: var(--earth-dark, #2F2C27);
-      border: none;
-      border-radius: 3px;
-      color: white;
-      font-size: 11px;
-      margin: 0 !important;
-      padding: 3px 6px;
-    }
-    .sidebar-reviewers .choices__input {
-      font-size: 12px;
-      margin: 0 !important;
-      padding: 0 !important;
-      min-width: 80px;
-      background: transparent !important;
-    }
-    .sidebar-reviewers .choices__list--dropdown { font-size: 12px; }
-    .sidebar-reviewers .choices__item--selectable { padding: 6px 8px; }
-    .sidebar-reviewers .choices__item--choice.is-highlighted { background-color: var(--fog, #E2DFDA); }
-    .sidebar-reviewers .choices__button { border-left-color: rgba(255,255,255,0.3); }
-  </style>
 </div>
