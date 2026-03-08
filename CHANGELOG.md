@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.3.2] - 2026-03-08
+
+### Fixed
+- **Tier dropdown invisible text** — Admin bar's Tier `<select>` showed blank on macOS because native select rendering ignored `text-white`. Added `colorScheme: 'dark'` inline style so the browser uses dark-mode native controls. Removed dead `className` from `<option>` elements (browsers ignore CSS on native options).
+
 ## [1.16.3.1] - 2026-03-08
 
 ### Changed

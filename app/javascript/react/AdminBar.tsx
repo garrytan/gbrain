@@ -1706,12 +1706,13 @@ Make the tone more measured`}
                     onChange={(e) => setTier(e.target.value as Tier)}
                     disabled={isGenerating}
                     className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
+                    style={{ colorScheme: 'dark' }}
                     data-testid="tier-select"
                   >
-                    <option value="quick" className="bg-gray-800 text-white">Quick (Sonnet 4.6)</option>
-                    <option value="lfg" className="bg-gray-800 text-white">LFG (Opus 4.6 Max Thinking)</option>
-                    <option value="mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) < 1}>MEGA ULTRA LFG (Version Synthesis)</option>
-                    <option value="lfg_mega" className="bg-gray-800 text-white" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
+                    <option value="quick">Quick (Sonnet 4.6)</option>
+                    <option value="lfg">LFG (Opus 4.6 Max Thinking)</option>
+                    <option value="mega" disabled={(post.versions_count ?? 0) < 1}>MEGA ULTRA LFG (Version Synthesis)</option>
+                    <option value="lfg_mega" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
                   </select>
                 </div>
 
