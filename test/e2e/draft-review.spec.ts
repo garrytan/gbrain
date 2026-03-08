@@ -11,6 +11,19 @@ async function getReviewToken(page: import('@playwright/test').Page): Promise<st
   return data.token;
 }
 
+// Viewport-aware comment card selector: inline cards on mobile, margin annotations on desktop
+function commentCardSelector(page: import('@playwright/test').Page): string {
+  const viewport = page.viewportSize();
+  return (viewport && viewport.width < 1024)
+    ? '.draft-inline-comment'
+    : '.draft-annotation-card';
+}
+
+// Wait for JS to finish rendering comments (deterministic, replaces waitForTimeout)
+async function waitForCommentsRendered(page: import('@playwright/test').Page) {
+  await page.waitForSelector('[data-comments-rendered]', { timeout: 10000 });
+}
+
 test.describe.serial('Draft review', () => {
   let reviewToken: string;
 
@@ -148,20 +161,21 @@ test.describe.serial('Draft review', () => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`/review/${reviewToken}`);
 
-    // Wait for body to load
-    await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
+    // Wait for comments to finish rendering
+    await waitForCommentsRendered(page);
 
-    // Wait for JS to finish rendering
-    await page.waitForTimeout(1000);
-
-    // Each comment should appear exactly once in the mobile list (not duplicated by JS)
-    const mobileList = page.locator('[data-draft-review-target="commentsList"]');
-    const commentIds = await mobileList.locator('[data-draft-comment-id]').evaluateAll(
-      (elements: Element[]) => elements.map(el => el.getAttribute('data-draft-comment-id'))
+    // On mobile, inline cards should be used (not the bottom list which is hidden by JS)
+    const inlineCards = page.locator('.draft-inline-comment');
+    const cardIds = await inlineCards.evaluateAll(
+      (elements: Element[]) => elements.map(el => el.getAttribute('data-inline-comment-id'))
     );
-    const uniqueIds = new Set(commentIds);
-    expect(commentIds.length).toBe(uniqueIds.size);
-    expect(commentIds.length).toBeGreaterThan(0);
+    const uniqueIds = new Set(cardIds);
+    expect(cardIds.length).toBe(uniqueIds.size);
+    expect(cardIds.length).toBeGreaterThan(0);
+
+    // The server-rendered bottom list should be hidden by JS
+    const commentsList = page.locator('[data-draft-review-target="commentsList"]');
+    await expect(commentsList).toHaveCSS('display', 'none');
   });
 
   test('owner can delete their own comment', async ({ page }) => {
@@ -191,8 +205,9 @@ test.describe.serial('Draft review', () => {
     await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
     await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
 
-    // Verify the comment card appeared
-    const card = page.locator(`.draft-annotation-card:has-text("${deleteTestComment}")`);
+    // Verify the comment card appeared (viewport-aware selector)
+    const cardSel = commentCardSelector(page);
+    const card = page.locator(`${cardSel}:has-text("${deleteTestComment}")`);
     await expect(card).toBeVisible({ timeout: 5000 });
 
     // Click Delete button on the card
@@ -229,8 +244,9 @@ test.describe.serial('Draft review', () => {
     await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
     await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
 
-    // Verify the comment card appeared
-    const card = page.locator(`.draft-annotation-card:has-text("${originalText}")`);
+    // Verify the comment card appeared (viewport-aware selector)
+    const cardSel = commentCardSelector(page);
+    const card = page.locator(`${cardSel}:has-text("${originalText}")`);
     await expect(card).toBeVisible({ timeout: 5000 });
 
     // Click Edit button on the card
@@ -238,18 +254,18 @@ test.describe.serial('Draft review', () => {
 
     // After clicking Edit, text moves from DOM textContent to textarea value,
     // so :has-text() no longer matches. Locate textarea globally (only one edit at a time).
-    const editTextarea = page.locator('.draft-annotation-card textarea');
+    const editTextarea = page.locator(`${cardSel} textarea`);
     await expect(editTextarea).toBeVisible({ timeout: 5000 });
     await expect(editTextarea).toHaveValue(originalText);
 
     // Clear and type new text
     const updatedText = `Updated-comment-${Date.now()}`;
     await editTextarea.fill(updatedText);
-    await page.locator('.draft-annotation-card button:has-text("Save")').click();
+    await page.locator(`${cardSel} button:has-text("Save")`).click();
 
     // Textarea should be gone, updated text should show
-    await expect(page.locator('.draft-annotation-card textarea')).toHaveCount(0, { timeout: 5000 });
-    const updatedCard = page.locator(`.draft-annotation-card:has-text("${updatedText}")`);
+    await expect(page.locator(`${cardSel} textarea`)).toHaveCount(0, { timeout: 5000 });
+    const updatedCard = page.locator(`${cardSel}:has-text("${updatedText}")`);
     await expect(updatedCard.locator('.ann-body')).toHaveText(updatedText, { timeout: 5000 });
   });
 
@@ -583,7 +599,7 @@ test.describe.serial('Draft review', () => {
 
     await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
     // Wait for existing comments to render
-    await page.waitForTimeout(1000);
+    await waitForCommentsRendered(page);
 
     // Check if cross-element comments from previous test have highlights
     // The findTextNode segments should reconstruct the highlights on reload
@@ -648,5 +664,300 @@ test.describe.serial('Draft review', () => {
 
     await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
     await expect(page.locator(`text=${commentText}`).first()).toBeVisible({ timeout: 5000 });
+  });
+
+  // ── Mobile Inline Comments ──────────────────────────────
+
+  test('mobile: inline cards appear after highlighted paragraphs', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    // Inline cards should be present in the body (not the bottom list)
+    const inlineCards = page.locator('.draft-inline-comment');
+    const cardCount = await inlineCards.count();
+    expect(cardCount).toBeGreaterThan(0);
+
+    // Each inline card should be a sibling of a block element in the body
+    const allInBody = await inlineCards.evaluateAll((cards: Element[]) =>
+      cards.every(card => {
+        const body = document.querySelector('[data-draft-review-target="body"]');
+        return body?.contains(card) ?? false;
+      })
+    );
+    expect(allInBody).toBe(true);
+  });
+
+  test('mobile: tap highlight scrolls to inline card', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    // Get the first highlight mark
+    const mark = page.locator('mark.draft-highlight').first();
+    const markExists = await mark.count();
+    if (markExists === 0) return; // No highlights in fixture — skip
+
+    const commentId = await mark.getAttribute('data-draft-comment-id');
+    if (!commentId) return;
+
+    // Click the mark
+    await mark.click();
+
+    // The corresponding inline card should become visible/scrolled to
+    const inlineCard = page.locator(`.draft-inline-comment[data-inline-comment-id="${commentId}"]`);
+    await expect(inlineCard).toBeVisible({ timeout: 5000 });
+  });
+
+  test('mobile: new comment creates inline card immediately', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    const beforeCount = await page.locator('.draft-inline-comment').count();
+
+    // Create a new comment via text selection — use TreeWalker to find a clean text node
+    // (earlier tests may have wrapped text in <mark> elements)
+    await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      if (!body) return;
+      // Pick a paragraph deep in the article to avoid marks from prior tests
+      const paragraphs = body.querySelectorAll('p');
+      const targetP = paragraphs[Math.min(3, paragraphs.length - 1)] || paragraphs[0];
+      if (!targetP) return;
+      // TreeWalker to find a real text node with enough content
+      const walker = document.createTreeWalker(targetP, NodeFilter.SHOW_TEXT);
+      let textNode: Text | null = null;
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        if (node.textContent && node.textContent.trim().length >= 10 && !node.parentElement?.closest('mark')) {
+          textNode = node;
+          break;
+        }
+      }
+      if (!textNode) return;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(20, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+
+    const commentText = `Mobile-inline-${Date.now()}`;
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(commentText);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+
+    // New inline card should appear immediately (no page reload needed)
+    const newCard = page.locator(`.draft-inline-comment:has-text("${commentText}")`);
+    await expect(newCard).toBeVisible({ timeout: 5000 });
+
+    const afterCount = await page.locator('.draft-inline-comment').count();
+    expect(afterCount).toBe(beforeCount + 1);
+  });
+
+  test('mobile: edit inline card works', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    // Create a comment to edit — use TreeWalker to find clean text node (avoid marks from prior tests)
+    await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      if (!body) return;
+      const paragraphs = body.querySelectorAll('p');
+      const targetP = paragraphs[Math.min(4, paragraphs.length - 1)] || paragraphs[0];
+      if (!targetP) return;
+      const walker = document.createTreeWalker(targetP, NodeFilter.SHOW_TEXT);
+      let textNode: Text | null = null;
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        if (node.textContent && node.textContent.trim().length >= 10 && !node.parentElement?.closest('mark')) {
+          textNode = node;
+          break;
+        }
+      }
+      if (!textNode) return;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(12, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+    const originalText = `Mobile-edit-me-${Date.now()}`;
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(originalText);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+
+    // Verify inline card appeared
+    const card = page.locator(`.draft-inline-comment:has-text("${originalText}")`);
+    await expect(card).toBeVisible({ timeout: 5000 });
+
+    // Click Edit
+    await card.locator('button:has-text("Edit")').click();
+
+    const editTextarea = page.locator('.draft-inline-comment textarea');
+    await expect(editTextarea).toBeVisible({ timeout: 5000 });
+    await expect(editTextarea).toHaveValue(originalText);
+
+    const updatedText = `Mobile-updated-${Date.now()}`;
+    await editTextarea.fill(updatedText);
+    await page.locator('.draft-inline-comment button:has-text("Save")').click();
+
+    // Updated text should show
+    await expect(page.locator('.draft-inline-comment textarea')).toHaveCount(0, { timeout: 5000 });
+    const updatedCard = page.locator(`.draft-inline-comment:has-text("${updatedText}")`);
+    await expect(updatedCard.locator('.ann-body')).toHaveText(updatedText, { timeout: 5000 });
+  });
+
+  test('mobile: delete inline card removes card and mark', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    // Create a comment to delete — use TreeWalker to find clean text node
+    await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      if (!body) return;
+      const paragraphs = body.querySelectorAll('p');
+      const targetP = paragraphs[Math.min(5, paragraphs.length - 1)] || paragraphs[0];
+      if (!targetP) return;
+      const walker = document.createTreeWalker(targetP, NodeFilter.SHOW_TEXT);
+      let textNode: Text | null = null;
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        if (node.textContent && node.textContent.trim().length >= 10 && !node.parentElement?.closest('mark')) {
+          textNode = node;
+          break;
+        }
+      }
+      if (!textNode) return;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(15, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
+    const deleteText = `Mobile-delete-me-${Date.now()}`;
+    await page.locator('[data-draft-review-flyout="true"] textarea').fill(deleteText);
+    await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toHaveCount(0, { timeout: 5000 });
+
+    const card = page.locator(`.draft-inline-comment:has-text("${deleteText}")`);
+    await expect(card).toBeVisible({ timeout: 5000 });
+
+    const beforeCount = await page.locator('.draft-inline-comment').count();
+
+    // Click Delete
+    await card.locator('button:has-text("Delete")').click();
+
+    // Card should be removed
+    await expect(card).toHaveCount(0, { timeout: 5000 });
+    const afterCount = await page.locator('.draft-inline-comment').count();
+    expect(afterCount).toBe(beforeCount - 1);
+  });
+
+  test('mobile: FAB navigates between comments', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    const inlineCount = await page.locator('.draft-inline-comment').count();
+    if (inlineCount === 0) return; // No comments — skip
+
+    // FAB should be visible on mobile when comments exist
+    const fab = page.locator('[data-draft-review-target="fab"]');
+    await expect(fab).toBeVisible({ timeout: 5000 });
+
+    // Click FAB — should scroll to an inline comment
+    await fab.click();
+
+    // At least one inline card should be in the viewport
+    const firstCard = page.locator('.draft-inline-comment').first();
+    await expect(firstCard).toBeVisible({ timeout: 5000 });
+  });
+
+  test('mobile: comment count badge shows on highlight', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    // Check for comment count badges (sup elements inside marks)
+    const badges = page.locator('mark.draft-highlight sup.draft-comment-badge');
+    const badgeCount = await badges.count();
+
+    // If there are inline comments, there should be at least one badge
+    const inlineCount = await page.locator('.draft-inline-comment').count();
+    if (inlineCount > 0) {
+      expect(badgeCount).toBeGreaterThan(0);
+    }
+  });
+
+  test('mobile: cannot select text inside inline cards', async ({ page }) => {
+    reviewToken = await getReviewToken(page);
+    await signIn(page, MEMBER_EMAIL);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/review/${reviewToken}`);
+    await waitForCommentsRendered(page);
+
+    const inlineCard = page.locator('.draft-inline-comment').first();
+    const cardExists = await inlineCard.count();
+    if (cardExists === 0) return;
+
+    // Verify CSS user-select is none
+    const userSelect = await inlineCard.evaluate((el: Element) =>
+      window.getComputedStyle(el).userSelect
+    );
+    expect(userSelect).toBe('none');
+
+    // Try selecting text inside the card and triggering mouseup
+    const flyoutAppeared = await page.evaluate(() => {
+      const card = document.querySelector('.draft-inline-comment');
+      if (!card) return false;
+      const textNode = card.querySelector('.ann-body')?.firstChild;
+      if (!textNode) return false;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, Math.min(5, textNode.textContent?.length || 0));
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      // Check if flyout appeared (it shouldn't)
+      return !!document.querySelector('[data-draft-review-flyout="true"]');
+    });
+
+    expect(flyoutAppeared).toBe(false);
   });
 });

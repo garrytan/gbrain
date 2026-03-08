@@ -6,7 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.15.7.0] - 2026-03-07
 
+### Added
+- **Mobile inline comments for draft review** — On mobile (<1024px), comment cards are inserted directly after the paragraph containing the highlighted text (editorial marginalia style), replacing the disconnected bottom-list layout. Includes comment count badges on highlights, a jump-to-next FAB, smooth expand animations, and haptic feedback on comment submission.
+- **`BLOCK_SELECTOR` constant** — DRY extraction of paragraph-level selector used in 4 places across the draft review controller.
+- **`data-comments-rendered` readiness signal** — Deterministic E2E test readiness attribute replaces flaky `waitForTimeout(1000)`.
+- **8 new mobile E2E tests** — Inline card rendering, tap-to-scroll, create/edit/delete, FAB navigation, badge display, and selection guard.
+
 ### Changed
+- **Viewport-aware E2E tests** — Existing edit/delete tests now use `commentCardSelector()` helper to work on both mobile (inline cards) and desktop (margin annotations).
+- **Shared `_buildActionButtons()`** — Edit/Delete button logic extracted from `_addCommentActions` and reused by both margin annotations and inline cards.
+- **Responsive grid layout** — Draft review grid now uses CSS class with `@media` breakpoint instead of inline `grid-template-columns` style, enabling single-column layout on mobile.
 - **Demote Reingest to debug tool** — Reingest button in AdminBar moved behind a collapsible "Debug tools" toggle (collapsed by default). Regenerate is now the sole prominent action since it already handles new URL ingestion and agentic source discovery. Reingest still available for full source re-download edge cases.
 - **Reingesting progress bar color** — Changed from purple to gray to match demoted status.
 - **Revise placeholder text** — Simplified from "Regen/Reingest" to just "Regenerate".

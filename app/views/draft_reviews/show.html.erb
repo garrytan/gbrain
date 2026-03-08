@@ -1,5 +1,29 @@
 <% content_for :head do %>
   <meta name="referrer" content="no-referrer">
+  <style>
+    .draft-review-grid { display: grid; grid-template-columns: 1fr; gap: 24px; }
+    @media (min-width: 1024px) {
+      .draft-review-grid { grid-template-columns: minmax(0, 768px) minmax(0, 280px); }
+    }
+    .draft-inline-comment {
+      user-select: none;
+      border-left: 3px solid rgba(176, 74, 50, 0.5);
+      border-radius: 0 6px 6px 0;
+      padding: 8px 10px 8px 12px;
+      margin: 8px 0;
+      font-size: 13px;
+      line-height: 1.4;
+      position: relative;
+      max-height: 0;
+      overflow: hidden;
+      opacity: 0;
+      transition: max-height 0.3s ease-out, opacity 0.25s ease-out, margin 0.3s ease-out;
+    }
+    .draft-inline-comment.visible {
+      max-height: 500px;
+      opacity: 1;
+    }
+  </style>
 <% end %>
 
 <%# Stimulus controller wraps everything so banner targets are accessible %>
@@ -71,7 +95,7 @@
   </div>
 
   <%# Post body — wider container for margin annotations %>
-  <div class="relative" style="display: grid; grid-template-columns: minmax(0, 768px) minmax(0, 280px); gap: 24px;">
+  <div class="relative draft-review-grid">
     <%# Left column: article body %>
     <div>
       <% if @post.body.blank? && @post.structured_content.blank? %>
@@ -128,4 +152,16 @@
       </div>
     <% end %>
   </div>
+
+  <%# Jump-to-next-comment FAB (mobile only, shown by JS when inline comments exist) %>
+  <button class="lg:hidden hidden items-center justify-center" data-draft-review-target="fab"
+    data-action="draft-review#jumpToNextComment"
+    style="position: fixed; bottom: 20px; right: 20px; z-index: 40;
+           width: 44px; height: 44px; border-radius: 50%;
+           background: #B04A32; color: white; border: none;
+           box-shadow: 0 2px 8px rgba(0,0,0,0.2); cursor: pointer;">
+    <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3"/>
+    </svg>
+  </button>
 </div>

@@ -14,14 +14,18 @@ import {
 // 3. Paragraph fallback: use paragraph_index to show comment at block level
 // If all three fail, comment still appears in the list below the article.
 //
-// Margin Annotations (desktop):
-// Comments render as cards in the right margin, vertically aligned to their
-// highlighted text — like Google Docs track changes. Clicking a highlight
-// focuses its annotation, clicking an annotation scrolls to its highlight.
-// On mobile (<lg), annotations fall back to the list below the article.
+// Rendering modes:
+//   Desktop (≥1024px): Margin annotations in right column, vertically aligned
+//     to highlighted text — Google Docs track changes style.
+//   Mobile (<1024px): Inline comment cards inserted directly after the
+//     paragraph containing the highlight — editorial marginalia style.
+//     Includes comment count badges on marks, a jump-to-next FAB, and
+//     haptic feedback on submission.
+
+const BLOCK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div[data-preview-section]"
 
 export default class extends Controller {
-  static targets = ["body", "commentsList", "annotations", "overallTextarea", "overallThread", "overallSaveBtn", "overallError"]
+  static targets = ["body", "commentsList", "annotations", "overallTextarea", "overallThread", "overallSaveBtn", "overallError", "fab"]
   static values = {
     token: String,
     postUrl: String,
@@ -45,6 +49,12 @@ export default class extends Controller {
       this.closeFlyout()
     }
     this.boundRepositionAnnotations = this.repositionAnnotations.bind(this)
+
+    // Mobile detection — matches Tailwind lg: breakpoint (1024px)
+    this._mobileQuery = window.matchMedia("(max-width: 1023px)")
+    this._isMobile = this._mobileQuery.matches
+    this._boundMobileChange = (e) => { this._isMobile = e.matches }
+    this._mobileQuery.addEventListener("change", this._boundMobileChange)
 
     this.bodyTarget.addEventListener("mouseup", this.boundHandleMouseUp)
     this.bodyTarget.addEventListener("touchend", this.boundHandleMouseUp)
@@ -70,6 +80,10 @@ export default class extends Controller {
     document.removeEventListener("scroll", this.boundHandleScroll, { capture: true })
     window.removeEventListener("resize", this.boundRepositionAnnotations)
     if (this._bodyResizeObserver) this._bodyResizeObserver.disconnect()
+    if (this._mobileQuery) {
+      this._mobileQuery.removeEventListener("change", this._boundMobileChange)
+      this._mobileQuery = null
+    }
     this.closeFlyout()
   }
 
@@ -83,6 +97,11 @@ export default class extends Controller {
     // Ensure selection is within our body target
     const range = selection.getRangeAt(0)
     if (!this.bodyTarget.contains(range.commonAncestorContainer)) return
+
+    // Prevent commenting on inline comment cards (belt + suspenders with CSS user-select: none)
+    const ancestor = range.commonAncestorContainer
+    if (ancestor.closest?.(".draft-inline-comment") ||
+        ancestor.parentElement?.closest?.(".draft-inline-comment")) return
 
     const rect = range.getBoundingClientRect()
     const textContext = this.getTextContext(range, 50)
@@ -116,10 +135,10 @@ export default class extends Controller {
   getParagraphIndex(range) {
     const node = range.startContainer
     const blockEl = node.nodeType === Node.TEXT_NODE ? node.parentElement : node
-    const block = blockEl.closest("p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div[data-preview-section]")
+    const block = blockEl.closest(BLOCK_SELECTOR)
     if (!block) return 0
 
-    const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption")
+    const blocks = this.bodyTarget.querySelectorAll(BLOCK_SELECTOR)
     const idx = Array.from(blocks).indexOf(block)
     return idx === -1 ? 0 : idx
   }
@@ -320,7 +339,7 @@ export default class extends Controller {
       // Highlight the text
       this.highlightText(comment)
 
-      // Add annotation or list item (isNew: true adds to mobile list)
+      // Add annotation or inline card
       this.addComment(comment, { isNew: true })
 
       this.closeFlyout()
@@ -359,10 +378,21 @@ export default class extends Controller {
         }
       })
 
-      // After all annotations placed, resolve overlaps
+      // After all annotations placed, resolve overlaps (desktop)
       this.repositionAnnotations()
+
+      // Mobile: hide the server-rendered fallback list and render badges
+      if (this._isMobile) {
+        if (this.hasCommentsListTarget) this.commentsListTarget.style.display = "none"
+        this._renderAllBadges()
+      }
     } catch {
       // Silently fail if JSON parse fails
+    }
+
+    // Readiness signal for E2E tests (all viewports)
+    if (this.hasBodyTarget) {
+      this.bodyTarget.setAttribute("data-comments-rendered", "true")
     }
   }
 
@@ -385,7 +415,7 @@ export default class extends Controller {
       if (contextMatch) {
         const highlightIdx = comment.text_context.indexOf(comment.highlighted_text)
         if (highlightIdx >= 0) {
-          // Re-search within the context region using offset arithmetic on segments
+          // Compute highlight position relative to the context match's position in the full text
           const hlStart = highlightIdx
           const hlEnd = hlStart + comment.highlighted_text.length
           const hlSegments = []
@@ -415,7 +445,7 @@ export default class extends Controller {
 
     // Layer 3: Paragraph fallback — add a subtle indicator
     if (comment.paragraph_index != null) {
-      const blocks = this.bodyTarget.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption")
+      const blocks = this.bodyTarget.querySelectorAll(BLOCK_SELECTOR)
       const block = blocks[comment.paragraph_index]
       if (block && !block.querySelector(`[data-draft-comment-id="${comment.id}"]`)) {
         block.style.borderLeft = "3px solid rgba(176, 74, 50, 0.3)"
@@ -424,21 +454,26 @@ export default class extends Controller {
     }
   }
 
-  // === Margin Annotations (Google Docs style) ===
+  // === Comment Rendering (desktop margin annotations OR mobile inline cards) ===
 
   addComment(comment, { isNew = false } = {}) {
     this.comments.push(comment)
 
-    // Desktop: margin annotation
-    if (this.hasAnnotationsTarget) {
+    if (this._isMobile) {
+      this.addInlineCard(comment)
+      if (isNew) {
+        // Haptic feedback on mobile comment submission
+        if (navigator.vibrate) navigator.vibrate(50)
+        // Update badge for the paragraph this comment was added to
+        const paragraph = this._findCommentParagraph(comment)
+        if (paragraph) this._updateBadgeForParagraph(paragraph)
+      }
+    } else if (this.hasAnnotationsTarget) {
       this.addAnnotationCard(comment)
     }
-
-    // Mobile fallback: only add to list for new comments (server renders existing ones)
-    if (isNew) {
-      this.addCommentToList(comment)
-    }
   }
+
+  // === Desktop: Margin Annotations (Google Docs style) ===
 
   addAnnotationCard(comment) {
     const card = buildAnnotationCard(comment, {
@@ -452,7 +487,7 @@ export default class extends Controller {
 
     // Add edit/delete actions if current user owns this comment
     if (this.hasCurrentUserIdValue && comment.user_id === this.currentUserIdValue) {
-      this._addCommentActions(card, comment)
+      this._buildActionButtons(card, comment)
     }
 
     this.annotationsTarget.appendChild(card)
@@ -475,9 +510,223 @@ export default class extends Controller {
     this._bodyResizeObserver.observe(this.bodyTarget)
   }
 
+  // === Mobile: Inline Comment Cards ===
+
+  _findCommentParagraph(comment) {
+    // Try mark element first
+    const mark = this.bodyTarget.querySelector(`mark[data-draft-comment-id="${comment.id}"]`)
+    if (mark) {
+      const block = mark.closest(BLOCK_SELECTOR)
+      if (block) {
+        // If block is <li>, insert after parent list to avoid invalid HTML
+        if (block.tagName === "LI" && block.parentElement?.matches("ul, ol")) {
+          return block.parentElement
+        }
+        return block
+      }
+    }
+    // Fallback to paragraph_index
+    if (comment.paragraph_index != null) {
+      const blocks = this.bodyTarget.querySelectorAll(BLOCK_SELECTOR)
+      const block = blocks[comment.paragraph_index]
+      if (block) {
+        if (block.tagName === "LI" && block.parentElement?.matches("ul, ol")) {
+          return block.parentElement
+        }
+        return block
+      }
+    }
+    return null
+  }
+
+  addInlineCard(comment) {
+    const container = this._findCommentParagraph(comment)
+    const card = this._buildInlineCard(comment)
+
+    if (!container) {
+      // Last resort: append to end of body
+      console.warn(`[draft-review] Could not find paragraph for comment ${comment.id}`)
+      this.bodyTarget.appendChild(card)
+    } else {
+      // Insert after paragraph, but after any existing inline cards for the same paragraph
+      let insertAfter = container
+      let next = container.nextElementSibling
+      while (next && next.classList.contains("draft-inline-comment")) {
+        insertAfter = next
+        next = next.nextElementSibling
+      }
+      insertAfter.after(card)
+    }
+
+    // Trigger expand animation
+    requestAnimationFrame(() => card.classList.add("visible"))
+
+    // Show FAB if needed
+    this._updateFabVisibility()
+  }
+
+  _buildInlineCard(comment) {
+    const card = document.createElement("div")
+    card.className = "draft-inline-comment"
+    card.setAttribute("data-inline-comment-id", String(comment.id))
+    // Dynamic colors via inline JS; layout from CSS class
+    card.style.background = "rgba(176, 74, 50, 0.03)"
+
+    const ht = comment.highlighted_text || ""
+
+    // Quoted highlight preview
+    if (ht) {
+      const quote = document.createElement("div")
+      Object.assign(quote.style, {
+        fontStyle: "italic", color: "#9CA3AF", fontSize: "11px",
+        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        marginBottom: "4px"
+      })
+      quote.textContent = `\u201C${ht.length > 60 ? ht.substring(0, 60) + "\u2026" : ht}\u201D`
+      card.appendChild(quote)
+    }
+
+    // Author + time row
+    const meta = document.createElement("div")
+    Object.assign(meta.style, { display: "flex", alignItems: "center", gap: "6px", marginBottom: "2px" })
+    if (comment.avatar_url) {
+      const avatar = document.createElement("img")
+      avatar.src = comment.avatar_url
+      Object.assign(avatar.style, { width: "18px", height: "18px", borderRadius: "50%", objectFit: "cover", flexShrink: "0" })
+      avatar.alt = comment.author_name || "Anonymous"
+      meta.appendChild(avatar)
+    }
+    const author = document.createElement("span")
+    Object.assign(author.style, { fontWeight: "600", color: "#1F2937", fontSize: "12px" })
+    author.textContent = comment.author_name || "Anonymous"
+    meta.appendChild(author)
+    const time = document.createElement("span")
+    Object.assign(time.style, { color: "#9CA3AF", fontSize: "10px" })
+    time.textContent = comment.created_at ? timeAgo(comment.created_at) : "just now"
+    meta.appendChild(time)
+    card.appendChild(meta)
+
+    // Comment body
+    const bodyEl = document.createElement("div")
+    bodyEl.className = "ann-body"
+    Object.assign(bodyEl.style, { color: "#374151", fontSize: "13px" })
+    bodyEl.textContent = comment.body || ""
+    card.appendChild(bodyEl)
+
+    // Edit/delete actions if current user owns this comment
+    if (this.hasCurrentUserIdValue && comment.user_id === this.currentUserIdValue) {
+      this._buildActionButtons(card, comment)
+    }
+
+    return card
+  }
+
+  // === Comment Count Badges (mobile) ===
+
+  _renderAllBadges() {
+    if (!this.hasBodyTarget) return
+    // Collect all paragraphs that have inline cards after them
+    const seen = new Set()
+    const cards = this.bodyTarget.querySelectorAll(".draft-inline-comment")
+    cards.forEach(card => {
+      // Walk backward to find the anchor paragraph
+      let prev = card.previousElementSibling
+      while (prev && prev.classList.contains("draft-inline-comment")) {
+        prev = prev.previousElementSibling
+      }
+      if (prev && !seen.has(prev)) {
+        seen.add(prev)
+        this._updateBadgeForParagraph(prev)
+      }
+    })
+  }
+
+  _updateBadgeForParagraph(paragraphEl) {
+    if (!paragraphEl) return
+
+    // Count inline card siblings immediately following this paragraph
+    let count = 0
+    let next = paragraphEl.nextElementSibling
+    while (next && next.classList.contains("draft-inline-comment")) {
+      count++
+      next = next.nextElementSibling
+    }
+
+    // Find the first <mark> in this paragraph to place the badge
+    const firstMark = paragraphEl.querySelector("mark.draft-highlight")
+    if (!firstMark) return
+
+    // Remove existing badge
+    const existing = firstMark.querySelector(".draft-comment-badge")
+    if (existing) existing.remove()
+
+    if (count > 0) {
+      const badge = document.createElement("sup")
+      badge.className = "draft-comment-badge"
+      Object.assign(badge.style, {
+        fontSize: "9px",
+        fontWeight: "700",
+        color: "#B04A32",
+        marginLeft: "1px",
+        verticalAlign: "super",
+        pointerEvents: "none"
+      })
+      badge.textContent = String(count)
+      firstMark.appendChild(badge)
+    }
+  }
+
+  // === FAB: Jump to Next Comment (mobile) ===
+
+  jumpToNextComment() {
+    const cards = Array.from(this.bodyTarget.querySelectorAll(".draft-inline-comment"))
+    if (cards.length === 0) return
+
+    // Find next card below 60% of viewport (so after scrollIntoView centers a card, the next click advances)
+    const threshold = window.scrollY + window.innerHeight * 0.6
+    let nextIdx = cards.findIndex(c => {
+      const rect = c.getBoundingClientRect()
+      return rect.top + window.scrollY > threshold
+    })
+    if (nextIdx === -1) nextIdx = 0 // wrap to first
+
+    const card = cards[nextIdx]
+    card.scrollIntoView({ behavior: "smooth", block: "center" })
+    // Flash the card
+    const origBg = card.style.background
+    card.style.background = "rgba(176, 74, 50, 0.12)"
+    setTimeout(() => { card.style.background = origBg }, 800)
+  }
+
+  _updateFabVisibility() {
+    if (!this.hasFabTarget) return
+    const hasCards = this.bodyTarget.querySelectorAll(".draft-inline-comment").length > 0
+    if (hasCards) {
+      // Switch from hidden to flex — lg:hidden still prevents display on desktop
+      this.fabTarget.classList.remove("hidden")
+      this.fabTarget.classList.add("flex")
+    } else {
+      this.fabTarget.classList.remove("flex")
+      this.fabTarget.classList.add("hidden")
+    }
+  }
+
   // === Interaction: highlight <-> annotation ===
 
   focusAnnotation(commentId) {
+    // Mobile: scroll to inline card
+    if (this._isMobile) {
+      const card = this.bodyTarget.querySelector(`.draft-inline-comment[data-inline-comment-id="${commentId}"]`)
+      if (!card) return
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      // Flash effect
+      const origBg = card.style.background
+      card.style.background = "rgba(176, 74, 50, 0.12)"
+      setTimeout(() => { card.style.background = origBg }, 1200)
+      return
+    }
+
+    // Desktop: focus annotation card in margin
     if (!this.hasAnnotationsTarget) return
 
     // Remove previous focus
@@ -519,9 +768,9 @@ export default class extends Controller {
     })
   }
 
-  // === Comment Actions (Edit / Delete) ===
+  // === Comment Actions (Edit / Delete) — shared by both card types ===
 
-  _addCommentActions(card, comment) {
+  _buildActionButtons(card, comment) {
     const actions = document.createElement("div")
     actions.setAttribute("data-action", "true")
     Object.assign(actions.style, { display: "flex", gap: "8px", marginTop: "4px", fontSize: "11px" })
@@ -566,13 +815,26 @@ export default class extends Controller {
         if (parent) parent.normalize()
       })
 
-      // Remove annotation card
+      // Remove annotation card (desktop)
       const card = this.hasAnnotationsTarget && this.annotationsTarget.querySelector(`[data-annotation-id="${commentId}"]`)
       if (card) card.remove()
 
-      // Remove mobile list item
+      // Remove mobile list item (fallback list)
       const listItem = this.hasCommentsListTarget && this.commentsListTarget.querySelector(`[data-draft-comment-id="${commentId}"]`)
       if (listItem) listItem.remove()
+
+      // Remove inline card (mobile) and update badge
+      const inlineCard = this.bodyTarget.querySelector(`.draft-inline-comment[data-inline-comment-id="${commentId}"]`)
+      if (inlineCard) {
+        // Find the anchor paragraph before removal
+        let prev = inlineCard.previousElementSibling
+        while (prev && prev.classList.contains("draft-inline-comment")) {
+          prev = prev.previousElementSibling
+        }
+        inlineCard.remove()
+        if (prev) this._updateBadgeForParagraph(prev)
+        this._updateFabVisibility()
+      }
 
       this._updateMobileCount()
       this.comments = this.comments.filter(c => c.id !== commentId)
@@ -642,7 +904,7 @@ export default class extends Controller {
         delete bodyEl.dataset.editing
         btnRow.remove()
 
-        // Update mobile list item body
+        // Update mobile list item body (fallback list)
         const listItem = this.hasCommentsListTarget && this.commentsListTarget.querySelector(`[data-draft-comment-id="${comment.id}"]`)
         if (listItem) {
           const listBody = listItem.querySelector("p:nth-child(2)")
@@ -873,7 +1135,7 @@ export default class extends Controller {
     }
   }
 
-  // === Mobile fallback: bottom list ===
+  // === Mobile fallback: bottom list (kept for no-JS, hidden when inline cards render) ===
 
   addCommentToList(comment) {
     if (!this.hasCommentsListTarget) return
