@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.7.0] - 2026-03-07
+
+### Changed
+- **Demote Reingest to debug tool** — Reingest button in AdminBar moved behind a collapsible "Debug tools" toggle (collapsed by default). Regenerate is now the sole prominent action since it already handles new URL ingestion and agentic source discovery. Reingest still available for full source re-download edge cases.
+- **Reingesting progress bar color** — Changed from purple to gray to match demoted status.
+- **Revise placeholder text** — Simplified from "Regen/Reingest" to just "Regenerate".
+
+### Removed
+- **Reingest button on X Posts index** — Removed from `/admin/x_posts` table actions. "Process" and "Resync" buttons remain.
+
 ## [1.15.6.4] - 2026-03-07
 
 ### Added

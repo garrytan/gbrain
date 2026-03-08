@@ -140,11 +140,11 @@ function GenerationStatusBadge({ status, plain }: { status: GenerationStatus; pl
   if (!status) return null;
 
   const isProcessing = PROCESSING_STATUSES.includes(status);
-  const bgColor = status === 'reingesting' ? 'bg-purple-600' :
+  const bgColor = status === 'reingesting' ? 'bg-gray-600' :
                   status === 'comparing_versions' ? 'bg-indigo-600' :
                   status === 'failed' ? 'bg-red-600' :
                   isProcessing ? 'bg-amber-600' : 'bg-bridge/80';
-  const textColor = status === 'reingesting' ? 'text-purple-400' :
+  const textColor = status === 'reingesting' ? 'text-gray-400' :
                     status === 'comparing_versions' ? 'text-indigo-400' :
                     status === 'failed' ? 'text-red-400' :
                     isProcessing ? 'text-amber-400' : 'text-white/60';
@@ -899,6 +899,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg_mega'
   );
   const [skipDiscovery, setSkipDiscovery] = useState(false);
+  const [showDebugTools, setShowDebugTools] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
   const [startMs, setStartMs] = useState<number>(
@@ -929,6 +930,11 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const isGenerating = post.generation_status !== null && PROCESSING_STATUSES.includes(post.generation_status);
   // Show step progress bar for all generating flows (server provides step info)
   const isShowingStepProgress = isGenerating;
+
+  // Auto-collapse debug tools when generation starts
+  useEffect(() => {
+    if (isGenerating) setShowDebugTools(false);
+  }, [isGenerating]);
 
   // Polling for generation status
   useEffect(() => {
@@ -1651,7 +1657,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                   ref={revisionRef}
                   value={revisionInstructions}
                   onChange={(e) => setRevisionInstructions(e.target.value)}
-                  placeholder={`Add instructions or URLs. URLs are automatically processed on Regen/Reingest.
+                  placeholder={`Add instructions or URLs. URLs are automatically processed on Regenerate.
 
 Examples:
 The author is John Smith, not Jane Doe
@@ -1686,8 +1692,23 @@ Make the tone more measured`}
 
                 <div className="flex flex-wrap gap-2">
                   <ActionButton onClick={handleRegenerate} loading={loading === 'regenerate'} loadingText="Starting..." className="px-3 py-1.5 text-sm font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors" disabled={isGenerating}>Regenerate</ActionButton>
-                  <ActionButton onClick={handleReingest} loading={loading === 'reingest'} loadingText="Starting..." className="px-3 py-1.5 text-sm font-medium bg-purple-600 hover:bg-purple-700 rounded transition-colors" disabled={isGenerating}>Reingest</ActionButton>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowDebugTools(!showDebugTools)}
+                  className="text-[10px] text-white/40 hover:text-white/60 transition-colors cursor-pointer"
+                  data-testid="debug-tools-toggle"
+                >
+                  {showDebugTools ? '▾' : '▸'} Debug tools
+                </button>
+
+                {showDebugTools && (
+                  <div className="pl-2 border-l border-white/10" data-testid="debug-tools-section">
+                    <p className="text-[10px] text-white/30 mb-1">Re-downloads all sources from scratch</p>
+                    <ActionButton onClick={handleReingest} loading={loading === 'reingest'} loadingText="Starting..." className="px-3 py-1.5 text-xs font-medium bg-white/10 hover:bg-white/20 text-white/60 rounded transition-colors" disabled={isGenerating}>Reingest</ActionButton>
+                  </div>
+                )}
               </div>
             ) : (
               <p className="text-xs opacity-40">Manual post — regeneration not available</p>

@@ -258,18 +258,25 @@ describe('AdminBar', () => {
   });
 
   describe('Regenerate/Reingest', () => {
-    it('shows Regenerate and Reingest buttons in Revise section', async () => {
+    const openDebugTools = async () => {
+      const toggle = await screen.findByTestId('debug-tools-toggle');
+      fireEvent.click(toggle);
+    };
+
+    it('shows Regenerate button but hides Reingest behind Debug tools toggle', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost();
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-
-
       await waitFor(() => {
         expect(screen.getByText('Regenerate')).toBeInTheDocument();
-        expect(screen.getByText('Reingest')).toBeInTheDocument();
+        expect(screen.queryByText('Reingest')).not.toBeInTheDocument();
       });
+
+      // Click Debug tools toggle to reveal Reingest
+      await openDebugTools();
+      expect(screen.getByText('Reingest')).toBeInTheDocument();
     });
 
     it('clicking Regenerate shows step progress', async () => {
@@ -305,8 +312,8 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open Revise section and click Reingest
-      await waitFor(() => screen.getByText('Reingest'));
+      // Open Debug tools and click Reingest
+      await openDebugTools();
       fireEvent.click(screen.getByText('Reingest'));
 
       await waitFor(() => {
@@ -415,15 +422,14 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-      // Open Revise section
-      await waitFor(() => screen.getByText('Reingest'));
-
-      // Change tier to LFG
+      // Wait for tier select and change tier to LFG
+      await waitFor(() => screen.getByTestId('tier-select'));
       const select = screen.getByTestId('tier-select') as HTMLSelectElement;
       fireEvent.change(select, { target: { value: 'lfg' } });
       expect(select.value).toBe('lfg');
 
-      // Click Reingest
+      // Open Debug tools and click Reingest
+      await openDebugTools();
       fireEvent.click(screen.getByText('Reingest'));
 
       await waitFor(() => {
@@ -493,12 +499,39 @@ describe('AdminBar', () => {
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-
-
       await waitFor(() => {
         expect(screen.getByText('Regenerate')).toBeInTheDocument();
-        expect(screen.getByText('Reingest')).toBeInTheDocument();
+        expect(screen.getByTestId('debug-tools-toggle')).toBeInTheDocument();
         expect(screen.queryByText('Manual post — regeneration not available')).not.toBeInTheDocument();
+      });
+
+      // Reingest available behind debug toggle
+      await openDebugTools();
+      expect(screen.getByText('Reingest')).toBeInTheDocument();
+    });
+
+    it('auto-collapses debug tools when generation starts', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost();
+
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'reingesting' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValueOnce(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open debug tools and verify Reingest is visible
+      await openDebugTools();
+      expect(screen.getByText('Reingest')).toBeInTheDocument();
+
+      // Click Reingest to start generation
+      fireEvent.click(screen.getByText('Reingest'));
+
+      // Debug tools section should auto-collapse
+      await waitFor(() => {
+        expect(screen.queryByTestId('debug-tools-section')).not.toBeInTheDocument();
       });
     });
   });

@@ -158,9 +158,6 @@
                   <% if xpost.content_bundle %>
                     <%= button_to "Resync", resync_admin_x_post_path(xpost), method: :post, class: "action-btn", title: "Re-crawl URLs in bundle" %>
                   <% end %>
-                  <% if xpost.post %>
-                    <%= button_to "Reingest", reingest_admin_x_post_path(xpost), method: :post, class: "action-btn", title: "Full reingest of post" %>
-                  <% end %>
                 </div>
               </td>
             </tr>
