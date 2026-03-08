@@ -1,0 +1,12 @@
+<% content_for :title, "Edit #{@voice.name} — Odo" %>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "#{@odo_user.display_name} — Edit #{@voice.name}" %>
+
+<div class="admin-panel flex h-full">
+  <%= render "admin/odo/shared/sidebar", odo_user: @odo_user, active_type: "voices", active_id: @voice.id %>
+
+  <div class="flex-1 overflow-y-auto" style="padding: 32px 40px;">
+    <h2 style="font-size: 22px; margin-bottom: 24px;">Edit: <%= @voice.name %></h2>
+    <%= render "admin/odo/voices/form", voice: @voice, odo_user: @odo_user %>
+  </div>
+</div>

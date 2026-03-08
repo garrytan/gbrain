@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.0.0] - 2026-03-07
+
+### Added
+- **Odo Workbench V1** — Admin voice and context management system for per-user writing voice profiles. Named after Odo, the benevolent shapeshifting security officer from DS9.
+- **WritingVoice model** — Database-backed voice profiles with structured voice DNA (JSONB), channel voices, banned phrases, voice guide, paper_trail versioning, status lifecycle (draft/extracting/active/archived), primary voice per user.
+- **WritingContext model** — Article engine contexts (policy_argument, community_defense, tech_showcase, profile_piece) with global/personal scoping, cloning support, paper_trail versioning.
+- **VoiceLabRun model** — Persists every lab generation with concept, model tier (fast/standard/full), output, scores, and generation metrics.
+- **VoiceDnaRenderer service** — Pure Ruby converter from voice_dna JSONB to prompt-ready prose, matching GarryVoiceConcern output format.
+- **VoicePromptConcern** — Voice/context resolution concern for prompt builders. Falls back to GarryVoiceConcern when no WritingVoice found. Feature flag: `DISABLE_WRITING_VOICES=1`.
+- **Admin UI** — Full CRUD for voices and contexts with sidebar navigation, voice detail view (DNA sections, banned phrases, channel voices), context detail view, Voice Lab sandbox page.
+- **Seed migration** — Extracts Garry's voice from GarryVoiceConcern into WritingVoice record, seeds 4 global WritingContexts from PostPromptBuilder article type instructions.
+- **61 new tests** — Models (24), services (15), controllers (22) all passing.
+
 ## [1.15.8.0] - 2026-03-07
 
 ### Added
@@ -21,6 +34,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Stale model strings** — Fixed hardcoded `"claude-sonnet-4-20250514"` and `"claude-opus-4-20250514"` in `image_concept_judge.rb`, `story_clustering_judge.rb`, `story_regeneration_judge.rb`, `research_briefing_judge.rb` to use `AnthropicAdapter::MODEL_*` constants.
 - **Missing `require_relative` in all 16 judges** — Judges referenced `EvalJudgeTier` and `EvalCostTracker` without requiring them, causing `NameError` at runtime. Added `require_relative` to all judge files.
 - **Fork-safe cost tracking** — `EvalCostTracker` now uses file-based partial persistence so forked workers (`parallelize workers: 8`) flush cost records to tmp JSON files; parent merges them in `at_exit` hook before printing the dashboard.
+
+## [1.15.7.0] - 2026-03-07
 
 ### Changed
 - **Default judge tier** — All judges now default to `EvalJudgeTier.structural_model` (Sonnet at standard tier) instead of hardcoded model constants. Persona judges use `EvalJudgeTier.persona_model`.

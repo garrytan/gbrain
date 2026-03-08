@@ -1,0 +1,96 @@
+<% content_for :title, "Voice Lab — Odo" %>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Voice Lab" %>
+
+<div class="admin-panel h-full overflow-y-auto" style="padding: 32px 40px;">
+  <div style="max-width: 1200px; margin: 0 auto;">
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 24px;">
+      <h1 style="font-size: 28px; margin: 0;">Voice Lab</h1>
+      <span class="badge badge-info">Sandbox + Eval</span>
+    </div>
+
+    <%# Generation controls %>
+    <%= form_with url: generate_admin_odo_lab_path, method: :post, style: "margin-bottom: 32px;" do |f| %>
+      <div style="display: flex; gap: 16px; flex-wrap: wrap; align-items: end; margin-bottom: 16px;">
+        <div>
+          <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;">Voice</label>
+          <select name="voice_id" style="padding: 8px 12px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; min-width: 200px;">
+            <% @voices.each do |voice| %>
+              <option value="<%= voice.id %>"><%= voice.name %> (<%= voice.user.display_name %>)</option>
+            <% end %>
+          </select>
+        </div>
+
+        <div>
+          <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;">Context</label>
+          <select name="context_id" style="padding: 8px 12px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; min-width: 200px;">
+            <option value="">— No context —</option>
+            <% @contexts.each do |ctx| %>
+              <option value="<%= ctx.id %>"><%= ctx.name %> (<%= ctx.global? ? 'Global' : 'Personal' %>)</option>
+            <% end %>
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-bottom: 16px;">
+        <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;">Concept</label>
+        <textarea name="concept" rows="3" style="width: 100%; max-width: 600px; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.5;" placeholder="Describe what to write about..."></textarea>
+      </div>
+
+      <%# Model tier picker %>
+      <div style="margin-bottom: 16px;">
+        <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 8px;">Model Tier</label>
+        <div style="display: flex; gap: 8px;">
+          <% VoiceLabRun::MODEL_TIERS.each do |tier, config| %>
+            <label style="display: flex; align-items: center; gap: 8px; padding: 8px 16px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer; font-size: 13px;">
+              <input type="radio" name="model_tier" value="<%= tier %>" <%= tier == "fast" ? "checked" : "" %>>
+              <div>
+                <div style="font-weight: 600;"><%= config[:label] %></div>
+                <div style="font-size: 11px; color: var(--hills);">~<%= config[:est_seconds] %>s &middot; ~$<%= format('%.2f', config[:est_cost]) %></div>
+              </div>
+            </label>
+          <% end %>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-primary" style="padding: 8px 24px; font-size: 14px;">
+        Generate
+      </button>
+    <% end %>
+
+    <%# Recent runs %>
+    <% if @recent_runs.any? %>
+      <h3 style="font-size: 16px; margin-bottom: 12px;">Recent Runs</h3>
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Voice</th>
+              <th>Context</th>
+              <th>Tier</th>
+              <th>Concept</th>
+              <th>Created</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @recent_runs.each do |run| %>
+              <tr>
+                <td style="font-family: monospace; font-size: 12px;">#<%= run.id %></td>
+                <td><%= run.writing_voice.name %></td>
+                <td><%= run.writing_context&.name || "—" %></td>
+                <td><span class="badge badge-neutral"><%= run.model_tier %></span></td>
+                <td style="max-width: 300px;"><%= truncate(run.concept, length: 80) %></td>
+                <td style="font-size: 12px; color: var(--hills);"><%= time_ago_in_words(run.created_at) %> ago</td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% else %>
+      <div class="empty-state">
+        <p>No lab runs yet. Generate your first output above.</p>
+      </div>
+    <% end %>
+  </div>
+</div>

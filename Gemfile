@@ -105,6 +105,7 @@ gem "csv"
 gem "aws-sdk-s3"
 gem "stripe"
 gem "resend"
+gem "paper_trail"              # Version tracking for WritingVoice, WritingContext
 gem "maxminddb"               # GeoIP lookup (MaxMind GeoLite2-City)
 
 # Error tracking + structured logging (git master for :logger patch + Rails log subscribers)

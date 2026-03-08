@@ -1,5 +1,6 @@
 class DigestPromptBuilder
   include GarryVoiceConcern
+  include VoicePromptConcern
 
   # Thresholds for converting numeric relevance scores to categorical labels.
   # Scores come from ContentRelevanceService via rank-reciprocal: 1/(1+rank).
@@ -383,7 +384,7 @@ class DigestPromptBuilder
   end
 
   def digest_voice_section
-    email_voice_section
+    resolved_email_voice
   end
 
   def accuracy_section

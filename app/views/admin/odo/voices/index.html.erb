@@ -1,0 +1,31 @@
+<% content_for :title, "#{@odo_user.display_name} — Voices" %>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "#{@odo_user.display_name} — Odo Workbench" %>
+
+<div class="admin-panel flex h-full" data-controller="sidebar">
+  <%# ═══ Odo Sidebar ═══ %>
+  <%= render "admin/odo/shared/sidebar", odo_user: @odo_user, active_type: "voices", active_id: nil %>
+
+  <%# ═══ Content Pane ═══ %>
+  <div class="flex-1 overflow-y-auto" style="padding: 32px 40px;">
+    <h2 style="font-size: 22px; margin-bottom: 4px;"><%= @odo_user.display_name %></h2>
+    <p class="text-muted" style="margin-bottom: 24px;">Select a voice or context from the sidebar, or create a new one.</p>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px;">
+      <div class="card" style="padding: 20px;">
+        <div class="stat-label">Voices</div>
+        <div class="stat-value"><%= @voices.count %></div>
+        <div style="margin-top: 8px; font-size: 12px; color: var(--hills);">
+          <%= @voices.select(&:active?).count %> active
+        </div>
+      </div>
+      <div class="card" style="padding: 20px;">
+        <div class="stat-label">Contexts</div>
+        <div class="stat-value"><%= WritingContext.for_user(@odo_user).count %></div>
+        <div style="margin-top: 8px; font-size: 12px; color: var(--hills);">
+          <%= WritingContext.global.count %> global
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

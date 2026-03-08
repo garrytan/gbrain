@@ -8,6 +8,7 @@ class PostResearchService
   include TokenBudgetEnforcement
   include AntiAiWritingConcern
   include GarryVoiceConcern
+  include VoicePromptConcern
   include LlmOutputValidator
 
   class ResearchFailedError < StandardError; end
@@ -519,12 +520,12 @@ class PostResearchService
       Include at least 1-3 elements in the `sounds_like_garry` array in your complete_research output.
       High-score elements (75+) should be prominently featured in the opening or closing of the article.
 
-      #{garry_voice_edge_case_guidance}
+      #{resolved_edge_case_guidance}
       #{format_user_prompt_for_research}
 
       #{dont_sound_like_ai_guide}
 
-      #{garry_voice_guide}
+      #{resolved_voice_guide}
       #{prior_insights_prompt_section}
       #{synthesis_context_prompt_section}
     PROMPT
@@ -1458,7 +1459,7 @@ class PostResearchService
                 description: "1-3 planned moments of maximum emotional impact. Lines angry/vivid enough that someone would screenshot and share. NOT full sentences — just the idea or angle. Phase 2 will write them."
               },
               # Voice analysis - elements that sound like Garry
-              sounds_like_garry: sounds_like_garry_schema
+              sounds_like_garry: resolved_voice_trait_schema
             },
             required: ["hook", "sections", "closing", "cta_recommendation", "sounds_like_garry"]
           }
@@ -2002,5 +2003,15 @@ class PostResearchService
 
       Never return an empty sounds_like_garry array. There's always an angle.
     GUIDANCE
+  end
+
+  def resolve_author
+    @post&.author
+  end
+
+  # VoicePromptConcern calls this as fallback — PostResearchService doesn't
+  # use resolved_context_instructions but needs the method to exist.
+  def article_engine_instructions
+    ""
   end
 end

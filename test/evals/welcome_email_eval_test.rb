@@ -127,6 +127,7 @@ class WelcomeEmailEvalTest < ActiveSupport::TestCase
       summary = {
         timestamp: Time.current.iso8601,
         type: "welcome_email",
+        voice_mode: WelcomeEmailEvalRunner.voice_mode,
         duration_seconds: (Time.current - @@start_time).round(2),
         total: @@results.count,
         passed: @@results.count { |r| r[:passed] },

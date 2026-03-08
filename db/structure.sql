@@ -3941,6 +3941,84 @@ ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
 
 
 --
+-- Name: versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.versions (
+    id bigint NOT NULL,
+    item_type character varying NOT NULL,
+    item_id bigint NOT NULL,
+    event character varying NOT NULL,
+    whodunnit character varying,
+    object jsonb,
+    object_changes jsonb,
+    created_at timestamp(6) without time zone
+);
+
+
+--
+-- Name: versions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.versions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: versions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.versions_id_seq OWNED BY public.versions.id;
+
+
+--
+-- Name: voice_lab_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.voice_lab_runs (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    writing_voice_id bigint NOT NULL,
+    writing_context_id bigint,
+    content_bundle_id bigint,
+    concept text,
+    model_tier character varying NOT NULL,
+    output_title character varying,
+    output_body text,
+    scores jsonb DEFAULT '{}'::jsonb,
+    generation_time_ms integer,
+    token_count integer,
+    estimated_cost numeric(8,4),
+    model_id character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: voice_lab_runs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.voice_lab_runs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: voice_lab_runs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.voice_lab_runs_id_seq OWNED BY public.voice_lab_runs.id;
+
+
+--
 -- Name: writers; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3973,6 +4051,89 @@ CREATE SEQUENCE public.writers_id_seq
 --
 
 ALTER SEQUENCE public.writers_id_seq OWNED BY public.writers.id;
+
+
+--
+-- Name: writing_contexts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.writing_contexts (
+    id bigint NOT NULL,
+    user_id bigint,
+    writing_voice_id bigint,
+    cloned_from_id bigint,
+    name character varying NOT NULL,
+    slug character varying NOT NULL,
+    description text,
+    context_profile jsonb DEFAULT '{}'::jsonb,
+    context_instructions text,
+    is_global boolean DEFAULT false NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: writing_contexts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.writing_contexts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: writing_contexts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.writing_contexts_id_seq OWNED BY public.writing_contexts.id;
+
+
+--
+-- Name: writing_voices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.writing_voices (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    name character varying NOT NULL,
+    is_primary boolean DEFAULT false NOT NULL,
+    status character varying DEFAULT 'draft'::character varying NOT NULL,
+    voice_dna jsonb DEFAULT '{}'::jsonb,
+    channel_voices jsonb DEFAULT '{}'::jsonb,
+    banned_phrases jsonb DEFAULT '[]'::jsonb,
+    banned_vocabulary jsonb DEFAULT '[]'::jsonb,
+    vocabulary_rules jsonb DEFAULT '{}'::jsonb,
+    voice_trait_schema jsonb DEFAULT '{}'::jsonb,
+    voice_guide text,
+    edge_case_guidance text,
+    extraction_bundle_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: writing_voices_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.writing_voices_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: writing_voices_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.writing_voices_id_seq OWNED BY public.writing_voices.id;
 
 
 --
@@ -4783,10 +4944,38 @@ ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_
 
 
 --
+-- Name: versions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.versions ALTER COLUMN id SET DEFAULT nextval('public.versions_id_seq'::regclass);
+
+
+--
+-- Name: voice_lab_runs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.voice_lab_runs ALTER COLUMN id SET DEFAULT nextval('public.voice_lab_runs_id_seq'::regclass);
+
+
+--
 -- Name: writers id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.writers ALTER COLUMN id SET DEFAULT nextval('public.writers_id_seq'::regclass);
+
+
+--
+-- Name: writing_contexts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_contexts ALTER COLUMN id SET DEFAULT nextval('public.writing_contexts_id_seq'::regclass);
+
+
+--
+-- Name: writing_voices id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_voices ALTER COLUMN id SET DEFAULT nextval('public.writing_voices_id_seq'::regclass);
 
 
 --
@@ -5571,11 +5760,43 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: versions versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.versions
+    ADD CONSTRAINT versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: voice_lab_runs voice_lab_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.voice_lab_runs
+    ADD CONSTRAINT voice_lab_runs_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: writers writers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.writers
     ADD CONSTRAINT writers_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: writing_contexts writing_contexts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_contexts
+    ADD CONSTRAINT writing_contexts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: writing_voices writing_voices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_voices
+    ADD CONSTRAINT writing_voices_pkey PRIMARY KEY (id);
 
 
 --
@@ -8109,6 +8330,48 @@ CREATE INDEX index_users_on_registration_ip ON public.users USING btree (registr
 
 
 --
+-- Name: index_versions_on_item_type_and_item_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_versions_on_item_type_and_item_id ON public.versions USING btree (item_type, item_id);
+
+
+--
+-- Name: index_voice_lab_runs_on_content_bundle_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_content_bundle_id ON public.voice_lab_runs USING btree (content_bundle_id);
+
+
+--
+-- Name: index_voice_lab_runs_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_user_id ON public.voice_lab_runs USING btree (user_id);
+
+
+--
+-- Name: index_voice_lab_runs_on_writing_context_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_writing_context_id ON public.voice_lab_runs USING btree (writing_context_id);
+
+
+--
+-- Name: index_voice_lab_runs_on_writing_voice_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_writing_voice_id ON public.voice_lab_runs USING btree (writing_voice_id);
+
+
+--
+-- Name: index_voice_lab_runs_on_writing_voice_id_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_writing_voice_id_and_created_at ON public.voice_lab_runs USING btree (writing_voice_id, created_at);
+
+
+--
 -- Name: index_writers_on_canonical_name; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8127,6 +8390,69 @@ CREATE INDEX index_writers_on_publication_id ON public.writers USING btree (publ
 --
 
 CREATE UNIQUE INDEX index_writers_on_slug ON public.writers USING btree (slug);
+
+
+--
+-- Name: index_writing_contexts_on_cloned_from_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writing_contexts_on_cloned_from_id ON public.writing_contexts USING btree (cloned_from_id);
+
+
+--
+-- Name: index_writing_contexts_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_writing_contexts_on_slug ON public.writing_contexts USING btree (slug);
+
+
+--
+-- Name: index_writing_contexts_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writing_contexts_on_user_id ON public.writing_contexts USING btree (user_id);
+
+
+--
+-- Name: index_writing_contexts_on_user_id_and_is_global; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writing_contexts_on_user_id_and_is_global ON public.writing_contexts USING btree (user_id, is_global);
+
+
+--
+-- Name: index_writing_contexts_on_writing_voice_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writing_contexts_on_writing_voice_id ON public.writing_contexts USING btree (writing_voice_id);
+
+
+--
+-- Name: index_writing_voices_on_extraction_bundle_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writing_voices_on_extraction_bundle_id ON public.writing_voices USING btree (extraction_bundle_id);
+
+
+--
+-- Name: index_writing_voices_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writing_voices_on_user_id ON public.writing_voices USING btree (user_id);
+
+
+--
+-- Name: index_writing_voices_on_user_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_writing_voices_on_user_id_and_status ON public.writing_voices USING btree (user_id, status);
+
+
+--
+-- Name: index_writing_voices_on_user_primary; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_writing_voices_on_user_primary ON public.writing_voices USING btree (user_id, is_primary) WHERE (is_primary = true);
 
 
 --
@@ -8455,6 +8781,14 @@ ALTER TABLE ONLY public.article_entity_mentions
 
 
 --
+-- Name: writing_contexts fk_rails_14c796558b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_contexts
+    ADD CONSTRAINT fk_rails_14c796558b FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: user_emails fk_rails_164a616cfb; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8668,6 +9002,14 @@ ALTER TABLE ONLY public.draft_comments
 
 ALTER TABLE ONLY public.publication_insights
     ADD CONSTRAINT fk_rails_3bc2ce27eb FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
+
+--
+-- Name: voice_lab_runs fk_rails_3c0adf8cf7; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.voice_lab_runs
+    ADD CONSTRAINT fk_rails_3c0adf8cf7 FOREIGN KEY (writing_voice_id) REFERENCES public.writing_voices(id);
 
 
 --
@@ -9023,6 +9365,14 @@ ALTER TABLE ONLY public.user_emails
 
 
 --
+-- Name: writing_contexts fk_rails_8fadda62a5; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_contexts
+    ADD CONSTRAINT fk_rails_8fadda62a5 FOREIGN KEY (writing_voice_id) REFERENCES public.writing_voices(id);
+
+
+--
 -- Name: ballot_measures fk_rails_9305a41755; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9159,6 +9509,14 @@ ALTER TABLE ONLY public.comment_subscriptions
 
 
 --
+-- Name: writing_voices fk_rails_accbfca870; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_voices
+    ADD CONSTRAINT fk_rails_accbfca870 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: article_ideas fk_rails_ad7c9b573f; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9228,6 +9586,14 @@ ALTER TABLE ONLY public.content_bundle_items
 
 ALTER TABLE ONLY public.content_bundles
     ADD CONSTRAINT fk_rails_be967f39b8 FOREIGN KEY (root_content_source_id) REFERENCES public.content_sources(id);
+
+
+--
+-- Name: voice_lab_runs fk_rails_bff6e2fbfa; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.voice_lab_runs
+    ADD CONSTRAINT fk_rails_bff6e2fbfa FOREIGN KEY (writing_context_id) REFERENCES public.writing_contexts(id);
 
 
 --
@@ -9471,6 +9837,14 @@ ALTER TABLE ONLY public.x_threads
 
 
 --
+-- Name: voice_lab_runs fk_rails_efcf4e1eed; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.voice_lab_runs
+    ADD CONSTRAINT fk_rails_efcf4e1eed FOREIGN KEY (content_bundle_id) REFERENCES public.content_bundles(id);
+
+
+--
 -- Name: x_posts fk_rails_f01835d19a; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9484,6 +9858,14 @@ ALTER TABLE ONLY public.x_posts
 
 ALTER TABLE ONLY public.social_connections
     ADD CONSTRAINT fk_rails_f1636d1e23 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: voice_lab_runs fk_rails_f217469729; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.voice_lab_runs
+    ADD CONSTRAINT fk_rails_f217469729 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -9551,6 +9933,14 @@ ALTER TABLE ONLY public.follow_ups
 
 
 --
+-- Name: writing_voices fk_rails_fa63ba47e6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_voices
+    ADD CONSTRAINT fk_rails_fa63ba47e6 FOREIGN KEY (extraction_bundle_id) REFERENCES public.content_bundles(id);
+
+
+--
 -- Name: races fk_rails_fb2a4df63e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9575,6 +9965,14 @@ ALTER TABLE ONLY public.races
 
 
 --
+-- Name: writing_contexts fk_rails_fe2b75f06e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_contexts
+    ADD CONSTRAINT fk_rails_fe2b75f06e FOREIGN KEY (cloned_from_id) REFERENCES public.writing_contexts(id);
+
+
+--
 -- Name: content_chunks fk_rails_fe7df650c9; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9590,6 +9988,12 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260307202246'),
+('20260307100005'),
+('20260307100004'),
+('20260307100003'),
+('20260307100002'),
+('20260307100001'),
+('20260307100000'),
 ('20260307082154'),
 ('20260307055150'),
 ('20260307055142'),

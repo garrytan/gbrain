@@ -891,66 +891,67 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Section 5: format_type_specific_voice_instructions
+  # Section 5: article_engine_instructions + voice_mandate_section
+  # (decomposed from format_type_specific_voice_instructions)
   # ─────────────────────────────────────────────────────────
 
-  test "format_type_specific_voice_instructions for community_defense includes personal voice" do
+  test "article_engine_instructions for community_defense includes personal voice" do
     outline = { article_type: "community_defense", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:format_type_specific_voice_instructions)
+    result = builder.send(:article_engine_instructions)
     assert_includes result, "COMMUNITY DEFENSE"
     assert_includes result, "Personal voice"
     assert_includes result, "MANIFESTO"
   end
 
-  test "format_type_specific_voice_instructions for tech_showcase includes wonder" do
+  test "article_engine_instructions for tech_showcase includes wonder" do
     outline = { article_type: "tech_showcase", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:format_type_specific_voice_instructions)
+    result = builder.send(:article_engine_instructions)
     assert_includes result, "TECH SHOWCASE"
     assert_includes result, "Lead with wonder"
   end
 
-  test "format_type_specific_voice_instructions for profile_piece includes humanity" do
+  test "article_engine_instructions for profile_piece includes humanity" do
     outline = { article_type: "profile_piece", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:format_type_specific_voice_instructions)
+    result = builder.send(:article_engine_instructions)
     assert_includes result, "PROFILE PIECE"
     assert_includes result, "humanity"
   end
 
-  test "format_type_specific_voice_instructions for policy_argument includes evidence" do
+  test "article_engine_instructions for policy_argument includes evidence" do
     outline = { article_type: "policy_argument", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:format_type_specific_voice_instructions)
+    result = builder.send(:article_engine_instructions)
     assert_includes result, "POLICY ARGUMENT"
     assert_includes result, "Evidence carries"
   end
 
-  test "format_type_specific_voice_instructions with nil article_type returns default" do
+  test "article_engine_instructions with nil article_type returns default" do
     outline = { sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:format_type_specific_voice_instructions)
+    result = builder.send(:article_engine_instructions)
     # Default should be policy_argument
     assert_includes result, "POLICY ARGUMENT"
   end
 
-  test "format_type_specific_voice_instructions includes screenshottable_lines when present" do
+  test "voice_mandate_section includes screenshottable_lines when present" do
     outline = {
       article_type: "policy_argument",
       screenshottable_lines: ["That's not a policy. That's an eviction notice."],
       sections: []
     }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:format_type_specific_voice_instructions)
+    result = builder.send(:voice_mandate_section)
     assert_includes result, "eviction notice"
     assert_includes result, "Screenshottable Moments"
   end
 
-  test "format_type_specific_voice_instructions includes kitchen-table translation mandate" do
+  test "voice_mandate_section includes kitchen-table translation mandate" do
     outline = { article_type: "policy_argument", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:format_type_specific_voice_instructions)
+    result = builder.send(:voice_mandate_section)
     assert_includes result, "Kitchen-Table Translation"
   end
 

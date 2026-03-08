@@ -1,0 +1,52 @@
+<% content_for :title, "#{@context.name} — Odo" %>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "#{@odo_user.display_name} — #{@context.name}" %>
+
+<div class="admin-panel flex h-full">
+  <%= render "admin/odo/shared/sidebar", odo_user: @odo_user, active_type: "contexts", active_id: @context.id %>
+
+  <div class="flex-1 overflow-y-auto" style="padding: 32px 40px;">
+    <%# Header %>
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px; flex-wrap: wrap;">
+      <h2 style="font-size: 22px; margin: 0;"><%= @context.name %></h2>
+      <span class="badge <%= @context.global? ? 'badge-info' : 'badge-neutral' %>"><%= @context.global? ? 'Global' : 'Personal' %></span>
+      <span style="color: var(--hills); font-size: 12px; font-family: monospace;"><%= @context.slug %></span>
+    </div>
+
+    <%# Action buttons %>
+    <div style="display: flex; gap: 8px; margin-bottom: 28px; flex-wrap: wrap;">
+      <% unless @context.global? && @context.user_id != @odo_user.id %>
+        <%= link_to edit_admin_odo_user_context_path(@odo_user, @context), class: "btn btn-secondary" do %>
+          Edit Context
+        <% end %>
+      <% end %>
+      <% if @context.global? %>
+        <%= button_to "Clone for #{@odo_user.display_name}", clone_context_admin_odo_user_context_path(@odo_user, @context), method: :post, class: "btn btn-secondary" %>
+      <% end %>
+    </div>
+
+    <%# Description %>
+    <% if @context.description.present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Description</div>
+        <div style="color: var(--earth-dark); line-height: 1.6;"><%= @context.description %></div>
+      </div>
+    <% end %>
+
+    <%# Context Instructions %>
+    <% if @context.context_instructions.present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Context Instructions</div>
+        <div style="background: white; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px; color: var(--earth-dark); line-height: 1.7; font-size: 13px; white-space: pre-wrap;"><%= @context.context_instructions %></div>
+      </div>
+    <% end %>
+
+    <%# Cloned from %>
+    <% if @context.cloned_from.present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Cloned From</div>
+        <%= link_to @context.cloned_from.name, admin_odo_user_context_path(@odo_user, @context.cloned_from), class: "link" %>
+      </div>
+    <% end %>
+  </div>
+</div>

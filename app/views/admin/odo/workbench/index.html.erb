@@ -1,0 +1,41 @@
+<% content_for :title, "Odo Workbench" %>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Odo Workbench" %>
+
+<div class="admin-panel h-full overflow-y-auto" style="padding: 40px;">
+  <div style="max-width: 800px; margin: 0 auto;">
+    <h1 style="font-size: 28px; margin-bottom: 4px;">Odo Workbench</h1>
+    <p class="text-muted" style="margin-bottom: 32px;">Voice and context management for content generation.</p>
+
+    <div style="display: flex; flex-direction: column; gap: 2px;">
+      <% @admin_users.each do |user| %>
+        <%= link_to admin_odo_user_path(user), style: "display: flex; align-items: center; gap: 16px; padding: 16px 20px; border-radius: 6px; text-decoration: none; color: inherit; transition: background 0.15s;", class: "hover:bg-white" do %>
+          <% if user.avatar.attached? %>
+            <%= image_tag user.avatar.variant(resize_to_fill: [48, 48]), style: "width: 48px; height: 48px; border-radius: 50%; object-fit: cover; flex-shrink: 0;" %>
+          <% else %>
+            <div style="width: 48px; height: 48px; border-radius: 50%; background: var(--fog-dark); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-family: 'Fraunces', serif; font-size: 18px; color: var(--earth-dark);">
+              <%= user.name&.first&.upcase || "?" %>
+            </div>
+          <% end %>
+          <div style="flex: 1; min-width: 0;">
+            <div style="font-weight: 600; color: var(--earth-dark); font-size: 15px;"><%= user.display_name %></div>
+            <div style="font-size: 13px; color: var(--hills);"><%= user.email_address %></div>
+          </div>
+          <div style="display: flex; gap: 12px; flex-shrink: 0;">
+            <% voice_count = user.writing_voices.size %>
+            <% context_count = user.writing_contexts.size %>
+            <% if voice_count > 0 %>
+              <span class="badge badge-info"><%= voice_count %> voice<%= "s" if voice_count != 1 %></span>
+            <% end %>
+            <% if context_count > 0 %>
+              <span class="badge badge-neutral"><%= context_count %> context<%= "s" if context_count != 1 %></span>
+            <% end %>
+          </div>
+          <svg style="width: 16px; height: 16px; color: var(--water); flex-shrink: 0;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+          </svg>
+        <% end %>
+      <% end %>
+    </div>
+  </div>
+</div>

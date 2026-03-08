@@ -42,6 +42,9 @@ class User < ApplicationRecord
   has_many :authored_notes, class_name: "UserNote", foreign_key: :author_id, dependent: :nullify
   has_many :article_ideas, dependent: :destroy
   has_many :x_accounts, foreign_key: :writer_id
+  has_many :writing_voices, dependent: :destroy
+  has_many :writing_contexts, dependent: :destroy
+  has_many :voice_lab_runs, dependent: :destroy
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days

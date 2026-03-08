@@ -8,16 +8,20 @@ require_relative "judges/response_email_judge"
 require_relative "support/eval_logger"
 require_relative "support/eval_cache"
 require_relative "support/file_tracer"
+require_relative "concerns/voice_mode_support"
 
 # ResponseEmailEvalRunner tests ResponsePromptBuilder + Sonnet's response email output quality.
 # Operates on ephemeral duck-typed objects (no DB records needed) — user_context and
 # conversation_thread from YAML. Single-shot LLM call with forced write_reply tool.
 class ResponseEmailEvalRunner
+  include VoiceModeSupport
+
   SUITE_NAME = "response_email"
 
   PROMPT_SOURCE_FILES = [
     "app/services/response_prompt_builder.rb",
     "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/voice_prompt_concern.rb",
     "app/services/concerns/engagement_tier_concern.rb"
   ].freeze
 
@@ -91,6 +95,7 @@ class ResponseEmailEvalRunner
   end
 
   def run
+    apply_voice_mode!
     start_time = Time.current
 
     EvalLogger.start_persistent_log(@test_case["name"]) if EvalLogger.enabled?
@@ -447,7 +452,8 @@ class ResponseEmailEvalRunner
       name: @test_case["name"],
       user_context: @test_case["user_context"],
       conversation_thread: @test_case["conversation_thread"],
-      prompt_sha: prompt_sha
+      prompt_sha: prompt_sha,
+      voice_mode: self.class.voice_mode
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
   end

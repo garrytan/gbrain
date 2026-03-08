@@ -102,17 +102,24 @@ module LlmEmailWriter
   end
 
   # Detect banned AI writing phrases in text.
-  # Delegates to GarryVoiceConcern if included, falls back to class constant.
-  def detect_banned_phrases(text)
+  # Accepts optional banned_list: to override the default BANNED_PHRASES.
+  # V1: callers use the default; per-voice banned phrases threaded in future.
+  def detect_banned_phrases(text, banned_list: nil)
     return [] unless text.present?
     downcased = text.downcase
-    banned = if defined?(GarryVoiceConcern::BANNED_PHRASES)
+    banned = banned_list || default_banned_phrases
+    banned.select { |phrase| downcased.include?(phrase) }
+  end
+
+  private
+
+  def default_banned_phrases
+    if defined?(GarryVoiceConcern::BANNED_PHRASES)
       GarryVoiceConcern::BANNED_PHRASES
     elsif self.class.const_defined?(:BANNED_PHRASES)
       self.class.const_get(:BANNED_PHRASES)
     else
       []
     end
-    banned.select { |phrase| downcased.include?(phrase) }
   end
 end

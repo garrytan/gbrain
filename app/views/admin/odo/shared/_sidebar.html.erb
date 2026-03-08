@@ -1,0 +1,97 @@
+<%# Odo Workbench sidebar — voices + contexts for a user %>
+<% voices = odo_user.writing_voices.order(is_primary: :desc, created_at: :desc) %>
+<% contexts = WritingContext.for_user(odo_user).ordered %>
+
+<%# Mobile toggle button %>
+<button type="button" data-action="click->sidebar#toggle"
+  class="md:hidden fixed top-[36px] left-2 z-50 p-1.5 rounded"
+  style="background: var(--earth-dark); color: var(--fog-dark);" aria-label="Toggle sidebar">
+  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+  </svg>
+</button>
+
+<%# Mobile overlay %>
+<div data-sidebar-target="overlay" data-action="click->sidebar#close"
+  class="hidden fixed inset-0 bg-black/50 z-40 md:hidden"></div>
+
+<aside data-sidebar-target="menu"
+  class="hidden md:flex flex-col z-50 h-full shrink-0 overflow-y-auto"
+  style="width: 250px; background: var(--earth-dark); font-family: 'Source Sans 3', -apple-system, sans-serif;">
+
+  <%# User info %>
+  <div style="padding: 16px 16px 8px;">
+    <%= link_to admin_odo_root_path, class: "back-link", style: "color: var(--fog-dark); font-size: 12px; text-decoration: none;" do %>
+      &larr; All Users
+    <% end %>
+    <div style="margin-top: 8px; color: white; font-size: 14px; font-weight: 600;"><%= odo_user.display_name %></div>
+    <div style="color: var(--water); font-size: 12px;"><%= odo_user.email_address %></div>
+  </div>
+
+  <div style="height: 1px; background: var(--earth-mid); margin: 8px 16px;"></div>
+
+  <%# Voices section %>
+  <div style="padding: 8px 16px 4px;">
+    <div style="color: var(--water); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Voices</div>
+  </div>
+  <nav style="padding: 0 4px;">
+    <% voices.each do |voice| %>
+      <% is_active = active_type == "voices" && active_id.to_s == voice.id.to_s %>
+      <%= link_to admin_odo_user_voice_path(odo_user, voice),
+          class: "nav-item #{is_active ? 'active' : ''}",
+          style: "display: flex; align-items: center; padding: 6px 12px; color: #{is_active ? 'white' : 'var(--fog-dark)'}; font-size: 13px; text-decoration: none; border-radius: 4px; margin: 1px 0; transition: background 0.15s; #{is_active ? 'background: rgba(255,255,255,0.08);' : ''}" do %>
+        <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><%= voice.name %></span>
+        <% status_colors = { "active" => "badge-success", "draft" => "badge-warning", "archived" => "badge-neutral", "extracting" => "badge-info" } %>
+        <span class="badge <%= status_colors[voice.status] || 'badge-neutral' %>" style="font-size: 10px; padding: 1px 6px; margin-left: 6px;"><%= voice.status %></span>
+      <% end %>
+    <% end %>
+    <%= link_to new_admin_odo_user_voice_path(odo_user),
+        style: "display: flex; align-items: center; padding: 6px 12px; color: var(--water); font-size: 12px; text-decoration: none; transition: color 0.15s;",
+        class: "hover:text-white" do %>
+      <svg style="width: 14px; height: 14px; margin-right: 6px;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+      </svg>
+      New Voice
+    <% end %>
+  </nav>
+
+  <div style="height: 1px; background: var(--earth-mid); margin: 8px 16px;"></div>
+
+  <%# Contexts section %>
+  <div style="padding: 8px 16px 4px;">
+    <div style="color: var(--water); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Contexts</div>
+  </div>
+  <nav style="padding: 0 4px;">
+    <% contexts.each do |ctx| %>
+      <% is_active = active_type == "contexts" && active_id.to_s == ctx.id.to_s %>
+      <%= link_to admin_odo_user_context_path(odo_user, ctx),
+          class: "nav-item #{is_active ? 'active' : ''}",
+          style: "display: flex; align-items: center; padding: 6px 12px; color: #{is_active ? 'white' : 'var(--fog-dark)'}; font-size: 13px; text-decoration: none; border-radius: 4px; margin: 1px 0; transition: background 0.15s; #{is_active ? 'background: rgba(255,255,255,0.08);' : ''}" do %>
+        <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><%= ctx.name %></span>
+        <span class="badge <%= ctx.global? ? 'badge-info' : 'badge-neutral' %>" style="font-size: 10px; padding: 1px 6px; margin-left: 6px;"><%= ctx.global? ? 'Global' : 'Personal' %></span>
+      <% end %>
+    <% end %>
+    <%= link_to new_admin_odo_user_context_path(odo_user),
+        style: "display: flex; align-items: center; padding: 6px 12px; color: var(--water); font-size: 12px; text-decoration: none; transition: color 0.15s;",
+        class: "hover:text-white" do %>
+      <svg style="width: 14px; height: 14px; margin-right: 6px;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+      </svg>
+      New Context
+    <% end %>
+  </nav>
+
+  <div style="flex: 1;"></div>
+
+  <%# Lab link %>
+  <div style="padding: 12px 16px; border-top: 1px solid var(--earth-mid);">
+    <%= link_to admin_odo_lab_path,
+        style: "display: flex; align-items: center; padding: 6px 12px; color: var(--fog-dark); font-size: 13px; text-decoration: none; border-radius: 4px; transition: all 0.15s;",
+        class: "hover:bg-white/5 hover:text-white" do %>
+      <svg style="width: 16px; height: 16px; margin-right: 8px; opacity: 0.7;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z"/>
+      </svg>
+      Voice Lab
+    <% end %>
+  </div>
+</aside>

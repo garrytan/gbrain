@@ -72,6 +72,7 @@ if ENV["PROMPT_EVAL"] == "1"
       timestamp: Time.current.iso8601,
       type: "post_generation",
       tier: tier,
+      voice_mode: PostGenerationEvalRunner.voice_mode,
       prompt_sha: prompt_sha,
       duration_seconds: start_time ? (Time.current - start_time).round(2) : 0,
       total: all_results.count,

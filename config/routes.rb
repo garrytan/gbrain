@@ -504,6 +504,26 @@ Rails.application.routes.draw do
       post :test_query, on: :member
     end
 
+    # Odo Workbench: voice + context management
+    namespace :odo do
+      root to: "workbench#index"
+      resources :users, only: [:show] do
+        resources :voices, controller: "voices" do
+          member do
+            post :extract
+            post :activate
+            post :archive
+          end
+        end
+        resources :contexts, controller: "contexts" do
+          member { post :clone_context }
+        end
+      end
+      resource :lab, only: [:show], controller: "lab" do
+        post :generate
+      end
+    end
+
     resource :deliverability, only: [:show], controller: "deliverability" do
       post :run_spam_test, on: :member
       post :cancel_spam_test, on: :member

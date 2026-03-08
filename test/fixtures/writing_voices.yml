@@ -1,0 +1,39 @@
+# Writing Voice fixtures
+
+garry_voice:
+  user: garry_tan
+  name: "Garry's Voice"
+  status: active
+  is_primary: true
+  voice_dna:
+    author_name: Garry
+    core_energy: "Direct, high-momentum, operator voice."
+    tonal_signature: "Direct, unvarnished, occasionally profane."
+    rhythm: "Short declarative punches mixed with longer explanatory runs."
+    hates:
+      - "Hedging and weasel words"
+    does:
+      - "Lead with the point, then support it"
+    signature_phrases:
+      - "Look, here's the deal..."
+    anti_patterns:
+      - "Corporate PR speak"
+  channel_voices: {}
+  banned_phrases: []
+  banned_vocabulary: []
+  vocabulary_rules: ""
+  voice_trait_schema: {}
+  voice_guide: ""
+  edge_case_guidance: ""
+
+draft_voice:
+  user: admin_user
+  name: "Draft Voice"
+  status: draft
+  is_primary: false
+  voice_dna: {}
+  channel_voices: {}
+  banned_phrases: []
+  banned_vocabulary: []
+  vocabulary_rules: {}
+  voice_trait_schema: {}

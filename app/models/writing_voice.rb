@@ -1,0 +1,81 @@
+# frozen_string_literal: true
+
+# Database-backed voice profile for content generation.
+# Replaces hardcoded GarryVoiceConcern with per-user, versioned voice DNA.
+#
+# ┌──────────────────────────────────────────────────────┐
+# │  WritingVoice lifecycle                               │
+# │                                                       │
+# │  draft ──► extracting ──► active                      │
+# │    │           │             │                        │
+# │    │           ▼             ▼                        │
+# │    └─────► archived ◄─── archived                     │
+# │                                                       │
+# │  Only ONE voice per user can be is_primary=true       │
+# │  (enforced by partial unique index)                   │
+# │                                                       │
+# │  Note: vocabulary_rules stores a bare string in the   │
+# │  JSONB column (not a hash/array). This is intentional │
+# │  — it's prose guidance, not structured data.           │
+# └──────────────────────────────────────────────────────┘
+class WritingVoice < ApplicationRecord
+  has_paper_trail
+
+  belongs_to :user
+  belongs_to :extraction_bundle, class_name: "ContentBundle", optional: true
+  has_many :writing_contexts, dependent: :nullify
+  has_many :voice_lab_runs, dependent: :destroy
+
+  validates :name, presence: true
+  validates :status, inclusion: { in: %w[draft extracting active archived] }
+  validate :voice_dna_schema, if: -> { active? }
+  validate :primary_uniqueness, if: :is_primary?
+
+  scope :active, -> { where(status: "active") }
+  scope :primary, -> { where(is_primary: true) }
+
+  # Find the primary active voice for a user. Returns nil if none exists.
+  def self.primary_for(user)
+    return nil unless user
+    active.primary.find_by(user: user)
+  end
+
+  def active?
+    status == "active"
+  end
+
+  def draft?
+    status == "draft"
+  end
+
+  def archived?
+    status == "archived"
+  end
+
+  def activate!
+    update!(status: "active")
+  end
+
+  def archive!
+    update!(status: "archived", is_primary: false)
+  end
+
+  private
+
+  # Active voices must have core voice DNA keys
+  def voice_dna_schema
+    required_keys = %w[core_energy tonal_signature rhythm]
+    missing = required_keys - (voice_dna || {}).keys.map(&:to_s)
+    if missing.any?
+      errors.add(:voice_dna, "missing required keys for active voice: #{missing.join(', ')}")
+    end
+  end
+
+  def primary_uniqueness
+    existing = self.class.where(user_id: user_id, is_primary: true)
+    existing = existing.where.not(id: id) if persisted?
+    if existing.exists?
+      errors.add(:is_primary, "another primary voice already exists for this user")
+    end
+  end
+end

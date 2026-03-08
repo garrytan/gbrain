@@ -54,7 +54,8 @@ class ContentSource < ApplicationRecord
     pdf_document: "pdf_document", # PDF documents extracted via Mistral OCR
     youtube_video: "youtube_video", # YouTube videos with transcripts
     uploaded_image: "uploaded_image", # Manually uploaded images for posts
-    ai_generated_image: "ai_generated_image" # AI-generated images (DALL-E 3)
+    ai_generated_image: "ai_generated_image", # AI-generated images (DALL-E 3)
+    writing_sample: "writing_sample" # Writing samples for voice extraction
   }
 
   enum :crawl_status, {

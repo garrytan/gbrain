@@ -2,6 +2,7 @@ class PostPromptBuilder
   include TokenBudgetEnforcement
   include AntiAiWritingConcern
   include GarryVoiceConcern
+  include VoicePromptConcern
   include ArticleContentCleaner
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
@@ -141,9 +142,10 @@ class PostPromptBuilder
 
       **IMPORTANT: The body MUST be valid Markdown. Do NOT use horizontal rules (---) in the body.**
 
-      #{format_type_specific_voice_instructions}
+      #{voice_mandate_section}
+      #{resolved_context_instructions}
 
-      #{garry_voice_guide(article_type: @outline&.dig(:article_type))}
+      #{resolved_voice_guide(article_type: @outline&.dig(:article_type))}
 
       ### Title & Subtitle
 
@@ -516,7 +518,7 @@ class PostPromptBuilder
       the CTA should be type="read" with url pointing to that article. Don't just say "share" when
       readers should go read the full source.
 
-      #{garry_vocabulary_rules}
+      #{resolved_vocabulary_rules}
 
       ### Channels (REQUIRED)
 
@@ -1503,12 +1505,10 @@ class PostPromptBuilder
     parts.join("\n")
   end
 
-  # Type-specific voice instructions rendered EARLY in the prompt (before structural rules).
-  # Returns prose guidance based on article_type from Phase 1 classification.
-  def format_type_specific_voice_instructions
-    article_type = @outline&.dig(:article_type)
-
-    # Voice mandate and byline awareness (always included, moved from old position)
+  # Voice mandate rules that apply to ALL article types.
+  # Stays in PostPromptBuilder because it's builder-specific prompt assembly
+  # (byline awareness, screenshottable lines, kitchen-table translation, anti-zombie closings).
+  def voice_mandate_section
     voice = <<~VOICE
       ### Voice (YOUR VOICE IS THE PRODUCT)
 
@@ -1535,81 +1535,6 @@ class PostPromptBuilder
       - NEVER use `{{excerpt:ID|text|Garry Tan}}` — excerpt cutouts are for OTHER people's words
       - Blockquotes and excerpt cutouts exist for EXTERNAL voices: officials, journalists, experts
     VOICE
-
-    # Type-specific instructions
-    case article_type
-    when "community_defense"
-      voice += <<~TYPE
-
-        ### Article Engine: COMMUNITY DEFENSE
-        Personal voice is the engine. Don't optimize for tighter. You speak from LIVED EXPERIENCE.
-        Include specific memories, places, moments. The personal story IS the argument.
-
-        The closing is a MANIFESTO, not a CTA. Build to it, then let it rip. This article is
-        protected from the "cut last 10%" rule. When your identity and your community are the
-        subject, length is a feature. 800-1200+ words is appropriate.
-
-        **Exemptions for community defense:**
-        - The "once is enough" rule does NOT apply when building a deliberate crescendo
-        - Personal anecdotes, manifesto closings, and crescendo lists are NOT filler
-        - Personal experience sentences are exempt from the "cut last 10%" rule
-
-        For the headline: center community strength, not the opponent's language.
-      TYPE
-    when "tech_showcase"
-      voice += <<~TYPE
-
-        ### Article Engine: TECH SHOWCASE
-        Lead with wonder. The story IS the argument. You're a builder who gets excited about what
-        technology makes possible. Ask "What if?" and "What does this mean for the future?"
-
-        End with VISION, not a petition. The reader should feel the future pulling them forward.
-      TYPE
-    when "profile_piece"
-      voice += <<~TYPE
-
-        ### Article Engine: PROFILE PIECE
-        The subject's humanity is the engine. One telling detail is worth more than a paragraph
-        of resume. Find the moment that reveals character: the drive to Sacramento every month,
-        the thing they sacrificed, the quiet consistency.
-
-        End with a human moment, not a policy point.
-      TYPE
-    else
-      voice += <<~TYPE
-
-        ### Article Engine: POLICY ARGUMENT
-        Evidence carries the argument. You have permission for 2-3 killer one-liners that punch
-        through the data. Numbers stay precise ($921M stays $921M, not "nearly $1B").
-
-        End with a SPECIFIC PATHWAY for change: who to call, what to sign, where to show up,
-        what legal precedent enables it, what ballot measure could fix it. A policy article that
-        diagnoses without prescribing treatment is a B-grade article at best.
-
-        **CLOSING QUALITY TIERS:**
-
-        BAD (rallying cry, scores 0.4):
-        > Outcomes beat intentions. The builders who stay will own the decade.
-
-        BETTER (CTA without mechanism, scores 0.7):
-        > Read the full report and ask your supervisor what they plan to do about it.
-
-        BEST (CTA + mechanism, scores 1.0):
-        Policy closing = [SPECIFIC ACTION sentence] + [MECHANISM sentence].
-        Sentence 1: What to do (call, sign, show up, vote).
-        Sentence 2: Why it works — the legal/structural lever from the source material.
-        IMPORTANT: The mechanism MUST come from the source material. If no mechanism exists
-        in the source, use the BETTER pattern. Do NOT fabricate legal precedents, ballot
-        measures, or legislative pathways.
-
-        If the source material contains a first-person policy proposal from the author
-        ("I think there's a pathway...", "Here's what I'd do..."), it MUST appear in the closing.
-        The author proposing a specific mechanism IS the closing. Don't cut it.
-
-        Do NOT end a policy article with a rhetorical question. Questions dodge the responsibility
-        of taking a position. End with a statement.
-      TYPE
-    end
 
     voice += <<~BRIDGE
 
@@ -1663,5 +1588,85 @@ class PostPromptBuilder
     ANTI_ZOMBIE
 
     voice
+  end
+
+  # Article engine instructions — the case statement extracted from format_type_specific_voice_instructions.
+  # This is the fallback for resolved_context_instructions when no WritingContext is found.
+  def article_engine_instructions
+    article_type = @outline&.dig(:article_type)
+
+    case article_type
+    when "community_defense"
+      <<~TYPE
+        ### Article Engine: COMMUNITY DEFENSE
+        Personal voice is the engine. Don't optimize for tighter. You speak from LIVED EXPERIENCE.
+        Include specific memories, places, moments. The personal story IS the argument.
+
+        The closing is a MANIFESTO, not a CTA. Build to it, then let it rip. This article is
+        protected from the "cut last 10%" rule. When your identity and your community are the
+        subject, length is a feature. 800-1200+ words is appropriate.
+
+        **Exemptions for community defense:**
+        - The "once is enough" rule does NOT apply when building a deliberate crescendo
+        - Personal anecdotes, manifesto closings, and crescendo lists are NOT filler
+        - Personal experience sentences are exempt from the "cut last 10%" rule
+
+        For the headline: center community strength, not the opponent's language.
+      TYPE
+    when "tech_showcase"
+      <<~TYPE
+        ### Article Engine: TECH SHOWCASE
+        Lead with wonder. The story IS the argument. You're a builder who gets excited about what
+        technology makes possible. Ask "What if?" and "What does this mean for the future?"
+
+        End with VISION, not a petition. The reader should feel the future pulling them forward.
+      TYPE
+    when "profile_piece"
+      <<~TYPE
+        ### Article Engine: PROFILE PIECE
+        The subject's humanity is the engine. One telling detail is worth more than a paragraph
+        of resume. Find the moment that reveals character: the drive to Sacramento every month,
+        the thing they sacrificed, the quiet consistency.
+
+        End with a human moment, not a policy point.
+      TYPE
+    else
+      <<~TYPE
+        ### Article Engine: POLICY ARGUMENT
+        Evidence carries the argument. You have permission for 2-3 killer one-liners that punch
+        through the data. Numbers stay precise ($921M stays $921M, not "nearly $1B").
+
+        End with a SPECIFIC PATHWAY for change: who to call, what to sign, where to show up,
+        what legal precedent enables it, what ballot measure could fix it. A policy article that
+        diagnoses without prescribing treatment is a B-grade article at best.
+
+        **CLOSING QUALITY TIERS:**
+
+        BAD (rallying cry, scores 0.4):
+        > Outcomes beat intentions. The builders who stay will own the decade.
+
+        BETTER (CTA without mechanism, scores 0.7):
+        > Read the full report and ask your supervisor what they plan to do about it.
+
+        BEST (CTA + mechanism, scores 1.0):
+        Policy closing = [SPECIFIC ACTION sentence] + [MECHANISM sentence].
+        Sentence 1: What to do (call, sign, show up, vote).
+        Sentence 2: Why it works — the legal/structural lever from the source material.
+        IMPORTANT: The mechanism MUST come from the source material. If no mechanism exists
+        in the source, use the BETTER pattern. Do NOT fabricate legal precedents, ballot
+        measures, or legislative pathways.
+
+        If the source material contains a first-person policy proposal from the author
+        ("I think there's a pathway...", "Here's what I'd do..."), it MUST appear in the closing.
+        The author proposing a specific mechanism IS the closing. Don't cut it.
+
+        Do NOT end a policy article with a rhetorical question. Questions dodge the responsibility
+        of taking a position. End with a statement.
+      TYPE
+    end
+  end
+
+  def resolve_author
+    @bundle.post&.author
   end
 end

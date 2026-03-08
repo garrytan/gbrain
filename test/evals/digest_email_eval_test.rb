@@ -133,6 +133,7 @@ class DigestEmailEvalTest < ActiveSupport::TestCase
       summary = {
         timestamp: Time.current.iso8601,
         type: "digest_email",
+        voice_mode: DigestEmailEvalRunner.voice_mode,
         prompt_sha: prompt_sha,
         duration_seconds: (Time.current - @@start_time).round(2),
         total: @@results.count,

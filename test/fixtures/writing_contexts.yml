@@ -1,0 +1,35 @@
+# Writing Context fixtures
+
+policy_argument:
+  name: Policy Argument
+  slug: policy_argument
+  is_global: true
+  position: 0
+  description: "Evidence carries the argument."
+  context_instructions: "### Article Engine: POLICY ARGUMENT\nEvidence carries the argument."
+
+community_defense:
+  name: Community Defense
+  slug: community_defense
+  is_global: true
+  position: 1
+  description: "Personal voice is the engine."
+  context_instructions: "### Article Engine: COMMUNITY DEFENSE\nPersonal voice is the engine."
+
+tech_showcase:
+  name: Tech Showcase
+  slug: tech_showcase
+  is_global: true
+  position: 2
+  description: "Lead with wonder."
+  context_instructions: "### Article Engine: TECH SHOWCASE\nLead with wonder."
+
+personal_context:
+  name: My Custom Context
+  slug: personal_context
+  user: admin_user
+  is_global: false
+  position: 0
+  description: "A custom user context"
+  context_instructions: "Custom instructions here"
+  cloned_from: policy_argument

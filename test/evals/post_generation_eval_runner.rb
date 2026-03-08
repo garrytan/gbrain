@@ -9,6 +9,7 @@ require_relative "support/eval_logger"
 require_relative "support/eval_cache"
 require_relative "support/eval_post_serializer"
 require_relative "support/file_tracer"
+require_relative "concerns/voice_mode_support"
 
 # PostGenerationEvalRunner tests the PostGenerationService's output quality
 # Uses real bundles or creates ephemeral ones, generates posts, and evaluates against expectations
@@ -47,6 +48,8 @@ require_relative "support/file_tracer"
 # └─────────────────────────────────────────────────────────────────────────────┘
 #
 class PostGenerationEvalRunner
+  include VoiceModeSupport
+
   SUITE_NAME = "post_generation"
   class EvalResult
     attr_reader :name, :category, :passed, :failures, :post, :judge_scores, :duration
@@ -149,6 +152,7 @@ class PostGenerationEvalRunner
     "app/services/content_bundle_formatter.rb",
     "app/services/concerns/anti_ai_writing_concern.rb",
     "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/voice_prompt_concern.rb",
     "app/services/concerns/token_budget_enforcement.rb",
     "app/services/concerns/article_content_cleaner.rb",
     "app/services/concerns/post_generation_core.rb",
@@ -204,6 +208,7 @@ class PostGenerationEvalRunner
   end
 
   def run
+    apply_voice_mode!
     start_time = Time.current
 
     # Initialize persistent file logging for this test
@@ -695,7 +700,8 @@ class PostGenerationEvalRunner
       prompt_sha: prompt_sha,
       # Auto-invalidates when CACHED_POST_FIELDS changes (add/remove a field → new key)
       cache_fields_sha: Digest::SHA256.hexdigest(CACHED_POST_FIELDS.join("|"))[0..7],
-      tier: self.class.eval_tier
+      tier: self.class.eval_tier,
+      voice_mode: self.class.voice_mode
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
   end

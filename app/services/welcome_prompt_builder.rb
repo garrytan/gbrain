@@ -2,6 +2,7 @@
 # Standalone builder (no base class). Uses GarryVoiceConcern for voice rules.
 class WelcomePromptBuilder
   include GarryVoiceConcern
+  include VoicePromptConcern
 
   def initialize(user:, screening:, articles: [], corrections: nil)
     @user = user
@@ -25,8 +26,8 @@ class WelcomePromptBuilder
     sections = [
       identity_section,
       structure_section,
-      voice_dna,
-      email_voice_section,
+      resolved_voice_dna,
+      resolved_email_voice,
       accuracy_section,
       format_section
     ]

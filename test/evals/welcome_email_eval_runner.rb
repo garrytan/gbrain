@@ -8,15 +8,19 @@ require_relative "judges/welcome_email_judge"
 require_relative "support/eval_logger"
 require_relative "support/eval_cache"
 require_relative "support/file_tracer"
+require_relative "concerns/voice_mode_support"
 
 # WelcomeEmailEvalRunner tests the WelcomeEmailGenerator's output quality.
 # Creates ephemeral User/Membership/ApplicantScreening objects and verifies email quality.
 class WelcomeEmailEvalRunner
+  include VoiceModeSupport
+
   SUITE_NAME = "welcome_email"
 
   PROMPT_SOURCE_FILES = [
     "app/services/welcome_prompt_builder.rb",
-    "app/services/concerns/garry_voice_concern.rb"
+    "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/voice_prompt_concern.rb"
   ].freeze
 
   JUDGE_SOURCE_FILES = [
@@ -92,6 +96,7 @@ class WelcomeEmailEvalRunner
   end
 
   def run
+    apply_voice_mode!
     start_time = Time.current
 
     EvalLogger.start_persistent_log(@test_case["name"]) if EvalLogger.enabled?
@@ -244,7 +249,8 @@ class WelcomeEmailEvalRunner
       applicant: @test_case["applicant"],
       articles: @test_case["articles"],
       has_membership: @test_case.fetch("has_membership", true),
-      prompt_sha: prompt_sha
+      prompt_sha: prompt_sha,
+      voice_mode: self.class.voice_mode
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
   end

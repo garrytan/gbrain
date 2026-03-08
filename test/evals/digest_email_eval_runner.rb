@@ -8,15 +8,19 @@ require_relative "judges/digest_email_judge"
 require_relative "support/eval_logger"
 require_relative "support/eval_cache"
 require_relative "support/file_tracer"
+require_relative "concerns/voice_mode_support"
 
 # DigestEmailEvalRunner tests DigestPromptBuilder + Haiku's digest email output quality
 # Operates on plain data hashes (no DB records needed) — user_context and posts from YAML
 class DigestEmailEvalRunner
+  include VoiceModeSupport
+
   SUITE_NAME = "digest_email"
 
   PROMPT_SOURCE_FILES = [
     "app/services/digest_prompt_builder.rb",
     "app/services/concerns/garry_voice_concern.rb",
+    "app/services/concerns/voice_prompt_concern.rb",
     "app/services/concerns/engagement_tier_concern.rb"
   ].freeze
 
@@ -91,6 +95,7 @@ class DigestEmailEvalRunner
   end
 
   def run
+    apply_voice_mode!
     start_time = Time.current
 
     EvalLogger.start_persistent_log(@test_case["name"]) if EvalLogger.enabled?
@@ -262,7 +267,8 @@ class DigestEmailEvalRunner
       user_context: @test_case["user_context"],
       posts: @test_case["posts"],
       special_instructions: @test_case["special_instructions"],
-      prompt_sha: prompt_sha
+      prompt_sha: prompt_sha,
+      voice_mode: self.class.voice_mode
     }
     Digest::SHA256.hexdigest(input.to_json)[0..15]
   end

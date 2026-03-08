@@ -58,7 +58,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ### Email System
 - [ ] **Political Operator Score (continuous expertise scoring)** — Replace the heuristic `compute_expertise_level` (novice/engaged/operator) with a continuous 0-10 score computed by Llama during memory tool calls. Score stored on UserPoliticalProfile, updated incrementally as we learn more about the user. Drives digest tone (already wired via `expertise_level` in DigestContextBuilder → DigestPromptBuilder), plus chat context and admin panel display. Current heuristic uses profile completeness + essays + digest count — fine for now but can't distinguish "filled out a form" from "actually understands California politics." LLM scoring can assess real political sophistication from essay content, chat conversations, and reply quality. **Files:** `UserPoliticalProfile` (add `political_operator_score` column), memory tool calls, new `PoliticalOperatorScorerService`. **Depends on:** Llama integration for memory tools, enough user data to validate scoring accuracy.
-- [ ] **Admin-specific voice profiles** — Per-admin voice profiles from edit diffs. Needs voice_profile on User, separate voice section in ResponsePromptBuilder. **Depends on:** 20+ edits per non-Garry admin.
+- [ ] **Odo Workbench (voice profiles + extraction + voice lab)** — Full roadmap in `docs/designs/ODO_WORKBENCH_TODOS.md`. PR 1 (eval gate) in progress, PR 2 (voice extraction wizard), PR 3 (voice lab + admin UI).
 - [ ] **Custom batch emails** — Extend DigestRun with `targeting_criteria` JSONB for sending to cross-sections of users.
 - [ ] **Confidence-based auto-send** — Auto-send simple replies scoring >0.9 on eval criteria. **Depends on:** response evals baseline.
 - [ ] **rewrite_examples_section query performance** — Add partial index on `[:email_type, :updated_at] WHERE final_body IS NOT NULL`. **Trigger:** response generation >500ms.
@@ -170,7 +170,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Unify ingest/reingest** — Merge into single idempotent ingestion method.
 - [ ] **Investigate Elmendorf thread expansion** — Research incomplete thread pull-down.
 - [ ] **GIN index on ContentSource.metadata** — Add when tweet_media_pending queries slow down.
-- [ ] **God class decomposition** — PostPromptBuilder (1,326 LOC), PostResearchService (1,235 LOC), ThreadIngestionService (1,076 LOC), ContentMediaProcessor (949 LOC).
+- [ ] **God class decomposition** — PostPromptBuilder (1,667 LOC, partially addressed by Odo PR 1), PostResearchService (1,992 LOC), ThreadIngestionService (1,076 LOC), ContentMediaProcessor (949 LOC). See `docs/designs/ODO_WORKBENCH_TODOS.md` for PPB decomposition details.
 - [ ] **Shared HTTP retry concern** — Extract common retry-with-exponential-backoff pattern from PerplexityService, WebSearchService, GrokSearchService into a reusable concern. ~40 LOC. **Effort:** S.
 
 ### Memory & Privacy

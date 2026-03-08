@@ -125,10 +125,14 @@ class EvalResultStorage
   # 1. EVAL_LABEL env var (explicit override)
   # 2. Sanitized current git branch name
   # Appends judge tier suffix (_fast or _full) when not "standard" (the default).
+  # Appends _control when VOICE_MODE=control (A/B eval comparison).
   def self.auto_label
     base = ENV["EVAL_LABEL"] || sanitize_branch(current_branch)
     suffix = judge_tier_suffix
-    suffix ? "#{base}#{suffix}" : base
+    base = "#{base}#{suffix}" if suffix
+    voice_mode = ENV.fetch("VOICE_MODE", "treatment")
+    base += "_#{voice_mode}" if voice_mode != "treatment"
+    base
   end
 
   # Returns "_fast" or "_full" when judge tier is non-default, nil otherwise.

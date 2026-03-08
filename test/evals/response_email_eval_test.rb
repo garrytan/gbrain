@@ -132,6 +132,7 @@ class ResponseEmailEvalTest < ActiveSupport::TestCase
       summary = {
         timestamp: Time.current.iso8601,
         type: "response_email",
+        voice_mode: ResponseEmailEvalRunner.voice_mode,
         prompt_sha: prompt_sha,
         duration_seconds: (Time.current - @@start_time).round(2),
         total: @@results.count,

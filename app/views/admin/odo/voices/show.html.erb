@@ -1,0 +1,116 @@
+<% content_for :title, "#{@voice.name} — Odo" %>
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "#{@odo_user.display_name} — #{@voice.name}" %>
+
+<div class="admin-panel flex h-full">
+  <%= render "admin/odo/shared/sidebar", odo_user: @odo_user, active_type: "voices", active_id: @voice.id %>
+
+  <div class="flex-1 overflow-y-auto" style="padding: 32px 40px;">
+    <%# Header %>
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px; flex-wrap: wrap;">
+      <h2 style="font-size: 22px; margin: 0;"><%= @voice.name %></h2>
+      <% status_colors = { "active" => "badge-success", "draft" => "badge-warning", "archived" => "badge-neutral", "extracting" => "badge-info" } %>
+      <span class="badge <%= status_colors[@voice.status] %>"><%= @voice.status %></span>
+      <% if @voice.is_primary? %>
+        <span class="badge badge-gold">Primary</span>
+      <% end %>
+      <% if @voice.versions.any? %>
+        <span style="color: var(--hills); font-size: 12px;">v<%= @voice.versions.count + 1 %></span>
+      <% end %>
+    </div>
+
+    <%# Action buttons %>
+    <div style="display: flex; gap: 8px; margin-bottom: 28px; flex-wrap: wrap;">
+      <%= link_to edit_admin_odo_user_voice_path(@odo_user, @voice), class: "btn btn-secondary" do %>
+        Edit Voice
+      <% end %>
+      <% if @voice.draft? %>
+        <%= button_to "Activate", activate_admin_odo_user_voice_path(@odo_user, @voice), method: :post, class: "btn btn-success" %>
+      <% end %>
+      <% if @voice.active? && !@voice.is_primary? %>
+        <%= button_to "Set as Primary", admin_odo_user_voice_path(@odo_user, @voice, writing_voice: { is_primary: true }), method: :patch, class: "btn btn-primary" %>
+      <% end %>
+      <% unless @voice.archived? %>
+        <%= button_to "Archive", archive_admin_odo_user_voice_path(@odo_user, @voice), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "Archive this voice?" } %>
+      <% end %>
+    </div>
+
+    <%# Voice DNA sections %>
+    <% dna = @voice.voice_dna || {} %>
+
+    <% if dna["core_energy"].present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Core Energy</div>
+        <div style="color: var(--earth-dark); line-height: 1.6;"><%= dna["core_energy"] %></div>
+      </div>
+    <% end %>
+
+    <% if dna["tonal_signature"].present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Tonal Signature</div>
+        <div style="color: var(--earth-dark); line-height: 1.6;"><%= dna["tonal_signature"] %></div>
+      </div>
+    <% end %>
+
+    <% if dna["rhythm"].present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Rhythm</div>
+        <div style="color: var(--earth-dark); line-height: 1.6;"><%= dna["rhythm"] %></div>
+      </div>
+    <% end %>
+
+    <% %w[hates does signature_phrases anti_patterns].each do |list_key| %>
+      <% items = Array.wrap(dna[list_key]) %>
+      <% next if items.empty? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;"><%= list_key.titleize %></div>
+        <ul style="margin: 0; padding-left: 20px; color: var(--earth-dark); line-height: 1.8;">
+          <% items.each do |item| %>
+            <li><%= item %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <%# Banned phrases + vocabulary %>
+    <% banned = Array.wrap(@voice.banned_phrases) %>
+    <% if banned.any? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Banned Phrases</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+          <% banned.each do |phrase| %>
+            <span style="background: #FFEBEE; color: #C62828; padding: 3px 8px; border-radius: 3px; font-size: 12px;"><%= phrase %></span>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <% vocab = Array.wrap(@voice.banned_vocabulary) %>
+    <% if vocab.any? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Banned Vocabulary</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+          <% vocab.each do |word| %>
+            <span style="background: #FFF3E0; color: #E65100; padding: 3px 8px; border-radius: 3px; font-size: 12px;"><%= word %></span>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Voice Guide %>
+    <% if @voice.voice_guide.present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Voice Guide</div>
+        <div style="background: white; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px; color: var(--earth-dark); line-height: 1.7; font-size: 13px; white-space: pre-wrap;"><%= @voice.voice_guide %></div>
+      </div>
+    <% end %>
+
+    <%# Edge Case Guidance %>
+    <% if @voice.edge_case_guidance.present? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Edge Case Guidance</div>
+        <div style="background: white; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px; color: var(--earth-dark); line-height: 1.7; font-size: 13px; white-space: pre-wrap;"><%= @voice.edge_case_guidance %></div>
+      </div>
+    <% end %>
+  </div>
+</div>

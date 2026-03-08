@@ -1,0 +1,79 @@
+<%= form_with(model: voice, url: voice.persisted? ? admin_odo_user_voice_path(odo_user, voice) : admin_odo_user_voices_path(odo_user), style: "max-width: 700px;") do |f| %>
+  <% if voice.errors.any? %>
+    <div style="background: #FFEBEE; border: 1px solid #FFCDD2; border-radius: 6px; padding: 12px; margin-bottom: 20px; color: #C62828; font-size: 13px;">
+      <% voice.errors.full_messages.each do |msg| %>
+        <div><%= msg %></div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <% dna = voice.voice_dna || {} %>
+
+  <div style="margin-bottom: 20px;">
+    <%= f.label :name, "Voice Name", style: "display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;" %>
+    <%= f.text_field :name, style: "width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 14px;", placeholder: "e.g., Garry's Voice" %>
+  </div>
+
+  <%# ═══ Voice DNA ═══ %>
+  <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--bridge); margin: 28px 0 16px;">Voice DNA</div>
+
+  <% %w[core_energy tonal_signature rhythm].each do |field| %>
+    <div style="margin-bottom: 20px;">
+      <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;"><%= field.titleize %></label>
+      <textarea name="writing_voice[voice_dna][<%= field %>]" rows="3" style="width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;"><%= dna[field] %></textarea>
+    </div>
+  <% end %>
+
+  <% list_fields = { "hates" => "What You Hate", "does" => "What You Do", "signature_phrases" => "Signature Phrases", "anti_patterns" => "Anti-Patterns" } %>
+  <% list_fields.each do |field, label| %>
+    <div style="margin-bottom: 20px;">
+      <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;"><%= label %></label>
+      <div style="font-size: 12px; color: var(--water); margin-bottom: 4px;">One item per line.</div>
+      <textarea name="writing_voice[voice_dna_lists][<%= field %>]" rows="5" style="width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;"><%= Array.wrap(dna[field]).join("\n") %></textarea>
+    </div>
+  <% end %>
+
+  <%# ═══ Banned Phrases & Vocabulary ═══ %>
+  <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--bridge); margin: 28px 0 16px;">Banned Phrases & Vocabulary</div>
+
+  <div style="margin-bottom: 20px;">
+    <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;">Banned Phrases</label>
+    <div style="font-size: 12px; color: var(--water); margin-bottom: 4px;">One phrase per line. Merged with universal banned phrases at runtime.</div>
+    <textarea name="writing_voice[banned_phrases_text]" rows="4" style="width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;"><%= Array.wrap(voice.banned_phrases).join("\n") %></textarea>
+  </div>
+
+  <div style="margin-bottom: 20px;">
+    <label style="display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;">Banned Vocabulary</label>
+    <div style="font-size: 12px; color: var(--water); margin-bottom: 4px;">One word per line. Merged with universal banned vocabulary at runtime.</div>
+    <textarea name="writing_voice[banned_vocabulary_text]" rows="4" style="width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;"><%= Array.wrap(voice.banned_vocabulary).join("\n") %></textarea>
+  </div>
+
+  <%# ═══ Prose Guides ═══ %>
+  <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--bridge); margin: 28px 0 16px;">Prose Guides</div>
+
+  <div style="margin-bottom: 20px;">
+    <%= f.label :voice_guide, "Voice Guide", style: "display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;" %>
+    <div style="font-size: 12px; color: var(--water); margin-bottom: 4px;">The main prose prompt text used during generation.</div>
+    <%= f.text_area :voice_guide, rows: 12, style: "width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;" %>
+  </div>
+
+  <div style="margin-bottom: 20px;">
+    <%= f.label :edge_case_guidance, "Edge Case Guidance", style: "display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;" %>
+    <div style="font-size: 12px; color: var(--water); margin-bottom: 4px;">Guidance for when source content has no obvious hook.</div>
+    <%= f.text_area :edge_case_guidance, rows: 6, style: "width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;" %>
+  </div>
+
+  <div style="display: flex; gap: 8px; margin-bottom: 20px;">
+    <div>
+      <%= f.check_box :is_primary, style: "margin-right: 4px;" %>
+      <%= f.label :is_primary, "Primary voice for this user", style: "font-size: 13px; color: var(--earth-dark);" %>
+    </div>
+  </div>
+
+  <div style="display: flex; gap: 8px;">
+    <%= f.submit voice.persisted? ? "Save Changes" : "Create Voice", class: "btn btn-primary" %>
+    <%= link_to "Cancel",
+        voice.persisted? ? admin_odo_user_voice_path(odo_user, voice) : admin_odo_user_voices_path(odo_user),
+        class: "btn btn-secondary" %>
+  </div>
+<% end %>

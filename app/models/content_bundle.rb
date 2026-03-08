@@ -10,13 +10,16 @@ class ContentBundle < ApplicationRecord
   has_many :content_sources, through: :content_bundle_items
   has_one :post
   has_many :promoted_bundles, class_name: "ContentBundle", foreign_key: :promoted_by_id
+  has_many :writing_voices, foreign_key: :extraction_bundle_id, dependent: :nullify
+  has_many :voice_lab_runs, dependent: :nullify
 
   enum :bundle_type, {
     single: "single",
     thread: "thread",
     quote_thread: "quote_thread",
     repost: "repost",
-    repost_thread: "repost_thread"
+    repost_thread: "repost_thread",
+    voice_extraction: "voice_extraction"
   }
 
   enum :completeness_status, {

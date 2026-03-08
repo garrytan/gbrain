@@ -126,6 +126,31 @@ class EvalResultStorageTest < ActiveSupport::TestCase
     ENV["EVAL_LABEL"] = original if original
   end
 
+  test "auto_label appends _control when VOICE_MODE is control" do
+    ENV["VOICE_MODE"] = "control"
+    EvalResultStorage.stubs(:current_branch).returns("garrytan/odo-workbench-v1")
+    label = EvalResultStorage.auto_label
+    assert_equal "garrytan_odo-workbench-v1_control", label
+  ensure
+    ENV.delete("VOICE_MODE")
+  end
+
+  test "auto_label unchanged for treatment voice mode (default)" do
+    ENV.delete("VOICE_MODE")
+    EvalResultStorage.stubs(:current_branch).returns("garrytan/odo-workbench-v1")
+    label = EvalResultStorage.auto_label
+    assert_equal "garrytan_odo-workbench-v1", label
+  end
+
+  test "auto_label unchanged when VOICE_MODE is explicitly treatment" do
+    ENV["VOICE_MODE"] = "treatment"
+    EvalResultStorage.stubs(:current_branch).returns("garrytan/odo-workbench-v1")
+    label = EvalResultStorage.auto_label
+    assert_equal "garrytan_odo-workbench-v1", label
+  ensure
+    ENV.delete("VOICE_MODE")
+  end
+
   # --- deduplicate_results tests ---
 
   test "deduplicate_results keeps entry with longest duration per case" do
