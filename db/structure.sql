@@ -4269,7 +4269,11 @@ CREATE TABLE public.x_threads (
     org_status character varying,
     org_last_error text,
     source_content_hash character varying,
-    posting_mode character varying DEFAULT 'auto'::character varying NOT NULL
+    posting_mode character varying DEFAULT 'auto'::character varying NOT NULL,
+    target_account character varying DEFAULT 'personal'::character varying NOT NULL,
+    alt_tweets jsonb,
+    max_tweet_chars integer,
+    target_tweet_count integer
 );
 
 
@@ -5918,7 +5922,7 @@ CREATE UNIQUE INDEX idx_social_connections_active_provider_uid ON public.social_
 -- Name: idx_social_connections_active_user_provider; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX idx_social_connections_active_user_provider ON public.social_connections USING btree (user_id, provider) WHERE (disconnected_at IS NULL);
+CREATE UNIQUE INDEX idx_social_connections_active_user_provider ON public.social_connections USING btree (user_id, provider, COALESCE(organization_id, (0)::bigint)) WHERE (disconnected_at IS NULL);
 
 
 --
@@ -5954,13 +5958,6 @@ CREATE UNIQUE INDEX idx_user_emails_unique_event_invitation_context ON public.us
 --
 
 CREATE INDEX idx_worthy_needs_bundle ON public.x_posts USING btree (garrylist_worthy, content_bundle_id) WHERE ((garrylist_worthy = true) AND (content_bundle_id IS NULL));
-
-
---
--- Name: idx_x_threads_one_active_per_post; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX idx_x_threads_one_active_per_post ON public.x_threads USING btree (post_id) WHERE ((generation_status)::text <> 'failed'::text);
 
 
 --
@@ -8610,6 +8607,13 @@ CREATE INDEX index_x_threads_on_post_id ON public.x_threads USING btree (post_id
 
 
 --
+-- Name: index_x_threads_on_post_id_and_target_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_post_id_and_target_account ON public.x_threads USING btree (post_id, target_account);
+
+
+--
 -- Name: index_x_threads_on_posted_by_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9987,7 +9991,11 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260308072339'),
+('20260308042700'),
+('20260308000001'),
 ('20260307202246'),
+('20260307174333'),
 ('20260307100005'),
 ('20260307100004'),
 ('20260307100003'),

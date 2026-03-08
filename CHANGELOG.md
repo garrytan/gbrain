@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.2.0] - 2026-03-08
+
+### Added
+- **Single Post mode** — New `single` posting mode for one-tweet posts. `quick_compose` now creates single-mode threads. Regeneration uses fast Sonnet (~1-2s) instead of full Opus agentic pipeline (30-60s).
+- **3-mode toggle** — Thread Designer shows "Single Post" / "Auto Thread" / "Manual Thread" with descriptions and hash-based `alt_tweets` cache for instant mode switching without regeneration.
+- **Optional thread constraints** — `max_tweet_chars` and `target_tweet_count` per-thread settings. Passed through prompt builder and validated by `CreateThreadTool`. Constraint inputs in Thread Designer auto-save.
+- **Constrained thread eval case** — New `constrained_thread.yml` eval verifying `target_tweet_count=4` produces exactly 4 tweets.
+
 ## [1.16.1.0] - 2026-03-08
 
 ### Fixed
@@ -30,6 +38,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Admin UI** — Full CRUD for voices and contexts with sidebar navigation, voice detail view (DNA sections, banned phrases, channel voices), context detail view, Voice Lab sandbox page.
 - **Seed migration** — Extracts Garry's voice from GarryVoiceConcern into WritingVoice record, seeds 4 global WritingContexts from PostPromptBuilder article type instructions.
 - **61 new tests** — Models (24), services (15), controllers (22) all passing.
+- **Multiple X threads per post** — Each post can now have multiple X threads targeting different accounts. Thread Designer gets a left sidebar for browsing, creating, and switching between threads. 3-column layout: thread list (220px) + tweet editor + settings.
+- **Per-account thread targeting** — Each X thread targets one account (`@garrytan` or `@garryslist`) via `target_account` column, replacing the dual-posting `post_to_org` checkbox. Posting service is now single-account (simpler, more reliable).
+- **Thread list sidebar** — New `XThreadListSidebar.tsx` component with X dark theme. Shows account badge, status, tweet count, preview. Create threads for either account. Delete with confirmation.
+- **ConnectionStatus component** — DRY sub-component for rendering personal/org X connection status with prescriptive warnings and actionable links.
+- **Cached auto/manual mode toggle** — `alt_tweets` JSONB column stores the "other" mode's tweets. Switching modes swaps `tweets` ↔ `alt_tweets` instantly instead of destroying and regenerating.
+- **Designer route** — `GET /admin/x_threads/designer?post_id=X` opens the designer with a post context (no thread required). Thread list API via `GET /admin/x_threads/by_post?post_id=X`.
 
 ## [1.15.8.0] - 2026-03-07
 
@@ -99,16 +113,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Blocked users excluded from digest generation** — Blocked users were getting digest emails generated (wasting LLM calls, cluttering admin review). Added `.not_blocked` filter to `eligible_users` scope. `BlockedUserInterceptor` remains as belt-and-suspenders at send time.
 
 ### Changed
-- **Negative-tier users get static listing digest** — Users rated 1-2 (negative engagement tier) were previously skipped entirely from digests. Now they receive a minimal static listing email (article links only, no personalized questions, no LLM call). Extracted shared `build_static_email_body` helper used by both negative-tier and error fallback paths (DRY).
+- **AdminBar "Design Thread" navigates to designer** — Instead of creating a thread via POST, the button navigates to the new designer URL where threads are created from the sidebar.
+- **Auto-pre-generation scoped to personal/auto** — Only skips if a personal/auto thread already exists, allowing org threads to be auto-generated independently.
+- **X thread index shows Account column** — Replaces the old org status column with `@garrytan`/`@garryslist` badges based on `target_account`.
 
-## [1.15.6.1] - 2026-03-07
-
-### Fixed
-- **SQL injection surface in `save_rankings`** — Replaced string interpolation with `sanitize_sql_array` for the CASE SQL in `GenerateFeaturedImageJob#save_rankings`. Functionally identical but prevents copy-paste mistakes.
-- **Concept ranking 0-indexing** — Switched concept selection prompt and parsing from 0-indexed to 1-indexed (`best_index: 1`). LLMs commonly return 1-indexed responses despite 0-indexed instructions; 1-indexing is more robust.
-
-### Changed
-- **Named hero score constants** — Added `SCORE_UNSCORED` (0.0), `SCORE_LLM_MISSING` (0.4), `SCORE_FALLBACK` (0.5), `SCORE_PERFECT` (1.0) to `HeroImageSelector` and referenced them from `ContentBundleFormatter`. Documents the scoring hierarchy in one place.
+### Removed
+- **Dual-posting to @garryslist** — The `post_to_org` checkbox and `post_to_org_account!` method are removed. Each thread targets one account. Old columns retained for cleanup migration later.
 
 ## [1.15.6.0] - 2026-03-07
 

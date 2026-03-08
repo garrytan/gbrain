@@ -10,7 +10,7 @@ class SocialConnection < ApplicationRecord
   validates :provider, presence: true, inclusion: { in: PROVIDERS }
   validates :uid, presence: true
   validates :verified_at, presence: true
-  validates :provider, uniqueness: { scope: :user_id, conditions: -> { where(disconnected_at: nil) } }, if: -> { disconnected_at.nil? && organization_id.nil? }
+  validates :provider, uniqueness: { scope: :user_id, conditions: -> { where(disconnected_at: nil, organization_id: nil) } }, if: -> { disconnected_at.nil? && organization_id.nil? }
   validates :uid, uniqueness: { scope: :provider, conditions: -> { where(disconnected_at: nil) } }, if: -> { disconnected_at.nil? }
 
   scope :active, -> { where(disconnected_at: nil) }

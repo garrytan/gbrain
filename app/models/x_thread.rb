@@ -36,7 +36,8 @@ class XThread < ApplicationRecord
 
   STATUSES = %w[draft scheduled posting posted failed cancelled].freeze
   GENERATION_STATUSES = %w[generating generated failed].freeze
-  POSTING_MODES = %w[auto manual].freeze
+  POSTING_MODES = %w[auto manual single].freeze
+  TARGET_ACCOUNTS = %w[personal org].freeze
 
   # Shared voice rules for all X thread LLM prompts (designer, editor, prompt builder).
   # Single source of truth — update here, propagates everywhere.
@@ -75,6 +76,7 @@ class XThread < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }, allow_nil: true
   validates :posting_mode, inclusion: { in: POSTING_MODES }
+  validates :target_account, inclusion: { in: TARGET_ACCOUNTS }
   validates :tweets, presence: true, unless: -> { draft? && tweets == [] }
   validate :status_transition_valid, if: :status_changed?
 
@@ -88,6 +90,10 @@ class XThread < ApplicationRecord
   scope :cancelled, -> { where(status: "cancelled") }
   scope :ready_to_post, -> { where(status: "scheduled").where("scheduled_at <= ?", Time.current) }
   scope :newest_first, -> { order(created_at: :desc) }
+  scope :active, -> { where.not(generation_status: "failed") }
+  scope :personal, -> { where(target_account: "personal") }
+  scope :org, -> { where(target_account: "org") }
+  scope :for_post, ->(post_id) { active.where(post_id: post_id).newest_first }
 
   # ─── Status Predicates ───────────────────────────────────────
 
@@ -98,10 +104,16 @@ class XThread < ApplicationRecord
   def failed?() = status == "failed"
   def cancelled?() = status == "cancelled"
 
+  # ─── Target Account Predicates ──────────────────────────────
+
+  def personal?() = target_account == "personal"
+  def org?() = target_account == "org"
+
   # ─── Posting Mode Predicates ────────────────────────────────
 
   def auto_mode?() = posting_mode == "auto"
   def manual_mode?() = posting_mode == "manual"
+  def single_mode?() = posting_mode == "single"
 
   # ─── State Transitions ──────────────────────────────────────
 
@@ -179,6 +191,49 @@ class XThread < ApplicationRecord
     )
   end
 
+  # ─── Mode Swap ──────────────────────────────────────────────
+  # Hash-based 3-mode cache. alt_tweets stores cached tweets
+  # keyed by mode name:
+  #
+  #   alt_tweets = { "auto" => [...], "manual" => [...] }
+  #   tweets     = current mode's tweets
+  #
+  #   swap_posting_mode!("manual"):
+  #     1. alt_tweets["auto"] = tweets        (cache current)
+  #     2. tweets = alt_tweets.delete("manual") || []
+  #     3. posting_mode = "manual"
+  #     4. If tweets blank → generation_status = "generating"
+  #        (controller dispatches: single → sync compose,
+  #         auto/manual → XThreadAutoDesignJob)
+  #
+  # Old array-format alt_tweets (pre-hash) are treated as empty.
+
+  def swap_posting_mode!(new_mode)
+    return if posting_mode == new_mode
+
+    # Build cache hash (graceful: old array format → empty hash)
+    cached_modes = (alt_tweets.is_a?(Hash) ? alt_tweets : {}).dup
+    cached_modes[posting_mode] = tweets if tweets.present?
+
+    # Restore cached tweets for new mode, or empty
+    new_tweets = cached_modes.delete(new_mode)
+
+    attrs = {
+      tweets: new_tweets.present? ? new_tweets : [],
+      alt_tweets: cached_modes,
+      posting_mode: new_mode
+    }
+
+    if new_tweets.blank?
+      attrs[:generation_status] = "generating"
+      attrs[:generation_started_at] = Time.current
+    else
+      attrs[:generation_status] = "generated"
+    end
+
+    update!(attrs)
+  end
+
   # ─── Tweet Helpers ───────────────────────────────────────────
 
   def tweet_count
@@ -186,18 +241,29 @@ class XThread < ApplicationRecord
   end
 
   # URL of the posted thread on X (first tweet).
-  # Uses posted_by user's X uid for the URL; falls back to "i" (X's generic redirect).
+  # For personal threads: uses posted_by user's X username.
+  # For org threads: uses org social connection's username.
+  # Returns nil when the relevant connection is missing (no /i/ fallback).
   def thread_url
     return nil unless root_tweet_id.present?
-    x_username = (posted_by || created_by)&.social_connections&.active&.personal&.x&.first&.uid
-    "https://x.com/#{x_username || 'i'}/status/#{root_tweet_id}"
+
+    if org?
+      org_conn = find_org_social_connection
+      return nil unless org_conn&.uid
+      "https://x.com/#{org_conn.uid}/status/#{root_tweet_id}"
+    else
+      x_username = (posted_by || created_by)&.social_connections&.active&.personal&.x&.first&.uid
+      return nil unless x_username
+      "https://x.com/#{x_username}/status/#{root_tweet_id}"
+    end
   end
 
-  # URL of the org-account thread on X (if dual-posted).
+  # URL of the org-account thread on X (if dual-posted — legacy).
   def org_thread_url
     return nil unless org_root_tweet_id.present?
-    org_conn = self.class.org_social_connection
-    "https://x.com/#{org_conn&.uid || 'i'}/status/#{org_root_tweet_id}"
+    org_conn = find_org_social_connection
+    return nil unless org_conn&.uid
+    "https://x.com/#{org_conn.uid}/status/#{org_root_tweet_id}"
   end
 
   # Whether the post content has changed since this thread was generated.
@@ -258,6 +324,23 @@ class XThread < ApplicationRecord
 
   # ─── Serialization ──────────────────────────────────────────
 
+  # Compact serializer for sidebar thread list (no stale? to avoid N+1).
+  def as_json_for_list
+    first_tweet = tweets&.first
+    {
+      id: id,
+      target_account: target_account,
+      status: status,
+      generation_status: generation_status,
+      posting_mode: posting_mode,
+      tweet_count: tweets&.length || 0,
+      first_tweet_preview: first_tweet&.dig("text")&.truncate(80),
+      thread_url: thread_url,
+      posted_at: posted_at&.iso8601,
+      created_at: created_at.iso8601
+    }
+  end
+
   def as_json_for_editor
     {
       id: id,
@@ -267,6 +350,7 @@ class XThread < ApplicationRecord
       tweets: tweets_with_resolved_media,
       status: status,
       direction: direction,
+      target_account: target_account,
       scheduled_at: scheduled_at&.iso8601,
       posted_at: posted_at&.iso8601,
       generation_status: generation_status,
@@ -281,6 +365,9 @@ class XThread < ApplicationRecord
       atoms: atoms,
       avatar_url: posting_avatar_url,
       posting_mode: posting_mode,
+      alt_tweets: alt_tweets,
+      max_tweet_chars: max_tweet_chars,
+      target_tweet_count: target_tweet_count,
       post_to_org: post_to_org,
       org_status: org_status,
       org_thread_url: org_thread_url,
@@ -291,21 +378,30 @@ class XThread < ApplicationRecord
     }
   end
 
-  # Org's active X social connection (for dual-posting).
-  # Class method — no instance state needed, queries XAccount.garry_account's org.
+  # Org's active X social connection (for posting as @garryslist).
+  # Looks up the well-known Garry's List organization directly.
   def self.org_social_connection
-    org = XAccount.garry_account&.organization
+    org = Organization.garrys_list
     return nil unless org
     org.social_connections.active.x.first
   end
 
   private
 
-  # Avatar from the posting user's X social connection (for tweet composer preview).
-  # Falls back to created_by if posted_by hasn't been set yet (draft threads).
+  # Instance-level accessor for the org social connection.
+  def find_org_social_connection
+    self.class.org_social_connection
+  end
+
+  # Avatar from the relevant X social connection (for tweet composer preview).
+  # Org threads use the org's connection; personal threads use the poster's.
   def posting_avatar_url
-    poster = posted_by || created_by
-    poster&.social_connections&.active&.personal&.x&.first&.profile_image_url
+    if org?
+      find_org_social_connection&.profile_image_url
+    else
+      poster = posted_by || created_by
+      poster&.social_connections&.active&.personal&.x&.first&.profile_image_url
+    end
   end
 
   # Valid forward transitions

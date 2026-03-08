@@ -40,8 +40,15 @@ class SocialAuthController < ApplicationController
     # Fetch user profile
     user_info = fetch_x_user_info(access_token)
 
-    # Soft-disconnect any existing active X connection for THIS user (preserves history)
-    current_user.social_connections.active.where(provider: "x").find_each(&:soft_disconnect!)
+    # Org flow: session[:x_org_id] is set by x_org action
+    if session[:x_org_id].present?
+      return handle_x_org_callback(token_response, user_info)
+    end
+
+    # Personal flow
+    # Soft-disconnect any existing active PERSONAL X connection for THIS user (preserves history).
+    # Scoped to organization_id IS NULL so org connections aren't collateral damage.
+    current_user.social_connections.active.personal.where(provider: "x").find_each(&:soft_disconnect!)
 
     # Release this X identity if another user currently has it connected.
     # The most recent OAuth completes wins — the previous holder's connection
@@ -76,6 +83,7 @@ class SocialAuthController < ApplicationController
   ensure
     session.delete(:x_oauth_verifier)
     session.delete(:x_oauth_state)
+    session.delete(:x_org_id)
   end
 
   # LinkedIn OAuth 2.0
@@ -177,7 +185,7 @@ class SocialAuthController < ApplicationController
     oauth_params = {
       response_type: "code",
       client_id: x_client_id,
-      redirect_uri: social_auth_x_org_callback_url,
+      redirect_uri: social_auth_x_callback_url,
       scope: "tweet.read tweet.write media.write users.read offline.access block.read",
       state: state,
       code_challenge: challenge,
@@ -187,65 +195,9 @@ class SocialAuthController < ApplicationController
     redirect_to "https://x.com/i/oauth2/authorize?#{oauth_params.to_query}", allow_other_host: true
   end
 
-  def x_org_callback
-    unless current_user.admin?
-      redirect_to root_path, alert: "Only admins can connect org X accounts."
-      return
-    end
-
-    if params[:error].present?
-      redirect_to social_auth_return_path, alert: "X org authentication failed: #{params[:error]}"
-      return
-    end
-
-    if params[:state] != session[:x_oauth_state]
-      redirect_to social_auth_return_path, alert: "X org authentication failed: invalid state"
-      return
-    end
-
-    org = Organization.find_by(id: session[:x_org_id])
-    unless org
-      redirect_to social_auth_return_path, alert: "Organization not found."
-      return
-    end
-
-    token_response = exchange_x_code(params[:code], redirect_uri: social_auth_x_org_callback_url)
-    access_token = token_response["access_token"]
-
-    user_info = fetch_x_user_info(access_token)
-
-    # Soft-disconnect any existing active org X connection for this org
-    org.social_connections.active.where(provider: "x").find_each(&:soft_disconnect!)
-
-    # Create org connection (user_id = connecting admin for audit)
-    org.social_connections.create!(
-      user: current_user,
-      provider: "x",
-      uid: user_info["id"],
-      username: user_info["username"],
-      display_name: user_info["name"],
-      profile_url: "https://x.com/#{user_info['username']}",
-      profile_image_url: user_info["profile_image_url"],
-      raw_data: { "user_info" => user_info, "token_response" => token_response.except("access_token", "refresh_token") },
-      access_token: token_response["access_token"],
-      refresh_token: token_response["refresh_token"],
-      token_expires_at: Time.current + (token_response["expires_in"] || 7200).seconds,
-      verified_at: Time.current
-    )
-
-    redirect_to social_auth_return_path, notice: "Org X account @#{user_info['username']} connected!"
-  rescue StandardError => e
-    Rails.logger.error("[SocialAuthController] X org callback error: #{e.message}")
-    redirect_to social_auth_return_path, alert: "X org authentication failed. Please try again."
-  ensure
-    session.delete(:x_oauth_verifier)
-    session.delete(:x_oauth_state)
-    session.delete(:x_org_id)
-  end
-
   def disconnect
     provider = params[:provider]
-    connection = current_user.social_connections.active.find_by(provider: provider)
+    connection = current_user.social_connections.active.personal.find_by(provider: provider)
     if connection
       connection.soft_disconnect!
       redirect_back fallback_location: account_path, notice: "#{provider.titleize} account disconnected."
@@ -280,6 +232,35 @@ class SocialAuthController < ApplicationController
       Rails.logger.info("[SocialAuthController] Releasing #{provider} uid=#{uid} from user ##{conn.user_id} for user ##{current_user.id}")
       conn.soft_disconnect!
     end
+  end
+
+  def handle_x_org_callback(token_response, user_info)
+    org = Organization.find_by(id: session[:x_org_id])
+    unless org
+      redirect_to social_auth_return_path, alert: "Organization not found."
+      return
+    end
+
+    # Soft-disconnect any existing active org X connection for this org
+    org.social_connections.active.where(provider: "x").find_each(&:soft_disconnect!)
+
+    # Create org connection (user_id = connecting admin for audit)
+    org.social_connections.create!(
+      user: current_user,
+      provider: "x",
+      uid: user_info["id"],
+      username: user_info["username"],
+      display_name: user_info["name"],
+      profile_url: "https://x.com/#{user_info['username']}",
+      profile_image_url: user_info["profile_image_url"],
+      raw_data: { "user_info" => user_info, "token_response" => token_response.except("access_token", "refresh_token") },
+      access_token: token_response["access_token"],
+      refresh_token: token_response["refresh_token"],
+      token_expires_at: Time.current + (token_response["expires_in"] || 7200).seconds,
+      verified_at: Time.current
+    )
+
+    redirect_to social_auth_return_path, notice: "Org X account @#{user_info['username']} connected!"
   end
 
   def clear_screening_snapshot(provider)

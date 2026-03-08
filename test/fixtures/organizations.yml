@@ -1,5 +1,18 @@
 # Organizations fixtures
 
+garrys_list:
+  name: "Garry's List"
+  slug: garrys-list
+  description: "Bay Area civic engagement platform"
+  mission_statement: "Empower citizens to build a better Bay Area"
+  core_issues: <%= ["housing", "public_safety", "education"].to_json %>
+  policy_positions: <%= {}.to_json %>
+  website_url: "https://garryslist.org"
+  region: sf
+  group_type: nonprofit
+  gl_affinity_score: 100
+  active: true
+
 growsf:
   name: GrowSF
   slug: growsf

@@ -56,6 +56,45 @@
     <% end %>
   </div>
 
+  <%# Pinned Garry's List card %>
+  <% if @garrys_list_org %>
+    <% gl_x = @garrys_list_org.social_connections.active.x.first %>
+    <div class="mb-4 rounded-lg border-2" style="border-color: var(--rose-700); background: linear-gradient(135deg, rgba(159,18,57,0.05), rgba(30,41,59,0.05));">
+      <div class="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="flex items-center justify-center w-10 h-10 rounded-lg" style="background: var(--rose-700);">
+            <svg class="w-5 h-5 text-white" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <%= link_to @garrys_list_org.name, admin_organization_path(@garrys_list_org), class: "font-semibold text-base link" %>
+              <span class="badge badge-success text-xs">Affinity <%= @garrys_list_org.gl_affinity_score %></span>
+            </div>
+            <div class="text-xs text-muted mt-0.5">
+              <% if gl_x %>
+                <span style="color: #16a34a;">@<%= gl_x.username %> connected</span>
+              <% else %>
+                <span class="text-warning">No X account connected</span>
+              <% end %>
+            </div>
+          </div>
+        </div>
+        <div class="flex items-center gap-3">
+          <% if gl_x %>
+            <%= link_to social_auth_x_org_path(org_id: @garrys_list_org.id), class: "btn btn-secondary text-xs" do %>Reconnect X<% end %>
+          <% else %>
+            <%= link_to social_auth_x_org_path(org_id: @garrys_list_org.id), class: "btn btn-primary text-xs" do %>
+              <svg class="w-3.5 h-3.5 inline-block mr-1" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+              Connect X Account
+            <% end %>
+          <% end %>
+          <%= link_to "View", admin_organization_path(@garrys_list_org), class: "btn btn-secondary text-xs" %>
+          <%= link_to "Edit", edit_admin_organization_path(@garrys_list_org), class: "btn btn-secondary text-xs" %>
+        </div>
+      </div>
+    </div>
+  <% end %>
+
   <% if @organizations.empty? %>
     <div class="card p-8 text-center">
       <p class="text-light">No organizations found.</p>

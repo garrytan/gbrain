@@ -25,7 +25,8 @@ describe('AdminBar', () => {
     linked_bundles: [],
     edit_url: '/admin/posts/1/edit',
     view_url: '/posts/test-post',
-    latest_x_thread: null,
+    x_threads: [],
+    has_org_thread: false,
     can_design_thread: false,
     ...overrides,
   });
@@ -683,62 +684,45 @@ describe('AdminBar', () => {
       });
     });
 
-    it('shows Open Thread link when latest_x_thread exists', async () => {
+    it('shows Open Thread link using designer_url when available', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
         can_design_thread: true,
-        latest_x_thread: { id: 42, url: '/admin/x_threads/42', status: 'draft' },
+        designer_url: '/admin/x_threads/designer?post_id=1',
+        x_threads: [{ id: 42, url: '/admin/x_threads/42', status: 'draft' }],
       });
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
-
-
 
       await waitFor(() => {
         const link = screen.getByText('Open Thread');
         expect(link).toBeInTheDocument();
-        expect(link.closest('a')).toHaveAttribute('href', '/admin/x_threads/42');
+        expect(link.closest('a')).toHaveAttribute('href', '/admin/x_threads/designer?post_id=1');
       });
     });
 
-    it('POSTs to /admin/x_threads without revision instructions as direction', async () => {
+    it('navigates to designer URL when clicking Design X Thread', async () => {
       const { AdminBar } = await import('../AdminBar');
-      const post = createMockPost({ can_design_thread: true });
+      const post = createMockPost({ can_design_thread: true, designer_url: '/admin/x_threads/designer?post_id=1' });
 
-      // Mock window.location.href setter for redirect
+      // Mock window.location.href setter for navigation
       const originalLocation = window.location;
       delete (window as any).location;
-      let redirectedTo = '';
+      let navigatedTo = '';
       window.location = {
         ...originalLocation,
         get href() { return ''; },
-        set href(url: string) { redirectedTo = url; },
+        set href(url: string) { navigatedTo = url; },
       } as any;
-
-      vi.mocked(fetch).mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ thread: { id: 99 } }),
-      } as Response);
 
       render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
 
-
       await waitFor(() => screen.getByText('Design X Thread'));
 
-      // Type revision instructions — these should NOT be sent as thread direction
-      const textarea = screen.getByPlaceholderText(/Add instructions or URLs/);
-      fireEvent.change(textarea, { target: { value: 'focus on housing data' } });
-
-      // Click Design X Thread
+      // Click Design X Thread — should navigate to designer, not POST
       fireEvent.click(screen.getByText('Design X Thread'));
 
-      await waitFor(() => {
-        expect(fetch).toHaveBeenCalledWith('/admin/x_threads', expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ post_id: 1 }),
-        }));
-        expect(redirectedTo).toBe('/admin/x_threads/99');
-      });
+      expect(navigatedTo).toBe('/admin/x_threads/designer?post_id=1');
 
       // Restore window.location
       window.location = originalLocation;
@@ -2605,12 +2589,13 @@ describe('PostToXModal scheduling', () => {
       linked_bundles: [],
       edit_url: '/admin/posts/1/edit',
       view_url: '/posts/test-post',
-      latest_x_thread: {
+      x_threads: [{
         id: 99,
+        url: '/admin/x_threads/99',
         status: 'draft',
-        tweets: [{ position: 0, text: 'Hello world' }],
         generation_status: 'generated',
-      },
+      }],
+      has_org_thread: false,
       can_design_thread: true,
       quick_compose_url: '/admin/x_threads/quick_compose',
       article_url: 'https://garryslist.org/posts/test',

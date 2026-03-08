@@ -405,6 +405,24 @@ class PostTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # article_url
+  # ─────────────────────────────────────────────────────────
+
+  test "article_url uses AppConstants.site_base_url" do
+    post = Post.create!(
+      title: "URL Test Post",
+      content: "Test content.",
+      author: @author,
+      status: "draft",
+      visibility: "public"
+    )
+
+    expected = "#{AppConstants.site_base_url}/posts/#{post.to_param}"
+    assert_equal expected, post.article_url
+    assert post.article_url.start_with?("http"), "article_url should start with http"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Permaslugs
   # ─────────────────────────────────────────────────────────
 

@@ -13,7 +13,7 @@ x_accounts = [
     display_name: "Garry Tan",
     is_garry: true,
     active: true,
-    organization_slug: nil  # Garry is his own reference, not tied to an org
+    organization_slug: nil  # Garry's personal account; org posting uses SocialConnection on Organization
   },
 
   # Strong allies

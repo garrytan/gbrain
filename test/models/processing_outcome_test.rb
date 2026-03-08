@@ -138,6 +138,9 @@ class ProcessingOutcomeTest < ActiveSupport::TestCase
   # ─── stats_for ──────────────────────────────────────────────
 
   test "stats_for returns correct aggregation" do
+    # Clear any crawl outcomes from parallel workers to avoid pollution
+    ProcessingOutcome.where(operation_type: "crawl").delete_all
+
     ProcessingOutcome.record_success(processing_run: @run, operation_type: :crawl, duration_ms: 100)
     ProcessingOutcome.record_success(processing_run: @run, operation_type: :crawl, duration_ms: 200)
     ProcessingOutcome.record_failure(processing_run: @run, operation_type: :crawl, error: StandardError.new("err"))

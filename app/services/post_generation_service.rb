@@ -119,7 +119,7 @@ class PostGenerationService
   # Non-fatal — post generation succeeds regardless of X thread outcome.
   def auto_generate_x_thread!(post, creator)
     return if post.outline_only?
-    return if post.x_threads.where.not(generation_status: "failed").exists?
+    return if post.x_threads.where(target_account: "personal", posting_mode: "auto").where.not(generation_status: "failed").exists?
 
     x_thread = XThread.create!(
       post: post,

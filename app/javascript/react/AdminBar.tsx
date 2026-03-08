@@ -25,6 +25,25 @@ interface GenerationMeta {
   suggested_searches?: string[];
 }
 
+interface XThreadSummary {
+  id: number;
+  url: string;
+  status: string;
+  target_account?: string;
+  target_account_username?: string;
+  thread_url?: string;
+  posted_at?: string;
+  scheduled_at?: string;
+  tweet_count?: number;
+  root_tweet_id?: string;
+  stale?: boolean;
+  generation_status?: string;
+  last_error?: string;
+  regenerate_url?: string;
+  retry_url?: string;
+  reschedule_url?: string;
+}
+
 interface Post {
   id: number;
   title: string;
@@ -44,24 +63,9 @@ interface Post {
   search_sources_url?: string;
   search_sources_status_url?: string;
   generation_started_at?: string;
-  latest_x_thread?: {
-    id: number;
-    url: string;
-    status: string;
-    thread_url?: string;
-    posted_at?: string;
-    scheduled_at?: string;
-    tweet_count?: number;
-    root_tweet_id?: string;
-    stale?: boolean;
-    generation_status?: string;
-    org_status?: string;
-    org_thread_url?: string;
-    post_to_org?: boolean;
-    last_error?: string;
-    regenerate_url?: string;
-    reschedule_url?: string;
-  } | null;
+  x_threads?: XThreadSummary[];
+  has_org_thread?: boolean;
+  designer_url?: string;
   can_design_thread: boolean;
   quick_compose_url?: string;
   article_url?: string;
@@ -81,6 +85,7 @@ interface Post {
   bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
   review_link_url?: string;
   draft_comments_count?: number;
+  org_account_label?: string;
 }
 
 type SearchStatus = 'idle' | 'searching' | 'partial' | 'clustering' | 'complete' | 'failed';
@@ -441,14 +446,16 @@ interface PostToXModalProps {
   initialText: string;
   articleUrl: string;
   csrfToken: string;
+  orgAccountLabel: string;
+  hasOrgThread: boolean;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (orgCrossPostError?: string) => void;
 }
 
-function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, onSuccess }: PostToXModalProps) {
+function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccountLabel, hasOrgThread, onClose, onSuccess }: PostToXModalProps) {
   const [tweetText, setTweetText] = useState(initialText);
   const [scheduledAt, setScheduledAt] = useState('');
-  const [postToOrg, setPostToOrg] = useState(false);
+  const [alsoPostToOrg, setAlsoPostToOrg] = useState(false);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -486,13 +493,16 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
       if (!updateRes.ok) throw new Error('Failed to save tweet text');
 
       // Then: post now or schedule
+      let orgCrossPostError: string | undefined;
       if (action === 'post_now') {
         const res = await fetch(`/admin/x_threads/${threadId}/post_now`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-          body: JSON.stringify({ post_to_org: postToOrg }),
+          body: JSON.stringify({ also_post_to_org: alsoPostToOrg }),
         });
         if (!res.ok) throw new Error('Failed to post');
+        const data = await res.json().catch(() => ({}));
+        orgCrossPostError = data.org_cross_post_error;
       } else {
         if (!scheduledAt) throw new Error('Pick a date and time first');
         const res = await fetch(`/admin/x_threads/${threadId}/schedule`, {
@@ -506,13 +516,13 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
         }
       }
 
-      onSuccess();
+      onSuccess(orgCrossPostError);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {
       setActionLoading(null);
     }
-  }, [threadId, fullTweet, scheduledAt, postToOrg, csrfToken, onSuccess]);
+  }, [threadId, fullTweet, scheduledAt, alsoPostToOrg, csrfToken, onSuccess]);
 
   return (
     <div
@@ -587,17 +597,19 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, onClose, o
             />
           </div>
 
-          {/* Org posting checkbox */}
-          <label className="flex items-center gap-2 text-xs opacity-80 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={postToOrg}
-              onChange={(e) => setPostToOrg(e.target.checked)}
-              className="rounded"
-              disabled={!!actionLoading}
-            />
-            Also post to @garryslist
-          </label>
+          {/* Org posting checkbox — only shown when no org thread exists yet */}
+          {!hasOrgThread && (
+            <label className="flex items-center gap-2 text-xs opacity-80 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={alsoPostToOrg}
+                onChange={(e) => setAlsoPostToOrg(e.target.checked)}
+                className="rounded"
+                disabled={!!actionLoading}
+              />
+              Also post to {orgAccountLabel}
+            </label>
+          )}
 
           {/* Error */}
           {actionError && (
@@ -663,13 +675,16 @@ interface XThreadStatusSectionProps {
   onDesignThread: () => void;
 }
 
+// Multi-thread display: each post can have multiple XThreads (personal + org).
+// We show a status row per thread. A single polling interval watches for
+// posting/generating completion and reloads the page when done.
 function XThreadStatusSection({ post, loading, isGenerating, csrfToken, onQuickCompose, onDesignThread }: XThreadStatusSectionProps) {
-  const xt = post.latest_x_thread;
-  const [regenerating, setRegenerating] = useState(false);
+  const threads = post.x_threads || [];
+  const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
 
-  const handleRegenerate = useCallback(async () => {
-    if (!xt?.regenerate_url) return;
-    setRegenerating(true);
+  const handleRegenerate = useCallback(async (xt: XThreadSummary) => {
+    if (!xt.regenerate_url) return;
+    setActionLoadingId(xt.id);
     try {
       await fetch(xt.regenerate_url, {
         method: 'POST',
@@ -677,12 +692,48 @@ function XThreadStatusSection({ post, loading, isGenerating, csrfToken, onQuickC
       });
       window.location.reload();
     } catch {
-      setRegenerating(false);
+      setActionLoadingId(null);
     }
-  }, [xt?.regenerate_url, csrfToken]);
+  }, [csrfToken]);
 
-  // No thread yet — show create buttons
-  if (!xt) {
+  const handleRetry = useCallback(async (xt: XThreadSummary) => {
+    if (!xt.retry_url) return;
+    setActionLoadingId(xt.id);
+    try {
+      await fetch(xt.retry_url, {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+      });
+      window.location.reload();
+    } catch {
+      setActionLoadingId(null);
+    }
+  }, [csrfToken]);
+
+  // Poll for posting/generating status — single interval, reload on any change
+  const needsPolling = threads.some(t => t.status === 'posting' || t.generation_status === 'generating');
+  useEffect(() => {
+    if (!needsPolling) return;
+    const pollThread = threads.find(t => t.status === 'posting' || t.generation_status === 'generating');
+    if (!pollThread) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`/admin/x_threads/${pollThread.id}/generation_status.json`, {
+          headers: { 'Accept': 'application/json' },
+        });
+        const data = await res.json();
+        if (data.thread.status !== 'posting' && data.thread.generation_status !== 'generating') {
+          window.location.reload();
+        }
+      } catch { /* retry next tick */ }
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [needsPolling, threads]);
+
+  // No threads yet — show create buttons
+  if (threads.length === 0) {
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         {post.quick_compose_url && (
@@ -693,102 +744,105 @@ function XThreadStatusSection({ post, loading, isGenerating, csrfToken, onQuickC
     );
   }
 
-  // Thread generating
-  if (xt.generation_status === 'generating') {
-    return (
-      <div className="flex items-center gap-2 text-xs">
-        <Spinner className="h-3 w-3" />
-        <span className="opacity-70">Generating thread...</span>
-      </div>
-    );
-  }
-
-  // Thread exists — show status
   return (
     <div className="space-y-1.5">
-      {/* Staleness warning */}
-      {xt.stale && (
-        <div className="flex items-center gap-1.5 text-xs text-amber-400">
-          <span>Thread may be outdated</span>
-          <button
-            onClick={handleRegenerate}
-            disabled={regenerating}
-            className="underline hover:no-underline opacity-80 hover:opacity-100"
-          >
-            {regenerating ? 'Regenerating...' : 'Regenerate'}
-          </button>
-        </div>
-      )}
+      {threads.map((xt) => {
+        const isActionLoading = actionLoadingId === xt.id;
+        const accountLabel = xt.target_account_username || (xt.target_account === 'org' ? (post.org_account_label || 'Org') : null);
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {/* Status badge */}
-        {xt.status === 'draft' && (
-          <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/15 rounded">
-            Draft ({xt.tweet_count || 0} tweets)
-          </span>
-        )}
-        {xt.status === 'scheduled' && xt.scheduled_at && (
-          <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-blue-600/40 rounded">
-            Scheduled {timeUntil(xt.scheduled_at)}
-          </span>
-        )}
-        {xt.status === 'posting' && (
-          <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-amber-600/40 rounded">
-            <Spinner className="h-3 w-3" /> Posting...
-          </span>
-        )}
-        {xt.status === 'posted' && xt.thread_url && (
-          <a
-            href={xt.thread_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-green-600/30 hover:bg-green-600/40 rounded transition-colors"
-          >
-            Posted {xt.posted_at ? timeAgo(xt.posted_at) : ''} ↗
-          </a>
-        )}
-        {xt.status === 'failed' && (
-          <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-red-600/30 rounded" title={xt.last_error || ''}>
-            Failed
-          </span>
-        )}
+        return (
+          <div key={xt.id}>
+            {/* Staleness warning */}
+            {xt.stale && (
+              <div className="flex items-center gap-1.5 text-xs text-amber-400 mb-1">
+                <span>Thread may be outdated</span>
+                <button
+                  onClick={() => handleRegenerate(xt)}
+                  disabled={isActionLoading}
+                  className="underline hover:no-underline opacity-80 hover:opacity-100"
+                >
+                  {isActionLoading ? 'Regenerating...' : 'Regenerate'}
+                </button>
+              </div>
+            )}
 
-        {/* Thread editor link */}
-        <a href={xt.url} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/15 hover:bg-white/25 rounded transition-colors">
-          Open Thread
-        </a>
+            {/* Thread generating */}
+            {xt.generation_status === 'generating' ? (
+              <div className="flex items-center gap-2 text-xs">
+                <Spinner className="h-3 w-3" />
+                <span className="opacity-70">Generating thread{accountLabel ? ` for ${accountLabel}` : ''}...</span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Status badge */}
+                {xt.status === 'draft' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/15 rounded">
+                    Draft ({xt.tweet_count || 0} tweets)
+                  </span>
+                )}
+                {xt.status === 'scheduled' && xt.scheduled_at && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-blue-600/40 rounded">
+                    Scheduled {timeUntil(xt.scheduled_at)}
+                  </span>
+                )}
+                {xt.status === 'posting' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-amber-600/40 rounded">
+                    <Spinner className="h-3 w-3" /> Posting...
+                  </span>
+                )}
+                {xt.status === 'posted' && xt.thread_url && (
+                  <a
+                    href={xt.thread_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-green-600/30 hover:bg-green-600/40 rounded transition-colors"
+                  >
+                    Posted {xt.posted_at ? timeAgo(xt.posted_at) : ''} ↗
+                  </a>
+                )}
+                {xt.status === 'failed' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-red-600/30 rounded" title={xt.last_error || ''}>
+                    Failed
+                  </span>
+                )}
 
-        {/* Regenerate (for draft/failed, non-stale — stale shows its own button above) */}
-        {!xt.stale && (xt.status === 'draft' || xt.status === 'failed') && (
-          <button
-            onClick={handleRegenerate}
-            disabled={regenerating}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/10 hover:bg-white/20 rounded transition-colors"
-          >
-            {regenerating ? <><Spinner className="h-3 w-3" /> Regenerating...</> : 'Regenerate'}
-          </button>
-        )}
+                {/* Thread editor link */}
+                <a href={post.designer_url || xt.url} className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/15 hover:bg-white/25 rounded transition-colors">
+                  Open Thread
+                  {accountLabel && <span className="opacity-60 ml-0.5">{accountLabel}</span>}
+                </a>
 
-        {/* Create buttons (if no thread or thread is failed) */}
-        {(xt.status === 'draft' || xt.status === 'failed') && post.quick_compose_url && (
-          <ActionButton onClick={onQuickCompose} loading={loading === 'quick_compose'} loadingText="Composing..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-sky-700 hover:bg-sky-800 rounded transition-colors" disabled={isGenerating}>Post to X</ActionButton>
-        )}
-      </div>
+                {/* Retry (for failed threads) */}
+                {xt.status === 'failed' && xt.retry_url && (
+                  <button
+                    onClick={() => handleRetry(xt)}
+                    disabled={isActionLoading}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-amber-600 hover:bg-amber-700 rounded transition-colors"
+                  >
+                    {isActionLoading ? <><Spinner className="h-3 w-3" /> Retrying...</> : 'Retry'}
+                  </button>
+                )}
 
-      {/* Org posting status */}
-      {xt.post_to_org && xt.org_status && (
-        <div className="flex items-center gap-1.5 text-xs opacity-70">
-          {xt.org_status === 'posted' && xt.org_thread_url ? (
-            <a href={xt.org_thread_url} target="_blank" rel="noopener noreferrer" className="hover:underline">
-              @garryslist posted ↗
-            </a>
-          ) : xt.org_status === 'posting' ? (
-            <span><Spinner className="h-3 w-3 inline" /> Posting to @garryslist...</span>
-          ) : xt.org_status === 'failed' ? (
-            <span className="text-red-400">@garryslist post failed</span>
-          ) : null}
-        </div>
-      )}
+                {/* Regenerate (for draft/failed, non-stale) */}
+                {!xt.stale && (xt.status === 'draft' || xt.status === 'failed') && (
+                  <button
+                    onClick={() => handleRegenerate(xt)}
+                    disabled={isActionLoading}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white/10 hover:bg-white/20 rounded transition-colors"
+                  >
+                    {isActionLoading ? <><Spinner className="h-3 w-3" /> Regenerating...</> : 'Regenerate'}
+                  </button>
+                )}
+
+                {/* Quick compose (for draft/failed, first thread only) */}
+                {xt === threads[0] && (xt.status === 'draft' || xt.status === 'failed') && post.quick_compose_url && (
+                  <ActionButton onClick={onQuickCompose} loading={loading === 'quick_compose'} loadingText="Composing..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-sky-700 hover:bg-sky-800 rounded transition-colors" disabled={isGenerating}>Post to X</ActionButton>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1111,34 +1165,10 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     }
   }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery, confirmOverwrite]);
 
-  const handleDesignThread = useCallback(async () => {
-    setLoading('design_thread');
-    setError(null);
-
-    try {
-      const response = await fetch('/admin/x_threads', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': csrfToken,
-          'Accept': 'application/json',
-        },
-        body: JSON.stringify({ post_id: post.id }),
-      });
-
-      if (!response.ok) throw new Error('Failed to create thread');
-
-      const data = await response.json();
-      if (data.thread?.id) {
-        window.location.href = `/admin/x_threads/${data.thread.id}`;
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create thread');
-      setTimeout(() => setError(null), 5000);
-    } finally {
-      setLoading(null);
-    }
-  }, [post.id, csrfToken, revisionInstructions]);
+  const handleDesignThread = useCallback(() => {
+    // Navigate to the thread designer — it handles thread creation via its sidebar
+    window.location.href = post.designer_url || `/admin/x_threads/designer?post_id=${post.id}`;
+  }, [post.id, post.designer_url]);
 
   const handleQuickCompose = useCallback(async () => {
     if (!post.quick_compose_url) return;
@@ -1727,10 +1757,15 @@ Make the tone more measured`}
             initialText={postToXModal.tweetText}
             articleUrl={post.article_url}
             csrfToken={csrfToken}
+            orgAccountLabel={post.org_account_label || 'Org account'}
+            hasOrgThread={post.has_org_thread || false}
             onClose={() => setPostToXModal(null)}
-            onSuccess={() => {
+            onSuccess={(orgCrossPostError) => {
               setPostToXModal(null);
-              // Reload to update latest_x_thread status
+              if (orgCrossPostError) {
+                alert(orgCrossPostError);
+              }
+              // Reload to update x_threads status
               window.location.reload();
             }}
           />

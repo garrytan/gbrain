@@ -777,7 +777,7 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     atoms = [{ type: "stat", content: "test" }]
     prompt = service.send(:build_assemble_prompt, atoms)
 
-    assert_includes prompt, "Last tweet: punchy CTA + article URL: https://garryslist.org/posts/"
+    assert_includes prompt, "Last tweet: punchy CTA + article URL: #{@x_thread.post.article_url}"
   end
 
   test "assembly prompt includes direction when provided" do
@@ -1076,40 +1076,43 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   test "ensure_article_url is no-op when URL in text and card_url set" do
     service = XThreadDesignerService.new(@x_thread)
+    article_url = @x_thread.post.article_url
     tweets = [
       { "text" => "Opener 🧵" },
-      { "text" => "Full story: https://garryslist.org/posts/test", "card_url" => "https://garryslist.org/posts/test" }
+      { "text" => "Full story: #{article_url}", "card_url" => article_url }
     ]
 
     service.send(:ensure_article_url_in_last_tweet!, tweets)
 
-    assert_equal "Full story: https://garryslist.org/posts/test", tweets.last["text"]
-    assert_equal "https://garryslist.org/posts/test", tweets.last["card_url"]
+    assert_equal "Full story: #{article_url}", tweets.last["text"]
+    assert_equal article_url, tweets.last["card_url"]
   end
 
   test "ensure_article_url sets card_url when URL in text but card_url blank" do
     service = XThreadDesignerService.new(@x_thread)
+    article_url = @x_thread.post.article_url
     tweets = [
       { "text" => "Opener 🧵" },
-      { "text" => "Full story: https://garryslist.org/posts/test", "card_url" => nil }
+      { "text" => "Full story: #{article_url}", "card_url" => nil }
     ]
 
     service.send(:ensure_article_url_in_last_tweet!, tweets)
 
-    assert_equal "Full story: https://garryslist.org/posts/test", tweets.last["text"]
-    assert_includes tweets.last["card_url"], "garryslist.org"
+    assert_equal "Full story: #{article_url}", tweets.last["text"]
+    assert_includes tweets.last["card_url"], AppConstants.site_host
   end
 
   test "ensure_article_url appends to text when URL only in card_url" do
     service = XThreadDesignerService.new(@x_thread)
+    article_url = @x_thread.post.article_url
     tweets = [
       { "text" => "Opener 🧵" },
-      { "text" => "Full breakdown", "card_url" => "https://garryslist.org/posts/test" }
+      { "text" => "Full breakdown", "card_url" => article_url }
     ]
 
     service.send(:ensure_article_url_in_last_tweet!, tweets)
 
-    assert_includes tweets.last["text"], "garryslist.org"
+    assert_includes tweets.last["text"], AppConstants.site_host
     assert_includes tweets.last["text"], "Full breakdown"
   end
 
@@ -1122,8 +1125,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     service.send(:ensure_article_url_in_last_tweet!, tweets)
 
-    assert_includes tweets.last["text"], "garryslist.org"
-    assert_includes tweets.last["card_url"], "garryslist.org"
+    assert_includes tweets.last["text"], AppConstants.site_host
+    assert_includes tweets.last["card_url"], AppConstants.site_host
   end
 
   test "ensure_article_url uses space separator when text ends with colon" do
@@ -1135,8 +1138,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     service.send(:ensure_article_url_in_last_tweet!, tweets)
 
-    # Should be "Full breakdown: https://..." not "Full breakdown:\nhttps://..."
-    assert_match(/Full breakdown: https:/, tweets.last["text"])
+    # Should be "Full breakdown: http(s)://..." not "Full breakdown:\nhttp(s)://..."
+    assert_match(/Full breakdown: https?:/, tweets.last["text"])
   end
 
   test "ensure_article_url uses newline separator when text ends with normal sentence" do
@@ -1148,8 +1151,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     service.send(:ensure_article_url_in_last_tweet!, tweets)
 
-    # Should be "This changes everything.\nhttps://..."
-    assert_match(/everything\.\nhttps:/, tweets.last["text"])
+    # Should be "This changes everything.\nhttp(s)://..."
+    assert_match(/everything\.\nhttps?:/, tweets.last["text"])
   end
 
   # Integration test: assemble! auto-injects URL when LLM forgets it
@@ -1184,8 +1187,8 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
     assert_equal "generated", result.generation_status
     last_tweet = result.tweets.last
-    assert_includes last_tweet["text"], "garryslist.org", "Article URL should be auto-injected into last tweet text"
-    assert_includes last_tweet["card_url"], "garryslist.org", "card_url should be set for link card preview"
+    assert_includes last_tweet["text"], AppConstants.site_host, "Article URL should be auto-injected into last tweet text"
+    assert_includes last_tweet["card_url"], AppConstants.site_host, "card_url should be set for link card preview"
   end
 
   # ─── CreateThreadTool duplicate validation ───────────────────
@@ -1298,7 +1301,7 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     user_prompt = builder.build_user_prompt
 
     assert_includes user_prompt, @x_thread.post.title
-    assert_includes user_prompt, "garryslist.org/posts/"
+    assert_includes user_prompt, "#{AppConstants.site_base_url}/posts/"
   end
 
   test "prompt builder system includes thread design rules and voice" do

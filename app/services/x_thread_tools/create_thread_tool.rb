@@ -4,17 +4,21 @@ module XThreadTools
       "create_thread"
     end
 
-    def self.description(posting_mode: "auto")
+    def self.description(posting_mode: "auto", max_tweet_chars: nil, target_tweet_count: nil)
+      char_limit = max_tweet_chars || 280
+      count_str = target_tweet_count ? "exactly #{target_tweet_count}" : "3-8"
       base = "Compile your research and design into a structured thread. This is the TERMINAL tool — " \
-        "calling it ends the design loop and returns the thread. Each tweet must be ≤280 weighted characters. " \
-        "The thread must have 3-8 tweets, and the last tweet must include the article link."
+        "calling it ends the design loop and returns the thread. Each tweet must be ≤#{char_limit} weighted characters. " \
+        "The thread must have #{count_str} tweets, and the last tweet must include the article link."
       base += " Do NOT set quote_tweet_url — the X API blocks it for automated accounts." if posting_mode == "auto"
       base
     end
 
-    def self.input_schema(posting_mode: "auto")
+    def self.input_schema(posting_mode: "auto", max_tweet_chars: nil, target_tweet_count: nil)
+      char_limit = max_tweet_chars || 280
+      count_str = target_tweet_count ? "exactly #{target_tweet_count}" : "3-8"
       tweet_properties = {
-        text: { type: "string", description: "Tweet text (max 280 weighted chars)" },
+        text: { type: "string", description: "Tweet text (max #{char_limit} weighted chars)" },
         media_content_media_ids: {
           type: "array",
           items: { type: "integer" },
@@ -44,7 +48,7 @@ module XThreadTools
               properties: tweet_properties,
               required: ["text"]
             },
-            description: "Array of 3-8 tweets in thread order"
+            description: "Array of #{count_str} tweets in thread order"
           },
           thread_rationale: {
             type: "string",
@@ -55,17 +59,19 @@ module XThreadTools
       }
     end
 
-    def self.to_tool_definition(posting_mode: "auto")
+    def self.to_tool_definition(posting_mode: "auto", max_tweet_chars: nil, target_tweet_count: nil)
       {
         name: name,
-        description: description(posting_mode: posting_mode),
-        input_schema: input_schema(posting_mode: posting_mode)
+        description: description(posting_mode: posting_mode, max_tweet_chars: max_tweet_chars, target_tweet_count: target_tweet_count),
+        input_schema: input_schema(posting_mode: posting_mode, max_tweet_chars: max_tweet_chars, target_tweet_count: target_tweet_count)
       }
     end
 
-    def initialize(user:, posting_mode: "auto")
+    def initialize(user:, posting_mode: "auto", max_tweet_chars: nil, target_tweet_count: nil)
       super(user: user)
       @posting_mode = posting_mode
+      @max_tweet_chars = max_tweet_chars || 280
+      @target_tweet_count = target_tweet_count
     end
 
     def call(input)
@@ -101,19 +107,22 @@ module XThreadTools
     def validate_thread(tweets)
       errors = []
 
-      if tweets.length < 3
-        errors << "Thread must have at least 3 tweets (got #{tweets.length})"
+      min_count = @target_tweet_count || 3
+      max_count = @target_tweet_count || 8
+
+      if tweets.length < min_count
+        errors << "Thread must have at least #{min_count} tweets (got #{tweets.length})"
       end
 
-      if tweets.length > 8
-        errors << "Thread must have at most 8 tweets (got #{tweets.length})"
+      if tweets.length > max_count
+        errors << "Thread must have at most #{max_count} tweets (got #{tweets.length})"
       end
 
       tweets.each_with_index do |tweet, i|
         text = tweet["text"] || tweet[:text] || ""
         char_count = weighted_char_count(text)
-        if char_count > 280
-          errors << "Tweet #{i + 1} is #{char_count} chars (max 280): #{text.truncate(50)}"
+        if char_count > @max_tweet_chars
+          errors << "Tweet #{i + 1} is #{char_count} chars (max #{@max_tweet_chars}): #{text.truncate(50)}"
         end
       end
 

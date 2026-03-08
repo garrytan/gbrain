@@ -99,6 +99,19 @@ class OrganizationTest < ActiveSupport::TestCase
     assert organizations(:opposition_org).opposition?
   end
 
+  # ─── Garry's List lookup ──────────────────────────────────
+
+  test "garrys_list returns the well-known org by slug" do
+    gl = Organization.garrys_list
+    assert_not_nil gl
+    assert_equal "garrys-list", gl.slug
+    assert_equal "Garry's List", gl.name
+  end
+
+  test "GARRYS_LIST_SLUG constant matches fixture" do
+    assert_equal "garrys-list", Organization::GARRYS_LIST_SLUG
+  end
+
   test "affinity_classification returns correct classification" do
     @org.gl_affinity_score = 100
     assert_equal :strong_ally, @org.affinity_classification

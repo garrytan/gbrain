@@ -12,6 +12,8 @@
     nil
   end
 
+  personal_x_label = current_user.social_connections.active.personal.x.first&.then { |c| "@#{c.username}" }
+
   post_data = {
     id: post.id,
     title: post.title,
@@ -44,10 +46,14 @@
     view_url: post_path(post),
     search_sources_url: search_sources_admin_post_path(post),
     search_sources_status_url: search_sources_status_admin_post_path(post),
-    latest_x_thread: post.x_threads.newest_first.first&.then { |xt| {
+    org_account_label: XThread.org_social_connection&.then { |c| "@#{c.username}" } || "Org account",
+    personal_account_label: personal_x_label,
+    x_threads: post.x_threads.active.newest_first.map { |xt| {
       id: xt.id,
-      url: admin_x_thread_path(xt),
+      url: designer_admin_x_threads_path(post_id: post.id, thread_id: xt.id),
       status: xt.status,
+      target_account: xt.target_account,
+      target_account_username: xt.target_account == "org" ? (XThread.org_social_connection&.then { |c| "@#{c.username}" } || "Org account") : personal_x_label,
       thread_url: xt.thread_url,
       posted_at: xt.posted_at&.iso8601,
       scheduled_at: xt.scheduled_at&.iso8601,
@@ -55,13 +61,13 @@
       root_tweet_id: xt.root_tweet_id,
       stale: xt.stale?,
       generation_status: xt.generation_status,
-      org_status: xt.org_status,
-      org_thread_url: xt.org_thread_url,
-      post_to_org: xt.post_to_org,
       last_error: xt.last_error,
       regenerate_url: regenerate_admin_x_thread_path(xt),
+      retry_url: retry_post_admin_x_thread_path(xt),
       reschedule_url: schedule_admin_x_thread_path(xt)
     } },
+    has_org_thread: post.x_threads.active.where(target_account: "org").exists?,
+    designer_url: designer_admin_x_threads_path(post_id: post.id),
     can_design_thread: post.published? || post.generation_status.in?(%w[generated edited]),
     quick_compose_url: quick_compose_admin_x_threads_path,
     article_url: post.article_url,

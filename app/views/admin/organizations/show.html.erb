@@ -157,6 +157,40 @@
           <% end %>
         </div>
       <% end %>
+
+      <%# X Account Connection %>
+      <div class="card p-4">
+        <h2 class="text-sm font-semibold mb-3">X Account</h2>
+        <% x_conn = @organization.social_connections.active.x.first %>
+        <% if x_conn %>
+          <div class="flex items-center gap-3 mb-3">
+            <% if x_conn.profile_image_url.present? %>
+              <img src="<%= x_conn.profile_image_url %>" class="w-8 h-8 rounded-full" alt="@<%= x_conn.username %>">
+            <% end %>
+            <div>
+              <div class="text-sm font-medium">@<%= x_conn.username %></div>
+              <span class="text-xs font-medium" style="color: #16a34a;">Connected</span>
+            </div>
+          </div>
+          <div class="flex items-center gap-3">
+            <%= link_to "Reconnect", social_auth_x_org_path(org_id: @organization.id),
+                class: "text-xs", style: "color: var(--bridge);" %>
+            <%= button_to "Disconnect", disconnect_x_admin_organization_path(@organization),
+                method: :delete,
+                class: "text-xs",
+                style: "background: none; border: none; cursor: pointer; color: var(--bridge); padding: 0;",
+                data: { turbo_confirm: "Disconnect @#{x_conn.username} from #{@organization.name}?" } %>
+          </div>
+        <% else %>
+          <div class="text-sm text-muted mb-2">No X account connected</div>
+          <%= link_to social_auth_x_org_path(org_id: @organization.id),
+              class: "inline-flex items-center gap-1.5 text-sm font-medium",
+              style: "color: var(--bridge);" do %>
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+            Connect X Account
+          <% end %>
+        <% end %>
+      </div>
     </div>
   </div>
 </div>

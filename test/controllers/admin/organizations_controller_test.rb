@@ -85,6 +85,54 @@ class Admin::OrganizationsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_organizations_path
   end
 
+  # ─── X Account Connection ─────────────────────────────────
+
+  test "show page renders X Account section" do
+    get admin_organization_path(@org)
+    assert_response :success
+    assert_select "h2", text: "X Account"
+    assert_select "a", text: /Connect X Account/
+  end
+
+  test "show page shows connected X account username" do
+    conn = SocialConnection.create!(
+      user: @admin,
+      organization: @org,
+      provider: "x",
+      uid: "org_x_uid",
+      username: "garryslist",
+      display_name: "Garry's List",
+      verified_at: Time.current
+    )
+
+    get admin_organization_path(@org)
+    assert_response :success
+    assert_select "div", text: /@garryslist/
+    assert_select "span", text: "Connected"
+  end
+
+  test "disconnect_x soft-disconnects org X connection" do
+    conn = SocialConnection.create!(
+      user: @admin,
+      organization: @org,
+      provider: "x",
+      uid: "org_x_uid",
+      username: "garryslist",
+      verified_at: Time.current
+    )
+
+    delete disconnect_x_admin_organization_path(@org)
+    assert_redirected_to admin_organization_path(@org)
+    assert_match /disconnected/, flash[:notice]
+    assert conn.reload.disconnected?
+  end
+
+  test "disconnect_x with no connection shows alert" do
+    delete disconnect_x_admin_organization_path(@org)
+    assert_redirected_to admin_organization_path(@org)
+    assert_match /No X account connected/, flash[:alert]
+  end
+
   test "create with url_patterns_json parses correctly" do
     post admin_organizations_path, params: {
       organization: {

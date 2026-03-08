@@ -42,7 +42,7 @@
             <th>Generation</th>
             <th>Scheduled</th>
             <th>Posted</th>
-            <th>Org</th>
+            <th>Account</th>
             <th>Created</th>
             <th></th>
           </tr>
@@ -67,15 +67,11 @@
                   —
                 <% end %>
               </td>
-              <td class="admin-text-muted">
-                <% if thread.org_status == "posted" && thread.org_thread_url.present? %>
-                  <%= link_to "Posted ↗", thread.org_thread_url, target: "_blank", class: "admin-link", style: "font-size: 12px;" %>
-                <% elsif thread.org_status == "failed" %>
-                  <span class="admin-badge admin-badge--danger" style="font-size: 10px;">Failed</span>
-                <% elsif thread.post_to_org %>
-                  <span class="admin-text-muted" style="font-size: 12px;">Pending</span>
+              <td>
+                <% if thread.org? %>
+                  <span class="admin-badge admin-badge--info" style="font-size: 11px;">@garryslist</span>
                 <% else %>
-                  —
+                  <span class="admin-badge admin-badge--neutral" style="font-size: 11px;">@garrytan</span>
                 <% end %>
               </td>
               <td class="admin-text-muted"><%= time_ago_in_words(thread.created_at) %> ago</td>

@@ -239,9 +239,9 @@ class XThreadTest < ActiveSupport::TestCase
     assert_nil @draft.thread_url
   end
 
-  test "thread_url returns X URL when root_tweet_id present" do
-    # Falls back to /i/ when poster has no X social connection
-    assert_equal "https://x.com/i/status/1234567890", @posted.thread_url
+  test "thread_url returns nil when poster has no X social connection" do
+    # No /i/ fallback — returns nil when connection is missing
+    assert_nil @posted.thread_url
   end
 
   test "posted_tweets returns tweets with x_tweet_id" do
@@ -283,7 +283,8 @@ class XThreadTest < ActiveSupport::TestCase
 
   test "as_json_for_editor includes thread_url for posted thread" do
     json = @posted.as_json_for_editor
-    assert_equal "https://x.com/i/status/1234567890", json[:thread_url]
+    # No X social connection for posted_by user in fixtures, so thread_url is nil
+    assert_nil json[:thread_url]
   end
 
   # ─── Media Resolution ───────────────────────────────────────
@@ -398,5 +399,34 @@ class XThreadTest < ActiveSupport::TestCase
   test "weighted_char_count returns 0 for blank text" do
     assert_equal 0, XThread.weighted_char_count("")
     assert_equal 0, XThread.weighted_char_count(nil)
+  end
+
+  # ─── org_social_connection ─────────────────────────────────
+
+  test "org_social_connection returns nil when no org connection exists" do
+    assert_nil XThread.org_social_connection
+  end
+
+  test "org_social_connection returns active X connection on garrys_list org" do
+    org = organizations(:garrys_list)
+    conn = SocialConnection.create!(
+      user: users(:admin_user), organization: org, provider: "x",
+      uid: "org_uid", username: "garryslist",
+      verified_at: Time.current, access_token: "tok", refresh_token: "ref"
+    )
+
+    result = XThread.org_social_connection
+    assert_equal conn, result
+  end
+
+  test "org_social_connection ignores disconnected connections" do
+    org = organizations(:garrys_list)
+    SocialConnection.create!(
+      user: users(:admin_user), organization: org, provider: "x",
+      uid: "org_uid", username: "garryslist",
+      verified_at: Time.current, disconnected_at: Time.current
+    )
+
+    assert_nil XThread.org_social_connection
   end
 end

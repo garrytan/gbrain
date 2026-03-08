@@ -105,6 +105,8 @@ class XThreadEvalRunner
         created_by: user,
         tweets: [],
         posting_mode: posting_mode,
+        max_tweet_chars: @test_case["max_tweet_chars"],
+        target_tweet_count: @test_case["target_tweet_count"],
         generation_status: "generating"
       )
 

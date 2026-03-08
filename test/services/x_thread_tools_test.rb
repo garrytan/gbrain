@@ -410,7 +410,7 @@ class XThreadToolsTest < ActiveSupport::TestCase
     assert_includes result, "California Wealth Tax"
     # rag_test_housing_post is also in wealth_tax story and is published
     assert_includes result, "Why Housing Matters"
-    assert_includes result, "garryslist.org/posts/"
+    assert_includes result, "#{AppConstants.site_base_url}/posts/"
   end
 
   test "get_story_context returns no story cluster for unlinked post" do
@@ -440,5 +440,37 @@ class XThreadToolsTest < ActiveSupport::TestCase
     assert_includes result, "Published Test Post"
     # Should NOT include draft_post even though we just added it to the story
     refute_includes result, "Draft Post"
+  end
+
+  # ─── CreateThreadTool with custom constraints ──────────────────
+
+  test "validate_thread respects custom max_tweet_chars" do
+    tool = XThreadTools::CreateThreadTool.new(user: @user, max_tweet_chars: 200)
+    # 210 chars of text — under default 280 but over custom 200
+    result = tool.call({
+      "tweets" => [
+        { "text" => "a" * 210 },
+        { "text" => "Normal tweet" },
+        { "text" => "Full story: https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    assert_includes result, "chars (max 200)"
+  end
+
+  test "validate_thread respects target_tweet_count" do
+    tool = XThreadTools::CreateThreadTool.new(user: @user, target_tweet_count: 4)
+    # Only 3 tweets when exactly 4 are required
+    result = tool.call({
+      "tweets" => [
+        { "text" => "First tweet" },
+        { "text" => "Second tweet" },
+        { "text" => "Link: https://garryslist.org/posts/test" }
+      ],
+      "thread_rationale" => "test"
+    })
+
+    assert_includes result, "at least 4 tweets"
   end
 end

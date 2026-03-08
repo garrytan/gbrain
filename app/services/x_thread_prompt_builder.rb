@@ -23,18 +23,22 @@
 #   - voice_rules — @garrytan voice guide from 983 threads
 #
 class XThreadPromptBuilder
-  def initialize(post, direction: nil, posting_mode: "auto")
+  def initialize(post, direction: nil, posting_mode: "auto", max_tweet_chars: nil, target_tweet_count: nil)
     @post = post
     @direction = direction
     @posting_mode = posting_mode
+    @max_tweet_chars = max_tweet_chars || 280
+    @target_tweet_count = target_tweet_count  # nil = 3-8 range
     @bundle = post.content_bundle
   end
 
   def build_system_prompt
+    tweet_count_str = @target_tweet_count ? "exactly #{@target_tweet_count}" : "3-8"
+
     if @posting_mode == "manual"
       <<~PROMPT
         You are a thread designer for @garrytan on X/Twitter. Your job is to create
-        a thread of 3-8 tweets that promotes a Garry's List article and drives engagement.
+        a thread of #{tweet_count_str} tweets that promotes a Garry's List article and drives engagement.
 
         You have tools available to research the topic before designing the thread.
         Use them to find supporting evidence, quote-tweet targets, and Garry's prior takes.
@@ -50,7 +54,7 @@ class XThreadPromptBuilder
     else
       <<~PROMPT
         You are a thread designer for @garrytan on X/Twitter. Your job is to create
-        a thread of 3-8 tweets that promotes a Garry's List article and drives engagement.
+        a thread of #{tweet_count_str} tweets that promotes a Garry's List article and drives engagement.
 
         You have tools available to research the topic before designing the thread.
         Use them to find supporting evidence and Garry's prior takes.
@@ -239,7 +243,7 @@ class XThreadPromptBuilder
       6. PHILOSOPHICAL FOUNDER TAKE: Big-picture truth that resonates with builders.
 
       THREAD STRUCTURE:
-      - 3-8 tweets, each max 280 weighted chars
+      - #{@target_tweet_count ? "exactly #{@target_tweet_count}" : "3-8"} tweets, each max #{@max_tweet_chars} weighted chars
       - Tweet 1: BANGER opener. Attach compelling image if available. End with 🧵 if mystery-box style.
       - Tweet 2: Develop the argument. NOT a reply — a continuation. Must stand alone and be quotable.
       - Tweets 3-N-1: Each adds ONE new dimension. Options:
@@ -255,7 +259,7 @@ class XThreadPromptBuilder
       - Emojis count as 2 characters each
       - CJK characters count as 2 each
       - Attached media (images/video) count as 0 characters
-      - Stay under 280 weighted characters per tweet
+      - Stay under #{@max_tweet_chars} weighted characters per tweet
 
       #{mentions_rule}
     RULES

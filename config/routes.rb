@@ -28,7 +28,6 @@ Rails.application.routes.draw do
   get "auth/x", to: "social_auth#x", as: :social_auth_x
   get "auth/x/callback", to: "social_auth#x_callback", as: :social_auth_x_callback
   get "auth/x/org", to: "social_auth#x_org", as: :social_auth_x_org
-  get "auth/x/org/callback", to: "social_auth#x_org_callback", as: :social_auth_x_org_callback
   get "auth/linkedin", to: "social_auth#linkedin", as: :social_auth_linkedin
   get "auth/linkedin/callback", to: "social_auth#linkedin_callback", as: :social_auth_linkedin_callback
   delete "auth/:provider/disconnect", to: "social_auth#disconnect", as: :social_auth_disconnect
@@ -190,7 +189,9 @@ Rails.application.routes.draw do
       post :clear, on: :member
     end
     resources :audit_events, only: [:index]
-    resources :organizations
+    resources :organizations do
+      delete :disconnect_x, on: :member
+    end
     resources :users, only: %i[index show edit update] do
       resources :user_notes, only: %i[index create destroy]
       collection do
@@ -403,6 +404,8 @@ Rails.application.routes.draw do
       collection do
         post :quick_compose
         get :quote_tweet_preview
+        get :by_post
+        get :designer
       end
       member do
         post :regenerate
@@ -412,6 +415,7 @@ Rails.application.routes.draw do
         post :schedule
         post :unschedule
         post :post_now
+        post :retry_post
         post :mine_atoms
         post :assemble
         post :reset_to_draft

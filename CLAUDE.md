@@ -130,6 +130,8 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 
 **structure.sql must match prod.** A dev can accidentally commit a bad structure.sql if their local DB has vestigial columns from reverted PRs or undeployed migrations (e.g., dev adds a column, merges, then reverts the PR but the migration remains on main). If you notice `db/structure.sql` diverges from prod after a prod DB restore, flag it to Garry — the fix is a new migration to drop the orphaned columns, then commit the updated structure.sql. On your feature branch, `git checkout -- db/structure.sql` to silence noise from local DB restores.
 
+**Rebase structure.sql rule:** `structure.sql` is a generated file — never hand-merge it. On conflict: `git checkout origin/main -- db/structure.sql`, then **always** run `bin/rails db:migrate` to regenerate it from the actual DB with all migrations (main's + branch's) applied. Commit the result. Skipping the migrate step causes CI to fail with "Migrations are pending."
+
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
 

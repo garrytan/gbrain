@@ -170,7 +170,7 @@ class ContentAtomMinerServiceTest < ActiveSupport::TestCase
 
     card = atoms.find { |a| a[:type] == "link_card" }
     assert card.present?
-    assert_includes card[:content], "garryslist.org/posts/"
+    assert_includes card[:content], "#{AppConstants.site_base_url}/posts/"
   end
 
   # ─── Quote tweets extraction ──────────────────────────────────

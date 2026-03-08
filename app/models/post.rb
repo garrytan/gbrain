@@ -529,7 +529,7 @@ class Post < ApplicationRecord
 
   # Canonical public URL for this post (used in thread prompts, link cards, etc.)
   def article_url
-    "https://garryslist.org/posts/#{to_param}"
+    "#{AppConstants.site_base_url}/posts/#{to_param}"
   end
 
   # Get the current primary slug

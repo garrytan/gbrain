@@ -27,6 +27,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ### X Thread Posting
 - [ ] **Auto-thread on post publish** — When a Post is published, automatically generate an XThread and schedule it. Add callback/job in `Post#publish!` that creates XThread + `XThreadDesignJob`, auto-schedules after generation completes. Admin can still review/edit before scheduled time. **Depends on:** X Thread v1 proven reliable with manual posting first.
 - [ ] **Dynamic few-shot thread examples** — Load best-performing thread examples from XPost DB instead of hardcoded constants in `get_thread_examples` tool. Requires grouping XPosts by conversation_id, computing per-thread metrics. **Depends on:** X Thread v1 shipped.
+- [ ] **Per-account voice profiles for X threads** — Different VOICE_RULES for @garryslist vs @garrytan threads. @garryslist might want a more institutional voice. Add `voice_rules` method that checks `target_account`. **Depends on:** Multi-thread per post shipped.
 
 ### Email System
 - [ ] **Rewrite examples scoped by admin** — `ResponsePromptBuilder#rewrite_examples_section` loads 5 most recent edited responses globally. Should scope to editing admin's own rewrites (`.where(edited_by: current_admin)` with fallback to global if <3 rewrites). **Depends on:** enough edits per admin.
@@ -124,6 +125,12 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ### X Thread Posting
 - [ ] **Thread analytics (engagement tracking)** — Fetch engagement metrics from X API post-posting. Dashboard on /admin/x_threads. **Depends on:** enough posted threads.
 - [ ] **Centralized AtomScorer/AtomSelector** — Score content "powerfulness" as first-class concept. **Depends on:** usage data to validate scoring.
+- [ ] **Drop post_to_org + org_* columns from x_threads** — Cleanup migration after multi-thread per post ships. Remove `post_to_org`, `org_root_tweet_id`, `org_posted_at`, `org_status`, `org_last_error`. **Depends on:** Multi-thread per post shipped.
+- [x] **AdminBar multi-thread status** — Show per-account thread status in admin bar. **Shipped in v1.16+.**
+- [ ] **Pagination on by_post endpoint** — Not needed until a post has 50+ threads (unlikely in practice).
+- [ ] **Retry-all button for failed threads** — Retry every failed thread at once from AdminBar instead of one at a time. Currently each failed thread has its own Retry button via `retry_post` endpoint. Add a "Retry All" button that iterates failed threads and calls `retry_post` for each. **Files:** `AdminBar.tsx` (XThreadStatusSection), `x_threads_controller.rb` (may want a bulk endpoint).
+- [ ] **Retry count limit in UI** — `XThread.error_count` already tracks failures. Show the count in the UI and consider disabling retry after N failures (e.g., 5) to prevent infinite retry loops on permanently broken tokens. **Files:** `AdminBar.tsx`, `XThreadDesigner.tsx` (failed state sections).
+- [ ] **Expanded error display for failed threads** — Replace tooltip-only error display on AdminBar "Failed" badge with expand/collapse error details. Thread Designer already shows full error text; AdminBar only shows it as a tooltip title attribute. **Files:** `AdminBar.tsx` (XThreadStatusSection, ~line 805).
 
 ### Email System
 - [ ] **Push notifications for user interests** — Web push when new content matches user topics. Requires service worker + VAPID keys.

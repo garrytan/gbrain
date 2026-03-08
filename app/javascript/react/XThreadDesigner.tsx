@@ -7,6 +7,7 @@ import { ActionButton } from './shared/AdminButtons';
 import { useDebounce } from './shared/useDebounce';
 import { useMediaQuery } from './shared/useMediaQuery';
 import { MobileOverlay } from './shared/MobileLayout';
+import { XThreadListSidebar, type ThreadListItem, type OrgConnection, type TargetAccount } from './XThreadListSidebar';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 // dnd-kit doesn't re-export this from top-level; pinned to @dnd-kit/core@6.x
 import type { SyntheticListenerMap } from '@dnd-kit/core/dist/hooks/utilities';
@@ -44,6 +45,7 @@ interface XThread {
   tweets: Tweet[];
   status: ThreadStatus;
   direction: string | null;
+  target_account: TargetAccount;
   scheduled_at: string | null;
   posted_at: string | null;
   generation_status: GenerationStatus;
@@ -57,12 +59,15 @@ interface XThread {
   error_count: number;
   atoms: Record<string, unknown>[];
   avatar_url: string | null;
+  alt_tweets: Record<string, Tweet[]> | null;
   post_to_org: boolean;
   org_status: string | null;
   org_thread_url: string | null;
   org_last_error: string | null;
   stale: boolean;
-  posting_mode: 'auto' | 'manual';
+  posting_mode: 'auto' | 'manual' | 'single';
+  max_tweet_chars: number | null;
+  target_tweet_count: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -212,13 +217,15 @@ function threadReducer(state: XThread, action: ThreadAction): XThread {
 
 const EMPTY_THREAD: XThread = {
   id: 0, post_id: 0, post_title: '', post_url: '', tweets: [],
-  status: 'draft', direction: null, scheduled_at: null, posted_at: null,
+  status: 'draft', direction: null, target_account: 'personal',
+  scheduled_at: null, posted_at: null,
   generation_status: null, generation_response: null, generation_prompt: null,
   tool_call_log: null, generated_at: null,
   root_tweet_id: null, thread_url: null, last_error: null, error_count: 0,
-  atoms: [], avatar_url: null, post_to_org: true, org_status: null,
-  org_thread_url: null, org_last_error: null, stale: false,
-  posting_mode: 'auto', created_at: '', updated_at: '',
+  atoms: [], avatar_url: null, alt_tweets: null, post_to_org: false,
+  org_status: null, org_thread_url: null, org_last_error: null, stale: false,
+  posting_mode: 'auto', max_tweet_chars: null, target_tweet_count: null,
+  created_at: '', updated_at: '',
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────
@@ -780,7 +787,7 @@ function TweetCard({
   charLimit?: number;
   copiedId: string | null;
   onCopy: (text: string, id: string) => void;
-  postingMode?: 'auto' | 'manual';
+  postingMode?: 'auto' | 'manual' | 'single';
 }) {
   const isPosted = !!tweet.x_tweet_id;
   const isLocked = isPosted || isGenerating;
@@ -1186,14 +1193,77 @@ function MobileActionBar({ thread, threadStats, isPosting, postDisabled, postNow
   );
 }
 
+// ─── Connection Status Sub-Component ────────────────────────────
+
+function ConnectionStatus({ connection, label }: { connection: XConnection | OrgConnection | null; label: string }) {
+  if (connection?.connected) {
+    return (
+      <div className="flex items-center gap-3">
+        <div style={{ position: 'relative' }}>
+          {connection.avatar_url ? (
+            <img src={connection.avatar_url} alt="" style={{ width: '36px', height: '36px', borderRadius: '50%' }} />
+          ) : (
+            <div style={{ width: '36px', height: '36px', borderRadius: '50%', background: X_BORDER, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill={X_TEXT_SECONDARY}><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"/></svg>
+            </div>
+          )}
+          <div style={{
+            position: 'absolute', bottom: '-1px', right: '-1px', width: '12px', height: '12px',
+            borderRadius: '50%', border: '2px solid #16181c',
+            background: connection.has_valid_token ? '#00ba7c' : '#d97706',
+          }} />
+        </div>
+        <div>
+          <div style={{ fontSize: '13px', color: X_TEXT, fontWeight: 600 }}>
+            {connection.display_name || label}
+          </div>
+          {connection.username && (
+            <div style={{ fontSize: '12px', color: X_TEXT_SECONDARY }}>
+              @{connection.username}
+            </div>
+          )}
+          {!connection.has_valid_token && (
+            <a href={connection.account_url || '/account'} style={{ fontSize: '12px', color: '#d97706', textDecoration: 'underline' }}>
+              Reconnect &rarr;
+            </a>
+          )}
+          {connection.has_valid_token && (
+            <a href={connection.account_url || '/account'} style={{ fontSize: '12px', color: X_TEXT_SECONDARY, textDecoration: 'none' }}>
+              Manage &rarr;
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div style={{ fontSize: '13px', color: '#f4212e', marginBottom: '6px' }}>
+        {label} not connected
+      </div>
+      <a
+        href={connection?.account_url || '/account'}
+        style={{
+          display: 'inline-block', padding: '6px 14px', fontSize: '13px', fontWeight: 600,
+          color: X_TEXT, background: X_BORDER, borderRadius: '9999px', textDecoration: 'none',
+        }}
+      >
+        Connect {label} &rarr;
+      </a>
+    </div>
+  );
+}
+
 // ─── Main Component ────────────────────────────────────────────
 
 interface XThreadDesignerProps {
-  threadUrl: string;
+  postId: number;
+  initialThreadId: number | null;
   csrfToken: string;
 }
 
-export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) {
+export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadDesignerProps) {
   const [thread, dispatch] = useReducer(threadReducer, EMPTY_THREAD);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1221,23 +1291,35 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   const saveVersionRef = useRef(0);
   const [postingElapsed, setPostingElapsed] = useState(0);
   const [resetLoading, setResetLoading] = useState(false);
-  const [postToOrg, setPostToOrg] = useState(true);
-  const [orgConnection, setOrgConnection] = useState<{ connected: boolean; username?: string } | null>(null);
-  const [postingMode, setPostingMode] = useState<'auto' | 'manual'>('auto');
+  const [orgConnection, setOrgConnection] = useState<OrgConnection | null>(null);
+  const [postingMode, setPostingMode] = useState<'auto' | 'manual' | 'single'>('auto');
   const [modeChangeLoading, setModeChangeLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  // ─── Dynamic account labels (from connection data) ──────────
+  const personalUsername = xConnection?.username ? `@${xConnection.username}` : 'Personal account';
+  const orgUsername = orgConnection?.username ? `@${orgConnection.username}` : 'Org account';
+
+  // ─── Multi-thread sidebar state ─────────────────────────────
+  const [selectedThreadId, setSelectedThreadId] = useState<number | null>(initialThreadId);
+  const [threadList, setThreadList] = useState<ThreadListItem[]>([]);
+  const [threadListLoading, setThreadListLoading] = useState(true);
+  const [createLoading, setCreateLoading] = useState(false);
+  const [leftSidebarOpen, setLeftSidebarOpen] = useState(false);
 
   const isGenerating = thread.generation_status === 'generating';
   const isPosting = thread.status === 'posting';
   const isEditable = thread.status === 'draft' && !isGenerating;
 
   // ─── Responsive layout ──────────────────────────────────────────
-  //   Mobile (<768px):     sidebar hidden, bottom action bar + fullscreen overlay
-  //   Tablet (768-1023px): sidebar narrowed to 200px
-  //   Desktop (≥1024px):   sidebar at 280px
+  //   Mobile (<768px):     both sidebars hidden, bottom action bar + fullscreen overlays
+  //   Tablet (768-1023px): left sidebar collapsed to drawer, right sidebar at 200px
+  //   Desktop (≥1024px):   left sidebar at 220px, right sidebar at 280px
   const isMobile = useMediaQuery('(max-width: 767px)');
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1023px)');
-  const sidebarWidth = isMobile ? 0 : isTablet ? 200 : 280;
+  const showLeftSidebar = !isMobile && !isTablet;
+  const leftSidebarWidth = 220;
+  const rightSidebarWidth = isMobile ? 0 : isTablet ? 200 : 280;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -1248,8 +1330,10 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   }, []);
 
   // Single source of truth — used by sidebar Post button + mobile action bar
+  // For org threads, check org connection instead of personal
+  const targetConnection = thread.target_account === 'org' ? orgConnection : xConnection;
   const postDisabled = isGenerating || thread.tweets.length === 0 ||
-    !xConnection?.connected || !xConnection?.has_valid_token;
+    !targetConnection?.connected || !targetConnection?.has_valid_token;
 
   // ─── Drag-to-reorder sensors ──────────────────────────────────
   const sensors = useSensors(
@@ -1270,8 +1354,8 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   // ─── Quote tweet preview fetching ──────────────────────────────
 
   const previewUrl = useMemo(() => {
-    return `${threadUrl.replace(/\/\d+\.json$/, '')}/quote_tweet_preview`;
-  }, [threadUrl]);
+    return `/admin/x_threads/quote_tweet_preview`;
+  }, []);
 
   const fetchQuotePreview = useCallback(async (url: string) => {
     // Already cached?
@@ -1317,6 +1401,8 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
   const tweetsJson = useMemo(() => JSON.stringify(thread.tweets), [thread.tweets]);
   const debouncedTweets = useDebounce(tweetsJson, 500);
+  const constraintsKey = `${thread.max_tweet_chars ?? ''}-${thread.target_tweet_count ?? ''}`;
+  const debouncedConstraints = useDebounce(constraintsKey, 500);
 
   useEffect(() => {
     if (!thread.id || loading || isGenerating) return;
@@ -1329,7 +1415,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     const doSave = async () => {
       setSaveStatus('saving');
       try {
-        const response = await fetch(threadUrl, {
+        const response = await fetch(`/admin/x_threads/${thread.id}.json`, {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
@@ -1340,6 +1426,8 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
             x_thread: {
               tweets: JSON.parse(debouncedTweets),
               direction: thread.direction,
+              max_tweet_chars: thread.max_tweet_chars,
+              target_tweet_count: thread.target_tweet_count,
             },
           }),
         });
@@ -1351,13 +1439,34 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     };
 
     doSave();
-  }, [debouncedTweets]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [debouncedTweets, debouncedConstraints]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Fetch thread ────────────────────────────────────────────
 
-  const fetchThread = useCallback(async () => {
+  // Fetch the thread list for this post
+  const fetchThreadList = useCallback(async () => {
     try {
-      const response = await fetch(threadUrl, {
+      const response = await fetch(`/admin/x_threads/by_post?post_id=${postId}`, {
+        headers: { 'Accept': 'application/json' },
+      });
+      if (!response.ok) throw new Error('Failed to load threads');
+      const data = await response.json();
+      setThreadList(data.threads || []);
+      if (data.x_connection) setXConnection(data.x_connection);
+      if (data.org_connection) setOrgConnection(data.org_connection);
+      return data.threads as ThreadListItem[];
+    } catch (err) {
+      console.error('Failed to load thread list:', err);
+      return [];
+    } finally {
+      setThreadListLoading(false);
+    }
+  }, [postId]);
+
+  // Fetch a single thread by ID
+  const fetchThread = useCallback(async (threadId: number) => {
+    try {
+      const response = await fetch(`/admin/x_threads/${threadId}.json`, {
         headers: { 'Accept': 'application/json' },
       });
       if (!response.ok) throw new Error('Failed to load thread');
@@ -1366,19 +1475,119 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       if (data.x_connection) setXConnection(data.x_connection);
       if (data.org_connection) setOrgConnection(data.org_connection);
       setDirection(data.thread.direction || '');
-      setPostToOrg(data.thread.post_to_org ?? false);
       setPostingMode(data.thread.posting_mode || 'auto');
       if (data.thread.scheduled_at) {
         setScheduledAt(data.thread.scheduled_at.slice(0, 16));
       }
+      saveVersionRef.current = 0; // Reset save tracking for new thread
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load');
     } finally {
       setLoading(false);
     }
-  }, [threadUrl]);
+  }, []);
 
-  useEffect(() => { fetchThread(); }, [fetchThread]);
+  // Initial load: fetch thread list, then load the selected thread
+  useEffect(() => {
+    const init = async () => {
+      const threads = await fetchThreadList();
+      const threadId = selectedThreadId || threads[0]?.id;
+      if (threadId) {
+        setSelectedThreadId(threadId);
+        await fetchThread(threadId);
+      } else {
+        setLoading(false);
+      }
+    };
+    init();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Handle thread switching
+  const handleSelectThread = useCallback(async (threadId: number) => {
+    if (threadId === selectedThreadId) return;
+    // Clear polling
+    if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null; }
+    if (postingPollingRef.current) { clearInterval(postingPollingRef.current); postingPollingRef.current = null; }
+
+    setSelectedThreadId(threadId);
+    setLoading(true);
+    setError(null);
+    await fetchThread(threadId);
+  }, [selectedThreadId, fetchThread]);
+
+  // Shared helper for creating threads/posts via different endpoints
+  const createXThread = useCallback(async (url: string, targetAccount: TargetAccount, label: string) => {
+    setCreateLoading(true);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify({ post_id: postId, target_account: targetAccount }),
+      });
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || `Failed to create ${label.toLowerCase()}`);
+      }
+      const data = await response.json();
+      dispatch({ type: 'SET_THREAD', thread: data.thread });
+      if (data.x_connection) setXConnection(data.x_connection);
+      if (data.org_connection) setOrgConnection(data.org_connection);
+      setSelectedThreadId(data.thread.id);
+      setDirection(data.thread.direction || '');
+      setPostingMode(data.thread.posting_mode || 'auto');
+      saveVersionRef.current = 0;
+      setLoading(false);
+      await fetchThreadList();
+      const username = targetAccount === 'org' ? orgConnection?.username : xConnection?.username;
+      showToast(`${label} created for @${username || targetAccount}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `Failed to create ${label.toLowerCase()}`);
+    } finally {
+      setCreateLoading(false);
+    }
+  }, [postId, csrfToken, fetchThreadList, showToast, orgConnection, xConnection]);
+
+  // Handle thread creation (multi-tweet, AI-designed)
+  const handleCreateThread = useCallback((targetAccount: TargetAccount) =>
+    createXThread('/admin/x_threads', targetAccount, 'Thread'), [createXThread]);
+
+  // Handle post creation (single-tweet via quick compose)
+  const handleCreatePost = useCallback((targetAccount: TargetAccount) =>
+    createXThread('/admin/x_threads/quick_compose', targetAccount, 'Post'), [createXThread]);
+
+  // Handle thread deletion
+  const handleDeleteThread = useCallback(async (threadId: number) => {
+    try {
+      const response = await fetch(`/admin/x_threads/${threadId}.json`, {
+        method: 'DELETE',
+        headers: { 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+      });
+      if (!response.ok) throw new Error('Failed to delete thread');
+
+      const threads = await fetchThreadList();
+      if (threadId === selectedThreadId) {
+        if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null; }
+        if (postingPollingRef.current) { clearInterval(postingPollingRef.current); postingPollingRef.current = null; }
+        const next = threads[0];
+        if (next) {
+          setSelectedThreadId(next.id);
+          setLoading(true);
+          setError(null);
+          await fetchThread(next.id);
+        } else {
+          setSelectedThreadId(null);
+          dispatch({ type: 'SET_THREAD', thread: EMPTY_THREAD });
+        }
+      }
+      showToast('Thread deleted');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Delete failed');
+    }
+  }, [csrfToken, selectedThreadId, fetchThreadList, fetchThread, showToast]);
 
 
   // ─── Polling for generation ──────────────────────────────────
@@ -1398,7 +1607,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
     const poll = async () => {
       try {
-        const response = await fetch(`${threadUrl.replace('.json', '')}/generation_status.json`, {
+        const response = await fetch(`/admin/x_threads/${thread.id}/generation_status.json`, {
           headers: { 'Accept': 'application/json' },
         });
         const data = await response.json();
@@ -1411,6 +1620,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
           } else {
             showToast(`Thread designed (${data.thread.tweets.length} tweets)`);
           }
+          fetchThreadList(); // Refresh sidebar
         }
       } catch (err) {
         console.error('Polling error:', err);
@@ -1429,7 +1639,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       if (pollingRef.current) clearInterval(pollingRef.current);
       clearInterval(timeInterval);
     };
-  }, [isGenerating, threadUrl, showToast]);
+  }, [isGenerating, thread.id, showToast, fetchThreadList]);
 
   // ─── Polling for posting status ────────────────────────────────
 
@@ -1448,7 +1658,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
 
     const poll = async () => {
       try {
-        const response = await fetch(`${threadUrl.replace('.json', '')}/generation_status.json`, {
+        const response = await fetch(`/admin/x_threads/${thread.id}/generation_status.json`, {
           headers: { 'Accept': 'application/json' },
         });
         const data = await response.json();
@@ -1462,6 +1672,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
           } else if (data.thread.status === 'failed') {
             showToast(data.thread.last_error || 'Posting failed');
           }
+          fetchThreadList(); // Refresh sidebar
         }
       } catch (err) {
         console.error('Posting poll error:', err);
@@ -1480,7 +1691,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       if (postingPollingRef.current) clearInterval(postingPollingRef.current);
       clearInterval(timeInterval);
     };
-  }, [isPosting, threadUrl, showToast]);
+  }, [isPosting, thread.id, showToast, fetchThreadList]);
 
   // ─── Keyboard shortcuts ──────────────────────────────────────
 
@@ -1517,8 +1728,8 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   }, [csrfToken]);
 
   const threadActionUrl = useCallback((action: string) => {
-    return `${threadUrl.replace('.json', '')}/${action}.json`;
-  }, [threadUrl]);
+    return `/admin/x_threads/${thread.id}/${action}.json`;
+  }, [thread.id]);
 
   // ─── Tweet actions ───────────────────────────────────────────
 
@@ -1679,20 +1890,24 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   }, [apiCall, threadActionUrl, showToast]);
 
   const handlePostNow = useCallback(async () => {
-    if (!window.confirm('Post this thread to X now?')) return;
+    const accountLabel = thread.target_account === 'org' ? orgUsername : personalUsername;
+    if (!window.confirm(`Post this thread to X as ${accountLabel} now?`)) return;
     setPostNowLoading(true);
     try {
-      const data = await apiCall(threadActionUrl('post_now'), 'POST', { post_to_org: postToOrg });
+      // Use retry_post for failed threads (post_now! raises for failed status)
+      const action = thread.status === 'failed' ? 'retry_post' : 'post_now';
+      const data = await apiCall(threadActionUrl(action), 'POST');
       dispatch({ type: 'SET_THREAD', thread: data.thread });
       if (data.x_connection) setXConnection(data.x_connection);
       if (data.org_connection) setOrgConnection(data.org_connection);
       showToast('Posting started');
+      fetchThreadList(); // Refresh sidebar status
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Post failed');
     } finally {
       setPostNowLoading(false);
     }
-  }, [apiCall, threadActionUrl, postToOrg, showToast]);
+  }, [apiCall, threadActionUrl, thread.target_account, thread.status, showToast, fetchThreadList]);
 
   const handleResetToDraft = useCallback(async () => {
     if (!window.confirm('Reset this thread to draft? This clears all posting data so you can re-post.')) return;
@@ -1709,10 +1924,12 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     }
   }, [apiCall, threadActionUrl, showToast]);
 
-  const handleModeChange = useCallback(async (mode: 'auto' | 'manual') => {
+  const MODE_LABELS: Record<string, string> = { single: 'Single Post', auto: 'Auto Thread', manual: 'Manual Thread' };
+
+  const handleModeChange = useCallback(async (mode: 'auto' | 'manual' | 'single') => {
     if (mode === postingMode) return;
     setModeChangeLoading(true);
-    setPostingMode(mode);
+    setPostingMode(mode); // Optimistic update
     try {
       const res = await fetch(`/admin/x_threads/${thread.id}/update_posting_mode`, {
         method: 'PATCH',
@@ -1723,6 +1940,9 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         const data = await res.json();
         dispatch({ type: 'SET_THREAD', thread: data.thread });
         setPostingMode(data.thread.posting_mode || 'auto');
+        saveVersionRef.current = 0; // Reset save tracking after swap
+        const hasContent = data.thread.tweets && data.thread.tweets.length > 0 && data.thread.tweets[0]?.text;
+        showToast(hasContent ? `Switched to ${MODE_LABELS[mode]}` : `Switched to ${MODE_LABELS[mode]} — generating...`);
       } else {
         setPostingMode(postingMode);
         showToast('Failed to update posting mode — please try again');
@@ -1785,55 +2005,15 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
   // ─── Sidebar content (rendered in inline sidebar or mobile overlay) ───
   const sidebarContent = (
     <>
-      {/* X Account section */}
+      {/* Target Account section — shows the connection for this thread's target */}
       <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
         <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '10px' }}>
-          X Account
+          Target Account
         </div>
-        {xConnection?.connected ? (
-          <div className="flex items-center gap-3">
-            <div style={{ position: 'relative' }}>
-              {xConnection.avatar_url ? (
-                <img src={xConnection.avatar_url} alt="" style={{ width: '36px', height: '36px', borderRadius: '50%' }} />
-              ) : (
-                <div style={{ width: '36px', height: '36px', borderRadius: '50%', background: X_BORDER, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill={X_TEXT_SECONDARY}><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"/></svg>
-                </div>
-              )}
-              <div style={{
-                position: 'absolute', bottom: '-1px', right: '-1px', width: '12px', height: '12px',
-                borderRadius: '50%', border: '2px solid #16181c',
-                background: xConnection.has_valid_token ? '#00ba7c' : '#d97706',
-              }} />
-            </div>
-            <div>
-              <div style={{ fontSize: '13px', color: X_TEXT, fontWeight: 600 }}>
-                {xConnection.display_name || 'Connected'}
-              </div>
-              {xConnection.username && (
-                <div style={{ fontSize: '12px', color: X_TEXT_SECONDARY }}>
-                  @{xConnection.username}
-                </div>
-              )}
-              <a href={xConnection.account_url} style={{ fontSize: '12px', color: X_TEXT_SECONDARY, textDecoration: 'none' }}>
-                Manage &rarr;
-              </a>
-            </div>
-          </div>
-        ) : (
-          <div>
-            <div style={{ fontSize: '13px', color: '#d97706', marginBottom: '6px' }}>Not connected</div>
-            <a
-              href={xConnection?.account_url || '/account'}
-              style={{
-                display: 'inline-block', padding: '6px 14px', fontSize: '13px', fontWeight: 600,
-                color: X_TEXT, background: X_BORDER, borderRadius: '9999px', textDecoration: 'none',
-              }}
-            >
-              Connect X account
-            </a>
-          </div>
-        )}
+        <ConnectionStatus
+          connection={thread.target_account === 'org' ? orgConnection : xConnection}
+          label={thread.target_account === 'org' ? orgUsername : personalUsername}
+        />
       </div>
 
       {/* Thread stats */}
@@ -1875,11 +2055,12 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
             Posting Mode
           </div>
           <div style={{ display: 'flex', gap: '4px' }}>
-            {(['auto', 'manual'] as const).map((mode) => (
+            {(['single', 'auto', 'manual'] as const).map((mode) => (
               <button
                 key={mode}
                 onClick={() => handleModeChange(mode)}
                 disabled={isGenerating || modeChangeLoading}
+                data-testid={`mode-${mode}`}
                 style={{
                   flex: 1, padding: '6px 12px', fontSize: '12px', fontWeight: 600, fontFamily: X_FONT,
                   borderRadius: '9999px', border: 'none', cursor: (isGenerating || modeChangeLoading) ? 'not-allowed' : 'pointer',
@@ -1889,14 +2070,66 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                   transition: 'all 0.15s ease',
                 }}
               >
-                {mode === 'auto' ? 'Auto Post' : 'Manual Copy'}
+                {MODE_LABELS[mode]}
               </button>
             ))}
           </div>
           <div style={{ fontSize: '11px', color: X_TEXT_SECONDARY, marginTop: '6px' }}>
-            {postingMode === 'auto'
-              ? 'API-safe: no @mentions, no quote tweets. Posted via API.'
+            {postingMode === 'single'
+              ? 'One tweet + article link. Fast Sonnet generation.'
+              : postingMode === 'auto'
+              ? 'API-safe thread: no @mentions, no quote tweets. Posted via API.'
               : 'Full features: @mentions + quote tweets. Copy & post manually.'}
+          </div>
+
+          {/* Constraint inputs */}
+          <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div>
+              <label style={{ fontSize: '11px', color: X_TEXT_SECONDARY, display: 'block', marginBottom: '4px' }}>
+                Max chars per tweet
+              </label>
+              <input
+                type="number"
+                min={100}
+                max={280}
+                placeholder="280"
+                value={thread.max_tweet_chars ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value ? parseInt(e.target.value, 10) : null;
+                  dispatch({ type: 'SET_THREAD', thread: { ...thread, max_tweet_chars: val } });
+                }}
+                data-testid="max-tweet-chars"
+                style={{
+                  width: '100%', fontSize: '13px', border: `1px solid ${X_BORDER}`, borderRadius: '8px',
+                  padding: '6px 10px', background: 'transparent', color: X_TEXT, fontFamily: X_FONT,
+                  outline: 'none', colorScheme: 'dark', boxSizing: 'border-box',
+                }}
+              />
+            </div>
+            {postingMode !== 'single' && (
+              <div>
+                <label style={{ fontSize: '11px', color: X_TEXT_SECONDARY, display: 'block', marginBottom: '4px' }}>
+                  Target tweet count
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  placeholder="3-8"
+                  value={thread.target_tweet_count ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value ? parseInt(e.target.value, 10) : null;
+                    dispatch({ type: 'SET_THREAD', thread: { ...thread, target_tweet_count: val } });
+                  }}
+                  data-testid="target-tweet-count"
+                  style={{
+                    width: '100%', fontSize: '13px', border: `1px solid ${X_BORDER}`, borderRadius: '8px',
+                    padding: '6px 10px', background: 'transparent', color: X_TEXT, fontFamily: X_FONT,
+                    outline: 'none', colorScheme: 'dark', boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1904,21 +2137,8 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
       {/* Actions — draft/scheduled */}
       {(thread.status === 'draft' || thread.status === 'scheduled') && (
         <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
-          {/* Org posting checkbox (auto mode only) */}
-          {postingMode === 'auto' && orgConnection?.connected && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: X_TEXT_SECONDARY, marginBottom: '12px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={postToOrg}
-                onChange={(e) => setPostToOrg(e.target.checked)}
-                disabled={thread.status === 'posting' || thread.status === 'posted'}
-              />
-              Also post to @{orgConnection.username || 'garryslist'}
-            </label>
-          )}
-
-          {/* Post Now — primary action (auto mode only) */}
-          {postingMode === 'auto' && (
+          {/* Post Now — primary action (auto + single mode) */}
+          {(postingMode === 'auto' || postingMode === 'single') && (
             <>
               <ActionButton
                 onClick={handlePostNow}
@@ -1937,10 +2157,10 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                 </div>
               </ActionButton>
 
-              {xConnection && (!xConnection.connected || !xConnection.has_valid_token) && (
+              {postDisabled && targetConnection && (!targetConnection.connected || !targetConnection.has_valid_token) && (
                 <div style={{ fontSize: '12px', color: '#d97706', marginTop: '8px', textAlign: 'center' }}>
-                  <a href={xConnection.account_url} style={{ textDecoration: 'underline', color: 'inherit' }}>
-                    Connect X
+                  <a href={targetConnection.account_url || '/account'} style={{ textDecoration: 'underline', color: 'inherit' }}>
+                    {thread.target_account === 'org' ? `Connect ${orgUsername}` : 'Connect X'}
                   </a>{' '}to enable posting
                 </div>
               )}
@@ -2080,12 +2300,12 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
                 marginBottom: '12px',
               }}
             >
-              Also posted to @garryslist &rarr;
+              Also posted to {orgUsername} &rarr;
             </a>
           )}
           {thread.org_status === 'failed' && (
             <div style={{ fontSize: '12px', color: '#f4212e', textAlign: 'center', marginBottom: '12px' }}>
-              @garryslist post failed{thread.org_last_error ? `: ${thread.org_last_error}` : ''}
+              {orgUsername} post failed{thread.org_last_error ? `: ${thread.org_last_error}` : ''}
             </div>
           )}
 
@@ -2172,15 +2392,125 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
     </>
   );
 
+  // ─── Empty state (no threads selected) ─────────────────────
+  if (!selectedThreadId && !loading) {
+    return (
+      <div className="flex flex-col h-full" data-testid="x-thread-designer">
+        <div className="flex flex-1 min-h-0">
+          {/* Left sidebar — always visible on desktop */}
+          {showLeftSidebar && (
+            <div style={{
+              width: `${leftSidebarWidth}px`, flexShrink: 0, background: '#16181c',
+              borderRight: `1px solid ${X_BORDER}`, fontFamily: X_FONT,
+              display: 'flex', flexDirection: 'column', overflow: 'hidden',
+            }}>
+              <XThreadListSidebar
+                threads={threadList}
+                selectedThreadId={null}
+                onSelectThread={handleSelectThread}
+                onCreateThread={handleCreateThread}
+                onCreatePost={handleCreatePost}
+                onDeleteThread={handleDeleteThread}
+                creating={createLoading}
+                orgConnected={orgConnection?.connected ?? false}
+                personalUsername={personalUsername}
+                orgUsername={orgUsername}
+              />
+            </div>
+          )}
+          <div className="flex flex-1 items-center justify-center" style={{ background: X_BG, fontFamily: X_FONT }}>
+            <div style={{ textAlign: 'center', maxWidth: '300px' }}>
+              <div style={{ fontSize: '16px', fontWeight: 700, color: X_TEXT, marginBottom: '8px' }}>
+                {threadList.length === 0 ? 'Create your first thread' : 'Select a thread'}
+              </div>
+              <div style={{ fontSize: '13px', color: X_TEXT_SECONDARY, marginBottom: '20px' }}>
+                Choose an account to create a new thread for this post
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <button
+                  onClick={() => handleCreateThread('personal')}
+                  disabled={createLoading}
+                  style={{
+                    padding: '14px 20px', background: 'rgba(29,155,240,0.1)', border: `1px solid ${X_BORDER}`,
+                    borderRadius: '12px', cursor: 'pointer', textAlign: 'left',
+                    display: 'flex', alignItems: 'center', gap: '12px', fontFamily: X_FONT,
+                  }}
+                >
+                  <span style={{ fontSize: '22px' }}>👤</span>
+                  <div>
+                    <div style={{ fontSize: '14px', fontWeight: 600, color: X_TEXT }}>{personalUsername}</div>
+                    <div style={{ fontSize: '12px', color: X_TEXT_SECONDARY }}>Personal account</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => handleCreateThread('org')}
+                  disabled={createLoading}
+                  style={{
+                    padding: '14px 20px', background: orgConnection?.connected ? 'rgba(29,155,240,0.1)' : 'transparent',
+                    border: `1px solid ${X_BORDER}`, borderRadius: '12px', cursor: 'pointer', textAlign: 'left',
+                    display: 'flex', alignItems: 'center', gap: '12px', fontFamily: X_FONT,
+                  }}
+                >
+                  <span style={{ fontSize: '22px' }}>🏢</span>
+                  <div>
+                    <div style={{ fontSize: '14px', fontWeight: 600, color: X_TEXT }}>{orgUsername}</div>
+                    <div style={{ fontSize: '12px', color: orgConnection?.connected ? X_TEXT_SECONDARY : '#d97706' }}>
+                      {orgConnection?.connected ? 'Organization account' : 'Not connected'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <Toast message={toast} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-full" data-testid="x-thread-designer">
       <div className="flex flex-1 min-h-0">
-        {/* Left: editor column */}
+        {/* Left sidebar — thread list */}
+        {showLeftSidebar && (
+          <div style={{
+            width: `${leftSidebarWidth}px`, flexShrink: 0, background: '#16181c',
+            borderRight: `1px solid ${X_BORDER}`, fontFamily: X_FONT,
+            display: 'flex', flexDirection: 'column', overflow: 'hidden',
+          }} data-testid="thread-list-panel">
+            <XThreadListSidebar
+              threads={threadList}
+              selectedThreadId={selectedThreadId}
+              onSelectThread={handleSelectThread}
+              onCreateThread={handleCreateThread}
+              onCreatePost={handleCreatePost}
+              onDeleteThread={handleDeleteThread}
+              creating={createLoading}
+              orgConnected={orgConnection?.connected ?? false}
+              personalUsername={personalUsername}
+              orgUsername={orgUsername}
+            />
+          </div>
+        )}
+
+        {/* Center: editor column */}
         <div className="flex flex-col flex-1 min-w-0">
           {/* Header */}
           <div style={{ borderBottom: `1px solid ${X_BORDER}`, background: '#16181c', padding: isMobile ? '10px 12px' : '12px 24px', fontFamily: X_FONT }}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
+                {/* Hamburger for left sidebar on tablet/mobile */}
+                {!showLeftSidebar && (
+                  <button
+                    onClick={() => setLeftSidebarOpen(true)}
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px', color: X_TEXT_SECONDARY }}
+                    title="Thread list"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/>
+                    </svg>
+                  </button>
+                )}
                 <a href="/admin/x_threads" style={{ fontSize: '13px', color: X_TEXT_SECONDARY, textDecoration: 'none' }}>
                   &larr; Threads
                 </a>
@@ -2320,7 +2650,7 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         {/* Right sidebar — tablet + desktop only */}
         {!isMobile && (
           <div style={{
-            width: `${sidebarWidth}px`, flexShrink: 0, background: '#16181c', borderLeft: `1px solid ${X_BORDER}`,
+            width: `${rightSidebarWidth}px`, flexShrink: 0, background: '#16181c', borderLeft: `1px solid ${X_BORDER}`,
             fontFamily: X_FONT, display: 'flex', flexDirection: 'column', overflow: 'hidden',
           }} data-testid="posting-sidebar">
             {sidebarContent}
@@ -2360,6 +2690,33 @@ export function XThreadDesigner({ threadUrl, csrfToken }: XThreadDesignerProps) 
         </MobileOverlay>
       )}
 
+      {/* Left sidebar drawer for tablet + mobile */}
+      {!showLeftSidebar && (
+        <MobileOverlay
+          open={leftSidebarOpen}
+          onClose={() => setLeftSidebarOpen(false)}
+          mode="fullscreen"
+          title="Threads"
+          headerClassName="bg-[#16181c] border-[#2f3336] text-[#e7e9ea]"
+          contentClassName="bg-[#16181c]"
+        >
+          <div style={{ fontFamily: X_FONT, color: X_TEXT, display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
+            <XThreadListSidebar
+              threads={threadList}
+              selectedThreadId={selectedThreadId}
+              onSelectThread={(id) => { setLeftSidebarOpen(false); handleSelectThread(id); }}
+              onCreateThread={(t) => { setLeftSidebarOpen(false); handleCreateThread(t); }}
+              onCreatePost={(t) => { setLeftSidebarOpen(false); handleCreatePost(t); }}
+              onDeleteThread={handleDeleteThread}
+              creating={createLoading}
+              orgConnected={orgConnection?.connected ?? false}
+              personalUsername={personalUsername}
+              orgUsername={orgUsername}
+            />
+          </div>
+        </MobileOverlay>
+      )}
+
       <Toast message={toast} />
     </div>
   );
@@ -2372,17 +2729,18 @@ function mountXThreadDesigner(elementId: string) {
   if (!container) return;
 
   const dataset = (container as HTMLElement).dataset;
-  const threadUrl = dataset.threadUrl || '';
+  const postId = parseInt(dataset.postId || '0', 10);
+  const initialThreadId = dataset.initialThreadId ? parseInt(dataset.initialThreadId, 10) : null;
   const csrfToken = dataset.csrfToken ||
     document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
-  if (!threadUrl) {
-    console.error('XThreadDesigner: No thread URL found');
+  if (!postId) {
+    console.error('XThreadDesigner: No post ID found');
     return;
   }
 
   const root = createRoot(container);
-  root.render(<XThreadDesigner threadUrl={threadUrl} csrfToken={csrfToken} />);
+  root.render(<XThreadDesigner postId={postId} initialThreadId={initialThreadId} csrfToken={csrfToken} />);
 }
 
 function initXThreadDesigner() {

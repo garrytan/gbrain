@@ -301,6 +301,32 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     assert_equal false, @user.force_password_reset
   end
 
+  # ─── Connected Accounts scope (personal-only) ───────────────
+
+  test "show displays personal X connection, not org connection" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    org = organizations(:garrys_list)
+
+    # Admin has both personal and org X connections
+    admin.social_connections.create!(
+      provider: "x", uid: "personal_uid", username: "garrytan",
+      verified_at: Time.current
+    )
+    org.social_connections.create!(
+      user: admin, provider: "x", uid: "org_uid", username: "garryslist_org",
+      verified_at: Time.current
+    )
+
+    sign_in_as(admin)
+    get account_path
+    assert_response :success
+
+    # Personal username should appear, org username should not
+    assert_match "@garrytan", response.body
+    refute_match "garryslist_org", response.body
+  end
+
   # ─── Edge cases ──────────────────────────────────────────────
 
   test "set password with blank password is a no-op" do

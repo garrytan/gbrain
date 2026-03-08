@@ -57,6 +57,8 @@ class XThreadDesignerService
     @post = x_thread.post
     @direction = direction || x_thread.direction
     @posting_mode = x_thread.posting_mode || "auto"
+    @max_tweet_chars = x_thread.max_tweet_chars
+    @target_tweet_count = x_thread.target_tweet_count
     @grok_service = GrokSearchService.new
     @exa_service = ExaService.new
     @llm = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS)
@@ -78,7 +80,7 @@ class XThreadDesignerService
     response = @llm.chat(
       system: system_prompt,
       messages: [{ role: "user", content: user_prompt }],
-      tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode)],
+      tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode, max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)],
       thinking: { type: "enabled", budget_tokens: 10_000 },
       max_tokens: 16_000
     )
@@ -102,7 +104,7 @@ class XThreadDesignerService
           { role: "assistant", content: response[:content].to_s },
           { role: "user", content: "You MUST call the create_thread tool now with your thread design." }
         ],
-        tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode)],
+        tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode, max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)],
         thinking: { type: "enabled", budget_tokens: 10_000 },
         max_tokens: 16_000
       )
@@ -155,7 +157,8 @@ class XThreadDesignerService
 
     @x_thread.update!(generation_status: "generating")
 
-    prompt_builder = XThreadPromptBuilder.new(@post, direction: @direction, posting_mode: @posting_mode)
+    prompt_builder = XThreadPromptBuilder.new(@post, direction: @direction, posting_mode: @posting_mode,
+      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)
     system_prompt = prompt_builder.build_system_prompt
     user_prompt = prompt_builder.build_user_prompt
 
@@ -212,7 +215,7 @@ class XThreadDesignerService
       nudge_response = @llm.chat(
         messages: nudge_messages,
         system: @system_prompt,
-        tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode)]
+        tools: [XThreadTools::CreateThreadTool.to_tool_definition(posting_mode: @posting_mode, max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)]
       )
 
       if nudge_response[:tool_use].present?
@@ -283,11 +286,12 @@ class XThreadDesignerService
     ]
   end
 
-  # Override tool definitions to pass posting_mode to CreateThreadTool
+  # Override tool definitions to pass posting_mode + constraints to CreateThreadTool
   def loop_tool_definitions
     tool_classes.map do |tc|
       if tc == XThreadTools::CreateThreadTool
-        tc.to_tool_definition(posting_mode: @posting_mode)
+        tc.to_tool_definition(posting_mode: @posting_mode,
+          max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)
       else
         tc.to_tool_definition
       end
@@ -322,7 +326,11 @@ class XThreadDesignerService
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = if tool_class
         tool_kwargs = { user: loop_user }
-        tool_kwargs[:posting_mode] = @posting_mode if tool_class == XThreadTools::CreateThreadTool
+        if tool_class == XThreadTools::CreateThreadTool
+          tool_kwargs[:posting_mode] = @posting_mode
+          tool_kwargs[:max_tweet_chars] = @max_tweet_chars
+          tool_kwargs[:target_tweet_count] = @target_tweet_count
+        end
         tool = tool_class.new(**tool_kwargs)
         # Inject shared service instances for search tools
         tool.grok_service = @grok_service if tool.respond_to?(:grok_service=)
@@ -352,14 +360,15 @@ class XThreadDesignerService
   # ─── Assemble prompt building ──────────────────────────────
 
   def build_assemble_system_prompt
-    prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode)
+    prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode,
+      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)
     examples = XThreadTools::GetThreadExamplesTool.new(user: @x_thread.created_by).call({})
 
     <<~PROMPT
       You are @garrytan writing an X/Twitter thread. 800K followers, YC managing partner,
       angel investor, civic engagement advocate. You're promoting a Garry's List article.
 
-      Write a thread of 3-8 tweets that a founder would actually post — specific,
+      #{@target_tweet_count ? "Write a thread of exactly #{@target_tweet_count} tweets" : "Write a thread of 3-8 tweets"} that a founder would actually post — specific,
       punchy, opinionated. Every tweet must earn the next click.
 
       IRON RULE: Never repeat content across tweets. Each quote tweet URL, each image,
@@ -376,7 +385,7 @@ class XThreadDesignerService
       #{prompt_builder.voice_rules}
 
       ## Character Limits
-      - Each tweet: max 280 weighted characters
+      - Each tweet: max #{@max_tweet_chars || 280} weighted characters
       - URLs count as 23 characters (t.co wrapping)
       - Emojis count as 2 characters each
       - Attached media (images/video) count as 0 characters
@@ -396,7 +405,8 @@ class XThreadDesignerService
   end
 
   def build_assemble_prompt(atoms)
-    prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode)
+    prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode,
+      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)
 
     sections = []
     sections << "## Article\n"
@@ -435,11 +445,12 @@ class XThreadDesignerService
 
     sections << "## Instructions"
     sections << ""
-    sections << "Write 3-8 tweets that build to a crescendo."
+    tweet_count_str = @target_tweet_count ? "exactly #{@target_tweet_count}" : "3-8"
+    sections << "Write #{tweet_count_str} tweets that build to a crescendo."
     sections << ""
     sections << "- Use the article's actual numbers, names, and language — no vague paraphrasing"
     sections << "- Each tweet adds something new — never restate tweet 1"
-    sections << "- Shorter tweets hit harder. Stay under 280 weighted chars."
+    sections << "- Shorter tweets hit harder. Stay under #{@max_tweet_chars || 280} weighted chars."
     sections << "- Hook tweet (tweet 1) should be SHORT and punchy — one claim, one number, or one image"
     sections << "- Last tweet: punchy CTA + article URL: #{@post.article_url}"
     if @posting_mode == "manual"
@@ -550,8 +561,9 @@ class XThreadDesignerService
     article_url = @post.article_url
     text = last_tweet["text"].to_s
     card = last_tweet["card_url"].to_s
-    text_has_url = text.include?("garryslist.org")
-    card_has_url = card.include?("garryslist.org")
+    site_host = AppConstants.site_host
+    text_has_url = text.include?(site_host)
+    card_has_url = card.include?(site_host)
 
     if text_has_url
       # URL already in text — just ensure card_url is set for link card preview

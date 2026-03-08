@@ -464,6 +464,89 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "https://pbs.twimg.com/admin.jpg", json["x_connection"]["avatar_url"]
   end
 
+  test "org_connection account_url points to org admin page" do
+    org = organizations(:garrys_list)
+    org_conn = SocialConnection.create!(
+      user: @admin, organization: org, provider: "x",
+      uid: "org_x_uid", username: "garryslist",
+      verified_at: Time.current, access_token: "token", refresh_token: "refresh"
+    )
+
+    get by_post_admin_x_threads_path(post_id: @thread.post_id, format: :json)
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert json.key?("org_connection"), "Response should include org_connection"
+    assert_equal "/admin/organizations/#{org.id}", json["org_connection"]["account_url"]
+  end
+
+  test "post_now for org thread with broken connection returns org connect_url" do
+    org = organizations(:garrys_list)
+    org_conn = SocialConnection.create!(
+      user: @admin, organization: org, provider: "x",
+      uid: "org_x_uid", username: "garryslist",
+      verified_at: Time.current
+      # No access_token or refresh_token — broken connection
+    )
+
+    @thread.update!(target_account: "org")
+
+    post post_now_admin_x_thread_path(@thread, format: :json)
+    assert_response :unprocessable_entity
+
+    json = JSON.parse(response.body)
+    assert_match %r{/admin/organizations/#{org.id}}, json["connect_url"]
+  end
+
+  test "post_now for org thread with nil connection returns org admin URL" do
+    # No org social connection exists at all
+    @thread.update!(target_account: "org")
+
+    post post_now_admin_x_thread_path(@thread, format: :json)
+    assert_response :unprocessable_entity
+
+    json = JSON.parse(response.body)
+    org = organizations(:garrys_list)
+    assert_equal "/admin/organizations/#{org.id}", json["connect_url"]
+  end
+
+  test "personal nil connection returns /account for account_url" do
+    # Remove personal X connection so conn is nil
+    @admin.social_connections.personal.x.destroy_all
+
+    get by_post_admin_x_threads_path(post_id: @thread.post_id, format: :json)
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert_equal "/account", json["x_connection"]["account_url"]
+  end
+
+  test "designer scopes thread_id to the post" do
+    other_post = posts(:draft_post)
+    other_thread = XThread.create!(
+      post: other_post, direction: "article_to_thread", posting_mode: "auto",
+      target_account: "personal", status: "draft", generation_status: "generated",
+      created_by: @admin
+    )
+
+    get designer_admin_x_threads_path(post_id: @thread.post_id, thread_id: other_thread.id)
+    assert_response :success
+    # Thread from another post should not be set as initial — data attribute should be empty
+    assert_select "[data-initial-thread-id='']"
+  end
+
+  test "target_account is not writable via PATCH update" do
+    assert_equal "personal", @thread.target_account
+
+    patch admin_x_thread_path(@thread, format: :json), params: {
+      x_thread: { target_account: "org", direction: "article_to_thread" }
+    }
+    assert_response :success
+
+    @thread.reload
+    assert_equal "personal", @thread.target_account
+  end
+
   test "post_now sets posted_by to current_user" do
     assert_nil @thread.posted_by_id
 
@@ -474,6 +557,71 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     @thread.reload
     assert_equal @admin.id, @thread.posted_by_id
     assert_equal "posting", @thread.status
+  end
+
+  # ─── Org cross-posting via also_post_to_org ────────────────
+
+  test "post_now with also_post_to_org creates org thread and enqueues two jobs" do
+    org = organizations(:garrys_list)
+    SocialConnection.create!(
+      user: @admin, organization: org, provider: "x",
+      uid: "org_x_uid", username: "garryslist",
+      verified_at: Time.current, access_token: "token", refresh_token: "refresh"
+    )
+
+    assert_difference "XThread.count", 1 do
+      assert_enqueued_jobs 2, only: XThreadPostJob do
+        post post_now_admin_x_thread_path(@thread, format: :json),
+          params: { also_post_to_org: true }
+      end
+    end
+
+    assert_response :success
+    org_thread = XThread.where(post: @thread.post, target_account: "org").last
+    assert_not_nil org_thread
+    assert_equal "posting", org_thread.status
+    assert_equal @thread.tweets, org_thread.tweets
+  end
+
+  test "post_now with also_post_to_org and broken org connection returns warning" do
+    org = organizations(:garrys_list)
+    SocialConnection.create!(
+      user: @admin, organization: org, provider: "x",
+      uid: "org_x_uid", username: "garryslist",
+      verified_at: Time.current
+      # No access_token or refresh_token — broken connection
+    )
+
+    assert_no_difference "XThread.where(target_account: 'org').count" do
+      post post_now_admin_x_thread_path(@thread, format: :json),
+        params: { also_post_to_org: true }
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["org_cross_post_error"].present?, "Should include org_cross_post_error warning"
+    assert_match(/org X account/, json["org_cross_post_error"])
+  end
+
+  test "post_now with also_post_to_org on org thread is no-op" do
+    @thread.update!(target_account: "org")
+
+    # Org thread validation should block before cross-post logic runs
+    post post_now_admin_x_thread_path(@thread, format: :json),
+      params: { also_post_to_org: true }
+
+    # Org thread without connection returns 422
+    assert_response :unprocessable_entity
+  end
+
+  test "post_now without also_post_to_org does not create org thread" do
+    assert_no_difference "XThread.where(target_account: 'org').count" do
+      assert_enqueued_jobs 1, only: XThreadPostJob do
+        post post_now_admin_x_thread_path(@thread, format: :json)
+      end
+    end
+
+    assert_response :success
   end
 
   # ═══════════════════════════════════════════════════════════
@@ -615,6 +763,206 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_found
     json = JSON.parse(response.body)
     assert_equal "Post not found", json["error"]
+  end
+
+  test "quick_compose with target_account org creates org thread" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Org tweet text", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    post_record = posts(:published_post)
+
+    assert_difference("XThread.where(target_account: 'org').count", 1) do
+      post quick_compose_admin_x_threads_path, params: { post_id: post_record.id, target_account: "org" }, as: :json
+    end
+
+    assert_response :created
+    json = JSON.parse(response.body)
+    assert_equal "org", json["thread"]["target_account"]
+  end
+
+  # ─── Retry Post ────────────────────────────────────────────────
+
+  test "retry_post succeeds for failed thread" do
+    @thread.update_columns(status: "failed", last_error: "API error: 403")
+
+    assert_enqueued_with(job: XThreadPostJob) do
+      post retry_post_admin_x_thread_path(@thread), as: :json
+    end
+
+    assert_response :success
+    @thread.reload
+    assert_equal "posting", @thread.status
+    assert_nil @thread.last_error
+  end
+
+  test "retry_post rejects draft thread" do
+    assert_equal "draft", @thread.status
+
+    post retry_post_admin_x_thread_path(@thread), as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "Only failed threads can be retried"
+  end
+
+  test "retry_post rejects posted thread" do
+    @thread.update_columns(status: "posted", posted_at: Time.current)
+
+    post retry_post_admin_x_thread_path(@thread), as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "Only failed threads can be retried"
+  end
+
+  # ─── Single Mode ──────────────────────────────────────────────
+
+  test "quick_compose sets posting_mode to single" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Single mode tweet", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    post quick_compose_admin_x_threads_path, params: { post_id: posts(:published_post).id }, as: :json
+
+    assert_response :created
+    json = JSON.parse(response.body)
+    assert_equal "single", json["thread"]["posting_mode"]
+    assert_equal 1, json["thread"]["tweets"].length
+  end
+
+  test "regenerate for single mode is synchronous" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Regenerated single tweet", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    @thread.update_columns(posting_mode: "single")
+
+    assert_no_enqueued_jobs(only: XThreadDesignJob) do
+      post regenerate_admin_x_thread_path(@thread, format: :json)
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generated", json["thread"]["generation_status"]
+    assert_equal 1, json["thread"]["tweets"].length
+    assert_includes json["thread"]["tweets"][0]["text"], "Regenerated single tweet"
+  end
+
+  test "update_posting_mode to single composes synchronously" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Switched to single", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    assert_no_enqueued_jobs(only: [XThreadDesignJob, XThreadAutoDesignJob]) do
+      patch update_posting_mode_admin_x_thread_path(@thread), params: { posting_mode: "single" }, as: :json
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "single", json["thread"]["posting_mode"]
+    assert_equal 1, json["thread"]["tweets"].length
+    assert_equal "generated", json["thread"]["generation_status"]
+  end
+
+  test "update_posting_mode restores cached tweets without regeneration" do
+    # Start with auto mode and some tweets
+    auto_tweets = [{ "position" => 0, "text" => "Auto tweet 1" }, { "position" => 1, "text" => "Auto tweet 2" }]
+    @thread.update!(tweets: auto_tweets, posting_mode: "auto")
+
+    # Swap to manual — should cache auto tweets and enqueue generation
+    patch update_posting_mode_admin_x_thread_path(@thread), params: { posting_mode: "manual" }, as: :json
+    assert_response :success
+
+    # Record job count after first swap
+    jobs_before = enqueued_jobs.size
+
+    # Now swap back to auto — should restore cached auto tweets, no NEW job enqueued
+    patch update_posting_mode_admin_x_thread_path(@thread), params: { posting_mode: "auto" }, as: :json
+
+    assert_response :success
+    assert_equal jobs_before, enqueued_jobs.size, "No new jobs should be enqueued when restoring cached tweets"
+    json = JSON.parse(response.body)
+    assert_equal "auto", json["thread"]["posting_mode"]
+    assert_equal 2, json["thread"]["tweets"].length
+    assert_equal "Auto tweet 1", json["thread"]["tweets"][0]["text"]
+  end
+
+  test "update_posting_mode handles old array alt_tweets gracefully" do
+    # Simulate old array-format alt_tweets (pre-hash migration)
+    @thread.update_columns(alt_tweets: [{ "position" => 0, "text" => "old format" }].to_json)
+
+    assert_enqueued_with(job: XThreadAutoDesignJob) do
+      patch update_posting_mode_admin_x_thread_path(@thread), params: { posting_mode: "manual" }, as: :json
+    end
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "manual", json["thread"]["posting_mode"]
+    # Old array format should be treated as cache miss — generating
+    assert_equal "generating", json["thread"]["generation_status"]
+  end
+
+  test "regenerate single mode error renders JSON error" do
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("Sonnet timeout"))
+    @thread.update_columns(posting_mode: "single")
+
+    post regenerate_admin_x_thread_path(@thread, format: :json)
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "Regeneration failed"
+  end
+
+  test "update saves max_tweet_chars and target_tweet_count" do
+    patch admin_x_thread_path(@thread, format: :json), params: {
+      x_thread: { max_tweet_chars: 200, target_tweet_count: 5 }
+    }
+
+    assert_response :success
+    @thread.reload
+    assert_equal 200, @thread.max_tweet_chars
+    assert_equal 5, @thread.target_tweet_count
+  end
+
+  test "regenerate for single mode respects max_tweet_chars" do
+    @thread.update_columns(posting_mode: "single", max_tweet_chars: 200)
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: '{"tweet_text": "Short tweet", "strategy": "custom"}',
+      tool_use: nil,
+      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
+    })
+
+    post regenerate_admin_x_thread_path(@thread, format: :json)
+
+    assert_response :success
+    @thread.reload
+    assert_equal "generated", @thread.generation_status
+    assert_equal 200, @thread.max_tweet_chars
+    assert_equal 1, @thread.tweets.length
+  end
+
+  test "update_posting_mode to single with LLM error renders JSON error and sets failed status" do
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("API timeout"))
+    @thread.update_columns(posting_mode: "auto", generation_status: "generated")
+
+    patch update_posting_mode_admin_x_thread_path(@thread, format: :json), params: { posting_mode: "single" }
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "Mode switch failed"
+    @thread.reload
+    assert_equal "failed", @thread.generation_status
+    assert_equal "single", @thread.posting_mode
   end
 
   private

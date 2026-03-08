@@ -57,6 +57,7 @@ const createMockThread = (overrides = {}) => ({
   ],
   status: 'draft',
   direction: null,
+  target_account: 'personal',
   scheduled_at: null,
   posted_at: null,
   generation_status: 'generated',
@@ -70,11 +71,33 @@ const createMockThread = (overrides = {}) => ({
   error_count: 0,
   atoms: [],
   avatar_url: null,
+  alt_tweets: null,
+  post_to_org: false,
+  org_status: null,
+  org_thread_url: null,
+  org_last_error: null,
+  stale: false,
   posting_mode: 'auto',
+  max_tweet_chars: null,
+  target_tweet_count: null,
   created_at: '2026-02-22T00:00:00Z',
   updated_at: '2026-02-22T00:00:00Z',
   ...overrides,
 });
+
+// Mock thread list response for by_post endpoint
+const createMockThreadList = (thread: ReturnType<typeof createMockThread>) => ([{
+  id: thread.id,
+  target_account: thread.target_account,
+  status: thread.status,
+  generation_status: thread.generation_status,
+  posting_mode: thread.posting_mode,
+  tweet_count: thread.tweets.length,
+  first_tweet_preview: thread.tweets[0]?.text?.slice(0, 80) || null,
+  thread_url: thread.thread_url,
+  posted_at: thread.posted_at,
+  created_at: thread.created_at,
+}]);
 
 const mockXConnectionConnected = {
   connected: true,
@@ -175,17 +198,31 @@ describe('XThreadDesigner', () => {
     );
   }
 
+  const mockOrgConnection = {
+    connected: false, has_valid_token: false, avatar_url: null,
+    username: null, display_name: null, char_limit: 280, account_url: '/account',
+  };
+
   // Helper to render with the initial fetch mocked
+  // Mocks two fetches: 1) by_post (thread list), 2) thread show (thread detail)
   async function renderDesigner(threadOverrides = {}, xConnection = mockXConnectionConnected) {
     const thread = createMockThread(threadOverrides);
-    vi.mocked(fetch).mockResolvedValueOnce(mockFetchResponse({ thread, x_connection: xConnection }) as Response);
+    const threadList = createMockThreadList(thread);
+    // First fetch: by_post endpoint
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ threads: threadList, x_connection: xConnection, org_connection: mockOrgConnection }) as Response
+    );
+    // Second fetch: thread show endpoint
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ thread, x_connection: xConnection, org_connection: mockOrgConnection }) as Response
+    );
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
 
     let result: ReturnType<typeof render>;
     await act(async () => {
       result = render(
-        <XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />
+        <XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />
       );
     });
 
@@ -198,7 +235,7 @@ describe('XThreadDesigner', () => {
     vi.mocked(fetch).mockReturnValueOnce(new Promise(() => {})); // never resolves
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
-    render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+    render(<XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />);
 
     expect(screen.getByText('Loading thread...')).toBeInTheDocument();
   });
@@ -209,17 +246,25 @@ describe('XThreadDesigner', () => {
     expect(screen.getByText('Thread Designer')).toBeInTheDocument();
     expect(screen.getByText('SF Housing Bill Passes Committee')).toBeInTheDocument();
     expect(screen.getByText('Draft')).toBeInTheDocument();
-    expect(screen.getByText('3 tweets')).toBeInTheDocument();
+    // "3 tweets" appears in both sidebar list and main header — just verify at least one
+    expect(screen.getAllByText('3 tweets').length).toBeGreaterThanOrEqual(1);
   });
 
   it('shows error state on fetch failure', async () => {
+    const thread = createMockThread();
+    const threadList = createMockThreadList(thread);
+    // by_post succeeds
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ threads: threadList, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    );
+    // thread show fails
     vi.mocked(fetch).mockResolvedValueOnce(
       mockFetchResponse({}, 500) as Response
     );
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+      render(<XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />);
     });
 
     expect(screen.getByText('Failed to load thread')).toBeInTheDocument();
@@ -481,7 +526,7 @@ describe('XThreadDesigner', () => {
     });
 
     await waitFor(() => {
-      expect(window.confirm).toHaveBeenCalledWith('Post this thread to X now?');
+      expect(window.confirm).toHaveBeenCalledWith('Post this thread to X as @garrytan now?');
       expect(fetch).toHaveBeenCalledWith(
         '/admin/x_threads/1/post_now.json',
         expect.objectContaining({ method: 'POST' })
@@ -958,12 +1003,17 @@ describe('XThreadDesigner', () => {
       tweet_url: 'https://x.com/sfstandard/status/123',
     };
 
-    // Mock: 1) thread load, then use mockImplementation for subsequent calls
-    vi.mocked(fetch).mockResolvedValueOnce(mockFetchResponse({ thread: baseThread }) as Response);
+    // Mock: 1) by_post, 2) thread load, then use mockImplementation for subsequent calls
+    const threadList = createMockThreadList(baseThread);
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ threads: threadList, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({ thread: baseThread, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    );
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+      render(<XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />);
     });
 
     // Mock fetch for the preview endpoint
@@ -1006,16 +1056,19 @@ describe('XThreadDesigner', () => {
       ],
     });
 
-    // Mock: 1) thread load, 2) preview fetch
+    // Mock: 1) by_post, 2) thread load, 3) preview fetch
+    const threadListData = createMockThreadList(threadWithUrlInText);
     vi.mocked(fetch).mockResolvedValueOnce(
-      mockFetchResponse({ thread: threadWithUrlInText }) as Response
+      mockFetchResponse({ threads: threadListData, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithUrlInText, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
     ).mockResolvedValueOnce(
       mockFetchResponse({ found: true, author_username: 'test', author_name: 'Test', text: 'Test tweet' }) as Response
     );
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+      render(<XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />);
     });
 
     // Preview should be visible
@@ -1053,16 +1106,19 @@ describe('XThreadDesigner', () => {
       tweet_url: 'https://x.com/sfstandard/status/456',
     };
 
-    // Set up mocks in order: 1) thread load, 2) preview fetch
+    // Set up mocks: 1) by_post, 2) thread load, 3) preview fetch
+    const threadListData2 = createMockThreadList(threadWithQuote);
     vi.mocked(fetch).mockResolvedValueOnce(
-      mockFetchResponse({ thread: threadWithQuote }) as Response
+      mockFetchResponse({ threads: threadListData2, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithQuote, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
     ).mockResolvedValueOnce(
       mockFetchResponse(previewResponse) as Response
     );
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+      render(<XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />);
     });
 
     // Preview should auto-fetch and show
@@ -1084,17 +1140,20 @@ describe('XThreadDesigner', () => {
         baseThread.tweets[2],
       ],
     });
+    const threadList = createMockThreadList(threadWithQuote);
 
-    // Set up mocks: 1) thread load, 2) preview fetch (not found)
+    // Set up mocks: 1) by_post, 2) thread load, 3) preview fetch (not found)
     vi.mocked(fetch).mockResolvedValueOnce(
-      mockFetchResponse({ thread: threadWithQuote }) as Response
+      mockFetchResponse({ threads: threadList, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithQuote, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
     ).mockResolvedValueOnce(
       mockFetchResponse({ found: false }) as Response
     );
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+      render(<XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />);
     });
 
     await waitFor(() => {
@@ -1115,10 +1174,13 @@ describe('XThreadDesigner', () => {
         baseThread.tweets[2],
       ],
     });
+    const threadList = createMockThreadList(threadWithQuote);
 
-    // Set up mocks: 1) thread load, 2) preview fetch
+    // Set up mocks: 1) by_post, 2) thread load, 3) preview fetch
     vi.mocked(fetch).mockResolvedValueOnce(
-      mockFetchResponse({ thread: threadWithQuote }) as Response
+      mockFetchResponse({ threads: threadList, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    ).mockResolvedValueOnce(
+      mockFetchResponse({ thread: threadWithQuote, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
     ).mockResolvedValueOnce(
       mockFetchResponse({
         found: true,
@@ -1130,7 +1192,7 @@ describe('XThreadDesigner', () => {
 
     const { XThreadDesigner } = await import('../XThreadDesigner');
     await act(async () => {
-      render(<XThreadDesigner threadUrl="/admin/x_threads/1.json" csrfToken={mockCsrfToken} />);
+      render(<XThreadDesigner postId={10} initialThreadId={1} csrfToken={mockCsrfToken} />);
     });
 
     // Wait for preview to load
@@ -1266,7 +1328,7 @@ describe('XThreadDesigner', () => {
     });
 
     // Confirm was called
-    expect(window.confirm).toHaveBeenCalledWith('Post this thread to X now?');
+    expect(window.confirm).toHaveBeenCalledWith('Post this thread to X as @garrytan now?');
 
     // But no POST to post_now should have been made
     const postNowCalls = vi.mocked(fetch).mock.calls.filter(([url]) =>
@@ -1625,7 +1687,8 @@ describe('XThreadDesigner', () => {
   it('shows warning with link to /account when X disconnected', async () => {
     await renderDesigner({}, mockXConnectionDisconnected);
 
-    const link = screen.getByText('Connect X account');
+    // ConnectionStatus renders "Connect X" for disconnected personal target
+    const link = screen.getByText(/Connect X/);
     expect(link).toBeInTheDocument();
     expect(link).toHaveAttribute('href', '/account');
   });
@@ -1641,7 +1704,7 @@ describe('XThreadDesigner', () => {
   it('does not show X connection warning when connected', async () => {
     await renderDesigner({}, mockXConnectionConnected);
 
-    expect(screen.queryByText('Connect X account')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Connect X/)).not.toBeInTheDocument();
   });
 
   // ─── Avatar rendering ─────────────────────────────────────────
@@ -1681,16 +1744,17 @@ describe('XThreadDesigner', () => {
   it('shows display name and @username in sidebar when connected', async () => {
     await renderDesigner({}, mockXConnectionConnected);
 
+    // ConnectionStatus shows display_name and @username
     expect(screen.getByText('Garry Tan')).toBeInTheDocument();
-    expect(screen.getByText('@garrytan')).toBeInTheDocument();
+    expect(screen.getAllByText('@garrytan').length).toBeGreaterThanOrEqual(1);
   });
 
-  it('falls back to "Connected" when display_name is null', async () => {
+  it('falls back to label when display_name is null', async () => {
     const noNameConnection = { ...mockXConnectionConnected, username: null, display_name: null };
     await renderDesigner({}, noNameConnection);
 
-    expect(screen.getByText('Connected')).toBeInTheDocument();
-    expect(screen.queryByText('@')).not.toBeInTheDocument();
+    // ConnectionStatus falls back to generic label when display_name and username are null
+    expect(screen.getAllByText('Personal account').length).toBeGreaterThanOrEqual(1);
   });
 
   // ─── Dynamic character limits ───────────────────────────────
@@ -1755,7 +1819,7 @@ describe('XThreadDesigner', () => {
 
     // Sidebar content now visible in overlay
     await waitFor(() => {
-      expect(screen.getByText('X Account')).toBeInTheDocument();
+      expect(screen.getByText('Target Account')).toBeInTheDocument();
     });
   });
 
@@ -1787,5 +1851,73 @@ describe('XThreadDesigner', () => {
 
     expect(screen.getByTestId('posting-sidebar')).toBeInTheDocument();
     expect(screen.queryByTestId('mobile-action-bar')).not.toBeInTheDocument();
+  });
+
+  // ─── Delete thread selects next with loading state ────────
+
+  it('shows loading state after deleting current thread and selecting next', async () => {
+    await renderDesigner();
+
+    // Verify initial thread is loaded (text appears in both sidebar and editor)
+    expect(screen.getByTestId('tweet-textarea-0')).toHaveValue('This is a banger opener 🧵');
+
+    const nextThread = createMockThread({ id: 2, tweets: [
+      { position: 0, text: 'Next thread tweet', media_content_media_ids: [], media: [], quote_tweet_url: null, card_url: null, x_tweet_id: null, posted_at: null },
+    ]});
+    const nextThreadList = createMockThreadList(nextThread);
+
+    // Mock window.confirm to auto-accept
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    // Mock: 1) DELETE succeeds, 2) fetchThreadList returns next thread, 3) fetchThread never resolves (to catch loading state)
+    mockApiSuccess({});
+    vi.mocked(fetch).mockResolvedValueOnce(
+      mockFetchResponse({ threads: nextThreadList, x_connection: mockXConnectionConnected, org_connection: mockOrgConnection }) as Response
+    );
+    vi.mocked(fetch).mockReturnValueOnce(new Promise(() => {})); // fetchThread hangs — loading stays true
+
+    // Hover to reveal delete button, then click it
+    const sidebarItem = screen.getByTestId('thread-entry-1');
+    fireEvent.mouseEnter(sidebarItem);
+    const deleteButton = screen.getByTestId('delete-thread-1');
+    await act(async () => {
+      fireEvent.click(deleteButton);
+    });
+
+    // While fetchThread is pending, loading state should be shown
+    expect(screen.getByText('Loading thread...')).toBeInTheDocument();
+  });
+
+  // ─── Single Post mode (3-mode toggle) ──────────────────────
+
+  it('renders 3-mode toggle with Single Post, Auto Thread, Manual Thread', async () => {
+    await renderDesigner();
+
+    expect(screen.getByTestId('mode-single')).toHaveTextContent('Single Post');
+    expect(screen.getByTestId('mode-auto')).toHaveTextContent('Auto Thread');
+    expect(screen.getByTestId('mode-manual')).toHaveTextContent('Manual Thread');
+  });
+
+  it('hides target_tweet_count input in single mode', async () => {
+    await renderDesigner({ posting_mode: 'single' });
+
+    expect(screen.getByTestId('max-tweet-chars')).toBeInTheDocument();
+    expect(screen.queryByTestId('target-tweet-count')).not.toBeInTheDocument();
+  });
+
+  it('shows Post Now for single and auto modes, hides for manual', async () => {
+    // Auto mode — Post Now visible
+    const { result: result1 } = await renderDesigner({ posting_mode: 'auto' });
+    expect(screen.getByText('Post Now')).toBeInTheDocument();
+    result1.unmount();
+
+    // Single mode — Post Now visible
+    const { result: result2 } = await renderDesigner({ posting_mode: 'single' });
+    expect(screen.getByText('Post Now')).toBeInTheDocument();
+    result2.unmount();
+
+    // Manual mode — Post Now NOT visible
+    await renderDesigner({ posting_mode: 'manual' });
+    expect(screen.queryByText('Post Now')).not.toBeInTheDocument();
   });
 });

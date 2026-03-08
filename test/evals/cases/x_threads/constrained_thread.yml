@@ -1,0 +1,30 @@
+name: constrained_thread
+description: |
+  Tests thread generation with target_tweet_count=4.
+  Verifies the LLM respects the exact tweet count constraint
+  passed through the prompt and CreateThreadTool validation.
+
+fixture_name: post_housing_policy
+posting_mode: auto
+target_tweet_count: 4
+
+expectations:
+  - type: has_tweets
+    min_count: 4
+    max_count: 4
+
+  - type: char_limits
+
+  - type: link_in_last_tweet
+
+  - type: no_quote_tweets
+
+  - type: no_at_mentions
+
+  - type: quality_check
+    criteria:
+      hook_quality: 0.5
+      thread_coherence: 0.6
+      voice_fidelity: 0.5
+      engagement_potential: 0.4
+      no_ai_tells: 0.7

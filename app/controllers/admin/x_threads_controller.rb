@@ -6,7 +6,7 @@ class Admin::XThreadsController < Admin::BaseController
     :show, :update, :destroy,
     :regenerate, :edit_tweet, :generation_status,
     :upload_media, :schedule, :unschedule, :post_now,
-    :mine_atoms, :assemble, :reset_to_draft, :update_posting_mode
+    :mine_atoms, :assemble, :reset_to_draft, :update_posting_mode, :retry_post
   ]
 
   def index
@@ -25,10 +25,7 @@ class Admin::XThreadsController < Admin::BaseController
     post = find_post_from_params
     return render json: { error: "Post not found" }, status: :not_found unless post
 
-    # Supersede any existing non-failed thread so the unique partial index allows a new one
-    post.x_threads.where.not(generation_status: "failed").update_all(
-      generation_status: "failed", last_error: "Superseded by new thread design"
-    )
+    target = params[:target_account] || "personal"
 
     x_thread = XThread.create!(
       post: post,
@@ -36,9 +33,12 @@ class Admin::XThreadsController < Admin::BaseController
       tweets: [],
       direction: params[:direction],
       posting_mode: params[:posting_mode] || "auto",
+      target_account: target,
       generation_status: "generating",
       generation_started_at: Time.current
     )
+
+    Rails.logger.info "[XThreads] Created thread #{x_thread.id} for Post##{post.id} targeting #{target}"
 
     # Auto-design: mine all atoms and assemble with Opus 4.6 + thinking
     XThreadAutoDesignJob.perform_later(x_thread.id, direction: params[:direction])
@@ -50,27 +50,24 @@ class Admin::XThreadsController < Admin::BaseController
   end
 
   # Quick-compose: generate a single tweet for a post using LLM, create an XThread.
-  # Used by the "Post to X" button on the admin edit page.
+  # Used by the "+ New Post" button in Thread Designer sidebar.
   def quick_compose
     post = find_post_from_params
     return render json: { error: "Post not found" }, status: :not_found unless post
 
-    # Supersede existing threads
-    post.x_threads.where.not(generation_status: "failed").update_all(
-      generation_status: "failed", last_error: "Superseded by quick compose"
-    )
-
-    tweet_text = XTweetComposerService.new(post).compose!
-    full_text = "#{tweet_text}\n\n#{post.article_url}"
+    target = params[:target_account] || "personal"
 
     x_thread = XThread.create!(
       post: post,
       created_by: current_user,
-      tweets: [{ "position" => 0, "text" => full_text }],
+      tweets: [],
+      target_account: target,
+      posting_mode: "single",
       auto_approve_post: !post.published?,
-      generation_status: "generated"
+      generation_status: "generating"
     )
 
+    compose_single_tweet!(x_thread)
     render_thread_json(x_thread, status: :created)
   rescue => e
     Rails.logger.error "[quick_compose] Failed for Post##{params[:post_id]}: #{e.class}: #{e.message}"
@@ -88,6 +85,7 @@ class Admin::XThreadsController < Admin::BaseController
   end
 
   def destroy
+    Rails.logger.info "[XThreads] Destroyed thread #{@x_thread.id} (post_id=#{@x_thread.post_id}, target=#{@x_thread.target_account}) by User##{current_user.id}"
     @x_thread.destroy!
 
     respond_to do |format|
@@ -96,16 +94,23 @@ class Admin::XThreadsController < Admin::BaseController
     end
   end
 
-  # Full thread regeneration (Opus, agentic)
+  # Full thread regeneration (Opus agentic for threads, Sonnet sync for single posts)
   def regenerate
-    @x_thread.update!(
-      direction: params[:direction].presence || @x_thread.direction,
-      generation_status: "generating",
-      generation_started_at: Time.current
-    )
-    XThreadDesignJob.perform_later(@x_thread.id, direction: @x_thread.direction)
+    if @x_thread.single_mode?
+      compose_single_tweet!(@x_thread)
+    else
+      @x_thread.update!(
+        direction: params[:direction].presence || @x_thread.direction,
+        generation_status: "generating",
+        generation_started_at: Time.current
+      )
+      XThreadDesignJob.perform_later(@x_thread.id, direction: @x_thread.direction)
+    end
 
     render_thread_json(@x_thread.reload)
+  rescue => e
+    Rails.logger.error "[regenerate] Failed for XThread##{@x_thread.id}: #{e.class}: #{e.message}"
+    render json: { error: "Regeneration failed. Try again." }, status: :unprocessable_entity
   end
 
   # Single-tweet operations: regenerate, rewrite_to_fit, split
@@ -137,7 +142,7 @@ class Admin::XThreadsController < Admin::BaseController
     render json: {
       generation_status: @x_thread.generation_status || "idle",
       thread: @x_thread.as_json_for_editor,
-      x_connection: x_connection_status(conn)
+      x_connection: connection_status(conn)
     }
   end
 
@@ -192,10 +197,54 @@ class Admin::XThreadsController < Admin::BaseController
       return render json: { error: "Manual mode threads cannot be posted via API — copy and post manually" }, status: :unprocessable_entity
     end
 
-    attrs = { posted_by: current_user }
-    attrs[:post_to_org] = ActiveModel::Type::Boolean.new.cast(params[:post_to_org]) unless params[:post_to_org].nil?
-    @x_thread.update!(attrs)
+    # Block org threads when org connection is missing or broken
+    if @x_thread.org?
+      org_conn = XThread.org_social_connection
+      unless org_conn&.active? && (org_conn.access_token.present? || org_conn.refresh_token.present?)
+        connect_url = garrys_list_org_url
+        return render json: {
+          error: "Cannot post to @garryslist — org X account is not connected or token is expired. Reconnect on the organization admin page.",
+          connect_url: connect_url
+        }, status: :unprocessable_entity
+      end
+    end
+
+    @x_thread.update!(posted_by: current_user)
     @x_thread.post_now!
+    XThreadPostJob.perform_later(@x_thread.id)
+
+    # Cross-post to org account if requested (non-blocking — personal thread always posts)
+    org_cross_post_error = nil
+    if params[:also_post_to_org] && !@x_thread.org?
+      org_conn = XThread.org_social_connection
+      if org_conn&.active? && (org_conn.access_token.present? || org_conn.refresh_token.present?)
+        org_thread = XThread.create!(
+          post: @x_thread.post,
+          created_by: current_user,
+          posted_by: current_user,
+          tweets: @x_thread.tweets.deep_dup,
+          target_account: "org",
+          posting_mode: @x_thread.posting_mode,
+          generation_status: "generated"
+        )
+        org_thread.post_now!
+        XThreadPostJob.perform_later(org_thread.id)
+      else
+        org_cross_post_error = "Personal thread is posting, but org cross-post failed — org X account is not connected or token is expired."
+      end
+    end
+
+    json = render_thread_json_hash(@x_thread.reload)
+    json[:org_cross_post_error] = org_cross_post_error if org_cross_post_error
+    render json: json, status: :ok
+  end
+
+  def retry_post
+    unless @x_thread.failed?
+      return render json: { error: "Only failed threads can be retried" }, status: :unprocessable_entity
+    end
+
+    @x_thread.retry!
     XThreadPostJob.perform_later(@x_thread.id)
     render_thread_json(@x_thread.reload)
   end
@@ -215,16 +264,22 @@ class Admin::XThreadsController < Admin::BaseController
       return render json: { error: "Invalid posting mode: #{new_mode}" }, status: :unprocessable_entity
     end
 
-    old_mode = @x_thread.posting_mode
-    @x_thread.update!(posting_mode: new_mode)
+    @x_thread.swap_posting_mode!(new_mode)
 
-    # Trigger regeneration if mode changed (different prompts needed)
-    if old_mode != new_mode
-      @x_thread.update!(
-        generation_status: "generating",
-        generation_started_at: Time.current
-      )
-      XThreadAutoDesignJob.perform_later(@x_thread.id)
+    # Model sets generation_status="generating" on cache miss.
+    # Controller dispatches the actual generation.
+    if @x_thread.generation_status == "generating"
+      if @x_thread.single_mode?
+        begin
+          compose_single_tweet!(@x_thread)
+        rescue => e
+          Rails.logger.error "[update_posting_mode] compose_single_tweet! failed for XThread##{@x_thread.id}: #{e.class}: #{e.message}"
+          @x_thread.update!(generation_status: "failed", last_error: e.message.truncate(2000))
+          return render json: { error: "Mode switch failed. Try again." }, status: :unprocessable_entity
+        end
+      else
+        XThreadAutoDesignJob.perform_later(@x_thread.id)
+      end
     end
 
     render_thread_json(@x_thread.reload)
@@ -301,20 +356,61 @@ class Admin::XThreadsController < Admin::BaseController
     render_thread_json(@x_thread.reload)
   end
 
+  # JSON list of threads for a post (sidebar)
+  def by_post
+    post = Post.find_by(id: params[:post_id])
+    return render json: { error: "Post not found" }, status: :not_found unless post
+
+    threads = XThread.for_post(post.id).to_a
+    conn = current_user.social_connections.active.personal.x.first
+    org_conn = XThread.org_social_connection
+
+    Rails.logger.info "[XThreads] by_post post_id=#{post.id} returned #{threads.length} threads"
+
+    render json: {
+      threads: threads.map(&:as_json_for_list),
+      x_connection: connection_status(conn),
+      org_connection: connection_status(org_conn, org: true)
+    }
+  end
+
+  # Renders the designer page for a post (no thread required)
+  def designer
+    @post = Post.find_by(id: params[:post_id])
+    unless @post
+      redirect_to admin_posts_path, alert: "Post not found"
+      return
+    end
+
+    @initial_thread = if params[:thread_id].present?
+      XThread.for_post(@post.id).find_by(id: params[:thread_id])
+    else
+      XThread.for_post(@post.id).first
+    end
+
+    render :show
+  end
+
   private
 
   # Renders thread JSON with the current user's X connection status.
   # All JSON endpoints that return thread data should use this helper
   # so the React component always has fresh x_connection info.
   def render_thread_json(x_thread, status: :ok)
+    render json: render_thread_json_hash(x_thread), status: status
+  end
+
+  # Builds the thread JSON hash without rendering — use when you need to
+  # add extra fields (e.g. org_cross_post_error) before rendering.
+  def render_thread_json_hash(x_thread)
     conn = current_user.social_connections.active.personal.x.first
     maybe_backfill_x_user_info(conn)
     org_conn = XThread.org_social_connection
-    render json: {
+    {
       thread: x_thread.as_json_for_editor,
-      x_connection: x_connection_status(conn),
-      org_connection: org_conn ? { connected: true, username: org_conn.username } : { connected: false }
-    }, status: status
+      x_connection: connection_status(conn),
+      org_connection: connection_status(org_conn, org: true)
+    }
   end
 
   # Lazy backfill: fetch verified_type for connections that predate the field.
@@ -328,24 +424,42 @@ class Admin::XThreadsController < Admin::BaseController
     conn.backfill_x_user_info!(token) if token
   end
 
-  def x_connection_status(conn)
+  def connection_status(conn, org: false)
     {
-      connected: conn.present?,
+      connected: conn.present? && conn.active?,
       has_valid_token: conn.present? && (conn.access_token.present? || conn.refresh_token.present?),
       avatar_url: conn&.profile_image_url,
       username: conn&.username,
       display_name: conn&.display_name,
       char_limit: conn&.x_char_limit || 280,
-      account_url: "/account"
+      account_url: org ? garrys_list_org_url : "/account"
     }
+  end
+
+  def garrys_list_org_url
+    org = Organization.garrys_list
+    org ? admin_organization_path(org) : "/account"
   end
 
   def set_x_thread
     @x_thread = XThread.find(params[:id])
   end
 
+  # Synchronous single-tweet compose via Sonnet (~1-2s).
+  # Used by quick_compose, regenerate (single mode), and update_posting_mode (→ single).
+  def compose_single_tweet!(x_thread)
+    max_text = x_thread.max_tweet_chars ? [x_thread.max_tweet_chars - 25, 50].max : nil
+    tweet_text = XTweetComposerService.new(x_thread.post, max_text_chars: max_text).compose!
+    full_text = "#{tweet_text}\n\n#{x_thread.post.article_url}"
+    x_thread.update!(
+      tweets: [{ "position" => 0, "text" => full_text }],
+      generation_status: "generated",
+      generated_at: Time.current
+    )
+  end
+
   def x_thread_params
-    permitted = params.require(:x_thread).permit(:direction, :posting_mode)
+    permitted = params.require(:x_thread).permit(:direction, :posting_mode, :max_tweet_chars, :target_tweet_count)
     # tweets is a JSONB array of hashes — can't use standard strong params
     if params[:x_thread][:tweets].present?
       permitted[:tweets] = params[:x_thread][:tweets].map do |tweet|

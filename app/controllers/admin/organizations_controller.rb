@@ -1,8 +1,9 @@
 class Admin::OrganizationsController < Admin::BaseController
-  before_action :set_organization, only: %i[show edit update destroy]
+  before_action :set_organization, only: %i[show edit update destroy disconnect_x]
 
   def index
-    @organizations = Organization.order(:name)
+    @garrys_list_org = Organization.garrys_list
+    @organizations = Organization.where.not(slug: Organization::GARRYS_LIST_SLUG).order(:name)
 
     # Filter by affinity
     case params[:affinity]
@@ -64,6 +65,16 @@ class Admin::OrganizationsController < Admin::BaseController
   def destroy
     @organization.destroy
     redirect_to admin_organizations_path, notice: "Organization deleted."
+  end
+
+  def disconnect_x
+    conn = @organization.social_connections.active.x.first
+    if conn
+      conn.soft_disconnect!
+      redirect_to admin_organization_path(@organization), notice: "X account @#{conn.username} disconnected."
+    else
+      redirect_to admin_organization_path(@organization), alert: "No X account connected."
+    end
   end
 
   private

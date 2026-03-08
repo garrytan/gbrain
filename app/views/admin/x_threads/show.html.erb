@@ -1,8 +1,11 @@
 <% content_for :fullscreen, true %>
 <% content_for :fullscreen_title, "Thread Designer" %>
+<% post = @post || @x_thread&.post %>
+<% initial_thread = @initial_thread || @x_thread %>
 <div id="x-thread-designer"
      data-react-component="XThreadDesigner"
-     data-thread-url="<%= admin_x_thread_path(@x_thread, format: :json) %>"
+     data-post-id="<%= post&.id %>"
+     data-initial-thread-id="<%= initial_thread&.id %>"
      data-csrf-token="<%= form_authenticity_token %>"
      style="height: 100%;">
 </div>

@@ -20,8 +20,9 @@
 class XTweetComposerService
   MAX_TEXT_CHARS = 255 # 280 total - 23 URL (t.co) - 2 newlines before URL
 
-  def initialize(post)
+  def initialize(post, max_text_chars: nil)
     @post = post
+    @max_text_chars = max_text_chars || MAX_TEXT_CHARS
     @llm = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
   end
 
@@ -50,7 +51,7 @@ class XTweetComposerService
       The article URL will be appended automatically — do NOT include any URL in your tweet text.
 
       ## Character Budget
-      - Your tweet text must be ≤ #{MAX_TEXT_CHARS} characters (the URL is added separately and counts as 23 chars)
+      - Your tweet text must be ≤ #{@max_text_chars} characters (the URL is added separately and counts as 23 chars)
       - URLs in your text count as 23 chars each (t.co wrapping) — but you should NOT include URLs
       - Emojis count as 2 chars each
       - Shorter is punchier. Aim for 80-180 chars when possible.
@@ -86,8 +87,8 @@ class XTweetComposerService
     raise "Empty tweet text from LLM" if tweet_text.blank?
 
     # Validate and truncate if needed
-    if XThread.weighted_char_count(tweet_text) > MAX_TEXT_CHARS
-      Rails.logger.warn "[XTweetComposerService] LLM returned #{XThread.weighted_char_count(tweet_text)} chars, truncating to #{MAX_TEXT_CHARS}"
+    if XThread.weighted_char_count(tweet_text) > @max_text_chars
+      Rails.logger.warn "[XTweetComposerService] LLM returned #{XThread.weighted_char_count(tweet_text)} chars, truncating to #{@max_text_chars}"
       tweet_text = truncate_to_limit(tweet_text)
     end
 
@@ -101,7 +102,7 @@ class XTweetComposerService
     result = ""
     text.each_char do |c|
       char_weight = c.match?(/\p{Emoji_Presentation}|\p{Emoji}\uFE0F/) ? 2 : 1
-      break if XThread.weighted_char_count(result + c) > MAX_TEXT_CHARS
+      break if XThread.weighted_char_count(result + c) > @max_text_chars
       result += c
     end
     result.rstrip

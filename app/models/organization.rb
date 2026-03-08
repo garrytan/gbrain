@@ -1,4 +1,6 @@
 class Organization < ApplicationRecord
+  GARRYS_LIST_SLUG = "garrys-list".freeze
+
   has_many :user_organization_matches, dependent: :destroy
   has_many :interested_users, through: :user_organization_matches, source: :user
   has_many :publications, dependent: :nullify
@@ -10,6 +12,10 @@ class Organization < ApplicationRecord
 
   REGIONS = %w[sf bay_area california national].freeze
   GROUP_TYPES = %w[advocacy pac nonprofit party_club coalition].freeze
+
+  def self.garrys_list
+    find_by(slug: GARRYS_LIST_SLUG)
+  end
 
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true

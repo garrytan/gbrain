@@ -385,6 +385,58 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert conn.disconnected?
   end
 
+  test "disconnect from /account only disconnects personal X, not org" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+    org = organizations(:garrys_list)
+
+    # Admin has both personal and org X connections
+    personal_conn = admin.social_connections.create!(
+      provider: "x", uid: "personal_uid", username: "garrytan",
+      access_token: "personal_tok", refresh_token: "personal_ref",
+      token_expires_at: 2.hours.from_now, verified_at: Time.current
+    )
+    org_conn = org.social_connections.create!(
+      user: admin, provider: "x", uid: "org_uid", username: "garryslist",
+      access_token: "org_tok", refresh_token: "org_ref",
+      token_expires_at: 2.hours.from_now, verified_at: Time.current
+    )
+
+    delete social_auth_disconnect_path(provider: "x")
+    assert_redirected_to account_path
+    assert_equal "X account disconnected.", flash[:notice]
+
+    personal_conn.reload
+    assert personal_conn.disconnected?, "personal connection should be disconnected"
+
+    org_conn.reload
+    refute org_conn.disconnected?, "org connection must NOT be disconnected"
+    assert_equal "org_tok", org_conn.access_token
+  end
+
+  test "disconnect from /account with only org X shows not connected" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+    org = organizations(:garrys_list)
+
+    # Admin has ONLY an org X connection (no personal)
+    org_conn = org.social_connections.create!(
+      user: admin, provider: "x", uid: "org_uid", username: "garryslist",
+      access_token: "org_tok", refresh_token: "org_ref",
+      token_expires_at: 2.hours.from_now, verified_at: Time.current
+    )
+
+    delete social_auth_disconnect_path(provider: "x")
+    assert_redirected_to account_path
+    assert_equal "No X account connected.", flash[:alert]
+
+    org_conn.reload
+    refute org_conn.disconnected?, "org connection must NOT be disconnected"
+    assert_equal "org_tok", org_conn.access_token
+  end
+
   test "disconnect nonexistent provider redirects with alert" do
     sign_in_as(@user)
 
@@ -892,31 +944,156 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Organization not found.", flash[:alert]
   end
 
-  test "GET /auth/x/org/callback redirects non-admin to root with alert" do
-    sign_in_as(@user)
-
-    get social_auth_x_org_callback_path
-    assert_redirected_to root_path
-    assert_equal "Only admins can connect org X accounts.", flash[:alert]
-  end
-
-  test "GET /auth/x/org/callback with error param redirects with error alert" do
+  test "x_org uses existing x_callback redirect_uri (not a separate org callback)" do
     admin = users(:admin_user)
     admin.membership || admin.create_membership!(status: "draft")
     sign_in_as(admin)
+    org = organizations(:garrys_list)
 
-    get social_auth_x_org_callback_path, params: { error: "access_denied" }
+    get social_auth_x_org_path(org_id: org.id)
     assert_response :redirect
-    assert_equal "X org authentication failed: access_denied", flash[:alert]
+    # Must use the standard /auth/x/callback, not a separate /auth/x/org/callback
+    location = response.location
+    callback_param = CGI.parse(URI.parse(location).query)["redirect_uri"]&.first
+    assert_match %r{/auth/x/callback$}, callback_param
+    refute_match %r{/auth/x/org/callback}, callback_param
   end
 
-  test "GET /auth/x/org/callback with invalid state redirects with alert" do
+  test "x_callback with org session creates org social connection" do
     admin = users(:admin_user)
     admin.membership || admin.create_membership!(status: "draft")
     sign_in_as(admin)
+    org = organizations(:garrys_list)
 
-    get social_auth_x_org_callback_path, params: { state: "bad_state", code: "some_code" }
+    # Initiate org flow to set session state
+    get social_auth_x_org_path(org_id: org.id)
+    state = session[:x_oauth_state]
+    assert_equal org.id, session[:x_org_id]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "org_token",
+      "refresh_token" => "org_refresh",
+      "expires_in" => 7200
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "org_uid_123", "username" => "garryslist", "name" => "Garry's List",
+      "profile_image_url" => "https://example.com/gl_avatar.jpg"
+    })
+
+    assert_difference "org.social_connections.count", 1 do
+      get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+    end
+
     assert_response :redirect
-    assert_equal "X org authentication failed: invalid state", flash[:alert]
+    conn = org.social_connections.active.x.first
+    assert_equal "org_uid_123", conn.uid
+    assert_equal "garryslist", conn.username
+    assert_equal "org_token", conn.access_token
+    assert_equal "org_refresh", conn.refresh_token
+    assert_equal admin.id, conn.user_id, "audit trail: connecting admin"
+    assert_equal org.id, conn.organization_id
+  end
+
+  test "x_callback with org session soft-disconnects existing org X connection" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+    org = organizations(:garrys_list)
+
+    # Create an existing org X connection
+    old_conn = org.social_connections.create!(
+      user: admin, provider: "x", uid: "old_uid", username: "old_account",
+      access_token: "old_token", refresh_token: "old_refresh",
+      token_expires_at: 1.hour.from_now, verified_at: Time.current
+    )
+
+    get social_auth_x_org_path(org_id: org.id)
+    state = session[:x_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "new_token", "refresh_token" => "new_refresh", "expires_in" => 7200
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "new_uid", "username" => "garryslist", "name" => "Garry's List",
+      "profile_image_url" => "https://example.com/avatar.jpg"
+    })
+
+    get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+
+    old_conn.reload
+    assert old_conn.disconnected_at.present?, "old connection should be soft-disconnected"
+    new_conn = org.social_connections.active.x.first
+    assert_equal "new_uid", new_conn.uid
+    assert_equal "garryslist", new_conn.username
+  end
+
+  test "reconnecting personal X does NOT disconnect org X connection" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+    org = organizations(:garrys_list)
+
+    # Admin has an active org X connection
+    org_conn = org.social_connections.create!(
+      user: admin, provider: "x", uid: "org_uid", username: "garryslist",
+      access_token: "org_token", refresh_token: "org_refresh",
+      token_expires_at: 2.hours.from_now, verified_at: Time.current
+    )
+
+    # Admin also has an active personal X connection
+    personal_conn = admin.social_connections.create!(
+      provider: "x", uid: "personal_uid", username: "garrytan",
+      access_token: "personal_token", refresh_token: "personal_refresh",
+      token_expires_at: 2.hours.from_now, verified_at: Time.current
+    )
+
+    # Now reconnect the personal account
+    get social_auth_x_path
+    state = session[:x_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "new_personal_token",
+      "refresh_token" => "new_personal_refresh",
+      "expires_in" => 7200
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "new_personal_uid", "username" => "garrytan_new", "name" => "Garry Tan"
+    })
+
+    get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+
+    # Personal connection should be soft-disconnected and replaced
+    personal_conn.reload
+    assert personal_conn.disconnected?, "old personal connection should be disconnected"
+
+    new_personal = admin.social_connections.active.personal.x.first
+    assert_equal "new_personal_uid", new_personal.uid
+
+    # Org connection must still be active and untouched
+    org_conn.reload
+    refute org_conn.disconnected?, "org connection must NOT be disconnected by personal reconnect"
+    assert_equal "org_token", org_conn.access_token
+    assert_equal "org_refresh", org_conn.refresh_token
+  end
+
+  test "x_callback clears x_org_id from session after org flow" do
+    admin = users(:admin_user)
+    admin.membership || admin.create_membership!(status: "draft")
+    sign_in_as(admin)
+    org = organizations(:garrys_list)
+
+    get social_auth_x_org_path(org_id: org.id)
+    state = session[:x_oauth_state]
+
+    SocialAuthController.any_instance.stubs(:exchange_x_code).returns({
+      "access_token" => "tok", "refresh_token" => "ref", "expires_in" => 7200
+    })
+    SocialAuthController.any_instance.stubs(:fetch_x_user_info).returns({
+      "id" => "uid", "username" => "garryslist", "name" => "GL",
+      "profile_image_url" => "https://example.com/a.jpg"
+    })
+
+    get social_auth_x_callback_path, params: { code: "auth_code", state: state }
+    assert_nil session[:x_org_id], "x_org_id should be cleared after callback"
   end
 end
