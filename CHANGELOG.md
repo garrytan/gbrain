@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.3.1] - 2026-03-08
+
+### Changed
+- **Plan review skills** — `/plan-exit-review` and `/plan-mega-review` now enforce one AskUserQuestion per issue (no batching), mandatory recommendation with WHY reasoning, and individual TODO presentation with pros/cons and action options. BIG CHANGE cap raised from 4 to 8 issues per section. SMALL CHANGE batch now requires recommendation+WHY format.
+
 ## [1.16.3.0] - 2026-03-08
 
 ### Fixed
