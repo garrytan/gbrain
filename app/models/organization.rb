@@ -13,8 +13,19 @@ class Organization < ApplicationRecord
   REGIONS = %w[sf bay_area california national].freeze
   GROUP_TYPES = %w[advocacy pac nonprofit party_club coalition].freeze
 
+  # Memoizes the org ID to avoid repeated slug lookups while keeping
+  # associations fresh (re-fetches record by PK each call).
   def self.garrys_list
-    find_by(slug: GARRYS_LIST_SLUG)
+    @garrys_list_id ||= find_by(slug: GARRYS_LIST_SLUG)&.id
+    return nil unless @garrys_list_id
+    find(@garrys_list_id)
+  rescue ActiveRecord::RecordNotFound
+    @garrys_list_id = nil
+    nil
+  end
+
+  def self.reset_garrys_list_cache!
+    @garrys_list_id = nil
   end
 
   validates :name, presence: true

@@ -818,6 +818,26 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_includes json["error"], "Only failed threads can be retried"
   end
 
+  test "retry_post rejects failed thread with failed generation" do
+    @thread.update_columns(status: "failed", generation_status: "failed", last_error: "Generation error")
+
+    post retry_post_admin_x_thread_path(@thread), as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "not successfully generated"
+  end
+
+  test "retry_post rejects failed thread with nil generation_status" do
+    @thread.update_columns(status: "failed", generation_status: nil, last_error: "Unknown error")
+
+    post retry_post_admin_x_thread_path(@thread), as: :json
+
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "not successfully generated"
+  end
+
   # ─── Single Mode ──────────────────────────────────────────────
 
   test "quick_compose sets posting_mode to single" do

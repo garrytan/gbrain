@@ -1,4 +1,4 @@
-class CreateGarrysListOrganization < ActiveRecord::Migration[8.0]
+class CreateGarrysListOrganization < ActiveRecord::Migration[8.1]
   def up
     org = Organization.find_or_create_by!(slug: "garrys-list") do |o|
       o.name = "Garry's List"

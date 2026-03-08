@@ -327,44 +327,29 @@ class XThread < ApplicationRecord
   # Compact serializer for sidebar thread list (no stale? to avoid N+1).
   def as_json_for_list
     first_tweet = tweets&.first
-    {
-      id: id,
-      target_account: target_account,
-      status: status,
-      generation_status: generation_status,
-      posting_mode: posting_mode,
+    base_thread_json.merge(
       tweet_count: tweets&.length || 0,
-      first_tweet_preview: first_tweet&.dig("text")&.truncate(80),
-      thread_url: thread_url,
-      posted_at: posted_at&.iso8601,
-      created_at: created_at.iso8601
-    }
+      first_tweet_preview: first_tweet&.dig("text")&.truncate(80)
+    )
   end
 
   def as_json_for_editor
-    {
-      id: id,
+    base_thread_json.merge(
       post_id: post_id,
       post_title: post.title,
       post_url: "/admin/posts/#{post.to_param}",
       tweets: tweets_with_resolved_media,
-      status: status,
       direction: direction,
-      target_account: target_account,
       scheduled_at: scheduled_at&.iso8601,
-      posted_at: posted_at&.iso8601,
-      generation_status: generation_status,
       generation_response: generation_response,
       generation_prompt: generation_prompt,
       tool_call_log: tool_call_log,
       generated_at: generated_at&.iso8601,
       root_tweet_id: root_tweet_id,
-      thread_url: thread_url,
       last_error: last_error,
       error_count: error_count,
       atoms: atoms,
       avatar_url: posting_avatar_url,
-      posting_mode: posting_mode,
       alt_tweets: alt_tweets,
       max_tweet_chars: max_tweet_chars,
       target_tweet_count: target_tweet_count,
@@ -373,9 +358,8 @@ class XThread < ApplicationRecord
       org_thread_url: org_thread_url,
       org_last_error: org_last_error,
       stale: stale?,
-      created_at: created_at.iso8601,
       updated_at: updated_at.iso8601
-    }
+    )
   end
 
   # Org's active X social connection (for posting as @garryslist).
@@ -387,6 +371,20 @@ class XThread < ApplicationRecord
   end
 
   private
+
+  # Shared fields between as_json_for_list and as_json_for_editor.
+  def base_thread_json
+    {
+      id: id,
+      target_account: target_account,
+      status: status,
+      generation_status: generation_status,
+      posting_mode: posting_mode,
+      thread_url: thread_url,
+      posted_at: posted_at&.iso8601,
+      created_at: created_at.iso8601
+    }
+  end
 
   # Instance-level accessor for the org social connection.
   def find_org_social_connection

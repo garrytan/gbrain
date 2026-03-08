@@ -218,6 +218,9 @@ class Admin::XThreadsController < Admin::BaseController
     if params[:also_post_to_org] && !@x_thread.org?
       org_conn = XThread.org_social_connection
       if org_conn&.active? && (org_conn.access_token.present? || org_conn.refresh_token.present?)
+        # TODO: Org thread gets a verbatim copy of personal thread content.
+        # Should regenerate with org-appropriate framing (remove @garrytan-specific
+        # language, first-person references). Depends on per-account voice profiles.
         org_thread = XThread.create!(
           post: @x_thread.post,
           created_by: current_user,
@@ -242,6 +245,10 @@ class Admin::XThreadsController < Admin::BaseController
   def retry_post
     unless @x_thread.failed?
       return render json: { error: "Only failed threads can be retried" }, status: :unprocessable_entity
+    end
+
+    unless @x_thread.generated?
+      return render json: { error: "Thread was not successfully generated — regenerate before retrying" }, status: :unprocessable_entity
     end
 
     @x_thread.retry!

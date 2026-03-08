@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.2.1] - 2026-03-08
+
+### Fixed
+- **retry_post guard** — Block retry on threads that failed during generation (not posting) to prevent posting empty/corrupt content. Checks `generation_status == "generated"` before allowing retry.
+- **Organization.garrys_list memoization** — Cache the org ID to avoid repeated `find_by(slug:)` queries on every thread render. Re-fetches record by PK to keep associations fresh.
+- **Migration version consistency** — Fixed `CreateGarrysListOrganization` using `Migration[8.0]` instead of `[8.1]`.
+
+### Changed
+- **DRY thread serialization** — Extracted shared fields from `as_json_for_list` and `as_json_for_editor` into `base_thread_json` private method.
+- **TODO: org cross-post content adaptation** — Added TODO comment and TODOS.md entry for future org-appropriate content regeneration when cross-posting.
+
 ## [1.16.2.0] - 2026-03-08
 
 ### Added
