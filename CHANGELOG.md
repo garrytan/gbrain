@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.4.0] - 2026-03-08
+
+### Added
+- `/retro` Claude Code skill — engineering retrospective from git history with persistent history tracking, streak counter, tweetable summary, focus score, and compare mode
+- Persistent retro history in `.context/retros/` (JSON snapshots with sequence-numbered filenames)
+- macOS-compatible grep commands (replaced GNU-only `grep -oP` with portable `grep -oE`)
+
 ## [1.16.3.3] - 2026-03-08
 
 ### Fixed
