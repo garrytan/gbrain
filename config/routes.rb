@@ -451,27 +451,37 @@ Rails.application.routes.draw do
         post :invite
         post :reset_invitation
         patch :campaign_settings
-        patch :update_drip_templates
         post :batch_invite_above_threshold
-        post :retry_failed
-        post :backfill_invitations
         patch :update_invitation_status
+      end
+      resources :email_runs, controller: "event_email_runs", only: [:index, :show, :create] do
+        member do
+          get :generation_status
+          post :send_queued
+          post :retry_failed
+          post :regenerate
+          post :approve_all
+          post :archive
+          post :restore
+        end
+        resources :emails, controller: "event_email_run_emails", only: [:index, :show, :update] do
+          member do
+            post :approve
+            post :skip
+            post :unskip
+            post :send_single
+            post :reset
+            post :regenerate
+          end
+        end
       end
       resource :you_should_meet, controller: "events/you_should_meet", only: [:show] do
         post :generate
         get :generation_status
-        post :approve_email
-        post :send_email
-        post :approve_all
-        post :send_all
-        post :retry_failed
         post :suggest_move
         post :move_member
         post :regenerate_talking_points
         post :update_meeting_area
-        get :emails
-        get :emails_list
-        get :email_detail
         get "group/:id", action: :group_show, as: :group_show
         get "group/:id/print", action: :group_print, as: :group_print
       end

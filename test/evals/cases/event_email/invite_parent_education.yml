@@ -1,0 +1,52 @@
+name: invite_parent_education
+category: initial_invite
+email_type: initial_invite
+description: |
+  Parent focused on education policy invited to a school board event.
+  Tests that education-related profile is referenced.
+
+user_context:
+  first_name: Angela
+  full_name: Angela Martinez
+  email: angela@example.com
+  membership_status: active
+  membership_status_context: "Active member since December 2025"
+  city: San Francisco
+  state: CA
+  event_name: "SF School Board Candidates Forum"
+  event_date: "Thursday, March 19, 2026 at 6:30 PM"
+  event_location: "Everett Middle School, SF"
+  event_description: "Meet the candidates running for SF School Board. Hear their plans for improving our schools."
+  rsvp_status: invited
+  issue_positions:
+    - { issue: "education", stance: "support", reasoning: "want better public schools" }
+    - { issue: "public safety", stance: "support", reasoning: "kids walk to school" }
+  admired_politicians:
+    - { name: "Matt Alexander", reasons: "school board reform" }
+  memories:
+    - "[confident] Has three kids in SF Unified"
+    - "[confident] Volunteers at her kids' school weekly"
+    - "[likely] Frustrated with school board dysfunction"
+  essays:
+    why_join: "I want to connect with other parents who care about fixing our schools"
+    political_goals: "Elect competent school board members who focus on academics"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Angela"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/school/i"
+      - "/education/i"
+      - "/kids/i"
+      - "/parent/i"
+  - type: subject_not_empty
+  - type: body_word_count
+    min_words: 40
+    max_words: 150
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.6
+      tone_appropriateness: 0.6

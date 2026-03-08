@@ -1,0 +1,30 @@
+<%= body_to_text(@body, magic_link_urls: @magic_link_urls) %>
+<% if @group %>
+
+<%= @group.name %>
+<% if @group.connection_theme.present? %><%= @group.connection_theme %><% end %>
+<% if @group.meeting_area.present? %>
+
+Feel free to find these folks anytime during the event! At the end, we'll have a dedicated meetup time — just head to Meeting Area <%= @group.meeting_area %> and look for the others in your group.
+
+Garry's List is not just a website or a news and commentary site — we're a membership community and being in person, getting to know likeminded people, and breaking bread with them and working together on issues is our best and highest purpose here.
+<% end %>
+
+<% @other_members.each do |member| %>
+<%= member["name"] || member[:name] %>
+<% tagline = member["tagline"] || member[:tagline] %><% if tagline.present? %><%= tagline %>
+<% end %><% summary = member["summary"] || member[:summary] %><% if summary.present? %><%= summary %><% end %>
+
+<% end %>
+<% if @talking_points.present? %>
+Things to talk about:
+<% @talking_points.each do |point| %>
+- <%= point %>
+<% end %>
+<% end %>
+<% end %>
+<% if @event.event_date %>
+<%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+<% end %><% if @event.location.present? %>
+<%= @event.location %>
+<% end %>

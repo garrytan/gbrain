@@ -1,0 +1,5 @@
+<%= body_to_text(@body, magic_link_urls: @magic_link_urls) %>
+<% if @rsvp_url.present? %>
+
+RSVP: <%= @rsvp_url %>
+<% end %>

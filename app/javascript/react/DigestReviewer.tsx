@@ -14,6 +14,7 @@ import { useInFlightActions } from './shared/useInFlightActions';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import DeliveryTimeline from './shared/DeliveryTimeline';
 import type { DeliveryEvent } from './shared/DeliveryTimeline';
+import SendingProgress from './shared/SendingProgress';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -698,8 +699,11 @@ function DigestReviewer({
     }).catch(() => {});
   }, [emailsUrl, csrfToken]);
 
-  // Load email list with server-side filtering (refetch on filter/search/run status change)
+  // Load email list with server-side filtering (refetch on filter/search/run status change).
+  // Skip refetch when entering 'sending' — SendingProgress handles list updates via its own polling,
+  // and refetching here would clobber the optimistic approved→sending update.
   useEffect(() => {
+    if (run.status === 'sending') return;
     apiFetch(listUrl, csrfToken).then(r => r.json()).then(data => {
       const items = data.items || data;
       setEmails(items);
@@ -944,6 +948,7 @@ function DigestReviewer({
     setLoadingAction('sendQueued');
     try {
       await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+      setRun(prev => ({ ...prev, status: 'sending' }));
     } finally {
       setLoadingAction(null);
     }
@@ -1102,22 +1107,27 @@ function DigestReviewer({
   const sendingCount = emails.filter(e => e.status === 'sending').length;
   const failedCount = emails.filter(e => e.status === 'failed').length;
 
-  // Poll email list while any are sending (to update left panel status dots)
+  // Poll email list while any are sending (to update left panel status dots).
+  // Disabled when run.status === 'sending' — SendingProgress handles polling then.
   useEffect(() => {
-    if (sendingCount === 0) return;
+    if (sendingCount === 0 || run.status === 'sending') return;
     const interval = setInterval(() => {
       apiFetch(listUrl, csrfToken).then(r => r.json()).then((resp) => {
         const data: EmailSummary[] = resp.items || resp;
         if (resp.counts) setCounts(resp.counts);
-        // Selective merge: only update sending → sent transitions
+        // Selective merge: update sending/approved → terminal transitions
         if (digestFilterRef.current === 'to_review') {
-          // Remove sent items from to_review filter
+          // Remove done items from to_review filter.
+          // Note: sent emails are excluded by the to_review server filter,
+          // so they'll be missing from `data` rather than having status 'sent'.
           setEmails(prev => {
             const toRemove = new Set<number>();
             prev.forEach(local => {
-              const remote = data.find((d: EmailSummary) => d.id === local.id);
-              if (remote && (local.status === 'sending' || local.status === 'approved') && remote.status === 'sent') {
-                toRemove.add(local.id);
+              if (local.status === 'sending' || local.status === 'approved') {
+                const remote = data.find((d: EmailSummary) => d.id === local.id);
+                if (!remote || remote.status === 'sent') {
+                  toRemove.add(local.id);
+                }
               }
             });
             if (toRemove.size > 0) {
@@ -1134,8 +1144,9 @@ function DigestReviewer({
         } else {
           setEmails(prev => prev.map(local => {
             const remote = data.find((d: EmailSummary) => d.id === local.id);
-            if (remote && (local.status === 'sending' || local.status === 'approved') && remote.status === 'sent') {
-              return { ...local, status: 'sent' };
+            if (local.status === 'sending' || local.status === 'approved') {
+              if (!remote) return { ...local, status: 'sent' };
+              if (remote.status === 'sent') return { ...local, status: 'sent' };
             }
             return local;
           }));
@@ -1149,7 +1160,7 @@ function DigestReviewer({
       });
     }, 3000);
     return () => clearInterval(interval);
-  }, [sendingCount, selectedId, listUrl, csrfToken]);
+  }, [sendingCount, run.status, selectedId, listUrl, csrfToken]);
 
   // Mobile layout state
   const isMobile = useIsMobile();
@@ -1316,6 +1327,23 @@ function DigestReviewer({
           {run.status === 'generating' && (
             <div className="p-4">
               <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
+            </div>
+          )}
+
+          {/* Sending progress */}
+          {run.status === 'sending' && (
+            <div className="p-4">
+              <SendingProgress
+                run={run}
+                statusUrl={statusUrl}
+                listUrl={listUrl}
+                csrfToken={csrfToken}
+                onComplete={setRun}
+                onEmailsUpdate={(items, counts) => {
+                  setEmails(items as EmailSummary[]);
+                  if (counts) setCounts(counts);
+                }}
+              />
             </div>
           )}
 

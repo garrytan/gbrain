@@ -124,6 +124,7 @@ class ResendBatchSender
     emails.filter_map do |email|
       mail_message = mailer_method.call(email)
       params = resend_mailer.build_resend_params(mail_message)
+      apply_staging_redirect!(params)
       { email: email, params: params, mail_message: mail_message }
     rescue => e
       Rails.logger.error("[ResendBatchSender] Failed to render email ##{email.id}: #{e.class}: #{e.message}")
@@ -190,6 +191,15 @@ class ResendBatchSender
       email.update!(status: "failed", error_message: "Batch validation: #{err[:message]}".truncate(500))
       results[:failed] += 1
     end
+  end
+
+  def apply_staging_redirect!(params)
+    return unless Rails.env.staging?
+
+    original_to = params[:to]
+    params[:to] = [StagingRedirectInterceptor::STAGING_RECIPIENT]
+    params[:subject] = "[STAGING] #{params[:subject]}"
+    Rails.logger.info("[ResendBatchSender] Staging redirect: #{original_to} -> #{StagingRedirectInterceptor::STAGING_RECIPIENT}")
   end
 
   def mark_chunk_failed!(chunk, error, results)

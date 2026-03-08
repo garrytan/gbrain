@@ -1,8 +1,7 @@
 class DigestContextBuilder
   include VerboseLogging
   include EngagementTierConcern
-
-  ESSAY_FIELDS = %i[why_join civic_issues grew_up civic_anger_story most_broken influential_leader].freeze
+  include UserProfileConcern
 
   # Build user context and enrich post catalog for one user.
   # Returns { user_context:, posts: } or nil if user should be skipped.
@@ -42,39 +41,14 @@ class DigestContextBuilder
   end
 
   def build_user_context
-    {
-      first_name: @user.first_name,
-      full_name: @user.name,
-      email: @user.email_address,
-      membership_status: membership_status,
-      membership_status_context: membership_status_context,
+    # Start with shared profile fields
+    context = build_user_profile(@user)
+
+    # Add digest-specific fields
+    context.merge!(
       days_since_signup: days_since_signup,
       is_first_digest: @user.last_digest_sent_at.nil?,
       last_digest_sent_at: @user.last_digest_sent_at&.strftime("%b %d, %Y"),
-
-      # Political profile
-      political_origin_story: @profile&.political_origin_story,
-      political_goals: @profile&.political_goals,
-      garrys_list_motivation: @profile&.garrys_list_motivation,
-      issue_positions: @profile&.issue_positions,
-      admired_politicians: @profile&.admired_politicians,
-      disliked_politicians: @profile&.disliked_politicians,
-      profile_summary: @profile&.profile_summary,
-
-      # Memories from chat
-      memories: build_memories,
-
-      # Application essays
-      essays: build_essays,
-
-      # Channel preferences
-      supported_channels: build_channel_prefs("support"),
-      opposed_channels: build_channel_prefs("oppose"),
-
-      # Location
-      city: @user.city,
-      state: @user.state,
-      districts: @user.districts,
 
       # Previous digest replies
       recent_replies: build_recent_replies,
@@ -96,68 +70,11 @@ class DigestContextBuilder
 
       # Political expertise level — controls how much context to give before opinions
       expertise_level: compute_expertise_level
-    }.reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
-  end
-
-  def membership_status
-    return "no_membership" unless @membership
-    @membership.status
-  end
-
-  def membership_status_context
-    return "No membership record" unless @membership
-
-    case @membership.status
-    when "active"
-      since = @membership.activated_at&.strftime("%b %Y") || "recently"
-      if @membership.lifetime?
-        "Lifetime member since #{since}"
-      else
-        "Active member since #{since}"
-      end
-    when "approved"
-      "Approved member"
-    when "applied"
-      "Application submitted, pending review"
-    when "draft"
-      "Started application but hasn't submitted"
-    when "expired"
-      expired_at = @membership.expires_at&.strftime("%b %Y") || "recently"
-      "Membership expired #{expired_at}"
-    else
-      @membership.status.humanize
-    end
+    ).reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
   def days_since_signup
     (Date.current - @user.created_at.to_date).to_i
-  end
-
-  def build_memories
-    @user.memories
-      .active
-      .high_confidence
-      .recent
-      .limit(15)
-      .map(&:to_context_string)
-  end
-
-  def build_essays
-    return {} unless @membership
-
-    essays = {}
-    ESSAY_FIELDS.each do |field|
-      value = @membership.send(field)
-      essays[field] = value if value.present?
-    end
-    essays
-  end
-
-  def build_channel_prefs(stance)
-    @user.channel_preferences
-      .where(stance: stance)
-      .includes(:channel)
-      .map { |p| { name: p.channel.display_name, confidence: p.confidence } }
   end
 
   def build_recent_reads

@@ -91,12 +91,6 @@ production:
     queue: low
     schedule: at 7am every day
 
-  # Event drip campaign - check for due drip emails every hour
-  event_drip_scheduler:
-    class: EventDripSchedulerJob
-    queue: low
-    schedule: every hour at minute 45
-
   # Scheduled post publishing - check for posts due to publish every 5 minutes
   scheduled_post_publish:
     class: ScheduledPostPublishJob

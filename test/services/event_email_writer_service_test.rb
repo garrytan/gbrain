@@ -1,0 +1,236 @@
+require "test_helper"
+
+class EventEmailWriterServiceTest < ActiveSupport::TestCase
+  setup do
+    @event = events(:launch_party)
+    @event.update!(location: "The Pearl, 601 19th St, San Francisco") unless @event.location.present?
+
+    @run = event_email_runs(:generating_event_run)
+    @user = users(:verified_user)
+
+    @user_email = UserEmail.create!(
+      event_email_run: @run,
+      user: @user,
+      email_type: "event_initial_invite",
+      status: "pending"
+    )
+
+    stub_event_email_writer_response(
+      subject: "Join us at Launch Party",
+      body: "Hi Verified - I'd love to see you at the Launch Party.\n\n-Garry\nFounder, garryslist.org",
+      personal_references: { "essay_references" => ["why_join"], "memory_references" => [] }
+    )
+  end
+
+  # ─── Happy path ─────────────────────────────────────────
+
+  test "generates email with LLM result" do
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    @user_email.reload
+    assert_equal "generated", @user_email.status
+    assert_equal "Join us at Launch Party", @user_email.generated_subject
+    assert_includes @user_email.generated_body, "Hi Verified"
+    assert_includes @user_email.generated_body, "-Garry"
+    assert_not_nil @user_email.generated_at
+    assert_not_nil @user_email.input_tokens
+    assert_not_nil @user_email.output_tokens
+  end
+
+  test "stores user_context snapshot on user_email" do
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    @user_email.reload
+    assert_not_nil @user_email.user_context
+    assert @user_email.user_context.is_a?(Hash)
+    assert_not_nil @user_email.membership_status
+  end
+
+  test "stores llm_prompt and llm_response on success" do
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    @user_email.reload
+    assert_not_nil @user_email.llm_prompt
+    assert_not_nil @user_email.llm_response
+    assert_not_nil @user_email.llm_model
+    assert_not_nil @user_email.llm_duration_ms
+  end
+
+  # ─── Skip path ──────────────────────────────────────────
+
+  test "skips when context is nil" do
+    EmailEvent.create!(
+      email_address: @user.email_address,
+      event_type: "bounced",
+      resend_email_id: "test_#{SecureRandom.hex(4)}"
+    )
+
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    @user_email.reload
+    assert_equal "skipped", @user_email.status
+  end
+
+  # ─── YSM meeting group lookup ───────────────────────────
+
+  test "finds meeting group for YSM emails" do
+    admin_user = users(:admin_user)
+    ysm_run = event_email_runs(:ysm_event_run)
+
+    ysm_email = UserEmail.create!(
+      event_email_run: ysm_run,
+      user: admin_user,
+      email_type: "event_you_should_meet",
+      status: "pending"
+    )
+
+    # housing_builders fixture has admin_user in member_profiles
+    group = event_meeting_groups(:housing_builders)
+    assert group.member_profiles.any? { |p| p["user_id"].to_i == admin_user.id },
+      "Precondition: admin_user should be in housing_builders member_profiles"
+
+    captured_context = nil
+    EventEmailContextBuilder.stubs(:build).with do |user, event, email_type, meeting_group:|
+      captured_context = { user: user, meeting_group: meeting_group }
+      true
+    end.returns({
+      first_name: "Admin",
+      full_name: "Admin User",
+      email: admin_user.email_address,
+      membership_status: "active",
+      event_name: "Launch Party",
+      event_date: @event.event_date&.strftime("%A, %B %d, %Y at %l:%M %p")&.strip,
+      event_location: @event.location,
+      rsvp_status: "invited"
+    })
+
+    service = EventEmailWriterService.new(ysm_email)
+    service.generate!
+
+    assert_not_nil captured_context
+    assert_equal admin_user, captured_context[:user]
+    assert_equal group, captured_context[:meeting_group]
+  end
+
+  test "does not look up meeting group for non-YSM types" do
+    captured_meeting_group = :not_called
+    EventEmailContextBuilder.stubs(:build).with do |_user, _event, _email_type, meeting_group:|
+      captured_meeting_group = meeting_group
+      true
+    end.returns({
+      first_name: "Verified",
+      full_name: "Verified User",
+      email: @user.email_address,
+      membership_status: "active",
+      event_name: "Launch Party",
+      event_date: @event.event_date&.strftime("%A, %B %d, %Y at %l:%M %p")&.strip,
+      event_location: @event.location,
+      rsvp_status: "invited"
+    })
+
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    assert_nil captured_meeting_group, "meeting_group should be nil for initial_invite emails"
+  end
+
+  # ─── LLM error fallbacks ────────────────────────────────
+
+  test "falls back to static initial_invite on LLM error" do
+    context = stub_context_and_error_llm
+
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    @user_email.reload
+    assert_equal "generated", @user_email.status
+    assert_equal "You're invited: #{context[:event_name]}", @user_email.generated_subject
+    assert_includes @user_email.generated_body, "Hi #{context[:first_name]}"
+    assert_includes @user_email.generated_body, context[:event_name]
+    assert_includes @user_email.generated_body, "-Garry"
+  end
+
+  test "falls back to static follow_up on LLM error" do
+    follow_up_run = event_email_runs(:generating_event_run)
+    follow_up_run.update!(email_type: "follow_up")
+
+    @user_email.update!(email_type: "event_follow_up")
+
+    context = stub_context_and_error_llm
+
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    @user_email.reload
+    assert_equal "generated", @user_email.status
+    assert_equal "Quick reminder: #{context[:event_name]}", @user_email.generated_subject
+    assert_includes @user_email.generated_body, "Hi #{context[:first_name]}"
+    assert_includes @user_email.generated_body, "coming up"
+    assert_includes @user_email.generated_body, "-Garry"
+  end
+
+  test "falls back to static you_should_meet on LLM error" do
+    ysm_run = event_email_runs(:ysm_event_run)
+    admin_user = users(:admin_user)
+
+    ysm_email = UserEmail.create!(
+      event_email_run: ysm_run,
+      user: admin_user,
+      email_type: "event_you_should_meet",
+      status: "pending"
+    )
+
+    context = stub_context_and_error_llm(
+      user: admin_user,
+      first_name: "Admin"
+    )
+
+    service = EventEmailWriterService.new(ysm_email)
+    service.generate!
+
+    ysm_email.reload
+    assert_equal "generated", ysm_email.status
+    assert_equal "People to meet at #{context[:event_name]}", ysm_email.generated_subject
+    assert_includes ysm_email.generated_body, "Hi #{context[:first_name]}"
+    assert_includes ysm_email.generated_body, "people I think you'd enjoy meeting"
+    assert_includes ysm_email.generated_body, "-Garry"
+  end
+
+  test "stores error_message on fallback" do
+    stub_context_and_error_llm
+
+    service = EventEmailWriterService.new(@user_email)
+    service.generate!
+
+    @user_email.reload
+    assert_not_nil @user_email.error_message
+    assert_includes @user_email.error_message, "API timeout"
+  end
+
+  private
+
+  # Stub EventEmailContextBuilder to return a valid context hash,
+  # then stub call_email_llm to return an error. Returns the context
+  # so tests can assert against the fallback values.
+  def stub_context_and_error_llm(user: @user, first_name: "Verified")
+    context = {
+      first_name: first_name,
+      full_name: "#{first_name} User",
+      email: (user || @user).email_address,
+      membership_status: "active",
+      event_name: "Launch Party",
+      event_date: @event.event_date&.strftime("%A, %B %d, %Y at %l:%M %p")&.strip,
+      event_location: @event.location || "San Francisco",
+      rsvp_status: "invited"
+    }
+
+    EventEmailContextBuilder.stubs(:build).returns(context)
+    EventEmailWriterService.any_instance.stubs(:call_email_llm).returns({ "error" => "API timeout" })
+
+    context
+  end
+end

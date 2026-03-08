@@ -1068,9 +1068,11 @@ describe('DigestReviewer', () => {
       if (url.includes('/emails.json') && !url.match(/\/\d+\.json/)) {
         pollCount++;
         if (pollCount >= 3) {
-          // After a few polls, return Jane as sent (she'll be filtered out by server)
+          // After a few polls, Jane is sent — the to_review server filter
+          // excludes sent emails, so Jane is ABSENT from the response (not
+          // present with status:'sent'). The frontend should detect the
+          // missing email and remove it from the sidebar.
           const items = [
-            { id: 1, user_id: 10, user_name: 'Jane Smith', user_email: 'jane@example.com', status: 'sent', subject: 'Housing update' },
             { id: 2, user_id: 20, user_name: 'Mike Chen', user_email: 'mike@example.com', status: 'generated', subject: null },
           ];
           return Promise.resolve({ ok: true, json: () => Promise.resolve({ items, counts: sentCounts }) });
@@ -1087,7 +1089,7 @@ describe('DigestReviewer', () => {
       expect(sidebar!.textContent).toContain('Jane Smith');
     });
 
-    // Wait for polling to detect sent → remove from to_review
+    // Wait for polling to detect missing email → remove from to_review
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
       expect(sidebar!.textContent).not.toContain('Jane Smith');

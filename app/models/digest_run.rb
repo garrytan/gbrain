@@ -10,6 +10,8 @@
 # Runs can be soft-deleted (deleted_at) orthogonal to status.
 #
 class DigestRun < ApplicationRecord
+  include BatchRunLifecycle
+
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
   FREQUENCIES = %w[daily weekly].freeze
   AUDIENCES = %w[active all sample].freeze
@@ -21,60 +23,6 @@ class DigestRun < ApplicationRecord
   validates :frequency, inclusion: { in: FREQUENCIES }
   validates :status, inclusion: { in: STATUSES }
   validates :audience, inclusion: { in: AUDIENCES }
-
-  scope :recent, -> { order(created_at: :desc) }
-  scope :by_status, ->(status) { where(status: status) }
-  scope :not_deleted, -> { where(deleted_at: nil) }
-  scope :deleted, -> { where.not(deleted_at: nil) }
-
-  def soft_delete!
-    update!(deleted_at: Time.current)
-  end
-
-  def restore!
-    update!(deleted_at: nil)
-  end
-
-  def deleted?
-    deleted_at.present?
-  end
-
-  def generation_progress
-    return 0 if total_count.zero?
-    ((generated_count + skipped_count).to_f / total_count * 100).round(1)
-  end
-
-  def approval_progress
-    return 0 if total_count.zero?
-    (approved_count.to_f / total_count * 100).round(1)
-  end
-
-  def generation_complete?
-    generated_count + skipped_count >= total_count && total_count > 0
-  end
-
-  def mark_generating!
-    update!(status: "generating", generation_started_at: Time.current)
-  end
-
-  def mark_ready_for_review!
-    update!(status: "ready_for_review", generation_completed_at: Time.current)
-  end
-
-  def mark_sending!
-    update!(status: "sending")
-  end
-
-  def mark_sent!
-    update!(status: "sent", sent_at: Time.current)
-  end
-
-  def mark_failed!(error = nil)
-    attrs = { status: "failed" }
-    # Store error in special_instructions if needed for debugging
-    attrs[:special_instructions] = "FAILED: #{error}" if error && special_instructions.blank?
-    update!(attrs)
-  end
 
   # Sweep UserEmails stuck in "generating" for this run and update counters.
   # Called inline from the generation_status polling endpoint so the admin

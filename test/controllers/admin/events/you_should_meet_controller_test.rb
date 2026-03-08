@@ -67,52 +67,6 @@ class Admin::Events::YouShouldMeetControllerTest < ActionDispatch::IntegrationTe
     assert_equal 3, @event.reload.ysm_group_size
   end
 
-  test "approve_email updates status to approved" do
-    email = event_meeting_emails(:admin_user_ysm_email)
-    post approve_email_admin_event_you_should_meet_path(@event, email_id: email.id)
-    assert_equal "approved", email.reload.status
-  end
-
-  test "send_email marks sending and enqueues mail job" do
-    email = event_meeting_emails(:admin_user_ysm_email)
-    email.update!(status: "approved")
-
-    assert_enqueued_with(job: YouShouldMeetMailJob) do
-      post send_email_admin_event_you_should_meet_path(@event, email_id: email.id)
-    end
-    assert_equal "sending", email.reload.status
-  end
-
-  test "approve_all updates all draft emails" do
-    email = event_meeting_emails(:admin_user_ysm_email)
-    assert_equal "draft", email.status
-
-    post approve_all_admin_event_you_should_meet_path(@event)
-    assert_redirected_to admin_event_you_should_meet_path(@event)
-    assert_equal "approved", email.reload.status
-  end
-
-  test "send_all enqueues YouShouldMeetSendJob" do
-    email = event_meeting_emails(:admin_user_ysm_email)
-    email.update!(status: "approved")
-
-    assert_enqueued_with(job: YouShouldMeetSendJob) do
-      post send_all_admin_event_you_should_meet_path(@event)
-    end
-    assert_redirected_to admin_event_you_should_meet_path(@event)
-    assert_match "Sending 1 approved emails", flash[:notice]
-  end
-
-  test "retry_failed resets failed emails to approved" do
-    email = event_meeting_emails(:admin_user_ysm_email)
-    email.update!(status: "failed", error_message: "Connection refused")
-
-    post retry_failed_admin_event_you_should_meet_path(@event)
-    assert_redirected_to admin_event_you_should_meet_path(@event)
-    assert_match "1 failed emails reset to approved", flash[:notice]
-    assert_equal "approved", email.reload.status
-  end
-
   test "group_print renders with minimal layout" do
     group = event_meeting_groups(:housing_builders)
     get group_print_admin_event_you_should_meet_path(@event, id: group.id)

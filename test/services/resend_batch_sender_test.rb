@@ -360,6 +360,50 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
     assert_equal 0, results[:skipped]
   end
 
+  # ─── Staging redirect ─────────────────────────────────────────
+
+  test "rewrites to and subject in staging environment" do
+    Rails.env.stubs(:staging?).returns(true)
+
+    data = @emails.map.with_index { |_, i| { id: "re_#{i}" } }
+    stub_mailer_and_batch(@emails, { data: data, errors: [] })
+
+    sent_params = []
+    Resend::Batch.stubs(:send).with do |params, **_opts|
+      sent_params = params
+      true
+    end.returns({ data: data, errors: [] })
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    @sender.send_batch!(@emails, mailer_method: mailer)
+
+    assert sent_params.all? { |p| p[:to] == [StagingRedirectInterceptor::STAGING_RECIPIENT] },
+      "All emails should be redirected to staging recipient"
+    assert sent_params.all? { |p| p[:subject].start_with?("[STAGING]") },
+      "All subjects should have [STAGING] prefix"
+  end
+
+  test "does not rewrite to and subject in non-staging environment" do
+    Rails.env.stubs(:staging?).returns(false)
+
+    data = @emails.map.with_index { |_, i| { id: "re_#{i}" } }
+    stub_mailer_and_batch(@emails, { data: data, errors: [] })
+
+    sent_params = []
+    Resend::Batch.stubs(:send).with do |params, **_opts|
+      sent_params = params
+      true
+    end.returns({ data: data, errors: [] })
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    @sender.send_batch!(@emails, mailer_method: mailer)
+
+    assert sent_params.all? { |p| p[:to] == [@user.email_address] },
+      "Emails should go to real recipients in non-staging"
+    assert sent_params.none? { |p| p[:subject].start_with?("[STAGING]") },
+      "Subjects should not have [STAGING] prefix"
+  end
+
   # ─── Empty input ───────────────────────────────────────────────
 
   test "returns empty results for no emails" do

@@ -1,0 +1,242 @@
+# Shared per-email CRUD actions for batch email review UIs.
+#
+# Included by: Admin::UserEmailsController, Admin::EventEmailRunEmailsController
+#
+# Host controller must define:
+#   batch_run         → the parent run record (DigestRun or EventEmailRun)
+#   batch_emails      → the email scope (run.user_emails or run.digest_emails)
+#   send_service_for(email) → send a single email
+#   generation_job_class    → job class for regeneration (e.g., UserEmailGenerationJob)
+#   run_counter_class       → model class for increment_counter calls (e.g., DigestRun)
+module BatchEmailActions
+  extend ActiveSupport::Concern
+
+  included do
+    before_action :set_batch_email, only: [:update, :approve, :skip, :unskip, :send_single, :reset, :regenerate]
+    before_action :set_batch_email_with_context, only: [:show]
+  end
+
+  # GET .../emails.json
+  def index
+    base = batch_emails.includes(:user)
+
+    status_counts = base.group(:status).count
+    counts = {
+      to_review: %w[pending generating generated approved sending].sum { |s| status_counts[s] || 0 },
+      skipped: status_counts["skipped"] || 0,
+      sent: status_counts["sent"] || 0,
+      all: status_counts.values.sum
+    }
+
+    scope = case params[:filter]
+    when "to_review"
+      base.where(status: %w[pending generating generated approved sending])
+    when "skipped"
+      base.where(status: "skipped")
+    when "sent"
+      base.where(status: "sent")
+    else
+      base
+    end
+
+    if params[:q].present?
+      q = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q])}%"
+      scope = scope.joins(:user).where("users.name ILIKE ? OR users.email_address ILIKE ?", q, q)
+    end
+
+    items = scope.order(:id).map { |e|
+      {
+        id: e.id,
+        user_id: e.user_id,
+        user_name: e.user.display_name,
+        user_email: e.user.email_address,
+        status: e.status,
+        subject: e.subject
+      }
+    }
+
+    render json: { items: items, counts: counts }
+  end
+
+  # GET .../emails/:id.json
+  def show
+    user = @batch_email.user
+    screening = user.applicant_screening
+
+    delivery_events = if @batch_email.sent_message_id.present?
+      EmailEvent.where(resend_email_id: @batch_email.sent_message_id)
+        .order(:created_at)
+        .map { |e| { event_type: e.event_type, at: e.created_at.iso8601 } }
+    else
+      []
+    end
+
+    render json: build_email_detail_json(@batch_email, user, screening, delivery_events)
+  end
+
+  # PATCH .../emails/:id.json
+  def update
+    if params[:final_subject].present? || params[:final_body].present?
+      @batch_email.update!(
+        final_subject: params[:final_subject],
+        final_body: params[:final_body]
+      )
+      @batch_email.compute_diff!
+    end
+
+    render json: { id: @batch_email.id, status: @batch_email.status, edited: @batch_email.edited? }
+  end
+
+  # POST .../emails/:id/approve.json
+  def approve
+    if params[:final_subject].present? || params[:final_body].present?
+      @batch_email.update!(
+        final_subject: params[:final_subject],
+        final_body: params[:final_body]
+      )
+      @batch_email.compute_diff!
+    end
+
+    @batch_email.update!(status: "approved", approved_at: Time.current)
+    run_counter_class.increment_counter(:approved_count, batch_run.id)
+
+    render json: { id: @batch_email.id, status: "approved" }
+  end
+
+  # POST .../emails/:id/skip.json
+  def skip
+    was_approved = @batch_email.status == "approved"
+    @batch_email.update!(status: "skipped")
+    run_counter_class.decrement_counter(:approved_count, batch_run.id) if was_approved
+
+    render json: { id: @batch_email.id, status: "skipped" }
+  end
+
+  # POST .../emails/:id/unskip.json
+  def unskip
+    @batch_email.update!(status: "generated")
+    render json: { id: @batch_email.id, status: "generated" }
+  end
+
+  # POST .../emails/:id/send_single.json
+  def send_single
+    if params[:final_subject].present? || params[:final_body].present?
+      @batch_email.update!(
+        final_subject: params[:final_subject],
+        final_body: params[:final_body]
+      )
+      @batch_email.compute_diff!
+    end
+
+    @batch_email.update!(status: "sending", approved_at: Time.current)
+    send_service_for(@batch_email)
+
+    render json: { id: @batch_email.id, status: "sending" }
+  end
+
+  # POST .../emails/:id/regenerate.json
+  def regenerate
+    was_approved = @batch_email.status == "approved"
+    @batch_email.update!(
+      status: "pending",
+      generated_subject: nil,
+      generated_body: nil,
+      final_subject: nil,
+      final_body: nil,
+      diff: nil,
+      error_message: nil
+    )
+    run_counter_class.decrement_counter(:approved_count, batch_run.id) if was_approved
+    generation_job_class.perform_later(@batch_email.id)
+
+    render json: { id: @batch_email.id, status: "pending" }
+  end
+
+  # POST .../emails/:id/reset.json
+  def reset
+    @batch_email.update!(final_subject: nil, final_body: nil, diff: nil)
+    render json: { id: @batch_email.id, status: @batch_email.status, edited: false }
+  end
+
+  private
+
+  def set_batch_email
+    @batch_email = batch_emails.find(params[:id])
+  end
+
+  def set_batch_email_with_context
+    @batch_email = batch_emails
+      .includes(user: [:applicant_screening, :social_connections, :memories])
+      .find(params[:id])
+  end
+
+  def build_email_detail_json(email, user, screening, delivery_events)
+    {
+      id: email.id,
+      user_id: email.user_id,
+      user_name: user.display_name,
+      user_email: user.email_address,
+      status: email.status,
+      generated_subject: email.generated_subject,
+      generated_body: email.generated_body,
+      final_subject: email.final_subject,
+      final_body: email.final_body,
+      subject: email.subject,
+      body: email.body,
+      edited: email.edited?,
+      diff: email.diff,
+      user_context: email.user_context,
+      post_data: email.post_data,
+      personal_references: email.personal_references,
+      membership_status: email.membership_status,
+      affinity_score: screening&.affinity_score,
+      admin_rating: user.admin_rating != User::DEFAULT_ADMIN_RATING ? user.admin_rating : nil,
+      admin_summary: screening&.admin_summary,
+      social_connections: user.social_connections.map { |sc|
+        { provider: sc.provider, username: sc.username, profile_url: sc.profile_url, verified: sc.verified_at.present? }
+      },
+      memories: user.memories.active.high_confidence.order(created_at: :desc).limit(5).map { |m|
+        { category: m.category, content: m.content }
+      },
+      location: user.membership&.location,
+      applied_at: user.membership&.applied_at&.iso8601,
+      approved_at: user.membership&.approved_at&.iso8601,
+      lifetime: user.membership&.lifetime?,
+      recommendation: screening&.recommendation,
+      affinity_reasoning: screening&.affinity_reasoning,
+      flags: screening&.flags,
+      essays: user.membership ? {
+        why_join: user.membership.why_join,
+        civic_issues: user.membership.civic_issues,
+        most_broken: user.membership.most_broken,
+        influential_leader: user.membership.influential_leader,
+        grew_up: user.membership.grew_up,
+        civic_anger_story: user.membership.civic_anger_story
+      } : nil,
+      llm_prompt: email.llm_prompt,
+      llm_response: email.llm_response,
+      llm_model: email.llm_model,
+      input_tokens: email.input_tokens,
+      output_tokens: email.output_tokens,
+      llm_duration_ms: email.llm_duration_ms,
+      error_message: email.error_message,
+      generated_at: email.generated_at,
+      approved_at: email.approved_at,
+      sent_at: email.sent_at,
+      delivery_events: delivery_events,
+      # YSM emails have structured template content (group, members, talking points)
+      # that only exists in the mailer ERB. Render server-side so the preview matches
+      # what actually gets sent. Other email types are body-only so client-side preview is fine.
+      rendered_preview_html: ysm_rendered_preview(email)
+    }
+  end
+
+  def ysm_rendered_preview(email)
+    return nil unless email.email_type == "event_you_should_meet" && email.body.present?
+
+    EventMailer.ai_event_email(email).html_part&.body&.to_s
+  rescue => e
+    Rails.logger.warn("[BatchEmailActions] YSM preview render failed: #{e.message}")
+    nil
+  end
+end

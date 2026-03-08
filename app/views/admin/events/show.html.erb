@@ -11,133 +11,19 @@
     </div>
   </div>
 
-  <%# ═══ Campaign Settings ═══ %>
-  <div class="card p-4 mb-4">
-    <h2 class="text-sm font-semibold mb-3" style="color: var(--earth-mid, #4A4840);">Email Invite Settings</h2>
-    <%= form_with model: [:admin, @event], url: campaign_settings_admin_event_path(@event), method: :patch, class: "event-form" do |form| %>
-      <style>
-        .campaign-input {
-          padding: 8px 10px;
-          font-size: 13px;
-          border: 1px solid var(--fog-dark, #C9C5C0);
-          border-radius: 4px;
-          background: white;
-          color: var(--earth-dark, #2F2C27);
-          font-family: 'Source Sans 3', -apple-system, sans-serif;
-          max-width: 120px;
-        }
-        .campaign-input:focus {
-          outline: none;
-          border-color: var(--bridge, #B04A32);
-          box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
-        }
-        .campaign-input::-webkit-inner-spin-button,
-        .campaign-input::-webkit-outer-spin-button {
-          -webkit-appearance: none;
-          margin: 0;
-        }
-        .campaign-input { -moz-appearance: textfield; }
-        .toggle-input:checked + span { background-color: var(--bridge, #B04A32) !important; }
-        .toggle-input:checked + span::before { transform: translateX(18px); }
-        .toggle-input + span::before {
-          content: "";
-          position: absolute;
-          height: 16px;
-          width: 16px;
-          left: 3px;
-          bottom: 3px;
-          background-color: white;
-          border-radius: 50%;
-          transition: 0.2s;
-        }
-      </style>
-      <div class="flex flex-col sm:flex-row gap-3 items-end mb-3">
-        <div class="flex-1">
-          <%= form.label :score_threshold, "Affinity Score Threshold", class: "form-label" %>
-          <%= form.number_field :score_threshold, class: "campaign-input", min: -100, max: 100, placeholder: "e.g., 50" %>
-        </div>
-        <div class="flex-1">
-          <%= form.label :drip_interval_days, "Days Between Drips", class: "form-label" %>
-          <%= form.number_field :drip_interval_days, class: "campaign-input", min: 1, max: 30, style: "max-width: 80px;" %>
-        </div>
-        <div class="flex-1">
-          <span class="form-label" style="display: block;">Auto-invite all members above threshold</span>
-          <label style="position: relative; display: inline-block; width: 40px; height: 22px; margin-top: 4px;">
-            <%= form.check_box :auto_invite_enabled, style: "opacity: 0; width: 0; height: 0; position: absolute;", class: "toggle-input" %>
-            <span style="position: absolute; cursor: pointer; inset: 0; background-color: var(--fog-dark, #C9C5C0); border-radius: 22px; transition: 0.2s;"></span>
-          </label>
-        </div>
-        <div class="flex gap-2 flex-shrink-0">
-          <%= form.submit "Save Settings", class: "btn btn-primary", id: "campaign-submit-btn" %>
-        </div>
-        <script>
-          (function() {
-            var form = document.querySelector('form[action*="campaign_settings"]');
-            if (!form) return;
-            var checkbox = form.querySelector('.toggle-input');
-            var btn = document.getElementById('campaign-submit-btn');
-            if (!checkbox || !btn) return;
-            function updateLabel() {
-              btn.value = checkbox.checked ? 'Initiate Campaign' : 'Save Settings';
-            }
-            checkbox.addEventListener('change', updateLabel);
-            updateLabel();
-          })();
-        </script>
-      </div>
-    <% end %>
-    <% if @event.score_threshold.present? %>
-      <div class="flex items-center gap-3 mt-2" style="border-top: 1px solid var(--fog, #E2DFDA); padding-top: 10px;">
-        <span class="text-xs text-muted"><%= @presenter.eligible_count %> eligible member<%= @presenter.eligible_count == 1 ? '' : 's' %> above threshold</span>
-        <% if @presenter.eligible_count > 0 %>
-          <%= button_to "Invite all above threshold", batch_invite_above_threshold_admin_event_path(@event), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send invitations to #{@presenter.eligible_count} members with score >= #{@event.score_threshold}?" } %>
-        <% end %>
-      </div>
-    <% end %>
-
-    <div style="border-top: 1px solid var(--fog, #E2DFDA); padding-top: 10px; margin-top: 10px;" data-controller="drip-templates">
-      <button type="button" class="btn btn-secondary btn-sm" data-action="click->drip-templates#open">
-        Edit Email Templates
-      </button>
-      <%= render "drip_templates_dialog", event: @event %>
-    </div>
-  </div>
-
-  <%# ═══ You Should Meet ═══ %>
-  <div class="card p-4 mb-4">
-    <div class="flex items-center justify-between">
-      <div>
-        <h2 class="text-sm font-semibold" style="color: var(--earth-mid, #4A4840);">You Should Meet</h2>
-        <% case @event.you_should_meet_status %>
-        <% when "generating" %>
-          <p class="text-xs text-muted mt-1">Generating groups...</p>
-        <% when "ready" %>
-          <p class="text-xs text-muted mt-1">
-            <%= @event.event_meeting_groups.count %> groups &middot;
-            <%= @event.event_meeting_emails.count %> emails
-            <% if @event.you_should_meet_generated_at %>
-              &middot; Generated <%= time_ago_in_words(@event.you_should_meet_generated_at) %> ago
-            <% end %>
-          </p>
-        <% when "failed" %>
-          <p class="text-xs mt-1" style="color: var(--bridge);">Generation failed</p>
-        <% else %>
-          <p class="text-xs text-muted mt-1">Not generated yet</p>
-        <% end %>
-      </div>
-      <%= link_to "Manage", admin_event_you_should_meet_path(@event), class: "btn btn-secondary btn-sm" %>
-    </div>
-  </div>
-
   <%# ═══ Stats Bar ═══ %>
-  <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
+  <div class="grid grid-cols-3 sm:grid-cols-6 gap-3 mb-4">
     <div class="stat-card">
       <div class="stat-label">Total Members</div>
       <div class="stat-value"><%= @presenter.total_members %></div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Not Invited</div>
+      <div class="stat-label">Not on List</div>
       <div class="stat-value"><%= @presenter.not_invited_count %></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Not Contacted</div>
+      <div class="stat-value"><%= @presenter.not_contacted_count %></div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Awaiting Reply</div>
@@ -153,50 +39,97 @@
     </div>
   </div>
 
-  <%# ═══ Email Delivery Stats + Actions ═══ %>
-  <% if @presenter.sent_email_count > 0 || @presenter.failed_count > 0 || @presenter.bounced_count > 0 || @presenter.untracked_count > 0 %>
-    <div class="flex flex-wrap items-center gap-3 mb-4" style="font-size: 13px;">
-      <span class="text-muted">Email delivery:</span>
-      <span style="color: var(--earth-mid);"><%= @presenter.sent_email_count %> sent</span>
-      <% if @presenter.failed_count > 0 %>
-        <span style="color: #B91C1C;"><%= @presenter.failed_count %> failed</span>
-      <% end %>
-      <% if @presenter.bounced_count > 0 %>
-        <span style="color: #B91C1C;"><%= @presenter.bounced_count %> bounced</span>
-      <% end %>
-      <% if @presenter.untracked_count > 0 %>
-        <span class="text-muted"><%= @presenter.untracked_count %> untracked</span>
-      <% end %>
-
-      <% if @presenter.failed_count > 0 %>
-        <%= button_to "Retry #{@presenter.failed_count} Failed",
-          retry_failed_admin_event_path(@event),
-          method: :post,
-          class: "btn btn-sm",
-          style: "font-size: 12px; padding: 3px 10px; color: #92400E; background: #FEF3C7; border: 1px solid #F59E0B;",
-          data: { turbo_confirm: "Retry sending #{@presenter.failed_count} failed email#{'s' if @presenter.failed_count != 1}?" } %>
-      <% end %>
-      <% if @presenter.untracked_count > 0 %>
-        <%= button_to "Backfill #{@presenter.untracked_count} Untracked",
-          backfill_invitations_admin_event_path(@event),
-          method: :post,
-          class: "btn btn-sm",
-          style: "font-size: 12px; padding: 3px 10px; color: #1E40AF; background: #DBEAFE; border: 1px solid #3B82F6;",
-          data: { turbo_confirm: "Backfill #{@presenter.untracked_count} untracked invitation#{'s' if @presenter.untracked_count != 1}? This will check delivery status and re-send any that weren't delivered." } %>
+  <%# ═══ Action Cards ═══ %>
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+    <%# Invite List %>
+    <div class="card p-4">
+      <h2 class="text-sm font-semibold mb-2" style="color: var(--earth-mid, #4A4840);">Invite List</h2>
+      <%= form_with model: [:admin, @event], url: campaign_settings_admin_event_path(@event), method: :patch do |form| %>
+        <div class="flex items-center gap-2 mb-2">
+          <label style="position: relative; display: inline-block; width: 40px; height: 22px; flex-shrink: 0;">
+            <style>
+              .toggle-input:checked + span { background-color: var(--bridge, #B04A32) !important; }
+              .toggle-input:checked + span::before { transform: translateX(18px); }
+              .toggle-input + span::before {
+                content: "";
+                position: absolute;
+                height: 16px;
+                width: 16px;
+                left: 3px;
+                bottom: 3px;
+                background-color: white;
+                border-radius: 50%;
+                transition: 0.2s;
+              }
+            </style>
+            <%= form.check_box :auto_invite_enabled, style: "opacity: 0; width: 0; height: 0; position: absolute;", class: "toggle-input" %>
+            <span style="position: absolute; cursor: pointer; inset: 0; background-color: var(--fog-dark, #C9C5C0); border-radius: 22px; transition: 0.2s;"></span>
+          </label>
+          <span class="text-xs text-muted">Auto-add above</span>
+          <%= form.number_field :score_threshold, value: @event.score_threshold || 50, style: "padding: 4px 6px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; width: 50px; text-align: center;", min: -100, max: 100 %>
+        </div>
+        <p class="text-xs text-muted mb-2" style="line-height: 1.4;">Automatically add members scoring above threshold. Disabling stops adding new members but keeps existing invitations.</p>
+        <div class="flex items-center gap-2">
+          <%= form.submit "Save", class: "btn btn-secondary btn-sm" %>
+          <% if @event.score_threshold.present? && @presenter.eligible_count > 0 %>
+            <%= button_to "Add #{@presenter.eligible_count} above threshold", batch_invite_above_threshold_admin_event_path(@event), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Add #{@presenter.eligible_count} members with score >= #{@event.score_threshold} to the invite list?" } %>
+          <% end %>
+        </div>
       <% end %>
     </div>
-  <% end %>
+
+    <%# Emails %>
+    <% ai_runs = @event.event_email_runs.not_deleted.recent.limit(3) %>
+    <div class="card p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-semibold" style="color: var(--earth-mid, #4A4840);">Emails</h2>
+        <%= link_to "Manage", admin_event_email_runs_path(@event), class: "btn btn-secondary btn-sm" %>
+      </div>
+      <p class="text-xs text-muted mb-2">No drip campaigns &mdash; all emails including initial invite emails must be generated, approved, and sent out here.</p>
+      <% if ai_runs.any? %>
+        <p class="text-xs text-muted">
+          <%= ai_runs.count %> recent run<%= ai_runs.count == 1 ? '' : 's' %>
+          <% latest = ai_runs.first %>
+          &middot; Latest: <%= latest.email_type.titleize %> (<%= latest.status.titleize %>)
+        </p>
+      <% else %>
+        <p class="text-xs text-muted">No email runs yet</p>
+      <% end %>
+    </div>
+
+    <%# You Should Meet %>
+    <div class="card p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-semibold" style="color: var(--earth-mid, #4A4840);">You Should Meet Group Generation</h2>
+        <%= link_to "Manage", admin_event_you_should_meet_path(@event), class: "btn btn-secondary btn-sm" %>
+      </div>
+      <% case @event.you_should_meet_status %>
+      <% when "generating" %>
+        <p class="text-xs text-muted">Generating groups...</p>
+      <% when "ready" %>
+        <p class="text-xs text-muted">
+          <%= @event.event_meeting_groups.count %> groups &middot;
+          <%= @event.event_meeting_emails.count %> emails
+          <% if @event.you_should_meet_generated_at %>
+            &middot; Generated <%= time_ago_in_words(@event.you_should_meet_generated_at) %> ago
+          <% end %>
+        </p>
+      <% when "failed" %>
+        <p class="text-xs" style="color: var(--bridge);">Generation failed</p>
+      <% else %>
+        <p class="text-xs text-muted">Not generated yet</p>
+      <% end %>
+    </div>
+  </div>
 
   <%# ═══ Filter Tabs ═══ %>
   <div class="flex gap-1 flex-wrap mb-4">
     <%= link_to "All", admin_event_path(@event), class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
-    <%= link_to "Not Invited", admin_event_path(@event, status: "not_invited"), class: "btn #{params[:status] == 'not_invited' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Not on List", admin_event_path(@event, status: "not_invited"), class: "btn #{params[:status] == 'not_invited' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Not Contacted", admin_event_path(@event, status: "not_contacted"), class: "btn #{params[:status] == 'not_contacted' ? 'btn-tab-active' : 'btn-tab'}" %>
     <%= link_to "Awaiting Reply", admin_event_path(@event, status: "awaiting_reply"), class: "btn #{params[:status] == 'awaiting_reply' ? 'btn-tab-active' : 'btn-tab'}" %>
     <%= link_to "Confirmed", admin_event_path(@event, status: "confirmed"), class: "btn #{params[:status] == 'confirmed' ? 'btn-tab-active' : 'btn-tab'}" %>
     <%= link_to "Declined", admin_event_path(@event, status: "declined"), class: "btn #{params[:status] == 'declined' ? 'btn-tab-active' : 'btn-tab'}" %>
-    <% if @presenter.failed_count > 0 %>
-      <%= link_to "Failed (#{@presenter.failed_count})", admin_event_path(@event, status: "failed"), class: "btn #{params[:status] == 'failed' ? 'btn-tab-active' : 'btn-tab'}", style: params[:status] == 'failed' ? '' : 'color: #B91C1C;' %>
-    <% end %>
   </div>
 
   <%# ═══ Members Table ═══ %>
@@ -212,10 +145,12 @@
           <tr>
             <th>Name</th>
             <th>Email</th>
-            <th>Affinity Score</th>
-            <th>DOB</th>
+            <th>Score</th>
             <th>Status</th>
-            <th>Delivered</th>
+            <th>Initial</th>
+            <th>Confirm</th>
+            <th>Follow-ups</th>
+            <th>YSM</th>
             <th>Responded</th>
             <th></th>
           </tr>
@@ -241,45 +176,43 @@
                   <span class="text-light">--</span>
                 <% end %>
               </td>
-              <td class="text-muted">
-                <% if member.date_of_birth %>
-                  <%= member.date_of_birth.strftime("%b %d, %Y") %>
+              <td>
+                <% inv_status = member.try(:invitation_status) %>
+                <% if inv_status.nil? %>
+                  <span class="badge badge-neutral">Not on List</span>
+                <% elsif inv_status == "awaiting_reply" && member.try(:initial_invite_count).to_i == 0 %>
+                  <%= render "invitation_status_select", event: @event, invitation_id: member.try(:invitation_id), status: inv_status, not_contacted: true %>
                 <% else %>
+                  <%= render "invitation_status_select", event: @event, invitation_id: member.try(:invitation_id), status: inv_status %>
+                <% end %>
+              </td>
+              <td>
+                <% if member.try(:initial_invite_count).to_i > 0 %>
+                  <span style="color: #16A34A;">&#10003;</span>
+                <% elsif member.try(:invitation_status) %>
                   <span class="text-light">--</span>
                 <% end %>
               </td>
               <td>
-                <% status = member.try(:invitation_status) %>
-                <% if status.nil? %>
-                  <span class="badge badge-neutral">Not Invited</span>
-                <% else %>
-                  <%= render "invitation_status_select", event: @event, invitation_id: member.try(:invitation_id), status: status %>
-                  <% if status == "awaiting_reply" %>
-                    <% drip = member.try(:invitation_drip_step).to_i %>
-                    <% if drip > 0 %>
-                      <span class="text-xs text-muted ml-1">drip <%= drip %>/3</span>
-                    <% end %>
-                  <% end %>
+                <% if member.try(:invitation_confirmed_at).present? %>
+                  <span style="color: #16A34A;">&#10003;</span>
+                <% elsif member.try(:invitation_status) %>
+                  <span class="text-light">--</span>
                 <% end %>
               </td>
               <td>
-                <% inv_id = member.try(:invitation_id) %>
-                <% if inv_id %>
-                  <% email_record = @presenter.email_statuses[inv_id] %>
-                  <% if email_record %>
-                    <% case email_record.status %>
-                    <% when "sent" %>
-                      <span title="Sent <%= email_record.sent_at&.strftime('%b %d, %Y %l:%M %p') %>" style="color: #16A34A;">&#10003;</span>
-                    <% when "failed" %>
-                      <span title="<%= email_record.error_message %>" style="color: #DC2626; cursor: help;">&#9679; failed</span>
-                    <% when "bounced" %>
-                      <span title="<%= email_record.error_message %>" style="color: #DC2626; cursor: help;">&#9679; bounced</span>
-                    <% when "sending", "approved" %>
-                      <span title="Sending..." style="color: #D97706;">&#9679;</span>
-                    <% end %>
-                  <% else %>
-                    <span class="text-light">--</span>
-                  <% end %>
+                <% fu_count = member.try(:follow_up_count).to_i %>
+                <% if fu_count > 0 %>
+                  <span class="text-muted"><%= fu_count %></span>
+                <% elsif member.try(:invitation_status) %>
+                  <span class="text-light">--</span>
+                <% end %>
+              </td>
+              <td>
+                <% if member.try(:ysm_count).to_i > 0 %>
+                  <span style="color: #16A34A;">&#10003;</span>
+                <% elsif member.try(:invitation_status) %>
+                  <span class="text-light">--</span>
                 <% end %>
               </td>
               <td class="text-muted">
@@ -287,11 +220,10 @@
                 <%= responded&.strftime("%b %d, %Y") %>
               </td>
               <td>
-                <% status = member.try(:invitation_status) unless local_assigns.key?(:status) %>
-                <% if status.nil? %>
-                  <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+                <% if member.try(:invitation_status).nil? %>
+                  <%= button_to "Add to List", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm" %>
                 <% else %>
-                  <%= button_to "Reset", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Reset invitation for #{member.name || member.email_address}? This will delete their RSVP status." } %>
+                  <%= button_to "Remove", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Remove #{member.name || member.email_address} from invite list? This will delete their RSVP status." } %>
                 <% end %>
               </td>
             </tr>
@@ -309,48 +241,50 @@
               <%= link_to admin_user_path(member), class: "link", style: "text-decoration: none;" do %>
                 <div class="font-medium text-primary">
                   <%= member.name || member.email_address %>
-                  <% if member.comments_require_approval %>
-                    <span title="Beware: Known bad commenter" style="cursor: help;">&#9888;&#65039;</span>
-                  <% end %>
                   <% unless member.event_notifications %>
-                    <span class="badge badge-neutral" title="Opted out of event emails">Opted Out</span>
+                    <span class="badge badge-neutral" title="Opted out">Opted Out</span>
                   <% end %>
                 </div>
               <% end %>
               <div class="text-xs text-muted truncate"><%= member.email_address %></div>
             </div>
             <div class="flex gap-1 flex-shrink-0 items-center">
-              <% status = member.try(:invitation_status) %>
-              <% if status.nil? %>
-                <span class="badge badge-neutral">Not Invited</span>
-              <% else %>
-                <%= render "invitation_status_select", event: @event, invitation_id: member.try(:invitation_id), status: status %>
-              <% end %>
-              <% mobile_inv_id = member.try(:invitation_id) %>
-              <% if mobile_inv_id %>
-                <% mobile_email = @presenter.email_statuses[mobile_inv_id] %>
-                <% if mobile_email&.status == "failed" %>
-                  <span title="<%= mobile_email.error_message %>" style="color: #DC2626; font-size: 11px; cursor: help;">&#9679; failed</span>
-                <% elsif mobile_email&.status == "bounced" %>
-                  <span title="<%= mobile_email.error_message %>" style="color: #DC2626; font-size: 11px; cursor: help;">&#9679; bounced</span>
-                <% end %>
+              <% inv_status = member.try(:invitation_status) %>
+              <% if inv_status.nil? %>
+                <span class="badge badge-neutral">Not on List</span>
+              <% elsif inv_status == "awaiting_reply" && member.try(:initial_invite_count).to_i == 0 %>
+                <%= render "invitation_status_select", event: @event, invitation_id: member.try(:invitation_id), status: inv_status, not_contacted: true %>
+              <% elsif inv_status == "awaiting_reply" %>
+                <span class="badge" style="background: #FEF3C7; color: #92400E; font-size: 11px;">Awaiting</span>
+              <% elsif inv_status == "confirmed" %>
+                <span class="badge" style="background: #D1FAE5; color: #065F46; font-size: 11px;">Confirmed</span>
+              <% elsif inv_status == "declined" %>
+                <span class="badge" style="background: #FEE2E2; color: #991B1B; font-size: 11px;">Declined</span>
               <% end %>
             </div>
           </div>
           <div class="flex items-center justify-between mt-1">
-            <div class="flex gap-2">
+            <div class="flex gap-3">
               <% if member.applicant_screening&.affinity_score %>
                 <div class="text-xs text-muted">Score: <%= member.applicant_screening.affinity_score %></div>
               <% end %>
-              <% if member.date_of_birth %>
-                <div class="text-xs text-muted">DOB: <%= member.date_of_birth.strftime("%b %d, %Y") %></div>
+              <% if member.try(:initial_invite_count).to_i > 0 %>
+                <div class="text-xs" style="color: #16A34A;">Invite &#10003;</div>
+              <% end %>
+              <% if member.try(:invitation_confirmed_at).present? %>
+                <div class="text-xs" style="color: #16A34A;">Confirm &#10003;</div>
+              <% end %>
+              <% if member.try(:follow_up_count).to_i > 0 %>
+                <div class="text-xs text-muted"><%= member.follow_up_count %> follow-up<%= member.follow_up_count.to_i == 1 ? '' : 's' %></div>
+              <% end %>
+              <% if member.try(:ysm_count).to_i > 0 %>
+                <div class="text-xs" style="color: #16A34A;">YSM &#10003;</div>
               <% end %>
             </div>
-            <% mobile_status = member.try(:invitation_status) %>
-            <% if mobile_status.nil? %>
-              <%= button_to "Invite", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm", data: { turbo_confirm: "Send RSVP email to #{member.name || member.email_address}?" } %>
+            <% if member.try(:invitation_status).nil? %>
+              <%= button_to "Add", invite_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-secondary btn-sm" %>
             <% else %>
-              <%= button_to "Reset", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Reset invitation for #{member.name || member.email_address}? This will delete their RSVP status." } %>
+              <%= button_to "Remove", reset_invitation_admin_event_path(@event, user_id: member.id), method: :post, class: "btn btn-sm", style: "font-size: 11px; padding: 2px 8px; color: var(--earth-mid); border: 1px solid var(--fog-dark);", data: { turbo_confirm: "Remove from invite list?" } %>
             <% end %>
           </div>
         </div>

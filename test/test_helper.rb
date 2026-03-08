@@ -78,6 +78,17 @@ module ActiveSupport
       })
     end
 
+    # Shared stub helper for event email writer tests
+    def stub_event_email_writer_response(subject:, body:, personal_references: {})
+      AnthropicAdapter.any_instance.stubs(:chat).returns({
+        tool_use: [{
+          name: "write_event_email",
+          input: { subject: subject, body: body, personal_references: personal_references }
+        }],
+        usage: { input_tokens: 2000, output_tokens: 300 }
+      })
+    end
+
     # ─────────────────────────────────────────────────────────
     # Global stubs for external services
     # Tests should NEVER call real APIs unless explicitly testing integrations.

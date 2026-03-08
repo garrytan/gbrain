@@ -3,6 +3,7 @@ class Event < ApplicationRecord
   has_many :users, through: :event_invitations
   has_many :event_meeting_groups, dependent: :destroy
   has_many :event_meeting_emails, dependent: :destroy
+  has_many :event_email_runs, dependent: :destroy
 
   validates :name, presence: true, uniqueness: true
   validates :score_threshold, numericality: { in: -100..100 }, allow_nil: true

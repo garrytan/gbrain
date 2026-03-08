@@ -1768,6 +1768,50 @@ ALTER SEQUENCE public.entities_id_seq OWNED BY public.entities.id;
 
 
 --
+-- Name: event_email_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.event_email_runs (
+    id bigint NOT NULL,
+    event_id bigint NOT NULL,
+    email_type character varying NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    special_instructions text,
+    total_count integer DEFAULT 0 NOT NULL,
+    generated_count integer DEFAULT 0 NOT NULL,
+    approved_count integer DEFAULT 0 NOT NULL,
+    sent_count integer DEFAULT 0 NOT NULL,
+    skipped_count integer DEFAULT 0 NOT NULL,
+    triggered_by character varying,
+    generation_started_at timestamp(6) without time zone,
+    generation_completed_at timestamp(6) without time zone,
+    sent_at timestamp(6) without time zone,
+    deleted_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: event_email_runs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.event_email_runs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: event_email_runs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.event_email_runs_id_seq OWNED BY public.event_email_runs.id;
+
+
+--
 -- Name: event_invitations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3638,7 +3682,8 @@ CREATE TABLE public.user_emails (
     final_bcc jsonb DEFAULT '[]'::jsonb,
     retry_count integer DEFAULT 0 NOT NULL,
     edited_by_id bigint,
-    event_invitation_id bigint
+    event_invitation_id bigint,
+    event_email_run_id bigint
 );
 
 
@@ -4570,6 +4615,13 @@ ALTER TABLE ONLY public.entities ALTER COLUMN id SET DEFAULT nextval('public.ent
 
 
 --
+-- Name: event_email_runs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_email_runs ALTER COLUMN id SET DEFAULT nextval('public.event_email_runs_id_seq'::regclass);
+
+
+--
 -- Name: event_invitations id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5324,6 +5376,14 @@ ALTER TABLE ONLY public.entities
 
 
 --
+-- Name: event_email_runs event_email_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_email_runs
+    ADD CONSTRAINT event_email_runs_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: event_invitations event_invitations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5891,6 +5951,13 @@ CREATE UNIQUE INDEX idx_email_events_unique_webhook_id ON public.email_events US
 
 
 --
+-- Name: idx_on_event_id_email_type_created_at_81828744ae; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_on_event_id_email_type_created_at_81828744ae ON public.event_email_runs USING btree (event_id, email_type, created_at);
+
+
+--
 -- Name: idx_post_bundle_assoc_unique; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5947,10 +6014,17 @@ CREATE UNIQUE INDEX idx_story_posts_unique ON public.story_posts USING btree (st
 
 
 --
--- Name: idx_user_emails_unique_event_invitation_context; Type: INDEX; Schema: public; Owner: -
+-- Name: idx_user_emails_on_event_email_run_and_status; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX idx_user_emails_unique_event_invitation_context ON public.user_emails USING btree (event_invitation_id, email_type, user_context) WHERE (event_invitation_id IS NOT NULL);
+CREATE INDEX idx_user_emails_on_event_email_run_and_status ON public.user_emails USING btree (event_email_run_id, status) WHERE (event_email_run_id IS NOT NULL);
+
+
+--
+-- Name: idx_user_emails_on_event_email_run_and_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_user_emails_on_event_email_run_and_user ON public.user_emails USING btree (event_email_run_id, user_id) WHERE (event_email_run_id IS NOT NULL);
 
 
 --
@@ -6882,6 +6956,13 @@ CREATE INDEX index_entities_on_organization_id ON public.entities USING btree (o
 --
 
 CREATE UNIQUE INDEX index_entities_on_slug ON public.entities USING btree (slug);
+
+
+--
+-- Name: index_event_email_runs_on_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_event_email_runs_on_event_id ON public.event_email_runs USING btree (event_id);
 
 
 --
@@ -8082,6 +8163,13 @@ CREATE INDEX index_user_emails_on_email_type ON public.user_emails USING btree (
 
 
 --
+-- Name: index_user_emails_on_event_email_run_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_event_email_run_id ON public.user_emails USING btree (event_email_run_id);
+
+
+--
 -- Name: index_user_emails_on_event_invitation_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9265,6 +9353,14 @@ ALTER TABLE ONLY public.sessions
 
 
 --
+-- Name: user_emails fk_rails_782cfed63c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_782cfed63c FOREIGN KEY (event_email_run_id) REFERENCES public.event_email_runs(id);
+
+
+--
 -- Name: stripe_payments fk_rails_78909a4d7b; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9633,6 +9729,14 @@ ALTER TABLE ONLY public.admin_audit_events
 
 
 --
+-- Name: event_email_runs fk_rails_c80b7e30bb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_email_runs
+    ADD CONSTRAINT fk_rails_c80b7e30bb FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+
+--
 -- Name: post_classifications fk_rails_cbb7271ac4; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9994,6 +10098,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260308161832'),
 ('20260308072339'),
 ('20260308042700'),
+('20260308030918'),
 ('20260308000001'),
 ('20260307202246'),
 ('20260307174333'),
@@ -10012,6 +10117,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260306010000'),
 ('20260305200001'),
 ('20260305200000'),
+('20260305181645'),
+('20260305181644'),
+('20260305181643'),
 ('20260304193054'),
 ('20260304175016'),
 ('20260304013944'),

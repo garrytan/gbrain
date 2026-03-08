@@ -1,0 +1,178 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Emails: <%= @event.name %></h1>
+      <p class="admin-text-muted text-sm mt-1">
+        <%= link_to "← Back to event", admin_event_path(@event), class: "admin-link" %>
+      </p>
+    </div>
+    <div class="flex items-center gap-3">
+      <%= form_with url: admin_event_email_runs_path(@event), method: :get, local: true do %>
+        <select name="filter" onchange="this.form.submit()" style="padding: 6px 10px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
+          <option value="active" <%= "selected" if @filter == "active" %>>Active</option>
+          <option value="archived" <%= "selected" if @filter == "archived" %>>Archived</option>
+        </select>
+      <% end %>
+      <button onclick="document.getElementById('generate-modal').style.display='flex'" class="admin-btn admin-btn--primary" style="white-space: nowrap;">
+        Generate Emails
+      </button>
+    </div>
+  </div>
+
+  <%
+    status_badge = ->(status) {
+      badge_class = case status
+        when 'pending' then 'admin-badge--neutral'
+        when 'generating' then 'admin-badge--warning'
+        when 'ready_for_review' then 'admin-badge--info'
+        when 'sending' then 'admin-badge--warning'
+        when 'sent' then 'admin-badge--success'
+        when 'failed' then 'admin-badge--danger'
+        else 'admin-badge--neutral'
+      end
+      tag.span(status.titleize, class: "admin-badge #{badge_class}")
+    }
+
+    email_type_label = ->(type) {
+      { "initial_invite" => "Initial Invite", "follow_up" => "Follow-up", "you_should_meet" => "You Should Meet" }[type] || type.titleize
+    }
+
+    progress_text = ->(run) {
+      if run.status == "generating"
+        "#{run.generation_progress}%"
+      elsif run.status == "ready_for_review"
+        parts = []
+        parts << "#{run.generated_count} generated"
+        parts << "#{run.skipped_count} skipped" if run.skipped_count > 0
+        parts.join(", ")
+      elsif run.status.in?(%w[sending sent failed])
+        parts = []
+        parts << "#{run.sent_count} sent" if run.sent_count > 0
+        parts << "#{run.skipped_count} skipped" if run.skipped_count > 0
+        parts.join(", ")
+      else
+        ""
+      end
+    }
+  %>
+
+  <% if @runs.empty? %>
+    <p class="admin-text-muted text-sm">
+      <% if @filter == "archived" %>
+        No archived runs.
+      <% else %>
+        No AI email runs yet. Click "Generate Emails" to create one.
+      <% end %>
+    </p>
+  <% else %>
+    <div class="hidden md:block admin-card">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>Created</th>
+            <th>Type</th>
+            <th>Status</th>
+            <th>Users</th>
+            <th>Progress</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @runs.each do |run| %>
+            <tr>
+              <td><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %></td>
+              <td><%= email_type_label.call(run.email_type) %></td>
+              <td><%= status_badge.call(run.status) %></td>
+              <td><%= run.total_count %></td>
+              <td><%= progress_text.call(run) %></td>
+              <td style="white-space: nowrap; text-align: right;">
+                <div style="display: inline-flex; align-items: center; gap: 10px;">
+                  <% if @filter == "archived" %>
+                    <%= link_to "Restore", restore_admin_event_email_run_path(@event, run), data: { turbo_method: :post }, style: "font-size: 12px; color: var(--color-earth);" %>
+                  <% else %>
+                    <%= link_to archive_admin_event_email_run_path(@event, run), data: { turbo_method: :post, turbo_confirm: "Archive this run?" }, title: "Archive", style: "display: inline-flex; color: var(--color-hills); text-decoration: none;" do %>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <% end %>
+                  <% end %>
+                  <%= link_to "Review", admin_event_email_run_path(@event, run), class: "admin-link font-medium" %>
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile Cards %>
+    <div class="md:hidden admin-card">
+      <% @runs.each do |run| %>
+        <div style="padding: 10px 12px; border-bottom: 1px solid var(--color-fog);">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2">
+              <%= status_badge.call(run.status) %>
+              <span class="admin-text-muted" style="font-size: 12px;"><%= email_type_label.call(run.email_type) %></span>
+            </div>
+            <%= link_to "Review →", admin_event_email_run_path(@event, run), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <div style="font-size: 13px;"><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %></div>
+            <div style="text-align: right; font-size: 12px;">
+              <div><%= run.total_count %> users</div>
+              <% prog = progress_text.call(run) %>
+              <% if prog.present? %>
+                <div class="admin-text-muted"><%= prog %></div>
+              <% end %>
+            </div>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+</div>
+
+<%# Generate Modal %>
+<div id="generate-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center; padding: 16px;">
+  <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
+    <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Generate AI Event Emails</h2>
+    <%= form_with url: admin_event_email_runs_path(@event), method: :post, local: true, data: { turbo: false }, html: { onsubmit: "var btn=this.querySelector('[data-generate-btn]'); btn.disabled=true; btn.querySelector('.btn-label').style.display='none'; btn.querySelector('.btn-spinner').style.display='inline-block';" } do |f| %>
+      <div style="margin-bottom: 12px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Email Type</label>
+        <select name="email_type" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
+          <option value="initial_invite">Initial Invite</option>
+          <option value="follow_up">Follow-up</option>
+          <option value="you_should_meet">You Should Meet</option>
+        </select>
+      </div>
+      <div style="margin-bottom: 12px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
+        <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical;"></textarea>
+      </div>
+      <div style="margin-bottom: 16px;">
+        <label style="display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer;">
+          <input type="checkbox" id="event-limit-checkbox"
+                 onchange="var inp=document.getElementById('event-limit-input'); inp.disabled=!this.checked; if(!this.checked) inp.value='20';">
+          Generate the first
+          <input type="number" id="event-limit-input" name="limit" value="20" min="1" max="9999" disabled
+                 style="width: 70px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center;">
+          only
+        </label>
+        <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 26px;">
+          Generate a subset first to test quality before the full run.
+        </p>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" onclick="document.getElementById('generate-modal').style.display='none'" class="admin-btn">Cancel</button>
+        <button type="submit" data-generate-btn class="admin-btn admin-btn--primary" style="min-width: 110px;">
+          <span class="btn-label">Generate</span>
+          <span class="btn-spinner" style="display: none;">
+            <svg width="16" height="16" viewBox="0 0 24 24" style="animation: spin 1s linear infinite; vertical-align: middle; margin-right: 4px;">
+              <circle cx="12" cy="12" r="10" stroke="white" stroke-width="3" fill="none" stroke-dasharray="31 31" stroke-linecap="round"/>
+            </svg>
+            Generating...
+          </span>
+        </button>
+      </div>
+    <% end %>
+    <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+  </div>
+</div>

@@ -2,10 +2,12 @@ class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced].freeze
-  EMAIL_TYPES = %w[digest welcome response event_invitation].freeze
+  EMAIL_TYPES = %w[digest welcome response event_invitation event_initial_invite event_follow_up event_you_should_meet].freeze
+  EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
   belongs_to :digest_run, optional: true
+  belongs_to :event_email_run, optional: true
   belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
   belongs_to :edited_by, class_name: "User", optional: true
@@ -16,6 +18,7 @@ class UserEmail < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :email_type, inclusion: { in: EMAIL_TYPES }
   validates :digest_run, presence: true, if: -> { email_type == "digest" }
+  validates :event_email_run, presence: true, if: -> { email_type.in?(EVENT_EMAIL_TYPES) }
 
   scope :by_status, ->(status) { where(status: status) }
   scope :approved, -> { where(status: "approved") }
@@ -24,6 +27,7 @@ class UserEmail < ApplicationRecord
   scope :welcomes, -> { where(email_type: "welcome") }
   scope :responses, -> { where(email_type: "response") }
   scope :event_invitations, -> { where(email_type: "event_invitation") }
+  scope :event_ai_emails, -> { where(email_type: EVENT_EMAIL_TYPES) }
 
   after_create :set_conversation_id
 

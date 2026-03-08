@@ -8,26 +8,25 @@
       <h1 class="text-xl font-semibold">You Should Meet</h1>
       <p class="text-muted text-sm"><%= link_to @event.name, admin_event_path(@event), class: "link" %></p>
     </div>
-    <div class="flex gap-2">
+    <div class="flex items-center gap-3">
       <% if @event.you_should_meet_status.in?(%w[generating validating]) %>
         <span class="btn btn-secondary" disabled>Generating...</span>
+      <% elsif @eligible_count == 0 %>
+        <span class="text-sm text-muted">
+          <% if @confirmed_count == 0 %>
+            No confirmed attendees
+          <% else %>
+            All <%= @confirmed_count %> confirmed attendees already have YSM emails
+          <% end %>
+        </span>
+        <button type="button" class="btn btn-secondary" disabled>
+          <%= @groups.any? ? "Regenerate" : "Generate Groups" %>
+        </button>
       <% else %>
+        <span class="text-sm text-muted"><%= @eligible_count %> eligible attendee<%= @eligible_count == 1 ? "" : "s" %></span>
         <button type="button" class="btn btn-primary" data-action="click->ysm-generate#open">
           <%= @groups.any? ? "Regenerate" : "Generate Groups" %>
         </button>
-      <% end %>
-      <% if @email_counts[:draft] > 0 %>
-        <%= button_to "Approve All",
-          approve_all_admin_event_you_should_meet_path(@event),
-          method: :post,
-          class: "btn btn-secondary" %>
-      <% end %>
-      <% if @email_counts[:approved] > 0 %>
-        <%= button_to "Send All Approved",
-          send_all_admin_event_you_should_meet_path(@event),
-          method: :post,
-          class: "btn btn-primary",
-          data: { turbo_confirm: "Send #{@email_counts[:approved]} approved emails now?" } %>
       <% end %>
     </div>
   </div>
@@ -77,27 +76,15 @@
 
   <%# ═══ Stats Bar ═══ %>
   <% if @groups.any? %>
-    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
-      <div class="stat-card">
+    <div class="flex items-center justify-between mb-4">
+      <div class="stat-card" style="min-width: 80px;">
         <div class="stat-label">Groups</div>
         <div class="stat-value"><%= @groups.count %></div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Total Emails</div>
-        <div class="stat-value"><%= @email_counts[:total] %></div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Draft</div>
-        <div class="stat-value"><%= @email_counts[:draft] %></div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Approved</div>
-        <div class="stat-value warning"><%= @email_counts[:approved] %></div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Sent</div>
-        <div class="stat-value success"><%= @email_counts[:sent] %></div>
-      </div>
+      <p class="text-sm text-muted">
+        To send YSM emails, go to
+        <%= link_to "Email Runs", admin_event_email_runs_path(@event), class: "link" %> →
+      </p>
     </div>
 
     <%# ═══ Group Cards (compact, click through to detail) ═══ %>
@@ -161,98 +148,6 @@
       </div>
     <% end %>
 
-    <%# ═══ Emails Table ═══ %>
-    <h2 class="text-lg font-semibold mb-3 mt-6">Emails</h2>
-
-    <%# Desktop Table %>
-    <div class="hidden md:block card">
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Group</th>
-            <th>Status</th>
-            <th>Sent</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @emails.each do |email| %>
-            <tr>
-              <td><%= link_to email.user.name || email.user.email_address, admin_user_path(email.user), class: "link" %></td>
-              <td class="text-muted text-sm"><%= email.event_meeting_group.name %></td>
-              <td>
-                <% case email.status %>
-                <% when "draft" %>
-                  <span class="badge badge-neutral">Draft</span>
-                <% when "approved" %>
-                  <span class="badge badge-warning">Approved</span>
-                <% when "sending" %>
-                  <span class="badge badge-warning">Sending</span>
-                <% when "sent" %>
-                  <span class="badge badge-success">Sent</span>
-                <% when "failed" %>
-                  <span class="badge badge-danger" title="<%= email.error_message %>">Failed</span>
-                <% end %>
-              </td>
-              <td class="text-muted text-sm"><%= email.sent_at&.strftime("%b %d, %l:%M %p") %></td>
-              <td>
-                <div class="flex gap-1">
-                  <% if email.status == "draft" %>
-                    <%= button_to "Approve",
-                      approve_email_admin_event_you_should_meet_path(@event, email_id: email.id),
-                      method: :post,
-                      class: "btn btn-secondary btn-sm" %>
-                  <% end %>
-                  <% if email.status == "approved" %>
-                    <%= button_to "Send",
-                      send_email_admin_event_you_should_meet_path(@event, email_id: email.id),
-                      method: :post,
-                      class: "btn btn-primary btn-sm" %>
-                  <% end %>
-                </div>
-              </td>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
-
-    <%# Mobile Cards %>
-    <div class="md:hidden card">
-      <% @emails.each do |email| %>
-        <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex-1 min-w-0">
-              <div class="font-medium text-primary text-sm"><%= email.user.name || email.user.email_address %></div>
-              <div class="text-xs text-muted"><%= email.event_meeting_group.name %></div>
-            </div>
-            <div class="flex gap-1 items-center">
-              <% case email.status %>
-              <% when "draft" %>
-                <span class="badge badge-neutral">Draft</span>
-                <%= button_to "Approve",
-                  approve_email_admin_event_you_should_meet_path(@event, email_id: email.id),
-                  method: :post,
-                  class: "btn btn-secondary btn-sm" %>
-              <% when "approved" %>
-                <span class="badge badge-warning">Approved</span>
-                <%= button_to "Send",
-                  send_email_admin_event_you_should_meet_path(@event, email_id: email.id),
-                  method: :post,
-                  class: "btn btn-primary btn-sm" %>
-              <% when "sending" %>
-                <span class="badge badge-warning">Sending</span>
-              <% when "sent" %>
-                <span class="badge badge-success">Sent</span>
-              <% when "failed" %>
-                <span class="badge badge-danger">Failed</span>
-              <% end %>
-            </div>
-          </div>
-        </div>
-      <% end %>
-    </div>
   <% elsif !@event.you_should_meet_status.in?(%w[generating validating]) %>
     <div class="card p-8 text-center">
       <p class="text-light">No groups generated yet. Click "Generate Groups" to get started.</p>

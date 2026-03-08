@@ -16,6 +16,7 @@
     <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
     <%= javascript_include_tag "VideoThumbnailSelector", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/VideoThumbnailSelector.js")) %>
     <%= javascript_include_tag "DigestReviewer", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/DigestReviewer.js")) %>
+    <%= javascript_include_tag "EventEmailReviewer", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/EventEmailReviewer.js")) %>
     <%= javascript_include_tag "MembershipReviewer", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/MembershipReviewer.js")) %>
     <%= javascript_include_tag "InboxQueue", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/InboxQueue.js")) %>
     <%= javascript_include_tag "Highlighter", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/Highlighter.js")) %>
@@ -146,6 +147,7 @@
       .admin-panel .status-select.status-confirmed { color: #2E7D32; }
       .admin-panel .status-select.status-awaiting { color: #E65100; }
       .admin-panel .status-select.status-declined { color: #C62828; }
+      .admin-panel .status-select.status-not-contacted { color: var(--hills, #6B7280); }
 
       /* ═══ Tables ═══ */
       .admin-panel table { width: 100%; border-collapse: collapse; }
@@ -213,7 +215,7 @@
     <% if content_for?(:fullscreen) %>
       <%# ═══ Fullscreen mode: slim top bar, no sidebar ═══ %>
       <div class="admin-fullscreen-bar">
-        <%= link_to "← Back to Admin", admin_root_path %>
+        <%= link_to "← Back to Admin", content_for?(:fullscreen_back) ? content_for(:fullscreen_back) : admin_root_path %>
         <span class="page-title"><%= content_for(:fullscreen_title) || content_for(:title) %></span>
       </div>
       <%= render "shared/impersonation_banner" %>

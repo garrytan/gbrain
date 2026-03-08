@@ -336,4 +336,206 @@ class EventMailerTest < ActionMailer::TestCase
     html_body = email.html_part.body.to_s
     assert_match "City Hall, SF", html_body
   end
+
+  # ─── ai_event_email ──────────────────────────────────
+
+  test "ai_event_email raises on blank body" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Join us at Launch Party",
+      generated_body: nil
+    )
+
+    assert_raises(ArgumentError) do
+      EventMailer.ai_event_email(user_email).deliver_now
+    end
+  end
+
+  test "ai_event_email renders initial_invite with RSVP URL in HTML" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Join us at Launch Party",
+      generated_body: "Hi there - come to our event!\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match %r{/rsvp/}, html_body
+    assert_match "RSVP Now", html_body
+    assert_match "come to our event", html_body
+  end
+
+  test "ai_event_email renders initial_invite with RSVP URL in text" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Join us at Launch Party",
+      generated_body: "Hi there - come to our event!\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    text_body = email.text_part.body.to_s
+
+    assert_match %r{/rsvp/}, text_body
+    assert_match "come to our event", text_body
+  end
+
+  test "ai_event_email renders follow_up with RSVP URL" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_follow_up",
+      status: "approved",
+      generated_subject: "Reminder: Launch Party",
+      generated_body: "Just a reminder about our event!\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match %r{/rsvp/}, html_body
+    assert_match "RSVP Now", html_body
+  end
+
+  test "ai_event_email includes List-Unsubscribe for invite" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Join us at Launch Party",
+      generated_body: "Hi there - come to our event!\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+
+    assert email["List-Unsubscribe"].present?, "Missing List-Unsubscribe header on ai_event_email invite"
+    assert_includes email["List-Unsubscribe"].value, "/unsubscribe/one_click/"
+    assert_equal "List-Unsubscribe=One-Click", email["List-Unsubscribe-Post"].value
+  end
+
+  test "ai_event_email YSM routes to ai_ysm_email template (no RSVP)" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ysm_event_run),
+      user: users(:admin_user),
+      email_type: "event_you_should_meet",
+      status: "approved",
+      generated_subject: "People to meet at Launch Party",
+      generated_body: "Hey Admin - you're going to love meeting these folks.\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_no_match "RSVP Now", html_body
+    assert_no_match %r{/rsvp/}, html_body
+  end
+
+  test "ai_event_email YSM does NOT include List-Unsubscribe" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ysm_event_run),
+      user: users(:admin_user),
+      email_type: "event_you_should_meet",
+      status: "approved",
+      generated_subject: "People to meet at Launch Party",
+      generated_body: "Hey Admin - you're going to love meeting these folks.\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+
+    assert_nil email["List-Unsubscribe"], "ai_event_email YSM should not have List-Unsubscribe"
+  end
+
+  test "ai_event_email YSM renders group name and members" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ysm_event_run),
+      user: users(:admin_user),
+      email_type: "event_you_should_meet",
+      status: "approved",
+      generated_subject: "People to meet at Launch Party",
+      generated_body: "Hey Admin - you're going to love meeting these folks.\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match "The Housing Builders", html_body
+    assert_match "passionate about housing policy", html_body
+  end
+
+  test "ai_event_email YSM renders talking points" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ysm_event_run),
+      user: users(:admin_user),
+      email_type: "event_you_should_meet",
+      status: "approved",
+      generated_subject: "People to meet at Launch Party",
+      generated_body: "Hey Admin - you're going to love meeting these folks.\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match "Things to talk about", html_body
+    assert_match "biggest obstacle to building housing", html_body
+    assert_match "streamline permitting", html_body
+  end
+
+  test "ai_event_email sets correct reply-to address" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Join us at Launch Party",
+      generated_body: "Hi there - come to our event!\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+
+    assert_equal ["event-email-#{user_email.id}@#{AppConstants.reply_domain}"], email.reply_to
+  end
+
+  test "ai_event_email renders HTML and text parts" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Join us at Launch Party",
+      generated_body: "Hi there - come to our event!\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+
+    assert email.html_part.present?, "Missing HTML part"
+    assert email.text_part.present?, "Missing text part"
+    assert_match "come to our event", email.html_part.body.to_s
+    assert_match "come to our event", email.text_part.body.to_s
+  end
+
+  test "ai_event_email sends to correct user with correct subject" do
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Join us at Launch Party",
+      generated_body: "Hi there - come to our event!\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+
+    assert_equal [users(:verified_user).email_address], email.to
+    assert_equal "Join us at Launch Party", email.subject
+  end
 end

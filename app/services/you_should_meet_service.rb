@@ -48,7 +48,10 @@ class YouShouldMeetService
     log "YouShouldMeetService starting for event=#{@event.id} (#{@event.name})"
     attendees = load_attendees
     log "Loaded #{attendees.size} confirmed attendees"
-    return if attendees.empty?
+    if attendees.empty?
+      @event.update!(you_should_meet_status: "idle", you_should_meet_progress: "No confirmed attendees found")
+      return
+    end
 
     # Phase 1a: Define themes (LLM creative work, no user_ids)
     log "Phase 1a: Defining themes for #{attendees.size} attendees..."

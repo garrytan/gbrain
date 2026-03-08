@@ -5,14 +5,10 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
 
   def show
     @groups = @event.event_meeting_groups.order(:position)
-    @emails = @event.event_meeting_emails.includes(:user, :event_meeting_group)
-    @email_counts = {
-      total: @emails.count,
-      draft: @emails.draft.count,
-      approved: @emails.approved.count,
-      sent: @emails.sent.count,
-      failed: @emails.failed.count
-    }
+    confirmed_user_ids = @event.event_invitations.where(status: "confirmed").pluck(:user_id)
+    @confirmed_count = confirmed_user_ids.size
+    sent_user_ids = @event.event_meeting_emails.sent.pluck(:user_id)
+    @eligible_count = (confirmed_user_ids - sent_user_ids).size
   end
 
   def generation_status
@@ -39,34 +35,6 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
     )
     YouShouldMeetGenerateJob.perform_later(@event.id)
     redirect_to admin_event_you_should_meet_path(@event), notice: "Generating groups..."
-  end
-
-  def approve_email
-    find_email.update!(status: "approved")
-    redirect_back fallback_location: admin_event_you_should_meet_path(@event)
-  end
-
-  def send_email
-    email = find_email
-    email.mark_sending!
-    YouShouldMeetMailJob.perform_later(email.id)
-    redirect_back fallback_location: admin_event_you_should_meet_path(@event)
-  end
-
-  def approve_all
-    @event.event_meeting_emails.draft.update_all(status: "approved")
-    redirect_to admin_event_you_should_meet_path(@event), notice: "All emails approved."
-  end
-
-  def send_all
-    count = @event.event_meeting_emails.approved.count
-    YouShouldMeetSendJob.perform_later(@event.id)
-    redirect_to admin_event_you_should_meet_path(@event), notice: "Sending #{count} approved emails in background..."
-  end
-
-  def retry_failed
-    count = @event.event_meeting_emails.failed.update_all(status: "approved")
-    redirect_to admin_event_you_should_meet_path(@event), notice: "#{count} failed emails reset to approved."
   end
 
   def suggest_move
@@ -201,10 +169,6 @@ class Admin::Events::YouShouldMeetController < Admin::BaseController
 
   def mp_user_id(mp)
     (mp["user_id"] || mp[:user_id]).to_i
-  end
-
-  def find_email
-    @event.event_meeting_emails.find(params[:email_id])
   end
 
   def generate_talking_points_for_group(group)

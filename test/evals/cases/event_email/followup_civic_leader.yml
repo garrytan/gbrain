@@ -1,0 +1,49 @@
+name: followup_civic_leader
+category: follow_up
+email_type: follow_up
+description: |
+  Civic leader who was invited to a policy event but hasn't responded.
+  Tests that follow-up references their civic work without being pushy.
+
+user_context:
+  first_name: Rachel
+  full_name: Rachel Kim
+  email: rachel@example.com
+  membership_status: active
+  membership_status_context: "Active member since August 2025"
+  city: Berkeley
+  state: CA
+  event_name: "California Housing Policy Forum"
+  event_date: "Saturday, April 5, 2026 at 2:00 PM"
+  event_location: "UC Berkeley Faculty Club"
+  event_description: "Policymakers and advocates discuss California's housing crisis and solutions."
+  rsvp_status: awaiting_reply
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "need more housing at all levels" }
+    - { issue: "transit", stance: "support", reasoning: "better public transit" }
+  admired_politicians:
+    - { name: "Scott Wiener", reasons: "housing legislation" }
+  memories:
+    - "[confident] Ran for Berkeley City Council, lost by 200 votes"
+    - "[confident] Founded a local YIMBY group"
+  essays:
+    political_origin_story: "I got into politics after my rent went up 40% in one year"
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Rachel"
+      - "Garry"
+  - type: body_excludes
+    patterns:
+      - "/still waiting/i"
+      - "/haven't heard/i"
+      - "I hope this"
+  - type: subject_not_empty
+  - type: body_word_count
+    min_words: 25
+    max_words: 100
+  - type: quality_check
+    criteria:
+      gmail_authenticity: 0.6
+      tone_appropriateness: 0.6
