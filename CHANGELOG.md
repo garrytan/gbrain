@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.3.0] - 2026-03-08
+
+### Fixed
+- **Stuck post recovery gap** — `StaleRunCleanupService` now detects XPosts stuck at "generating" > 2h (Phase 2) and orphaned Posts at "generating" without active async jobs (Phase 3). Previously these fell through all safety nets.
+- **Inner timeout leak** — API-level `Timeout::Error` (e.g. 30s Net::HTTP timeout) no longer triggers the overall job timeout handler. Jobs now use custom `JobTimeout` exception class for the outer `Timeout.timeout` wrapper, preventing premature "timeout" recovery on 3 jobs: `ProcessJob`, `PostReingestJob`, `PostRegenerationJob`.
+- **DB error cascade in ProcessJob** — When the rescue block's `update!` call also fails (e.g. DB connection lost), falls back to `update_columns` (skips validations) instead of leaving XPost permanently stuck at "generating".
+
 ## [1.16.2.1] - 2026-03-08
 
 ### Fixed

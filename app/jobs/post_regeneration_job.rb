@@ -32,6 +32,10 @@ class PostRegenerationJob < ApplicationJob
   MAX_THINKING_TIMEOUT = 30.minutes
   SYNTHESIS_TIMEOUT = 40.minutes
 
+  # Custom exception so inner Timeout::Error (from API clients) doesn't trigger
+  # the overall timeout handler. See PostReingestJob::JobTimeout for details.
+  class JobTimeout < StandardError; end
+
   def proctitle_description
     post_id = arguments.first
     "PostRegenerationJob(Post##{post_id})"
@@ -60,7 +64,7 @@ class PostRegenerationJob < ApplicationJob
 
     log "Starting PostRegenerationJob for Post##{@post.id}: #{@post.title.truncate(50)} (thinking_mode: #{@thinking_mode}, synthesis: #{@synthesis}, chain_next: #{@chain_next || 'nil'})"
 
-    Timeout.timeout(timeout) do
+    Timeout.timeout(timeout, JobTimeout) do
       # MEGA ULTRA LFG: compare versions before regenerating
       comparison = nil
       if @synthesis
@@ -89,7 +93,7 @@ class PostRegenerationJob < ApplicationJob
     # Chain: enqueue Part B (MEGA) after Part A (LFG) succeeds
     enqueue_chain_part_b! if @chain_next == :mega
 
-  rescue Timeout::Error => e
+  rescue JobTimeout => e
     log "PostRegenerationJob timed out for Post##{@post&.id} (thinking_mode: #{@thinking_mode})"
 
     level = @thinking_mode == :max_thinking ? :error : :warning

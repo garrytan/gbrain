@@ -45,6 +45,10 @@ class ProcessJob < ApplicationJob
   WORK_ITEM_TIMEOUT = 300      # 5 min timeout per item
   OVERALL_TIMEOUT = 15.minutes # Max time for entire job before graceful degradation
 
+  # Custom exception so inner Timeout::Error (from API clients) doesn't trigger
+  # the overall timeout handler. See PostReingestJob::JobTimeout for details.
+  class JobTimeout < StandardError; end
+
   # Only generate posts for content from 2026 onwards
   POST_GENERATION_CUTOFF = Date.new(2026, 1, 1)
 
@@ -73,7 +77,7 @@ class ProcessJob < ApplicationJob
 
     ilog "Starting ProcessJob for XPost##{@xpost.id} (#{@xpost.tweet_id})"
 
-    Timeout.timeout(OVERALL_TIMEOUT) do
+    Timeout.timeout(OVERALL_TIMEOUT, JobTimeout) do
       @current_step = :ingest
       with_timing("Step 1: Ingest tweet") { step_1_ingest }
 
@@ -98,7 +102,7 @@ class ProcessJob < ApplicationJob
     # Mark run as complete
     complete_processing_run!(final_step: @xpost.processing_step)
 
-  rescue Timeout::Error => e
+  rescue JobTimeout => e
     # Overall timeout - graceful degradation
     handle_overall_timeout(e)
 
@@ -118,14 +122,33 @@ class ProcessJob < ApplicationJob
          level: :error,
          metadata: { backtrace: e.backtrace.first(10) }
 
-    @xpost&.update!(
-      processing_step: :failed,
-      processing_error: "#{e.class}: #{e.message}",
-      processing_attempted_at: Time.current
-    )
+    # Best-effort cleanup: update xpost and processing run. If the DB is down
+    # (the same failure that may have caused the original error), fall back to
+    # update_columns (skips validations) or swallow the error entirely.
+    begin
+      @xpost&.update!(
+        processing_step: :failed,
+        processing_error: "#{e.class}: #{e.message}".truncate(1000),
+        processing_attempted_at: Time.current
+      )
+    rescue => update_error
+      begin
+        @xpost&.update_columns(
+          processing_step: "failed",
+          processing_error: "#{e.class}: #{e.message} (DB error during cleanup: #{update_error.class})".truncate(1000)
+        )
+      rescue => columns_error
+        Rails.logger.error "[ProcessJob] All cleanup paths failed for XPost##{@xpost&.id}: " \
+                           "update! → #{update_error.class}: #{update_error.message}, " \
+                           "update_columns → #{columns_error.class}: #{columns_error.message}"
+      end
+    end
 
-    # Mark run as failed
-    fail_processing_run!(error: e, final_step: @current_step.to_s)
+    begin
+      fail_processing_run!(error: e, final_step: @current_step.to_s)
+    rescue => run_error
+      Rails.logger.error "[ProcessJob] Failed to mark processing run: #{run_error.class}: #{run_error.message}"
+    end
 
     raise  # Re-raise for Solid Queue retry
   end

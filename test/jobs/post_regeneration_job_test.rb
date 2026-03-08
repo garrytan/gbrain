@@ -218,7 +218,7 @@ class PostRegenerationJobTest < ActiveJob::TestCase
 
   test "timeout marks ProcessingRun as timeout and clears async fields" do
     PostRegenerationService.any_instance.unstub(:regenerate!)
-    PostRegenerationService.any_instance.stubs(:regenerate!).raises(Timeout::Error, "execution expired")
+    PostRegenerationService.any_instance.stubs(:regenerate!).raises(PostRegenerationJob::JobTimeout, "execution expired")
 
     # Should NOT re-raise (timeout is handled, not retried)
     PostRegenerationJob.perform_now(@post.id)

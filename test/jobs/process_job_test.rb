@@ -419,6 +419,50 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_match(/ConnectionFailed.*query_wait_timeout/, xpost.processing_error)
   end
 
+  test "falls back to update_columns when DB fails during rescue cleanup" do
+    xpost = XPost.create!(
+      tweet_id: "test_db_rescue_001",
+      author_username: "garrytan",
+      text: "A tweet that will test DB rescue fallback",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_db_rescue",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_db_rescue_001", "text" => "DB rescue test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Stub step_1_ingest to raise, then make update! fail on the first call
+    # to simulate DB failure during error handling
+    ProcessJob.any_instance.stubs(:step_1_ingest).raises(RuntimeError, "LLM exploded")
+
+    # Make xpost.update! always fail when setting processing_step to "failed",
+    # simulating persistent DB failure during error handling across all retries.
+    original_update = XPost.instance_method(:update!)
+    XPost.define_method(:update!) do |**attrs|
+      if attrs[:processing_step]&.to_s == "failed"
+        raise ActiveRecord::ConnectionNotEstablished, "DB connection lost"
+      end
+      original_update.bind(self).call(**attrs)
+    end
+
+    # retry_on swallows the error after max attempts, so we can't assert_raises.
+    # The important thing is that update_columns fallback worked.
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+    assert_match(/LLM exploded/, xpost.processing_error)
+    assert_match(/DB error during cleanup/, xpost.processing_error)
+  ensure
+    # Restore original method
+    XPost.define_method(:update!) do |**attrs|
+      original_update.bind(self).call(**attrs)
+    end if original_update
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # STEP 4.5: PROMOTE RELATED BUNDLES TESTS
   # ═══════════════════════════════════════════════════════════════════════════
@@ -939,13 +983,13 @@ class ProcessJobTest < ActiveSupport::TestCase
     # We use a different approach: stub Timeout.timeout only for OVERALL_TIMEOUT value
     original_timeout = Timeout.method(:timeout)
     call_count = 0
-    Timeout.define_singleton_method(:timeout) do |seconds, *args, &block|
+    Timeout.define_singleton_method(:timeout) do |seconds, klass = nil, *args, &block|
       call_count += 1
       # Only raise on the OVERALL timeout (10 minutes = 600 seconds), not work item timeouts
       if seconds == ProcessJob::OVERALL_TIMEOUT
-        raise Timeout::Error, "overall timeout"
+        raise ProcessJob::JobTimeout, "overall timeout"
       else
-        original_timeout.call(seconds, *args, &block)
+        original_timeout.call(seconds, klass, *args, &block)
       end
     end
 

@@ -398,4 +398,148 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
     assert_equal 0, results[:posts_reset]
     assert_equal 1, results[:posts_retried]
   end
+
+  # ─── Stuck XPost recovery (Phase 2) ────────────────────────
+
+  test "recovers stuck XPost and linked Post both at generating" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Draft: Tweet by @test", author: @admin, status: "draft",
+      generation_status: "generating", content_bundle: bundle,
+      structured_content: {}
+    )
+    xpost = XPost.create!(
+      tweet_id: "stuck_xpost_001", author_username: "test",
+      text: "Stuck tweet about policy", tweeted_at: 4.hours.ago,
+      processing_step: "generating",
+      processing_attempted_at: 3.hours.ago,
+      post_id: post.id
+    )
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:xposts_recovered]
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+    assert_match(/auto-recovered/, xpost.processing_error)
+
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  test "recovers stuck XPost but leaves Post at reingesting untouched" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Draft: Tweet by @test", author: @admin, status: "draft",
+      generation_status: "reingesting", content_bundle: bundle,
+      structured_content: {},
+      async_job_type: "reingesting",
+      async_job_started_at: 10.minutes.ago
+    )
+    xpost = XPost.create!(
+      tweet_id: "stuck_xpost_002", author_username: "test",
+      text: "Another stuck tweet", tweeted_at: 4.hours.ago,
+      processing_step: "generating",
+      processing_attempted_at: 3.hours.ago,
+      post_id: post.id
+    )
+
+    @service.detect_and_recover!
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+
+    post.reload
+    assert_equal "reingesting", post.generation_status  # untouched
+  end
+
+  test "recovers stuck XPost with no linked Post" do
+    xpost = XPost.create!(
+      tweet_id: "stuck_xpost_003", author_username: "test",
+      text: "Orphan stuck tweet", tweeted_at: 4.hours.ago,
+      processing_step: "generating",
+      processing_attempted_at: 3.hours.ago,
+      post_id: nil
+    )
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:xposts_recovered]
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+  end
+
+  test "skips XPost at generating less than 2 hours old" do
+    xpost = XPost.create!(
+      tweet_id: "stuck_xpost_004", author_username: "test",
+      text: "Recent tweet still processing", tweeted_at: 2.hours.ago,
+      processing_step: "generating",
+      processing_attempted_at: 1.hour.ago,
+      post_id: nil
+    )
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:xposts_recovered]
+
+    xpost.reload
+    assert_equal "generating", xpost.processing_step
+  end
+
+  # ─── Stuck Post recovery (Phase 3) ─────────────────────────
+
+  test "recovers orphaned Post stuck at generating without async_job" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Orphaned Post", author: @admin, status: "draft",
+      generation_status: "generating", content_bundle: bundle,
+      structured_content: {}
+    )
+    post.update_columns(updated_at: 3.hours.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:orphaned_posts_recovered]
+
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  test "skips Post at generating with async_job_started_at set" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Admin Reingest Post", author: @admin, status: "draft",
+      generation_status: "generating", content_bundle: bundle,
+      structured_content: {},
+      async_job_type: "reingesting",
+      async_job_started_at: 3.hours.ago
+    )
+    post.update_columns(updated_at: 3.hours.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:orphaned_posts_recovered]
+
+    post.reload
+    assert_equal "generating", post.generation_status
+  end
+
+  test "skips Post at generating less than 2 hours old" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Recent Post", author: @admin, status: "draft",
+      generation_status: "generating", content_bundle: bundle,
+      structured_content: {}
+    )
+    # updated_at is recent (default is now)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:orphaned_posts_recovered]
+
+    post.reload
+    assert_equal "generating", post.generation_status
+  end
 end

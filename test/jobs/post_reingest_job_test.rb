@@ -262,7 +262,7 @@ class PostReingestJobTest < ActiveJob::TestCase
 
   test "overall timeout triggers graceful degradation" do
     # Make step 3 timeout
-    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(PostReingestJob::JobTimeout, "execution expired")
 
     # But regeneration should still be attempted
     regenerate_called = false
@@ -279,7 +279,7 @@ class PostReingestJobTest < ActiveJob::TestCase
   end
 
   test "ProcessingRun marked as timeout on overall timeout" do
-    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(PostReingestJob::JobTimeout, "execution expired")
     PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
 
     PostReingestJob.perform_now(@post.id)
@@ -490,7 +490,7 @@ class PostReingestJobTest < ActiveJob::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "timeout during step_1 triggers graceful degradation" do
-    PostReingestJob.any_instance.stubs(:step_1_process_pending).raises(Timeout::Error, "execution expired")
+    PostReingestJob.any_instance.stubs(:step_1_process_pending).raises(PostReingestJob::JobTimeout, "execution expired")
 
     regenerate_called = false
     PostRegenerationService.any_instance.stubs(:regenerate!).with { regenerate_called = true; true }
@@ -505,7 +505,7 @@ class PostReingestJobTest < ActiveJob::TestCase
   end
 
   test "timeout with degraded regeneration also failing sets failed status" do
-    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(PostReingestJob::JobTimeout, "execution expired")
 
     # Degraded regeneration also fails
     PostRegenerationService.any_instance.unstub(:regenerate!)
@@ -525,7 +525,7 @@ class PostReingestJobTest < ActiveJob::TestCase
   end
 
   test "timeout records final_step matching the step that was running" do
-    PostReingestJob.any_instance.stubs(:step_2_discover).raises(Timeout::Error, "execution expired")
+    PostReingestJob.any_instance.stubs(:step_2_discover).raises(PostReingestJob::JobTimeout, "execution expired")
     PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
 
     PostReingestJob.perform_now(@post.id)
@@ -553,7 +553,7 @@ class PostReingestJobTest < ActiveJob::TestCase
   test "timeout preserves original post status" do
     @post.update!(status: "published")
 
-    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(Timeout::Error, "execution expired")
+    PostReingestJob.any_instance.stubs(:step_3_parallel_io).raises(PostReingestJob::JobTimeout, "execution expired")
     PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
 
     PostReingestJob.perform_now(@post.id)
@@ -561,6 +561,26 @@ class PostReingestJobTest < ActiveJob::TestCase
     @post.reload
     assert_equal "published", @post.status,
       "Published status should be preserved even after timeout"
+  end
+
+  test "inner Timeout::Error from API client is treated as regular error, not overall timeout" do
+    # Simulate an inner Timeout::Error (e.g. from Net::HTTP or Faraday) during step_4
+    # This should NOT trigger handle_overall_timeout — it should go through the regular rescue => e path
+    PostReingestJob.any_instance.stubs(:step_4_regenerate).raises(Timeout::Error, "Net::ReadTimeout")
+
+    assert_raises(Timeout::Error) do
+      PostReingestJob.perform_now(@post.id)
+    end
+
+    @post.reload
+    assert_equal "failed", @post.generation_status,
+      "Inner Timeout::Error should set status to 'failed' (not trigger degraded regen)"
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "failed", run.status,
+      "ProcessingRun should be 'failed' (not 'timeout') for inner Timeout::Error"
+    assert_equal "regenerate", run.final_step,
+      "final_step should record the step where inner timeout occurred"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

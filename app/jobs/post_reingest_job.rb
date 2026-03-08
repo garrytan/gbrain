@@ -40,6 +40,11 @@ class PostReingestJob < ApplicationJob
   MAX_THINKING_TIMEOUT = 30.minutes
   SYNTHESIS_TIMEOUT = 40.minutes
 
+  # Custom exception so the outer Timeout.timeout doesn't catch inner Timeout::Error
+  # from API clients (Net::HTTP, Faraday, etc.). Without this, an API-level timeout
+  # (e.g. 30s) triggers the overall timeout handler prematurely.
+  class JobTimeout < StandardError; end
+
   def kill_file_name
     "post_reingest"
   end
@@ -88,7 +93,7 @@ class PostReingestJob < ApplicationJob
 
     timeout = @synthesis ? SYNTHESIS_TIMEOUT :
               @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
-    Timeout.timeout(timeout) do
+    Timeout.timeout(timeout, JobTimeout) do
       @current_step = :process_pending
       @post.update!(generation_status: "step_1_urls")
       with_timing("Step 1: Process pending URLs") { step_1_process_pending }
@@ -120,7 +125,7 @@ class PostReingestJob < ApplicationJob
     # Chain: enqueue Part B (MEGA) after Part A reingest succeeds
     enqueue_chain_part_b! if @chain_next == :mega
 
-  rescue Timeout::Error => e
+  rescue JobTimeout => e
     handle_overall_timeout(e)
 
   rescue => e

@@ -310,7 +310,7 @@ class PostReingestJobScenariosTest < ActiveJob::TestCase
     # The overall job timeout should catch this
     PostReingestJob.any_instance.stubs(:step_3_parallel_io).with do
       # Simulate a timeout during parallel I/O
-      raise Timeout::Error, "execution expired"
+      raise PostReingestJob::JobTimeout, "execution expired"
     end
 
     PostReingestJob.perform_now(@post.id)
