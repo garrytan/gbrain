@@ -345,6 +345,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_includes email.generated_body, "-Garry"
     assert_includes email.generated_body, "Founder, garryslist.org"
     assert_includes email.generated_body, "Test Post"
+    assert_includes email.generated_body, "https://garryslist.org/posts/test"
     assert_nil email.llm_prompt, "No LLM call should be made for negative-tier users"
     assert_nil email.llm_model, "No LLM model should be recorded"
     assert_nil email.error_message, "Should not be an error — this is intentional"

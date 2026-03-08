@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.15.6.3] - 2026-03-07
+
+### Fixed
+- **Add URL assertion to negative-tier static email test** — Verify article URLs (not just titles) appear in generated body for negative-tier users.
+
 ## [1.15.6.2] - 2026-03-07
 
 ### Fixed
