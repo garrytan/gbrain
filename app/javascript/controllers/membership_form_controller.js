@@ -1,6 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 import autosize from "autosize"
 import { validateName, renderNameWarning, clearNameWarning } from "lib/name_gate"
+import { detectCopyPaste, COPY_PASTE_MESSAGE } from "lib/copy_paste_detector"
 
 const STORAGE_KEY = "garryslist_membership_draft"
 const ESSAY_MIN_CHARS = 80
@@ -636,6 +637,30 @@ export default class extends Controller {
     this.debounceTimers[essayName] = setTimeout(() => this.evaluateEssay(essayName), 2000)
   }
 
+  // ── Paste event handler (instant copy-paste detection) ──
+
+  onEssayPaste(event) {
+    const textarea = event.target
+    const essayDiv = textarea.closest("[data-evaluatable-step]")
+    const essayName = essayDiv?.dataset.evaluatableStep
+    if (!essayName) return
+
+    // Check after the paste event has updated the textarea value
+    setTimeout(() => {
+      const content = textarea.value.trim()
+      const copyCheck = detectCopyPaste(essayDiv, content)
+      if (copyCheck.blocked) {
+        this.essayApprovals[essayName] = false
+        const feedbackEl = essayDiv.querySelector(".step-feedback")
+        if (feedbackEl) this.showFeedback(feedbackEl, { pass: false, question: COPY_PASTE_MESSAGE })
+        this.updateContinueState()
+        this.saveToStorage()
+        // Cancel the debounced evaluation — no need to waste an LLM call
+        clearTimeout(this.debounceTimers[essayName])
+      }
+    }, 0)
+  }
+
   async evaluateEssay(essayName) {
     const promise = this._doEvaluateEssay(essayName)
     this.evaluationPromises[essayName] = promise
@@ -655,6 +680,17 @@ export default class extends Controller {
     if (!content || content.length < 15) return
 
     const feedbackEl = essayDiv.querySelector(".step-feedback")
+
+    // Copy-paste detection (before LLM call — instant, free, deterministic)
+    const copyCheck = detectCopyPaste(essayDiv, content)
+    if (copyCheck.blocked) {
+      this.essayApprovals[essayName] = false
+      if (feedbackEl) this.showFeedback(feedbackEl, { pass: false, question: COPY_PASTE_MESSAGE })
+      this.updateContinueState()
+      this.saveToStorage()
+      return
+    }
+
     this.showChecking(feedbackEl)
 
     try {

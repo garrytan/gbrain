@@ -205,10 +205,55 @@ class MembershipApplicationEvaluator
     P
   }.freeze
 
+  # Containment similarity: what fraction of the user's trigrams appear in the example.
+  # Unlike Jaccard (intersection/union), this isn't diluted by long examples —
+  # pasting even one sentence from a 70-word example scores ~0.87.
+  CONTAINMENT_THRESHOLD = 0.5
+
+  # Check if content is a copy of Garry's example answer for this step.
+  # Returns { blocked: true, message: "..." } or nil.
+  def self.copy_paste_check(step_name, content)
+    example = Membership::EXAMPLE_ANSWERS[step_name]
+    return nil unless example
+
+    user_trigrams = word_trigrams(content.to_s)
+    example_trigrams = word_trigrams(example)
+    return nil if user_trigrams.empty? || example_trigrams.empty?
+
+    intersection = (user_trigrams & example_trigrams).size
+    similarity = intersection.to_f / user_trigrams.size
+
+    if similarity >= CONTAINMENT_THRESHOLD
+      { blocked: true, message: "I know this is a long form, but everything about this site relies on knowing more about you so we can give you information that you actually care about. Don't just paste the answers. Write what is true for you." }
+    end
+  end
+
+  def self.word_trigrams(text)
+    words = text.downcase.gsub(/[^\w\s]/, "").split
+    return Set.new if words.size < 3
+    Set.new(words.each_cons(3).map { |tri| tri.join(" ") })
+  end
+
   # Per-step inline evaluation (called via AJAX as they type)
   # For essay batch evaluation, pass step_name="essays" and content as JSON hash
   # prior_exchanges: array of {question:, content:} hashes — last 5 Haiku Q&A exchanges for this step
   def self.evaluate_step(step_name, content, selections = nil, prior_exchanges: [])
+    # Copy-paste detection (pre-LLM, saves tokens)
+    if step_name == "essays"
+      begin
+        essays_for_copy_check = content.is_a?(Hash) ? content : JSON.parse(content)
+        essays_for_copy_check.each do |name, text|
+          copy_result = copy_paste_check(name, text.to_s)
+          return { pass: false, question: copy_result[:message] } if copy_result
+        end
+      rescue JSON::ParserError
+        # Fall through to existing essay batch gate below
+      end
+    else
+      copy_result = copy_paste_check(step_name, content.to_s)
+      return { pass: false, question: copy_result[:message] } if copy_result
+    end
+
     # Essay batch gate: content is a JSON hash of all 4 essays
     if step_name == "essays"
       begin

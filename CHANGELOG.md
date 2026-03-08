@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.16.5.0] - 2026-03-08
+
+### Added
+- **Admin membership "View User" button** — Admin membership show page now has a direct link to the user's admin page, saving manual navigation.
+- **Copy-paste detection for application essays** — Detects when applicants paste Garry's example answers (full or partial) using word trigram containment similarity. Blocks submission with a friendly message asking them to write their own answers. Three-layer detection: instant paste event handler, debounced pre-LLM check, and server-side safety net. Single source of truth via `Membership::EXAMPLE_ANSWERS` constant rendered into DOM `data-example-text` attributes.
+- **E2E Playwright tests for copy-paste detection** — Real clipboard paste testing (Meta+V) covering full paste blocking, recovery after clearing, and per-essay isolation.
+- **Shared E2E membership helpers** — Extracted `signUpViaMagicLink`, `navigateToEssayStep`, and `signUpAndNavigateToEssays` to `test/e2e/helpers/membership.ts` for reuse across test files.
+
 ## [1.16.4.0] - 2026-03-08
 
 ### Added

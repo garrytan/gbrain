@@ -5,6 +5,13 @@ class Membership < ApplicationRecord
   STATUSES = %w[draft applied approved active expired rejected].freeze
   TYPES = %w[standard lifetime].freeze
 
+  EXAMPLE_ANSWERS = {
+    "grew_up" => "I grew up in Fremont, the child of working class Chinese American immigrants. They struggled and I wanted to give my parents and brother a home. I learned to make web pages, got a job, and helped my parents buy the home they live in now. It taught me tech is something that can create prosperity, and now I live in San Francisco, the city where I learned to code and started my first startup. I want prosperity for everyone.",
+    "civic_anger_story" => "When Asian elders like Vicha Ratanapakdee were shoved, robbed, even killed on our streets, and DA Chesa Boudin's approach left our communities feeling unprotected, I was furious for our grandparents and our kids. At the same time, San Francisco removed algebra from middle schools, shutting our children out of opportunities in a city built on math and engineering. That's why we rolled up our sleeves and helped recall both the DA and school board — because our elders deserve safety and our children deserve a real education.",
+    "most_broken" => "San Francisco makes it nearly impossible to build new housing. A single permit can take years and cost hundreds of thousands of dollars before you even break ground. Meanwhile rents keep climbing and young people and families keep leaving. The permitting system is broken and the people who benefit from scarcity have no incentive to fix it.",
+    "influential_leader" => "San Jose Mayor Matt Mahan, now running for Governor of California, reshaped how I think about leadership because he actually cut homelessness by about 23%, built over 1,000 shelter beds, and is willing to stand up to special interests instead of just talking big. He's the rare YIMBY who also believes in public safety, shelter, and recovery — proof you can demand more housing and still insist on clean, safe, functional cities."
+  }.freeze
+
   validates :status, inclusion: { in: STATUSES }
   validates :membership_type, inclusion: { in: TYPES }
   # Essay validations only apply to user-submitted applications (draft → applied).

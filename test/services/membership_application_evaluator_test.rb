@@ -90,6 +90,93 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
     assert result[:pass]
   end
 
+  # ─── Copy-paste detection tests ───────────────────────────
+
+  test "word_trigrams returns empty set for fewer than 3 words" do
+    assert_equal Set.new, MembershipApplicationEvaluator.word_trigrams("hello world")
+    assert_equal Set.new, MembershipApplicationEvaluator.word_trigrams("one")
+    assert_equal Set.new, MembershipApplicationEvaluator.word_trigrams("")
+  end
+
+  test "word_trigrams normalizes punctuation and case" do
+    result = MembershipApplicationEvaluator.word_trigrams("Hello, World! Test.")
+    assert result.include?("hello world test")
+  end
+
+  test "word_trigrams returns correct trigram count" do
+    result = MembershipApplicationEvaluator.word_trigrams("one two three four five")
+    assert_equal 3, result.size
+    assert result.include?("one two three")
+    assert result.include?("two three four")
+    assert result.include?("three four five")
+  end
+
+  test "copy_paste_check with exact copy returns blocked hash" do
+    result = MembershipApplicationEvaluator.copy_paste_check(
+      "grew_up", Membership::EXAMPLE_ANSWERS["grew_up"]
+    )
+    assert result
+    assert result[:blocked]
+    assert_equal "I know this is a long form, but everything about this site relies on knowing more about you so we can give you information that you actually care about. Don't just paste the answers. Write what is true for you.", result[:message]
+  end
+
+  test "copy_paste_check with partial copy (2+ sentences) returns blocked" do
+    partial = Membership::EXAMPLE_ANSWERS["most_broken"].split(". ").first(2).join(". ") + "."
+    result = MembershipApplicationEvaluator.copy_paste_check("most_broken", partial)
+    assert result
+    assert result[:blocked]
+  end
+
+  test "copy_paste_check with original text returns nil" do
+    original = "I was born and raised in Oakland, California. My parents worked in healthcare and taught me the importance of community service. I moved to San Francisco after college and have been involved in local politics ever since."
+    result = MembershipApplicationEvaluator.copy_paste_check("grew_up", original)
+    assert_nil result
+  end
+
+  test "copy_paste_check with unknown step returns nil" do
+    result = MembershipApplicationEvaluator.copy_paste_check("unknown_step", "some content")
+    assert_nil result
+  end
+
+  test "copy_paste_check with very short content returns nil" do
+    result = MembershipApplicationEvaluator.copy_paste_check("grew_up", "hi")
+    assert_nil result
+  end
+
+  test "evaluate_step with copied content returns fail without LLM call" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    result = MembershipApplicationEvaluator.evaluate_step(
+      "grew_up", Membership::EXAMPLE_ANSWERS["grew_up"]
+    )
+
+    assert_not result[:pass]
+    assert_match(/Don't just paste the answers/, result[:question])
+  ensure
+    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Stubbed", tool_use: nil })
+  end
+
+  test "evaluate_step essays batch with one copied essay returns fail without LLM call" do
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    result = MembershipApplicationEvaluator.evaluate_step(
+      "essays",
+      {
+        "grew_up" => Membership::EXAMPLE_ANSWERS["grew_up"],
+        "civic_anger_story" => "a" * 140,
+        "most_broken" => "a" * 140,
+        "influential_leader" => "a" * 140
+      }
+    )
+
+    assert_not result[:pass]
+    assert_match(/Don't just paste the answers/, result[:question])
+  ensure
+    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Stubbed", tool_use: nil })
+  end
+
   # ─── GL values & voice guidance tests ─────────────────────
 
   test "GL_VALUES includes key aligned values" do

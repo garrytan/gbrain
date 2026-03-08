@@ -103,14 +103,14 @@
             <div>
               <h4 class="text-lg font-semibold text-earth-dark mb-3">How has where you're from or where you live now shaped who you are?</h4>
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
-                <div data-evaluatable-step="grew_up">
-                  <%= form.text_area :grew_up, rows: 3, required: true, placeholder: "Where are you from, and how did it shape you?", data: { membership_form_target: "grewUp", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                <div data-evaluatable-step="grew_up" data-example-text="<%= Membership::EXAMPLE_ANSWERS["grew_up"] %>">
+                  <%= form.text_area :grew_up, rows: 3, required: true, placeholder: "Where are you from, and how did it shape you?", data: { membership_form_target: "grewUp", action: "input->membership-form#onEssayInput paste->membership-form#onEssayPaste", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
                   <p class="text-sm mt-1 text-hills" data-membership-form-target="grewUpCount">Write at least 80 characters</p>
                   <div class="step-feedback hidden text-sm text-bridge mt-1"></div>
                 </div>
                 <div class="mt-3 lg:mt-0 text-sm text-hills">
                   <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
-                <p>"I grew up in Fremont, the child of working class Chinese American immigrants. They struggled and I wanted to give my parents and brother a home. I learned to make web pages, got a job, and helped my parents buy the home they live in now. It taught me tech is something that can create prosperity, and now I live in San Francisco, the city where I learned to code and started my first startup. I want prosperity for everyone."</p>
+                <p>"<%= Membership::EXAMPLE_ANSWERS["grew_up"] %>"</p>
                 </div>
               </div>
             </div>
@@ -119,14 +119,14 @@
             <div>
               <h4 class="text-lg font-semibold text-earth-dark mb-3">Tell us about a time something in your city or neighborhood made you angry enough to want to do something about it.</h4>
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
-                <div data-evaluatable-step="civic_anger_story">
-                  <%= form.text_area :civic_anger_story, rows: 3, required: true, placeholder: "Share a specific moment or situation...", data: { membership_form_target: "civicAngerStory", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                <div data-evaluatable-step="civic_anger_story" data-example-text="<%= Membership::EXAMPLE_ANSWERS["civic_anger_story"] %>">
+                  <%= form.text_area :civic_anger_story, rows: 3, required: true, placeholder: "Share a specific moment or situation...", data: { membership_form_target: "civicAngerStory", action: "input->membership-form#onEssayInput paste->membership-form#onEssayPaste", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
                   <p class="text-sm mt-1 text-hills" data-membership-form-target="civicAngerStoryCount">Write at least 80 characters</p>
                   <div class="step-feedback hidden text-sm text-bridge mt-1"></div>
                 </div>
                 <div class="mt-3 lg:mt-0 text-sm text-hills">
                   <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
-                <p>"When Asian elders like Vicha Ratanapakdee were shoved, robbed, even killed on our streets, and DA Chesa Boudin's approach left our communities feeling unprotected, I was furious for our grandparents and our kids. At the same time, San Francisco removed algebra from middle schools, shutting our children out of opportunities in a city built on math and engineering. That's why we rolled up our sleeves and helped recall both the DA and school board — because our elders deserve safety and our children deserve a real education."</p>
+                <p>"<%= Membership::EXAMPLE_ANSWERS["civic_anger_story"] %>"</p>
                 </div>
               </div>
             </div>
@@ -135,14 +135,14 @@
             <div>
               <h4 class="text-lg font-semibold text-earth-dark mb-3">What's the most broken thing about where you live that nobody seems to be fixing?</h4>
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
-                <div data-evaluatable-step="most_broken">
-                  <%= form.text_area :most_broken, rows: 3, required: true, placeholder: "Identify a concrete problem in your community...", data: { membership_form_target: "mostBroken", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                <div data-evaluatable-step="most_broken" data-example-text="<%= Membership::EXAMPLE_ANSWERS["most_broken"] %>">
+                  <%= form.text_area :most_broken, rows: 3, required: true, placeholder: "Identify a concrete problem in your community...", data: { membership_form_target: "mostBroken", action: "input->membership-form#onEssayInput paste->membership-form#onEssayPaste", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
                   <p class="text-sm mt-1 text-hills" data-membership-form-target="mostBrokenCount">Write at least 80 characters</p>
                   <div class="step-feedback hidden text-sm text-bridge mt-1"></div>
                 </div>
                 <div class="mt-3 lg:mt-0 text-sm text-hills">
                   <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
-                <p>"San Francisco makes it nearly impossible to build new housing. A single permit can take years and cost hundreds of thousands of dollars before you even break ground. Meanwhile rents keep climbing and young people and families keep leaving. The permitting system is broken and the people who benefit from scarcity have no incentive to fix it."</p>
+                <p>"<%= Membership::EXAMPLE_ANSWERS["most_broken"] %>"</p>
                 </div>
               </div>
             </div>
@@ -151,14 +151,14 @@
             <div>
               <h4 class="text-lg font-semibold text-earth-dark mb-3">Is there a politician, civic leader, or public figure who left a big mark on how you see the world? Who and why?</h4>
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
-                <div data-evaluatable-step="influential_leader">
-                  <%= form.text_area :influential_leader, rows: 3, required: true, placeholder: "Name someone and tell us why they influenced you...", data: { membership_form_target: "influentialLeader", action: "input->membership-form#onEssayInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+                <div data-evaluatable-step="influential_leader" data-example-text="<%= Membership::EXAMPLE_ANSWERS["influential_leader"] %>">
+                  <%= form.text_area :influential_leader, rows: 3, required: true, placeholder: "Name someone and tell us why they influenced you...", data: { membership_form_target: "influentialLeader", action: "input->membership-form#onEssayInput paste->membership-form#onEssayPaste", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
                   <p class="text-sm mt-1 text-hills" data-membership-form-target="influentialLeaderCount">Write at least 80 characters</p>
                   <div class="step-feedback hidden text-sm text-bridge mt-1"></div>
                 </div>
                 <div class="mt-3 lg:mt-0 text-sm text-hills">
                   <p class="font-medium text-earth-dark mb-1">Garry's answer:</p>
-                  <p>"San Jose Mayor Matt Mahan, now running for Governor of California, reshaped how I think about leadership because he actually cut homelessness by about 23%, built over 1,000 shelter beds, and is willing to stand up to special interests instead of just talking big. He's the rare YIMBY who also believes in public safety, shelter, and recovery — proof you can demand more housing and still insist on clean, safe, functional cities."</p>
+                  <p>"<%= Membership::EXAMPLE_ANSWERS["influential_leader"] %>"</p>
                 </div>
               </div>
             </div>

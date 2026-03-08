@@ -1,37 +1,9 @@
 import { test, expect } from '@playwright/test';
+import { waitForEmailPopup } from './helpers/membership';
 
 // Fixture data — must match test/fixtures/*.yml
 const ADMIN_EMAIL = 'admin@garryslist.org';
 const PUBLISHED_POST_TITLE = 'Published Test Post';
-
-/**
- * Wait for the email popup to appear, or force it visible.
- *
- * Homepage has time_threshold=0 so the popup auto-shows after Stimulus connects.
- * Post show pages have 30s default — we force-trigger via the Stimulus controller.
- */
-async function waitForEmailPopup(page: import('@playwright/test').Page) {
-  // Wait for the popup element to be in the DOM
-  const popup = page.locator('#email-popup');
-  await popup.waitFor({ state: 'attached', timeout: 5000 });
-
-  // Wait for Stimulus to connect the controller
-  await page.waitForFunction(() => {
-    const el = document.querySelector('[data-controller="email-popup"]');
-    return el && (window as any).Stimulus &&
-      (window as any).Stimulus.getControllerForElementAndIdentifier(el, 'email-popup');
-  }, null, { timeout: 5000 });
-
-  // Force-show via Stimulus controller (works for any threshold)
-  await page.evaluate(() => {
-    const el = document.querySelector('[data-controller="email-popup"]');
-    const controller = (window as any).Stimulus.getControllerForElementAndIdentifier(el, 'email-popup');
-    controller.showPopup();
-  });
-
-  // Wait for CSS transition to finish (popup becomes fully visible)
-  await popup.waitFor({ state: 'visible', timeout: 5000 });
-}
 
 // ═══════════════════════════════════════════════════════
 // Flow 1 & 2: Email Signup on Homepage and Post Show Page
