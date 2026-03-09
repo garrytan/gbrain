@@ -133,4 +133,9 @@ class UserEmailTest < ActiveSupport::TestCase
     email = UserEmail.new(email_type: "unknown")
     assert_nil email.derived_mailer_class
   end
+
+  test "MAILER_CLASS_MAP covers all EMAIL_TYPES" do
+    missing = UserEmail::EMAIL_TYPES - UserEmail::MAILER_CLASS_MAP.keys
+    assert_empty missing, "EMAIL_TYPES missing from MAILER_CLASS_MAP: #{missing.join(', ')}"
+  end
 end

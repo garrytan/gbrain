@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.17.0.1] - 2026-03-09
+
+### Added
+- **MAILER_CLASS_MAP drift guard test** — Ensures `MAILER_CLASS_MAP` covers all `EMAIL_TYPES`, catching future mismatches when new email types are added.
+
 ## [1.17.0.0] - 2026-03-08
 
 ### Added
