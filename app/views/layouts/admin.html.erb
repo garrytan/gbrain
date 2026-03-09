@@ -199,6 +199,29 @@
       .admin-panel .row-value { color: var(--earth-dark); }
       .admin-panel select { padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; }
 
+      /* ═══ Admin Forms (shared by post editor + Odo) ═══ */
+      .admin-form .form-label { display: block; font-size: 12px; font-weight: 500; color: var(--hills); margin-bottom: 4px; }
+      .admin-form .form-section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--bridge); margin: 28px 0 16px; }
+      .admin-form .form-input,
+      .admin-form .form-textarea,
+      .admin-form .form-select {
+        width: 100%; padding: 8px 12px; font-size: 13px;
+        border: 1px solid var(--fog-dark); border-radius: 4px;
+        background: white; color: var(--earth-dark);
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+      }
+      .admin-form .form-textarea { line-height: 1.6; resize: vertical; }
+      .admin-form .form-input:focus,
+      .admin-form .form-textarea:focus,
+      .admin-form .form-select:focus {
+        outline: none; border-color: var(--bridge);
+        box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+      }
+      .admin-form .form-hint { font-size: 11px; color: var(--water); margin-top: 4px; }
+      .admin-form .form-group { margin-bottom: 20px; }
+      .admin-form .error-box { background: #FFEBEE; border: 1px solid #FFCDD2; border-radius: 4px; padding: 12px; margin-bottom: 16px; color: #C62828; font-size: 13px; }
+      .admin-form .error-box ul { margin: 0; padding-left: 16px; }
+
       /* ═══ Responsive ═══ */
       .admin-panel { overflow-x: hidden; max-width: 100vw; }
       @media (max-width: 767px) {

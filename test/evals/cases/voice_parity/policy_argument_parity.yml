@@ -1,0 +1,12 @@
+name: policy_argument_parity
+description: |
+  Voice parity test for policy_argument article type.
+  Validates WritingVoice path produces equivalent-or-better output
+  vs hardcoded GarryVoiceConcern on a policy-focused bundle.
+
+fixture_name: bundle_sfusd_student_safety
+
+criteria:
+  voice_fidelity: 0.7
+  no_ai_tells: 0.6
+  uses_article_facts: 0.7

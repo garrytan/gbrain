@@ -41,7 +41,7 @@
           class: "nav-item #{is_active ? 'active' : ''}",
           style: "display: flex; align-items: center; padding: 6px 12px; color: #{is_active ? 'white' : 'var(--fog-dark)'}; font-size: 13px; text-decoration: none; border-radius: 4px; margin: 1px 0; transition: background 0.15s; #{is_active ? 'background: rgba(255,255,255,0.08);' : ''}" do %>
         <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><%= voice.name %></span>
-        <% status_colors = { "active" => "badge-success", "draft" => "badge-warning", "archived" => "badge-neutral", "extracting" => "badge-info" } %>
+        <% status_colors = { "active" => "badge-success", "draft" => "badge-warning", "archived" => "badge-neutral", "extracting" => "badge-info", "synthesizing" => "badge-info" } %>
         <span class="badge <%= status_colors[voice.status] || 'badge-neutral' %>" style="font-size: 10px; padding: 1px 6px; margin-left: 6px;"><%= voice.status %></span>
       <% end %>
     <% end %>

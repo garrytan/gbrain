@@ -4,7 +4,8 @@ class ContentBundle < ApplicationRecord
 
   has_neighbors :embedding
 
-  belongs_to :root_content_source, class_name: "ContentSource"
+  belongs_to :root_content_source, class_name: "ContentSource", optional: true
+  validates :root_content_source, presence: true, unless: :voice_extraction?
   belongs_to :promoted_by, class_name: "ContentBundle", optional: true
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_sources, through: :content_bundle_items

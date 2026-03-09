@@ -204,7 +204,9 @@ CREATE TABLE public.posts (
     article_idea_id bigint,
     outline_only boolean DEFAULT false NOT NULL,
     research_briefing jsonb,
-    draft_reviewer_ids jsonb DEFAULT '[]'::jsonb
+    draft_reviewer_ids jsonb DEFAULT '[]'::jsonb,
+    writing_voice_id bigint,
+    writing_context_id bigint
 );
 
 
@@ -1272,7 +1274,7 @@ CREATE TABLE public.content_bundles (
     post_worthy_reasoning text,
     primary_author character varying,
     published_at timestamp(6) without time zone,
-    root_content_source_id bigint NOT NULL,
+    root_content_source_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
     worthiness_evaluated_at timestamp(6) without time zone,
     embedding public.vector(1536),
@@ -7750,6 +7752,20 @@ CREATE INDEX index_posts_on_visibility ON public.posts USING btree (visibility);
 
 
 --
+-- Name: index_posts_on_writing_context_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_writing_context_id ON public.posts USING btree (writing_context_id);
+
+
+--
+-- Name: index_posts_on_writing_voice_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_writing_voice_id ON public.posts USING btree (writing_voice_id);
+
+
+--
 -- Name: index_processing_outcomes_on_content_media_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9177,6 +9193,14 @@ ALTER TABLE ONLY public.event_meeting_groups
 
 
 --
+-- Name: posts fk_rails_4f10afc4c1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts
+    ADD CONSTRAINT fk_rails_4f10afc4c1 FOREIGN KEY (writing_context_id) REFERENCES public.writing_contexts(id);
+
+
+--
 -- Name: article_analyses fk_rails_4f2fa1dab3; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9462,6 +9486,14 @@ ALTER TABLE ONLY public.x_threads
 
 ALTER TABLE ONLY public.user_emails
     ADD CONSTRAINT fk_rails_8e47553f4e FOREIGN KEY (event_invitation_id) REFERENCES public.event_invitations(id);
+
+
+--
+-- Name: posts fk_rails_8f392f1784; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts
+    ADD CONSTRAINT fk_rails_8f392f1784 FOREIGN KEY (writing_voice_id) REFERENCES public.writing_voices(id);
 
 
 --
@@ -10095,7 +10127,9 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260308203451'),
 ('20260308161832'),
+('20260308150000'),
 ('20260308072339'),
 ('20260308042700'),
 ('20260308030918'),

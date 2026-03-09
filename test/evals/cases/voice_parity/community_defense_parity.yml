@@ -1,0 +1,12 @@
+name: community_defense_parity
+description: |
+  Voice parity test for community_defense article type.
+  Validates WritingVoice path preserves personal voice engine quality
+  vs hardcoded GarryVoiceConcern on a community defense bundle.
+
+fixture_name: bundle_asian_american
+
+criteria:
+  voice_fidelity: 0.7
+  no_ai_tells: 0.6
+  uses_article_facts: 0.7

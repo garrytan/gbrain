@@ -8,15 +8,24 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     include GarryVoiceConcern
     include VoicePromptConcern
 
-    attr_accessor :outline
+    attr_accessor :outline, :post
 
-    def initialize(outline: nil)
+    def initialize(outline: nil, post: nil)
       @outline = outline
+      @post = post
     end
 
     # Required by VoicePromptConcern — PostPromptBuilder implements this
     def article_engine_instructions
       "fallback type-specific instructions"
+    end
+
+    def resolve_post
+      @post
+    end
+
+    def resolve_author
+      @post&.author || User.find_by(email_address: User::GARRY_TAN_EMAIL)
     end
   end
 
@@ -65,18 +74,51 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     assert_includes result, "Garry's Voice"
   end
 
-  test "resolved_context_instructions always returns article_engine_instructions" do
-    # V1 passthrough: even when a matching WritingContext slug exists,
-    # we always use the hardcoded article_engine_instructions.
-    @builder.outline = { article_type: "community_defense" }
-    result = @builder.resolved_context_instructions
+  test "resolved_context_instructions returns WritingContext instructions when found" do
+    result = @builder.resolved_context_instructions(article_type: "community_defense")
+    ctx = writing_contexts(:community_defense)
+    assert_equal ctx.context_instructions, result
+  end
+
+  test "resolved_context_instructions falls back to article_engine_instructions when no context found" do
+    result = @builder.resolved_context_instructions(article_type: "unknown_type")
     assert_equal "fallback type-specific instructions", result
   end
 
-  test "resolved_context_instructions returns article_engine_instructions for unknown slug" do
-    @builder.outline = { article_type: "unknown_type" }
-    result = @builder.resolved_context_instructions
+  test "resolved_context_instructions falls back when article_type is nil" do
+    result = @builder.resolved_context_instructions(article_type: nil)
     assert_equal "fallback type-specific instructions", result
+  end
+
+  test "resolved_context_instructions falls back when context_instructions is empty" do
+    writing_contexts(:community_defense).update_column(:context_instructions, "")
+    result = @builder.resolved_context_instructions(article_type: "community_defense")
+    assert_equal "fallback type-specific instructions", result
+  end
+
+  test "resolved_context_instructions prefers user-scoped context over global" do
+    # admin_user's personal context should NOT be found for garry_tan
+    # The personal_context fixture belongs to admin_user with slug "personal_context"
+    result = @builder.resolved_context_instructions(article_type: "personal_context")
+    # garry_tan has no personal context for this slug, and no global exists → fallback
+    assert_equal "fallback type-specific instructions", result
+  end
+
+  test "resolved_context_instructions respects DISABLE_WRITING_CONTEXTS flag" do
+    ENV["DISABLE_WRITING_CONTEXTS"] = "1"
+    result = @builder.resolved_context_instructions(article_type: "community_defense")
+    assert_equal "fallback type-specific instructions", result
+  ensure
+    ENV.delete("DISABLE_WRITING_CONTEXTS")
+  end
+
+  test "resolved_context_instructions rescues StatementInvalid" do
+    original = WritingContext.method(:find_by)
+    WritingContext.define_singleton_method(:find_by) { |*| raise ActiveRecord::StatementInvalid, "table missing" }
+    result = @builder.resolved_context_instructions(article_type: "community_defense")
+    assert_equal "fallback type-specific instructions", result
+  ensure
+    WritingContext.define_singleton_method(:find_by, original)
   end
 
   test "resolved_banned_phrases merges universal and per-voice" do
@@ -209,7 +251,7 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
       include VoicePromptConcern
     end
     builder = bare_class.new
-    assert_raises(NotImplementedError) { builder.resolved_context_instructions }
+    assert_raises(NotImplementedError) { builder.resolved_context_instructions(article_type: nil) }
   end
 
   # --- resolved_voice_dna empty fallback ---
@@ -220,5 +262,70 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     result = builder.resolved_voice_dna
     # VoiceDnaRenderer.render({}) returns "", so .presence triggers fallback
     assert_includes result, "How Garry Actually Sounds"
+  end
+
+  # --- Per-post voice/context override tests ---
+
+  test "voice_source prefers active post override voice" do
+    voice = writing_voices(:admin_active_voice)
+    post = posts(:draft_post)
+    post.update_columns(writing_voice_id: voice.id)
+
+    builder = TestBuilder.new(post: post)
+    assert_equal voice, builder.voice_source
+  end
+
+  test "voice_source falls through when post override voice is archived" do
+    archived = writing_voices(:archived_voice)
+    post = posts(:draft_post)
+    post.update_columns(writing_voice_id: archived.id)
+
+    builder = TestBuilder.new(post: post)
+    # Should fall through to primary_for(author), which is admin_active_voice for admin_user
+    result = builder.voice_source
+    assert_not_equal archived, result
+    assert_equal writing_voices(:admin_active_voice), result
+  end
+
+  test "voice_source falls through when post has no writing_voice" do
+    post = posts(:draft_post)
+    post.update_columns(writing_voice_id: nil)
+
+    builder = TestBuilder.new(post: post)
+    # Falls through to primary_for(post.author) — admin_user's primary voice
+    result = builder.voice_source
+    assert_equal writing_voices(:admin_active_voice), result
+  end
+
+  test "resolved_context_instructions prefers post override context" do
+    ctx = writing_contexts(:tech_showcase)
+    post = posts(:draft_post)
+    post.update_columns(writing_context_id: ctx.id)
+
+    builder = TestBuilder.new(post: post)
+    result = builder.resolved_context_instructions(article_type: "community_defense")
+    # Post override wins over article_type slug lookup
+    assert_equal ctx.context_instructions, result
+  end
+
+  test "resolved_context_instructions falls through when post has no writing_context" do
+    post = posts(:draft_post)
+    post.update_columns(writing_context_id: nil)
+
+    builder = TestBuilder.new(post: post)
+    result = builder.resolved_context_instructions(article_type: "community_defense")
+    # Falls through to slug-based lookup
+    assert_equal writing_contexts(:community_defense).context_instructions, result
+  end
+
+  test "resolved_context_instructions post override wins even when article_type is nil" do
+    ctx = writing_contexts(:policy_argument)
+    post = posts(:draft_post)
+    post.update_columns(writing_context_id: ctx.id)
+
+    builder = TestBuilder.new(post: post)
+    # article_type is nil, but post override should still return context instructions
+    result = builder.resolved_context_instructions(article_type: nil)
+    assert_equal ctx.context_instructions, result
   end
 end

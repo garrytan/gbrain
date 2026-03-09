@@ -678,6 +678,57 @@ summarization_long_article:
   generated_summary: null
   metadata: <%= { page_count: 450, file_size: "28.5MB" }.to_json %>
 
+# ─────────────────────────────────────────────────────────
+# Voice Extraction Writing Sample Fixtures
+# ─────────────────────────────────────────────────────────
+
+writing_sample_text:
+  source_url: "garrylist://writing-sample/test-text-sample-001"
+  source_type: writing_sample
+  title: "Pasted text sample"
+  raw_content: "San Francisco needs more housing. We've been blocking development for decades and it's time for change. The data is pretty clear — cities that build more housing see lower rents. Follow the incentives. When you make it impossible to build, prices go up. It's not that complicated."
+  crawl_status: complete
+  word_count: 48
+  metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Short declarative punches", "vocabulary_register" => "Conversational, direct", "emotional_tone" => "Urgent, passionate", "overall_energy" => "High-momentum operator voice" } }.to_json %>
+
+writing_sample_url:
+  source_url: "https://example.com/garry-blog-post"
+  source_type: writing_sample
+  title: "URL: example.com"
+  raw_content: "Look, here's the deal. The thing people miss about housing policy is that it's not about ideology — it's about math. You can't add 150,000 jobs and only 25,000 housing units and expect prices to stay flat."
+  crawl_status: complete
+  word_count: 42
+  metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Mixed short and long runs", "vocabulary_register" => "Direct, grounded in specifics", "emotional_tone" => "Confident, data-driven", "overall_energy" => "Builder mindset with urgency" } }.to_json %>
+
+writing_sample_pending:
+  source_url: "https://example.com/pending-article"
+  source_type: writing_sample
+  title: "URL: example.com"
+  crawl_status: pending
+  metadata: <%= {}.to_json %>
+
+# ─────────────────────────────────────────────────────────
+# E2E Voice Extraction Fixtures (analyzed sources)
+# ─────────────────────────────────────────────────────────
+
+e2e_analyzed_source_1:
+  source_url: "https://blog.example.com/how-postels-law-enabled-the-internet"
+  source_type: writing_sample
+  title: "blog.example.com/how-postels-law-enabled-the..."
+  raw_content: "The internet works because of a principle most people have never heard of. Jon Postel said: be conservative in what you send, liberal in what you accept. This is how you build systems that scale. Follow the incentives — when everyone is generous in interpretation, the network grows."
+  crawl_status: complete
+  word_count: 500
+  metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Short declarative punches", "vocabulary_register" => "Conversational, direct", "emotional_tone" => "Confident, instructive", "signature_phrases" => ["Here's the deal", "Follow the incentives"], "overall_energy" => "Direct and punchy" } }.to_json %>
+
+e2e_analyzed_source_2:
+  source_url: "https://blog.example.com/why-san-francisco-needs-builders"
+  source_type: writing_sample
+  title: "blog.example.com/why-san-francisco-needs-buil..."
+  raw_content: "The data is clear on this. Cities that build more housing see lower rents. It's not that complicated. San Francisco added 150,000 jobs but only 25,000 housing units. You don't need an economics degree to understand what happens next."
+  crawl_status: complete
+  word_count: 600
+  metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Mixed short and long runs", "vocabulary_register" => "Direct, data-grounded", "emotional_tone" => "Urgent, evidence-based", "signature_phrases" => ["The data is clear", "Not that complicated"], "overall_energy" => "Confident and grounded" } }.to_json %>
+
 sf_mayor_race_article:
   source_url: "https://sfstandard.com/2025/11/15/sf-mayors-race-2025-candidates"
   source_type: article

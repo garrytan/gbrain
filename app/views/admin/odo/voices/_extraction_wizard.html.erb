@@ -1,0 +1,193 @@
+<%# Voice Extraction Wizard - shown when voice is extracting or has no voice_dna %>
+<% bundle = voice.extraction_bundle %>
+<% items = bundle&.content_bundle_items&.includes(:content_source)&.order(:position) || [] %>
+<% analyzed_count = items.count { |i| i.content_source.metadata&.dig("voice_analysis").present? } %>
+<% total_count = items.count %>
+<% all_analyzed = total_count > 0 && analyzed_count == total_count %>
+<% has_sources = total_count > 0 %>
+<% current_step = all_analyzed ? 3 : (has_sources ? 2 : 1) %>
+<% synthesis_in_progress = voice.synthesizing? %>
+
+<style>
+  @keyframes ve-spin {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes ve-pulse {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 1; }
+  }
+  .ve-spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--fog-dark);
+    border-top-color: var(--bridge);
+    border-radius: 50%;
+    animation: ve-spin 0.8s linear infinite;
+    flex-shrink: 0;
+  }
+  .ve-step { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--hills); }
+  .ve-step-num {
+    width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; border: 2px solid var(--fog-dark); color: var(--hills); background: white;
+    flex-shrink: 0;
+  }
+  .ve-step.active .ve-step-num { border-color: var(--bridge); color: var(--bridge); background: white; }
+  .ve-step.active { color: var(--earth-dark); font-weight: 600; }
+  .ve-step.done .ve-step-num { border-color: #2E7D32; background: #2E7D32; color: white; }
+  .ve-step.done { color: var(--hills); }
+  .ve-step-line { width: 32px; height: 2px; background: var(--fog-dark); flex-shrink: 0; }
+  .ve-step-line.done { background: #2E7D32; }
+  .ve-source-row { transition: border-color 0.3s, background 0.3s; }
+  .ve-source-row[data-status="analyzed"] { border-color: #C8E6C9; background: #FAFFF9; }
+  .ve-source-row[data-status="error"] { border-color: #FFCDD2; background: #FFFAFA; }
+  .ve-analyzing-label { animation: ve-pulse 1.5s ease-in-out infinite; font-size: 11px; color: var(--bridge); }
+</style>
+
+<div class="admin-form"
+     data-controller="voice-extraction"
+     data-voice-extraction-status-url-value="<%= extraction_status_admin_odo_user_voice_path(odo_user, voice) %>"
+     data-voice-extraction-synthesis-timeout-value="<%= Rails.env.test? ? 300000 : 120000 %>"
+     data-voice-extraction-synthesizing-value="<%= synthesis_in_progress %>"
+     style="margin-bottom: 32px; border: 1px solid var(--fog-dark); border-radius: 8px; padding: 24px; background: var(--snow);">
+
+  <%# ── Step indicator ── %>
+  <div data-voice-extraction-target="steps" style="display: flex; align-items: center; gap: 0; margin-bottom: 24px;">
+    <div class="ve-step <%= current_step == 1 ? 'active' : (current_step > 1 ? 'done' : '') %>" data-step="1">
+      <span class="ve-step-num"><%= current_step > 1 ? '&#10003;' : '1' %></span>
+      <span>Add Samples</span>
+    </div>
+    <div class="ve-step-line <%= current_step > 1 ? 'done' : '' %>"></div>
+    <div class="ve-step <%= current_step == 2 ? 'active' : (current_step > 2 ? 'done' : '') %>" data-step="2">
+      <span class="ve-step-num"><%= current_step > 2 ? '&#10003;' : (current_step == 2 ? '<span class="ve-spinner" style="width:12px;height:12px;border-width:1.5px;"></span>' : '2') %></span>
+      <span>Analyzing<% if current_step == 2 %> (<%= analyzed_count %>/<%= total_count %>)<% end %></span>
+      <% if current_step == 2 %><span data-voice-extraction-target="elapsed" style="font-size: 11px; opacity: 0.7;"></span><% end %>
+    </div>
+    <div class="ve-step-line <%= current_step > 2 ? 'done' : '' %>"></div>
+    <div class="ve-step <%= current_step == 3 ? 'active' : '' %>" data-step="3">
+      <span class="ve-step-num"><%= current_step == 3 ? '<span class="ve-spinner" style="width:12px;height:12px;border-width:1.5px;"></span>' : '3' %></span>
+      <span>Synthesize</span>
+    </div>
+  </div>
+
+  <%# ── Add samples form ── %>
+  <%= form_tag add_sources_admin_odo_user_voice_path(odo_user, voice), method: :post, style: "margin-bottom: 20px;" do %>
+    <textarea name="samples_text"
+              data-voice-extraction-target="samplesInput"
+              placeholder="Paste writing samples or URLs (one URL per line)..."
+              class="form-textarea"
+              style="min-height: 100px; border-radius: 6px;"></textarea>
+    <div style="display: flex; align-items: center; gap: 12px; margin-top: 8px;">
+      <button type="submit"
+              class="btn btn-primary"
+              data-voice-extraction-target="addSamplesBtn"
+              data-action="click->voice-extraction#disableAddBtn">
+        Add Samples
+      </button>
+      <span style="font-size: 12px; color: var(--hills);">URLs are auto-detected. Text becomes a writing sample.</span>
+    </div>
+  <% end %>
+
+  <%# ── Source list ── %>
+  <div data-voice-extraction-target="sourceList">
+    <% if items.any? %>
+      <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
+        Sources
+        <span data-voice-extraction-target="progress">
+          (<%= analyzed_count %> of <%= total_count %> analyzed)
+        </span>
+        <% if current_step == 2 %>
+          <span class="ve-spinner" style="width: 12px; height: 12px; border-width: 1.5px;"></span>
+        <% end %>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <% items.each do |item| %>
+          <% src = item.content_source %>
+          <% analyzed = src.metadata&.dig("voice_analysis").present? %>
+          <% errored = src.crawl_crawl_error? %>
+          <% status = analyzed ? "analyzed" : (errored ? "error" : "pending") %>
+          <div class="ve-source-row"
+               data-source-id="<%= src.id %>"
+               data-status="<%= status %>"
+               style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px;">
+
+            <%# Status indicator %>
+            <div data-role="status-indicator" style="flex-shrink: 0; width: 18px; display: flex; justify-content: center;">
+              <% if analyzed %>
+                <span style="color: #2E7D32; font-size: 15px; font-weight: 700;">&#10003;</span>
+              <% elsif errored %>
+                <span style="color: #C62828; font-size: 15px; font-weight: 700;">&#10007;</span>
+              <% else %>
+                <span class="ve-spinner"></span>
+              <% end %>
+            </div>
+
+            <%# Source info %>
+            <div style="flex: 1; min-width: 0;">
+              <%
+                display_title = src.title.presence || src.source_url.truncate(80)
+                if display_title.start_with?("URL: ") && src.source_url.present?
+                  uri = URI.parse(src.source_url) rescue nil
+                  display_title = uri ? "#{uri.host}#{uri.path}".truncate(80) : display_title
+                end
+              %>
+              <div data-role="source-title" style="font-size: 13px; color: var(--earth-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                <%= display_title %>
+              </div>
+              <div data-role="source-detail" style="margin-top: 2px;">
+                <% if analyzed %>
+                  <% phrases = Array.wrap(src.metadata.dig("voice_analysis", "signature_phrases")).first(3) %>
+                  <% if phrases.any? %>
+                    <span style="font-size: 11px; color: var(--hills);">
+                      <%= phrases.map { |p| "\"#{p}\"" }.join(", ") %>
+                    </span>
+                  <% end %>
+                <% elsif errored %>
+                  <span style="font-size: 11px; color: #C62828;"><%= src.last_error.to_s.truncate(100) %></span>
+                <% else %>
+                  <span class="ve-analyzing-label">Analyzing...</span>
+                <% end %>
+              </div>
+            </div>
+
+            <%# Word count %>
+            <div data-role="word-count" style="flex-shrink: 0;">
+              <% if src.word_count.to_i > 0 %>
+                <span style="font-size: 11px; color: var(--hills); background: var(--fog); padding: 2px 8px; border-radius: 3px;"><%= number_with_delimiter(src.word_count) %> words</span>
+              <% end %>
+            </div>
+
+            <%# Remove button %>
+            <%= button_to "Remove",
+                  remove_source_admin_odo_user_voice_path(odo_user, voice, source_id: src.id),
+                  method: :delete,
+                  style: "background: none; border: none; color: var(--hills); font-size: 12px; cursor: pointer; padding: 4px 8px; flex-shrink: 0;",
+                  data: { turbo_confirm: "Remove this source?" } %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ── Synthesize button ── %>
+  <div style="margin-top: 20px;" data-voice-extraction-target="synthesizeArea">
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <%= form_tag synthesize_admin_odo_user_voice_path(odo_user, voice), method: :post, style: "display: inline;" do %>
+        <button type="submit"
+                class="btn btn-success"
+                <%= "disabled" unless all_analyzed %>
+                data-voice-extraction-target="synthesizeBtn"
+                data-action="click->voice-extraction#disableSynthesizeBtn">
+          Synthesize Voice
+        </button>
+      <% end %>
+      <span style="font-size: 12px; color: var(--hills);">~$0.50 estimated (uses Opus)</span>
+    </div>
+    <div data-voice-extraction-target="synthesizingStatus" style="display: none; margin-top: 12px; padding: 12px 16px; background: #FFF8E1; border: 1px solid #FFE082; border-radius: 6px; font-size: 13px; color: var(--earth-dark);">
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span class="ve-spinner"></span>
+        <span><strong>Synthesizing voice profile...</strong> This takes 30-60 seconds. <span data-role="synth-elapsed" style="opacity: 0.7;"></span></span>
+      </div>
+    </div>
+  </div>
+</div>

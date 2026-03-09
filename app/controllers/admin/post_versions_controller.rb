@@ -16,7 +16,7 @@ class Admin::PostVersionsController < Admin::BaseController
 
   def index
     # Lightweight list query (no full snapshot blobs)
-    @versions = @post.post_versions.select_for_list.ordered
+    @versions = @post.post_versions.select_for_list.includes(:superseded_by_processing_run).ordered
 
     # Determine diff pair
     if params[:version_id].present?

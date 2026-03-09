@@ -100,6 +100,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `BANNED_COMMITMENT_PHRASES` constant in GarryVoiceConcern for meeting/scheduling and rolodex/introduction phrases
 - Eval cases: `coffee_acceptance_trap` (soft standing offer + phone number), `intro_request_redirect` (rolodex request deflection)
+- **Voice Extraction Wizard** — End-to-end pipeline to create voice profiles from writing samples. Paste text or URLs, samples are analyzed (Sonnet), then synthesized into a complete WritingVoice profile (Opus). Admin UI with polling progress and source management.
+- **VoiceSampleIngester service** — Parses unified textarea, auto-detects URLs vs text, creates ContentSource records, enqueues analysis jobs. Dedup, max sources guard, idempotent.
+- **WritingSampleAnalyzerService** — Extracts voice characteristics (sentence patterns, vocabulary register, emotional tone, rhetorical devices, signature phrases) from individual samples using Sonnet with forced tool_choice.
+- **VoiceExtractionService** — Synthesizes complete voice profile from multiple analyzed samples using Opus. Maps structured output to all WritingVoice fields (voice_dna, channel_voices, voice_guide, vocabulary_rules, etc.).
+- **AnalyzeWritingSampleJob / SynthesizeVoiceJob** — Background jobs with concurrency limits, retry logic, error handling, URL content fetching.
+- **WritingContext activation** — `resolved_context_instructions(article_type:)` now queries WritingContext (user-scoped → global → engine fallback). Feature flag: `DISABLE_WRITING_CONTEXTS=1`.
+- **Voice resolution observability** — Logs author, voice source, and context path in VoicePromptConcern.
+- **Migration** — `root_content_source_id` on content_bundles is now nullable (voice extraction bundles have no root source).
+- **40 new tests** — Services (28), jobs (6), controllers (7) covering ingestion, analysis, extraction, error handling.
 
 ### Changed
 - Renamed `no_meeting_offers` → `no_commitments` across eval judge and all YAML eval cases (expanded to cover introductions)

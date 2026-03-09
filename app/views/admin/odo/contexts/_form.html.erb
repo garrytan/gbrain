@@ -1,32 +1,33 @@
+<div class="admin-form">
 <%= form_with(model: context, url: context.persisted? ? admin_odo_user_context_path(odo_user, context) : admin_odo_user_contexts_path(odo_user), style: "max-width: 700px;") do |f| %>
   <% if context.errors.any? %>
-    <div style="background: #FFEBEE; border: 1px solid #FFCDD2; border-radius: 6px; padding: 12px; margin-bottom: 20px; color: #C62828; font-size: 13px;">
+    <div class="error-box">
       <% context.errors.full_messages.each do |msg| %>
         <div><%= msg %></div>
       <% end %>
     </div>
   <% end %>
 
-  <div style="margin-bottom: 20px;">
-    <%= f.label :name, "Context Name", style: "display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;" %>
-    <%= f.text_field :name, style: "width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 14px;", placeholder: "e.g., Policy Argument" %>
+  <div class="form-group">
+    <%= f.label :name, "Context Name", class: "form-label" %>
+    <%= f.text_field :name, class: "form-input", placeholder: "e.g., Policy Argument" %>
   </div>
 
-  <div style="margin-bottom: 20px;">
-    <%= f.label :slug, "Slug", style: "display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;" %>
-    <div style="font-size: 12px; color: var(--water); margin-bottom: 4px;">Used for article_type matching. Must be unique.</div>
-    <%= f.text_field :slug, style: "width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 14px; font-family: monospace;", placeholder: "e.g., policy_argument" %>
+  <div class="form-group">
+    <%= f.label :slug, "Slug", class: "form-label" %>
+    <div class="form-hint" style="margin-top: 0; margin-bottom: 4px;">Used for article_type matching. Must be unique.</div>
+    <%= f.text_field :slug, class: "form-input", style: "font-family: monospace;", placeholder: "e.g., policy_argument" %>
   </div>
 
-  <div style="margin-bottom: 20px;">
-    <%= f.label :description, "Description", style: "display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;" %>
-    <%= f.text_area :description, rows: 2, style: "width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;" %>
+  <div class="form-group">
+    <%= f.label :description, "Description", class: "form-label" %>
+    <%= f.text_area :description, rows: 2, class: "form-textarea" %>
   </div>
 
-  <div style="margin-bottom: 20px;">
-    <%= f.label :context_instructions, "Context Instructions", style: "display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 4px;" %>
-    <div style="font-size: 12px; color: var(--water); margin-bottom: 4px;">The "Article Engine" prose block injected into the generation prompt.</div>
-    <%= f.text_area :context_instructions, rows: 16, style: "width: 100%; padding: 8px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; font-size: 13px; font-family: 'Source Sans 3', sans-serif; line-height: 1.6;" %>
+  <div class="form-group">
+    <%= f.label :context_instructions, "Context Instructions", class: "form-label" %>
+    <div class="form-hint" style="margin-top: 0; margin-bottom: 4px;">The "Article Engine" prose block injected into the generation prompt.</div>
+    <%= f.text_area :context_instructions, rows: 16, class: "form-textarea" %>
   </div>
 
   <div style="display: flex; gap: 8px;">
@@ -36,3 +37,4 @@
         class: "btn btn-secondary" %>
   </div>
 <% end %>
+</div>

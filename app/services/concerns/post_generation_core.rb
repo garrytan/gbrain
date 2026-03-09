@@ -127,6 +127,10 @@ module PostGenerationCore
       log_warn "No outline returned from research phase - this should not happen"
     end
 
+    # Save default voice/context on post if not already set by admin.
+    # Uses the discovered article_type to resolve the matching WritingContext.
+    save_voice_and_context_defaults!(outline) if @post
+
     # ─────────────────────────────────────────────────────────────
     # MATERIALIZE RAG DISCOVERIES (between Phase 1 and Phase 2)
     # ─────────────────────────────────────────────────────────────
@@ -1038,5 +1042,36 @@ module PostGenerationCore
     ) if defined?(Sentry)
 
     coerced
+  end
+
+  # Save default voice and context on the post if not already set by admin override.
+  # Called after Phase 1 research discovers article_type.
+  # Non-fatal: rescue and log on failure, never interrupt the pipeline.
+  def save_voice_and_context_defaults!(outline)
+    updates = {}
+
+    # Default voice: author's primary voice
+    if @post.writing_voice_id.nil?
+      voice = WritingVoice.primary_for(@post.author)
+      updates[:writing_voice_id] = voice.id if voice
+    end
+
+    # Default context: match discovered article_type to a WritingContext
+    if @post.writing_context_id.nil? && outline.is_a?(Hash)
+      article_type = outline[:article_type]
+      if article_type.present?
+        # User-scoped first, then global
+        ctx = WritingContext.find_by(user: @post.author, slug: article_type) ||
+              WritingContext.find_by(is_global: true, slug: article_type)
+        updates[:writing_context_id] = ctx.id if ctx
+      end
+    end
+
+    if updates.any?
+      @post.update_columns(updates)
+      log_info "Saved voice/context defaults: #{updates.inspect}"
+    end
+  rescue => e
+    log_warn "Failed to save voice/context defaults (non-fatal): #{e.class}: #{e.message}"
   end
 end

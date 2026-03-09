@@ -46,7 +46,7 @@ class PostVersion < ApplicationRecord
   SNAPSHOT_FIELDS = %w[
     title subtitle structured_content research_context outline research_briefing
     image_caption featured_content_media_id featured_image_source_url
-    generation_status user_prompt
+    generation_status user_prompt writing_voice_id writing_context_id
   ].freeze
 
   SNAPSHOT_TRIGGERS = %w[regeneration reingest restore manual fact_check].freeze
@@ -61,7 +61,11 @@ class PostVersion < ApplicationRecord
     select(
       :id, :post_id, :version_number, :sub_version, :snapshot_trigger, :edit_log,
       :generated_at, :created_at, :updated_at, :superseded_by_processing_run_id
-    ).select("content_snapshot->>'title' AS snapshot_title")
+    ).select(
+      "content_snapshot->>'title' AS snapshot_title",
+      "(content_snapshot->>'writing_voice_id')::integer AS snapshot_voice_id",
+      "(content_snapshot->>'writing_context_id')::integer AS snapshot_context_id"
+    )
   }
 
   # Display label: "v2" for sub_version 0, "v2.1" for sub_version > 0.

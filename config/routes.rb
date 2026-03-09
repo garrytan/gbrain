@@ -527,6 +527,10 @@ Rails.application.routes.draw do
             post :extract
             post :activate
             post :archive
+            post :add_sources
+            get :extraction_status
+            post :synthesize
+            delete :remove_source
           end
         end
         resources :contexts, controller: "contexts" do

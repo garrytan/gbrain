@@ -7,6 +7,27 @@
 
   <div class="flex-1 overflow-y-auto" style="padding: 32px 40px;">
     <h2 style="font-size: 22px; margin-bottom: 24px;">New Voice</h2>
+
+    <%# Quick-create for extraction %>
+    <div class="admin-form" style="background: var(--snow); border: 1px solid var(--fog-dark); border-radius: 8px; padding: 20px; margin-bottom: 28px;">
+      <div style="font-size: 14px; font-weight: 600; margin-bottom: 4px;">Extract from Writing Samples</div>
+      <div style="font-size: 13px; color: var(--hills); margin-bottom: 12px;">
+        Create a voice and immediately start extracting from writing samples. Just enter a name — the voice profile will be generated from your samples.
+      </div>
+      <%= form_with(url: admin_odo_user_voices_path(@odo_user), method: :post, local: true) do |f| %>
+        <div style="display: flex; gap: 8px; align-items: flex-end;">
+          <div style="flex: 1;">
+            <label class="form-label">Voice Name</label>
+            <input type="text" name="writing_voice[name]" placeholder="e.g., Garry's Voice" required class="form-input">
+          </div>
+          <input type="hidden" name="extract_after_create" value="1">
+          <button type="submit" class="btn btn-primary">Create & Extract</button>
+        </div>
+      <% end %>
+    </div>
+
+    <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 20px; text-align: center;">or fill in manually</div>
+
     <%= render "admin/odo/voices/form", voice: @voice, odo_user: @odo_user %>
   </div>
 </div>

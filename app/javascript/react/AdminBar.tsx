@@ -86,6 +86,11 @@ interface Post {
   review_link_url?: string;
   draft_comments_count?: number;
   org_account_label?: string;
+  writing_voice_id?: number | null;
+  writing_context_id?: number | null;
+  available_voices?: Array<{ id: number; name: string; owner_name: string; owner_id: number; is_primary: boolean }>;
+  available_contexts?: Array<{ id: number; name: string; slug: string; is_global: boolean; owner_id: number }>;
+  author_id?: number;
 }
 
 type SearchStatus = 'idle' | 'searching' | 'partial' | 'clustering' | 'complete' | 'failed';
@@ -953,6 +958,8 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     (initialPost.versions_count ?? 0) >= 1 ? 'mega' : 'lfg_mega'
   );
   const [skipDiscovery, setSkipDiscovery] = useState(false);
+  const [voiceId, setVoiceId] = useState<number | null>(initialPost.writing_voice_id ?? null);
+  const [contextId, setContextId] = useState<number | null>(initialPost.writing_context_id ?? null);
   const [showDebugTools, setShowDebugTools] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
@@ -1093,6 +1100,14 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     }
   }, [post.id, csrfToken]);
 
+  const buildGenerationBody = useCallback(() => ({
+    user_prompt: revisionInstructions,
+    tier,
+    skip_discovery: skipDiscovery,
+    voice_id: voiceId,
+    context_id: contextId,
+  }), [revisionInstructions, tier, skipDiscovery, voiceId, contextId]);
+
   const confirmOverwrite = useCallback((defaultMsg: string): boolean => {
     const bodyEl = document.querySelector('#post-body-textarea, [name="post[structured_content][body]"]') as HTMLTextAreaElement | null;
     const hasContent = (bodyEl?.value?.trim()?.length ?? 0) > 0;
@@ -1117,14 +1132,16 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions, tier, skip_discovery: skipDiscovery }),
+        body: JSON.stringify(buildGenerationBody()),
       });
 
       if (!response.ok) throw new Error('Regenerate failed');
 
       const data = await response.json();
       if (data.post) {
-        setPost(data.post);
+        setPost(prev => ({ ...prev, ...data.post }));
+        if (data.post.writing_voice_id !== undefined) setVoiceId(data.post.writing_voice_id);
+        if (data.post.writing_context_id !== undefined) setContextId(data.post.writing_context_id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Regenerate failed');
@@ -1132,7 +1149,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery, confirmOverwrite]);
+  }, [post.id, csrfToken, buildGenerationBody, confirmOverwrite]);
 
   const handleReingest = useCallback(async () => {
     if (!confirmOverwrite('Re-download all source content and regenerate? Full refresh.')) return;
@@ -1148,14 +1165,16 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ user_prompt: revisionInstructions, tier, skip_discovery: skipDiscovery }),
+        body: JSON.stringify(buildGenerationBody()),
       });
 
       if (!response.ok) throw new Error('Reingest failed');
 
       const data = await response.json();
       if (data.post) {
-        setPost(data.post);
+        setPost(prev => ({ ...prev, ...data.post }));
+        if (data.post.writing_voice_id !== undefined) setVoiceId(data.post.writing_voice_id);
+        if (data.post.writing_context_id !== undefined) setContextId(data.post.writing_context_id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Reingest failed');
@@ -1163,7 +1182,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     } finally {
       setLoading(null);
     }
-  }, [post.id, csrfToken, revisionInstructions, tier, skipDiscovery, confirmOverwrite]);
+  }, [post.id, csrfToken, buildGenerationBody, confirmOverwrite]);
 
   const handleDesignThread = useCallback(() => {
     // Navigate to the thread designer — it handles thread creation via its sidebar
@@ -1226,7 +1245,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
 
       const data = await response.json();
       if (data.post) {
-        setPost(data.post);
+        setPost(prev => ({ ...prev, ...data.post }));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start fact-check');
@@ -1715,6 +1734,82 @@ Make the tone more measured`}
                     <option value="lfg_mega" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
                   </select>
                 </div>
+
+                {(post.available_voices?.length ?? 0) > 0 && (
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs text-white/70 select-none" htmlFor="voice-select">Voice</label>
+                    <select
+                      id="voice-select"
+                      value={voiceId ?? ''}
+                      onChange={(e) => setVoiceId(e.target.value ? Number(e.target.value) : null)}
+                      disabled={isGenerating}
+                      className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
+                      style={{ colorScheme: 'dark' }}
+                      data-testid="voice-select"
+                    >
+                      <option value="">Default voice</option>
+                      {(() => {
+                        const voices = post.available_voices || [];
+                        const authorVoices = voices.filter(v => v.owner_id === post.author_id);
+                        const otherVoices = voices.filter(v => v.owner_id !== post.author_id);
+                        const otherGroups = otherVoices.reduce<Record<string, typeof voices>>((acc, v) => {
+                          (acc[v.owner_name] = acc[v.owner_name] || []).push(v);
+                          return acc;
+                        }, {});
+                        return (
+                          <>
+                            {authorVoices.length > 0 && (
+                              <optgroup label={authorVoices[0].owner_name}>
+                                {authorVoices.map(v => <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''}</option>)}
+                              </optgroup>
+                            )}
+                            {Object.entries(otherGroups).map(([owner, vs]) => (
+                              <optgroup key={owner} label={owner}>
+                                {vs.map(v => <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''}</option>)}
+                              </optgroup>
+                            ))}
+                          </>
+                        );
+                      })()}
+                    </select>
+                  </div>
+                )}
+
+                {(post.available_contexts?.length ?? 0) > 0 && (
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs text-white/70 select-none" htmlFor="context-select">Context</label>
+                    <select
+                      id="context-select"
+                      value={contextId ?? ''}
+                      onChange={(e) => setContextId(e.target.value ? Number(e.target.value) : null)}
+                      disabled={isGenerating}
+                      className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
+                      style={{ colorScheme: 'dark' }}
+                      data-testid="context-select"
+                    >
+                      <option value="">Auto (from discovery)</option>
+                      {(() => {
+                        const contexts = post.available_contexts || [];
+                        const globalCtx = contexts.filter(c => c.is_global);
+                        const userCtx = contexts.filter(c => !c.is_global);
+                        return (
+                          <>
+                            {globalCtx.length > 0 && (
+                              <optgroup label="Global">
+                                {globalCtx.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                              </optgroup>
+                            )}
+                            {userCtx.length > 0 && (
+                              <optgroup label="Custom">
+                                {userCtx.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                              </optgroup>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </select>
+                  </div>
+                )}
 
                 <label className="flex items-center gap-2 text-xs text-white/70 select-none cursor-pointer">
                   <input type="checkbox" checked={skipDiscovery} onChange={(e) => setSkipDiscovery(e.target.checked)} disabled={isGenerating} className="rounded border-white/20 bg-white/10 text-bridge" data-testid="skip-discovery" />

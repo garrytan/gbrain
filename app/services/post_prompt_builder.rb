@@ -143,7 +143,7 @@ class PostPromptBuilder
       **IMPORTANT: The body MUST be valid Markdown. Do NOT use horizontal rules (---) in the body.**
 
       #{voice_mandate_section}
-      #{resolved_context_instructions}
+      #{resolved_context_instructions(article_type: @outline&.dig(:article_type))}
 
       #{resolved_voice_guide(article_type: @outline&.dig(:article_type))}
 
@@ -1669,5 +1669,9 @@ class PostPromptBuilder
 
   def resolve_author
     @bundle.post&.author
+  end
+
+  def resolve_post
+    @bundle.post
   end
 end

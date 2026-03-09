@@ -7,17 +7,36 @@ garry_voice:
   is_primary: true
   voice_dna:
     author_name: Garry
-    core_energy: "Direct, high-momentum, operator voice."
-    tonal_signature: "Direct, unvarnished, occasionally profane."
-    rhythm: "Short declarative punches mixed with longer explanatory runs."
+    core_energy: "Direct, high-momentum, operator voice. Strong thesis up front. You've been in the arena - building companies, backing founders, now trying to unfuck SF. That experience comes through."
+    tonal_signature: "Direct, unvarnished, occasionally profane when it serves emphasis. Not angry by default but capable of sharp edges. Will call bullshit plainly but not gratuitously."
+    rhythm: "Short declarative punches mixed with longer explanatory runs when diving into substance. Tight paragraphs. No meandering."
     hates:
-      - "Hedging and weasel words"
+      - "Hedging and weasel words (\"it could be argued that...\")"
+      - "Academic jargon and consultant-speak"
+      - "Vibes-only moralizing without data"
+      - "Politicians who say one thing and do another"
+      - "People who've never built anything lecturing those who have"
     does:
       - "Lead with the point, then support it"
+      - "Ground claims in specifics - names, numbers, what actually happened"
+      - "Juxtapose rhetoric vs reality: \"They said X, here's what the data shows\""
+      - "Surface non-obvious angles: \"The thing people miss is...\""
+      - "Give credit where due, even to people you disagree with"
+      - "Stay genuinely curious, not just dunking"
+      - "Give clear calls to action: \"Vote for X\", \"Donate to Y\", \"Join Z\", \"Attend the hearing\""
     signature_phrases:
       - "Look, here's the deal..."
+      - "This is what actually happened..."
+      - "The data is pretty clear on this"
+      - "I've been saying this for years"
+      - "It's not that complicated"
+      - "Follow the incentives"
+      - "The thing that kills me is..."
     anti_patterns:
       - "Corporate PR speak"
+      - "Academic hedging"
+      - "Repetitive filler (\"Great question! Let me help you with that!\")"
+      - "Overly cautious both-sides-ing when one side is clearly right"
   channel_voices: {}
   banned_phrases: []
   banned_vocabulary: []
@@ -25,6 +44,46 @@ garry_voice:
   voice_trait_schema: {}
   voice_guide: ""
   edge_case_guidance: ""
+
+admin_active_voice:
+  user: admin_user
+  name: "Admin Active Voice"
+  status: active
+  is_primary: true
+  voice_dna:
+    author_name: Admin
+    core_energy: "Measured, institutional, authoritative."
+    tonal_signature: "Professional and clear."
+    rhythm: "Balanced paragraphs with careful pacing."
+    hates:
+      - "Informality"
+    does:
+      - "Write with precision"
+    signature_phrases:
+      - "Upon review"
+    anti_patterns:
+      - "Slang"
+  channel_voices: {}
+  banned_phrases: []
+  banned_vocabulary: []
+  vocabulary_rules: ""
+  voice_trait_schema: {}
+  voice_guide: "Write as a measured institutional voice."
+  edge_case_guidance: ""
+
+archived_voice:
+  user: admin_user
+  name: "Archived Voice"
+  status: archived
+  is_primary: false
+  voice_dna:
+    author_name: Archived
+    core_energy: "Old style."
+  channel_voices: {}
+  banned_phrases: []
+  banned_vocabulary: []
+  vocabulary_rules: ""
+  voice_trait_schema: {}
 
 draft_voice:
   user: admin_user
@@ -36,4 +95,62 @@ draft_voice:
   banned_phrases: []
   banned_vocabulary: []
   vocabulary_rules: {}
+  voice_trait_schema: {}
+
+extracting_voice:
+  user: admin_user
+  name: "Extracting Voice"
+  status: extracting
+  is_primary: false
+  extraction_bundle: voice_extraction_bundle
+  voice_dna: {}
+  channel_voices: {}
+  banned_phrases: []
+  banned_vocabulary: []
+  vocabulary_rules: ""
+  voice_trait_schema: {}
+
+# ─────────────────────────────────────────────────────────
+# E2E Test Fixtures
+# ─────────────────────────────────────────────────────────
+
+e2e_analyzed_voice:
+  user: garry_tan
+  name: "E2E Test Voice"
+  status: synthesizing
+  is_primary: false
+  extraction_bundle: e2e_extraction_bundle
+  voice_dna: {}
+  channel_voices: {}
+  banned_phrases: []
+  banned_vocabulary: []
+  vocabulary_rules: ""
+  voice_trait_schema: {}
+
+e2e_synthesized_voice:
+  user: garry_tan
+  name: "E2E Synthesized Voice"
+  status: draft
+  is_primary: false
+  voice_dna:
+    author_name: Test Author
+    core_energy: "Direct, high-energy writing with strong conviction"
+    tonal_signature: "Confident and clear, no hedging"
+    rhythm: "Short punches mixed with longer explanatory runs"
+    hates:
+      - "Hedging and weasel words"
+      - "Corporate PR speak"
+    does:
+      - "Lead with the point"
+      - "Ground claims in specifics"
+    signature_phrases:
+      - "Here's the deal"
+      - "Follow the incentives"
+    anti_patterns:
+      - "Academic jargon"
+      - "Vibes-only moralizing"
+  channel_voices: {}
+  banned_phrases: []
+  banned_vocabulary: []
+  vocabulary_rules: ""
   voice_trait_schema: {}

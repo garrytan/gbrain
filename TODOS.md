@@ -50,6 +50,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Social auth OAuth state parameters (X, LinkedIn)** — Add CSRF state parameter validation to X and LinkedIn OAuth flows in `social_auth_controller.rb`. Same fix as Google OAuth (SecureRandom.hex(32) + secure_compare).
 - [ ] **IPQualityScore IP reputation at signup** — Call IPQS API on registration to detect VPN/proxy/TOR/datacenter/bot IPs. Store fraud_score + flags in `signup_metadata`. Flag suspicious signups for admin review. Catches bot farms and residential proxy abuse that IP matching alone misses. Free tier = 1K lookups/mo, $99/mo for 5K. **API docs:** https://www.ipqualityscore.com/documentation/proxy-detection-api/overview **Files:** New `IpReputationService`, call from `ApplicationController#build_signup_metadata` or async via job. Store in `signup_metadata[:ip_reputation]`. **Depends on:** IPQS account + API key.
 
+### Odo Workbench
+- [ ] **Auto-resolve voice from X account chain** — When a post's root content source is from an X account (e.g., @garrytan), auto-set `writing_voice_id` to that X account's linked User's primary WritingVoice during Quick generation. Chain: Post → content_bundle → root_content_source → XPost → x_account → SocialConnection → User → `WritingVoice.primary_for(user)`. **Why:** Makes Quick generation use the right voice without admin intervention. Currently defaults to `primary_for(author)` which works for single-author but breaks when multiple authors have voices. **Files:** `app/services/concerns/post_generation_core.rb` (`save_voice_and_context_defaults!`), needs SocialConnection → User mapping confirmed. **Effort:** S-M. **Depends on:** Voice/context selection PR shipped + SocialConnection → User mapping confirmed.
+
 ## P2: Important but Can Wait
 
 ### Engagement Ratings

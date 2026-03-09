@@ -9,7 +9,7 @@
     <%# Header %>
     <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px; flex-wrap: wrap;">
       <h2 style="font-size: 22px; margin: 0;"><%= @voice.name %></h2>
-      <% status_colors = { "active" => "badge-success", "draft" => "badge-warning", "archived" => "badge-neutral", "extracting" => "badge-info" } %>
+      <% status_colors = { "active" => "badge-success", "draft" => "badge-warning", "archived" => "badge-neutral", "extracting" => "badge-info", "synthesizing" => "badge-info" } %>
       <span class="badge <%= status_colors[@voice.status] %>"><%= @voice.status %></span>
       <% if @voice.is_primary? %>
         <span class="badge badge-gold">Primary</span>
@@ -26,6 +26,7 @@
       <% end %>
       <% if @voice.draft? %>
         <%= button_to "Activate", activate_admin_odo_user_voice_path(@odo_user, @voice), method: :post, class: "btn btn-success" %>
+        <%= button_to "Extract from Samples", extract_admin_odo_user_voice_path(@odo_user, @voice), method: :post, class: "btn btn-primary" %>
       <% end %>
       <% if @voice.active? && !@voice.is_primary? %>
         <%= button_to "Set as Primary", admin_odo_user_voice_path(@odo_user, @voice, writing_voice: { is_primary: true }), method: :patch, class: "btn btn-primary" %>
@@ -34,6 +35,18 @@
         <%= button_to "Archive", archive_admin_odo_user_voice_path(@odo_user, @voice), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "Archive this voice?" } %>
       <% end %>
     </div>
+
+    <%# Extraction wizard (shown when extracting or blank draft) %>
+    <% if @voice.extracting? || @voice.synthesizing? || (@voice.draft? && (@voice.voice_dna.blank? || @voice.voice_dna == {})) %>
+      <%= render "admin/odo/voices/extraction_wizard", voice: @voice, odo_user: @odo_user %>
+    <% end %>
+
+    <%# Success banner for freshly synthesized voices %>
+    <% if @voice.draft? && @voice.voice_dna.present? && @voice.voice_dna != {} %>
+      <div style="background: #E8F5E9; border: 1px solid #C8E6C9; border-radius: 6px; padding: 12px 16px; margin-bottom: 20px; font-size: 13px; color: #2E7D32;">
+        <strong>Voice profile generated.</strong> Review the results below, then click Activate when ready.
+      </div>
+    <% end %>
 
     <%# Voice DNA sections %>
     <% dna = @voice.voice_dna || {} %>

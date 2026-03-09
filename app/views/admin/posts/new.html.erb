@@ -34,7 +34,7 @@
         <%# ═══ LEFT COLUMN ═══ %>
         <div class="edit-left">
           <div class="admin-card" style="padding: 24px;">
-            <div class="post-form">
+            <div class="admin-form">
               <%= form_with model: [:admin, @post], html: { id: "post-form", data: { auto_save_post_target: "form", action: "submit->auto-save-post#formSubmit" } } do |form| %>
                 <% if @post.errors.any? %>
                   <div class="error-box">
@@ -141,7 +141,7 @@
     <%# ═══════════════════════════════════════════════════ %>
     <div data-mode-switch-target="generate" class="mode-pane">
       <div class="admin-card" style="padding: 28px; max-width: 640px;">
-        <div class="post-form">
+        <div class="admin-form">
           <%= form_with url: generate_from_urls_admin_posts_path, method: :post do |form| %>
             <div style="margin-bottom: 20px;">
               <%= form.label :prompt, "Instructions (+ optional URLs)", class: "form-label" %>
@@ -239,14 +239,14 @@
   }
 
   /* ═══ Post Form ═══ */
-  .post-form .form-label {
+  .admin-form .form-label {
     display: block;
     font-size: 12px;
     font-weight: 500;
     color: var(--hills, #7A7570);
     margin-bottom: 4px;
   }
-  .post-form .form-input {
+  .admin-form .form-input {
     width: 100%;
     padding: 8px 10px;
     font-size: 13px;
@@ -256,17 +256,17 @@
     color: var(--earth-dark, #2F2C27);
     font-family: 'Source Sans 3', -apple-system, sans-serif;
   }
-  .post-form .form-input:focus {
+  .admin-form .form-input:focus {
     outline: none;
     border-color: var(--bridge, #B04A32);
     box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
   }
-  .post-form .form-hint {
+  .admin-form .form-hint {
     font-size: 11px;
     color: var(--water, #9E9A94);
     margin-top: 4px;
   }
-  .post-form .btn {
+  .admin-form .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -279,11 +279,11 @@
     transition: all 0.15s;
     font-family: 'Source Sans 3', -apple-system, sans-serif;
   }
-  .post-form .btn-primary { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
-  .post-form .btn-primary:hover { background: var(--bridge-dark, #8A3A28); border-color: var(--bridge-dark, #8A3A28); }
-  .post-form .btn-secondary { background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); border-color: var(--fog-dark, #C9C5C0); }
-  .post-form .btn-secondary:hover { background: var(--fog-dark, #C9C5C0); }
-  .post-form .error-box {
+  .admin-form .btn-primary { background: var(--bridge, #B04A32); color: white; border-color: var(--bridge, #B04A32); }
+  .admin-form .btn-primary:hover { background: var(--bridge-dark, #8A3A28); border-color: var(--bridge-dark, #8A3A28); }
+  .admin-form .btn-secondary { background: var(--fog, #E2DFDA); color: var(--earth-mid, #4A4840); border-color: var(--fog-dark, #C9C5C0); }
+  .admin-form .btn-secondary:hover { background: var(--fog-dark, #C9C5C0); }
+  .admin-form .error-box {
     background: #FFEBEE;
     border: 1px solid #FFCDD2;
     color: #C62828;
@@ -292,7 +292,7 @@
     margin-bottom: 16px;
     font-size: 12px;
   }
-  .post-form .error-box ul { margin: 0; padding-left: 16px; }
+  .admin-form .error-box ul { margin: 0; padding-left: 16px; }
 
   /* ═══ Embed Syntax (Collapsible) ═══ */
   .embed-syntax-details {

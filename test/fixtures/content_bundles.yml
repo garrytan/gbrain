@@ -44,6 +44,22 @@ rag_discovery_test_bundle:
   published_at: <%= 1.day.ago %>
 
 # ─────────────────────────────────────────────────────────
+# Voice Extraction Test Fixtures
+# ─────────────────────────────────────────────────────────
+
+voice_extraction_bundle:
+  bundle_type: voice_extraction
+  completeness_status: complete
+  post_worthy: false
+  feed_eligible: false
+
+e2e_extraction_bundle:
+  bundle_type: voice_extraction
+  completeness_status: complete
+  post_worthy: false
+  feed_eligible: false
+
+# ─────────────────────────────────────────────────────────
 # user_prompt_factual Eval Test Fixtures
 # ─────────────────────────────────────────────────────────
 

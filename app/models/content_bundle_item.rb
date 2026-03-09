@@ -11,7 +11,8 @@ class ContentBundleItem < ApplicationRecord
     linked_article: "linked_article",
     uploaded_image: "uploaded_image",   # Manually uploaded images
     rag_discovered: "rag_discovered",  # Sources found via RAG search during research
-    ai_generated_image: "ai_generated_image" # AI-generated images (DALL-E 3)
+    ai_generated_image: "ai_generated_image", # AI-generated images (DALL-E 3)
+    writing_sample: "writing_sample" # Writing samples for voice extraction
   }
 
   validates :position, presence: true

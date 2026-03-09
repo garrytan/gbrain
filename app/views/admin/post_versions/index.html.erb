@@ -131,6 +131,13 @@
     </div>
   <% end %>
 
+  <%
+    # Pre-load voice/context lookups to avoid N+1 queries in the version loop
+    _voice_ids = @versions.filter_map { |v| v.try(:snapshot_voice_id) }.uniq
+    _context_ids = @versions.filter_map { |v| v.try(:snapshot_context_id) }.uniq
+    voices_by_id = _voice_ids.any? ? WritingVoice.where(id: _voice_ids).index_by(&:id) : {}
+    contexts_by_id = _context_ids.any? ? WritingContext.where(id: _context_ids).index_by(&:id) : {}
+  %>
   <% if @versions.empty? %>
     <%# Empty state %>
     <div class="empty-state">
@@ -157,6 +164,27 @@
             <div class="text-muted" style="font-size: 12px;"><%= v.created_at.strftime("%b %d, %Y %l:%M %p") %></div>
             <% if v.respond_to?(:snapshot_title) && v.snapshot_title.present? %>
               <div class="text-primary" style="font-size: 12px; margin-top: 2px; line-height: 1.3;"><%= v.snapshot_title.truncate(60) %></div>
+            <% end %>
+            <%# Voice / Context / Tier metadata %>
+            <%
+              v_voice_id = v.respond_to?(:snapshot_voice_id) ? v.snapshot_voice_id : (v.content_snapshot["writing_voice_id"] rescue nil)
+              v_context_id = v.respond_to?(:snapshot_context_id) ? v.snapshot_context_id : (v.content_snapshot["writing_context_id"] rescue nil)
+              v_tier = v.superseded_by_processing_run&.metadata&.dig("thinking_mode") rescue nil
+            %>
+            <% if v_voice_id || v_context_id || v_tier %>
+              <div class="text-light" style="font-size: 11px; margin-top: 4px; line-height: 1.5;">
+                <% if v_voice_id %>
+                  <% v_voice = voices_by_id[v_voice_id] %>
+                  Voice: <% if v_voice && v_voice.user_id %><%= link_to v_voice.name, "/admin/odo/users/#{v_voice.user_id}/voices/#{v_voice.id}", class: "link-muted", style: "font-size: 11px;" %><% elsif v_voice %><span style="font-size: 11px;"><%= v_voice.name %></span><% else %><span class="text-light">(deleted)</span><% end %><br>
+                <% end %>
+                <% if v_context_id %>
+                  <% v_context = contexts_by_id[v_context_id] %>
+                  Context: <% if v_context && v_context.user_id %><%= link_to v_context.name, "/admin/odo/users/#{v_context.user_id}/contexts/#{v_context.id}", class: "link-muted", style: "font-size: 11px;" %><% elsif v_context %><span style="font-size: 11px;"><%= v_context.name %></span><% else %><span class="text-light">(deleted)</span><% end %><br>
+                <% end %>
+                <% if v_tier %>
+                  Tier: <%= { "standard" => "Quick", "max_thinking" => "LFG" }[v_tier] || v_tier %>
+                <% end %>
+              </div>
             <% end %>
             <%# Fact-check version annotation %>
             <% if v.snapshot_trigger == "fact_check" %>

@@ -9,6 +9,8 @@ class Post < ApplicationRecord
   belongs_to :content_bundle, optional: true
   belongs_to :approved_by, class_name: "User", optional: true
   belongs_to :featured_content_media, class_name: "ContentMedia", optional: true
+  belongs_to :writing_voice, optional: true
+  belongs_to :writing_context, optional: true
   has_many :post_authors, dependent: :destroy
   has_many :byline_users, through: :post_authors, source: :user
   has_many :comments, dependent: :destroy

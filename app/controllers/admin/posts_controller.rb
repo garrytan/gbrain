@@ -953,6 +953,15 @@ class Admin::PostsController < Admin::BaseController
       async_job_started_at: Time.current
     }.merge(extra_status_fields)
     updates[:user_prompt] = params[:user_prompt] if params[:user_prompt].present?
+
+    # Voice/context overrides: present key with null → clear; present key with value → set; absent key → preserve
+    if params.key?(:voice_id)
+      updates[:writing_voice_id] = params[:voice_id].present? ? params[:voice_id].to_i : nil
+    end
+    if params.key?(:context_id)
+      updates[:writing_context_id] = params[:context_id].present? ? params[:context_id].to_i : nil
+    end
+
     yield updates if block_given?
 
     @post.update!(updates)
@@ -1225,7 +1234,26 @@ class Admin::PostsController < Admin::BaseController
       bookmarked: post.bookmarked_by?(current_user),
       bookmark: post.bookmark_for(current_user)&.then { |n| bookmark_json(n) },
       edit_url: edit_admin_post_path(post),
-      view_url: post_path(post)
+      view_url: post_path(post),
+      writing_voice_id: (post.respond_to?(:writing_voice_id) ? post.writing_voice_id : nil),
+      writing_context_id: (post.respond_to?(:writing_context_id) ? post.writing_context_id : nil),
+      available_voices: begin
+        WritingVoice.active.includes(:user).order(:name).map { |v|
+          { id: v.id, name: v.name, owner_name: v.user&.name || "System", owner_id: v.user_id, is_primary: v.is_primary }
+        }
+      rescue => e
+        Rails.logger.warn "[post_json_full] Failed to load voices: #{e.class}"
+        []
+      end,
+      available_contexts: begin
+        WritingContext.for_user(post.author).ordered.map { |c|
+          { id: c.id, name: c.name, slug: c.slug, is_global: c.is_global, owner_id: c.user_id }
+        }
+      rescue => e
+        Rails.logger.warn "[post_json_full] Failed to load contexts: #{e.class}"
+        []
+      end,
+      author_id: post.author_id
     }
   end
 

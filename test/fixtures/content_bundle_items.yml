@@ -53,6 +53,38 @@ rag_bundle_rag_discovered:
   position: 3
 
 # ─────────────────────────────────────────────────────────
+# Voice Extraction Bundle Items
+# ─────────────────────────────────────────────────────────
+
+voice_extraction_text_sample:
+  content_bundle: voice_extraction_bundle
+  content_source: writing_sample_text
+  role: writing_sample
+  position: 0
+
+voice_extraction_url_sample:
+  content_bundle: voice_extraction_bundle
+  content_source: writing_sample_url
+  role: writing_sample
+  position: 1
+
+# ─────────────────────────────────────────────────────────
+# E2E Voice Extraction Bundle Items
+# ─────────────────────────────────────────────────────────
+
+e2e_extraction_item_1:
+  content_bundle: e2e_extraction_bundle
+  content_source: e2e_analyzed_source_1
+  role: writing_sample
+  position: 0
+
+e2e_extraction_item_2:
+  content_bundle: e2e_extraction_bundle
+  content_source: e2e_analyzed_source_2
+  role: writing_sample
+  position: 1
+
+# ─────────────────────────────────────────────────────────
 # user_prompt_factual Eval Test Bundle Items
 # ─────────────────────────────────────────────────────────
 

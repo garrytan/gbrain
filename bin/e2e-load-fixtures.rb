@@ -27,6 +27,10 @@ fixtures_to_load = %w[
   user_emails
   chat_conversations
   chat_messages
+  writing_voices
+  content_bundles
+  content_sources
+  content_bundle_items
 ]
 
 fixtures_to_load.select! { |f| File.exist?(fixture_path.join("#{f}.yml")) }

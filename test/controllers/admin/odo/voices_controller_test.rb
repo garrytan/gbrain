@@ -70,4 +70,84 @@ class Admin::Odo::VoicesControllerTest < ActionDispatch::IntegrationTest
     end
     assert_redirected_to admin_odo_user_voices_path(@garry)
   end
+
+  # --- Extraction wizard controller tests ---
+
+  test "add_sources creates ContentSource records and enqueues jobs" do
+    voice = WritingVoice.create!(user: @garry, name: "Extract Test", status: "draft")
+    text = "Here is my writing sample. I write like this."
+
+    assert_difference "ContentSource.count", 1 do
+      post add_sources_admin_odo_user_voice_path(@garry, voice), params: { samples_text: text }
+    end
+    assert_redirected_to admin_odo_user_voice_path(@garry, voice)
+    assert_match "1 source(s) added", flash[:notice]
+  end
+
+  test "add_sources rejects empty text" do
+    voice = WritingVoice.create!(user: @garry, name: "Extract Test", status: "draft")
+    post add_sources_admin_odo_user_voice_path(@garry, voice), params: { samples_text: "" }
+    assert_redirected_to admin_odo_user_voice_path(@garry, voice)
+    assert_match "No samples", flash[:alert]
+  end
+
+  test "extraction_status returns JSON with source progress" do
+    voice = writing_voices(:extracting_voice)
+    # extracting_voice belongs to admin_user, so set it to garry for route
+    voice.update_column(:user_id, @garry.id)
+
+    get extraction_status_admin_odo_user_voice_path(@garry, voice), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "extracting", data["voice_status"]
+    assert_kind_of Array, data["sources"]
+    assert data["sources"].length >= 2 # text + url samples from fixture
+  end
+
+  test "extraction_status returns empty when no bundle" do
+    voice = WritingVoice.create!(user: @garry, name: "No Bundle", status: "draft")
+    get extraction_status_admin_odo_user_voice_path(@garry, voice), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal [], data["sources"]
+    assert_equal false, data["all_analyzed"]
+  end
+
+  test "synthesize enqueues SynthesizeVoiceJob" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+
+    assert_enqueued_with(job: SynthesizeVoiceJob) do
+      post synthesize_admin_odo_user_voice_path(@garry, voice)
+    end
+    assert_redirected_to admin_odo_user_voice_path(@garry, voice)
+  end
+
+  test "synthesize rejects when not all analyzed" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+    # Add the pending source to the bundle
+    bundle = voice.extraction_bundle
+    bundle.content_bundle_items.create!(
+      content_source: content_sources(:writing_sample_pending),
+      role: :writing_sample,
+      position: 99
+    )
+
+    post synthesize_admin_odo_user_voice_path(@garry, voice)
+    assert_redirected_to admin_odo_user_voice_path(@garry, voice)
+    assert_match "Not all sources", flash[:alert]
+  end
+
+  test "remove_source deletes the bundle item" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+    source = content_sources(:writing_sample_text)
+
+    assert_difference "ContentBundleItem.count", -1 do
+      delete remove_source_admin_odo_user_voice_path(@garry, voice), params: { source_id: source.id }
+    end
+  end
 end

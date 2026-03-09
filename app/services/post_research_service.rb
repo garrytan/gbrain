@@ -2009,6 +2009,10 @@ class PostResearchService
     @post&.author
   end
 
+  def resolve_post
+    @post
+  end
+
   # VoicePromptConcern calls this as fallback — PostResearchService doesn't
   # use resolved_context_instructions but needs the method to exist.
   def article_engine_instructions

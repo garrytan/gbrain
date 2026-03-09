@@ -1,0 +1,12 @@
+name: tech_showcase_parity
+description: |
+  Voice parity test for tech_showcase article type.
+  Validates WritingVoice path preserves wonder/implications engine quality
+  vs hardcoded GarryVoiceConcern on a tech showcase bundle.
+
+fixture_name: bundle_simcity_ai
+
+criteria:
+  voice_fidelity: 0.7
+  no_ai_tells: 0.6
+  uses_article_facts: 0.7

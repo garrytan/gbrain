@@ -6,10 +6,10 @@
 # ┌──────────────────────────────────────────────────────┐
 # │  WritingVoice lifecycle                               │
 # │                                                       │
-# │  draft ──► extracting ──► active                      │
-# │    │           │             │                        │
-# │    │           ▼             ▼                        │
-# │    └─────► archived ◄─── archived                     │
+# │  draft ──► extracting ──► synthesizing ──► draft      │
+# │    │           │               │             │        │
+# │    │           ▼               ▼             ▼        │
+# │    └─────► archived ◄───── archived       active      │
 # │                                                       │
 # │  Only ONE voice per user can be is_primary=true       │
 # │  (enforced by partial unique index)                   │
@@ -27,7 +27,7 @@ class WritingVoice < ApplicationRecord
   has_many :voice_lab_runs, dependent: :destroy
 
   validates :name, presence: true
-  validates :status, inclusion: { in: %w[draft extracting active archived] }
+  validates :status, inclusion: { in: %w[draft extracting synthesizing active archived] }
   validate :voice_dna_schema, if: -> { active? }
   validate :primary_uniqueness, if: :is_primary?
 
@@ -50,6 +50,14 @@ class WritingVoice < ApplicationRecord
 
   def archived?
     status == "archived"
+  end
+
+  def extracting?
+    status == "extracting"
+  end
+
+  def synthesizing?
+    status == "synthesizing"
   end
 
   def activate!

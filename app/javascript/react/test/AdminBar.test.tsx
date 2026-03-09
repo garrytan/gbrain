@@ -2544,6 +2544,160 @@ describe('AdminBar', () => {
       expect(fetchCallCount).toBeGreaterThanOrEqual(6);
     }, 20000);
   });
+
+  describe('Voice and Context dropdowns', () => {
+    const voicesAndContexts = {
+      available_voices: [
+        { id: 1, name: "Garry's Voice", owner_name: 'Garry Tan', owner_id: 10, is_primary: true },
+        { id: 2, name: 'Casual Voice', owner_name: 'Garry Tan', owner_id: 10, is_primary: false },
+        { id: 3, name: 'Admin Voice', owner_name: 'Admin User', owner_id: 20, is_primary: true },
+      ],
+      available_contexts: [
+        { id: 100, name: 'Policy Argument', slug: 'policy_argument', is_global: true, owner_id: null },
+        { id: 101, name: 'Community Defense', slug: 'community_defense', is_global: true, owner_id: null },
+        { id: 102, name: 'My Custom', slug: 'custom', is_global: false, owner_id: 10 },
+      ],
+      author_id: 10,
+    };
+
+    it('renders voice dropdown with grouped options', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', ...voicesAndContexts });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      await waitFor(() => screen.getByTestId('voice-select'));
+      const select = screen.getByTestId('voice-select') as HTMLSelectElement;
+      expect(select).toBeInTheDocument();
+      // Default option
+      expect(select.options[0].text).toBe('Default voice');
+      // Author's voices should be first optgroup
+      expect(select.querySelector('optgroup[label="Garry Tan"]')).toBeInTheDocument();
+    });
+
+    it('renders context dropdown with options', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', ...voicesAndContexts });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      await waitFor(() => screen.getByTestId('context-select'));
+      const select = screen.getByTestId('context-select') as HTMLSelectElement;
+      expect(select).toBeInTheDocument();
+      expect(select.options[0].text).toBe('Auto (from discovery)');
+      expect(select.querySelector('optgroup[label="Global"]')).toBeInTheDocument();
+    });
+
+    it('sends voice_id and context_id in regenerate request body', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', ...voicesAndContexts });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'generating' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      await waitFor(() => screen.getByTestId('voice-select'));
+
+      // Select a specific voice
+      fireEvent.change(screen.getByTestId('voice-select'), { target: { value: '2' } });
+      // Select a specific context
+      fireEvent.change(screen.getByTestId('context-select'), { target: { value: '101' } });
+
+      fireEvent.click(screen.getByText('Regenerate'));
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const regenCall = calls.find(c => (c[0] as string).includes('/regenerate'));
+        expect(regenCall).toBeDefined();
+        const body = JSON.parse(regenCall![1]!.body as string);
+        expect(body.voice_id).toBe(2);
+        expect(body.context_id).toBe(101);
+      });
+    });
+
+    it('sends null voice_id when Default voice is selected', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', writing_voice_id: 1, ...voicesAndContexts });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'generating' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      await waitFor(() => screen.getByTestId('voice-select'));
+
+      // Change to default (empty string → null)
+      fireEvent.change(screen.getByTestId('voice-select'), { target: { value: '' } });
+
+      fireEvent.click(screen.getByText('Regenerate'));
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const regenCall = calls.find(c => (c[0] as string).includes('/regenerate'));
+        expect(regenCall).toBeDefined();
+        const body = JSON.parse(regenCall![1]!.body as string);
+        expect(body.voice_id).toBeNull();
+      });
+    });
+
+    it('sends voice_id and context_id in reingest request body', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft', ...voicesAndContexts });
+
+      vi.mocked(fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ post: { ...post, generation_status: 'reingesting' } }),
+      } as Response);
+      vi.mocked(confirm).mockReturnValue(true);
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      await waitFor(() => screen.getByTestId('voice-select'));
+
+      fireEvent.change(screen.getByTestId('voice-select'), { target: { value: '3' } });
+      fireEvent.change(screen.getByTestId('context-select'), { target: { value: '100' } });
+
+      // Open debug tools to find Reingest button
+      const debugToggle = screen.getByTestId('debug-tools-toggle');
+      fireEvent.click(debugToggle);
+
+      await waitFor(() => {
+        const debugSection = screen.getByTestId('debug-tools-section');
+        expect(debugSection).toBeInTheDocument();
+      });
+      const debugSection = screen.getByTestId('debug-tools-section');
+      const reingestBtn = debugSection.querySelector('button');
+      expect(reingestBtn).toBeTruthy();
+      fireEvent.click(reingestBtn!);
+
+      await waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const reingestCall = calls.find(c => (c[0] as string).includes('/reingest'));
+        expect(reingestCall).toBeDefined();
+        const body = JSON.parse(reingestCall![1]!.body as string);
+        expect(body.voice_id).toBe(3);
+        expect(body.context_id).toBe(100);
+      });
+    });
+
+    it('does not render dropdowns when no voices/contexts available', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ status: 'draft' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      await waitFor(() => screen.getByText('Regenerate'));
+      expect(screen.queryByTestId('voice-select')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('context-select')).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe('weightedCharCount', () => {
