@@ -6,16 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.16.6.0] - 2026-03-08
 
+### Added
+- **PostHog reverse proxy to bypass ad blockers** — Rack middleware (`PosthogProxyMiddleware`) proxies `/s/*` requests through our domain to PostHog, so analytics requests look like first-party traffic and bypass ad blockers. `/s/static/*` routes to the JS SDK asset host, `/s/*` routes to the event ingestion host. Inserted after Rack::Attack for rate limiting protection. 5-second timeout with 502 fallback on upstream errors.
+- **E2E smoke tests for React mounting** — 7 Playwright tests verify all migrated components mount without crashing (AdminBar, AdminPostTable, ChatApp, DigestReviewer, MembershipReviewer, UserMap).
+
 ### Fixed
 - **Admin bar crash on expand** — LLM sometimes returns `missing_info` and `confusion` as strings instead of arrays in `generation_meta`. Added `Array.isArray()` guards client-side and `Array.wrap()` coercion server-side.
 - **Admin bar persistent crash loop** — Added `ReactMountErrorBoundary` that catches errors, clears the expand state, and shows a fallback with Retry button.
 - **React components lost after Turbo navigation** — New shared `mountReactComponent()` utility tracks roots and removes `data-react-mounted` before Turbo caches, without unmounting live roots (Turbo fires `turbo:before-cache` on initial page load too). Uses window globals to deduplicate across 11 esbuild IIFE bundles.
 
 ### Changed
+- **PostHog JS snippet cleanup** — Replaced minified, unreadable PostHog IIFE with a clean, readable initialization snippet. SDK now loads from `/s/static/array.js` with `api_host: '/s'` and `ui_host: 'https://us.posthog.com'`.
+- **CSP policy tightened** — Removed `us.i.posthog.com` and `us-assets.i.posthog.com` from `script_src` and `connect_src` (now first-party via proxy). Added `us.posthog.com` to `connect_src` for PostHog toolbar/surveys.
 - **Shared React mount utility** — Extracted `app/javascript/react/shared/reactMount.tsx`. Migrated 11 components: AdminBar, AdminPostActions, ChatApp, DigestReviewer, EventEmailReviewer, Highlighter, InboxQueue, MembershipReviewer, PendingReviewWidget, UserMap, XThreadDesigner.
-
-### Added
-- **E2E smoke tests for React mounting** — 7 Playwright tests verify all migrated components mount without crashing (AdminBar, AdminPostTable, ChatApp, DigestReviewer, MembershipReviewer, UserMap).
 
 ## [1.16.5.0] - 2026-03-08
 

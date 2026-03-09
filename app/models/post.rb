@@ -81,16 +81,11 @@ class Post < ApplicationRecord
   end
 
   # Clear all page caches (homepage + all published post show pages).
-  # Returns the number of post show caches cleared.
   def self.clear_all_page_caches
-    Rails.cache.delete(HOMEPAGE_CACHE_KEY)
-    Rails.cache.delete(FEED_CACHE_KEY)
-    count = 0
-    Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" }).find_each do |ps|
-      Rails.cache.delete(show_cache_key(ps.slug))
-      count += 1
-    end
-    count
+    keys = [HOMEPAGE_CACHE_KEY, FEED_CACHE_KEY]
+    Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" })
+             .pluck(:slug).each { |slug| keys << show_cache_key(slug) }
+    Rails.cache.delete_multi(keys)
   end
 
   VISIBILITIES = %w[public].freeze

@@ -8,7 +8,11 @@ primary_region = 'sjc'
   dockerfile = 'Dockerfile'
 
 [deploy]
-  release_command = 'bin/release'
+  release_command = '/bin/bash -c "bin/rails db:prepare && bin/rails cache:clear_pages"'
+
+[deploy.release_command_vm]
+  size = "shared-cpu-2x"
+  memory = "1gb"
 
 [env]
   RAILS_ENV = 'staging'
@@ -51,8 +55,15 @@ kill_timeout = 2760
     path = '/up'
     protocol = 'http'
 
+# Separate VMs so web and worker can't OOM each other
 [[vm]]
-  memory = '2gb'
-  cpu_kind = 'shared'
-  cpus = 1
-  processes = ['web', 'worker']
+  memory = '4gb'
+  cpu_kind = 'performance'
+  cpus = 2
+  processes = ['web']
+
+[[vm]]
+  memory = '4gb'
+  cpu_kind = 'performance'
+  cpus = 2
+  processes = ['worker']

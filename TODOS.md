@@ -198,6 +198,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Delete account feature** — Depends on soft delete.
 - [ ] **Spam protection** — Honeypot or Cloudflare Turnstile. Consider layering with IPQS IP reputation (see P1 Security).
 - [ ] **Save Opus reasoning traces** — Capture extended thinking during post generation.
+- [ ] **PostHog proxy analytics comparison** — Compare PostHog event volume 7 days pre/post proxy deployment to quantify ad-blocker analytics loss (industry average 15-30%). Check PostHog dashboard event counts around deployment date. **Depends on:** PostHog proxy deployed to production (v1.16.6.0).
 
 ### Developer Experience
 - [ ] **Add Playwright E2E to CI** — Add `e2e` job to `.github/workflows/ci.yml` once local E2E is stable. Needs `npx playwright install chromium --with-deps`, separate test DB (`garryslist_e2e_test`), HTML report artifact upload. `playwright.config.ts` already has CI-aware settings (`retries`, `reuseExistingServer`). **Blocked by:** Playwright E2E setup shipped and stable locally for ~1 week.
