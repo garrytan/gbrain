@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.17.0.2] - 2026-03-09
+
+### Fixed
+- **AdminBar select dropdowns white-on-white on macOS** — Added `!important` CSS overrides with `appearance: none` to force dark styling on Tier/Voice/Context selects. macOS native form controls ignore inline `background-color`/`color`; custom SVG chevron replaces the native dropdown arrow.
+
 ## [1.17.0.1] - 2026-03-09
 
 ### Added

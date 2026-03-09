@@ -1145,3 +1145,18 @@
 /* Author-specific: drag-to-reorder */
 .sidebar-authors .choices__list--multiple .choices__item { cursor: grab; }
 .sidebar-authors .choices__list--multiple .choices__item.dragging { opacity: 0.4; }
+
+/* Force dark styling on AdminBar selects — macOS ignores bg/color on native <select> */
+#tier-select,
+#voice-select,
+#context-select {
+  background-color: rgb(31, 41, 55) !important;
+  color: white !important;
+  color-scheme: dark !important;
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='white' viewBox='0 0 16 16'%3E%3Cpath d='M4.646 6.646a.5.5 0 0 1 .708 0L8 9.293l2.646-2.647a.5.5 0 0 1 .708.708l-3 3a.5.5 0 0 1-.708 0l-3-3a.5.5 0 0 1 0-.708z'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 6px center !important;
+  padding-right: 22px !important;
+}
