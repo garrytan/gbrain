@@ -25,7 +25,7 @@
     <div class="card p-3 mb-3" style="background: #fef2f2; border-color: #fecaca;">
       <div style="color: #991b1b; font-size: 13px;">
         <strong>This user is blocked.</strong>
-        Blocked <%= time_ago_in_words(@user.blocked_at) %> ago<% if @user.blocked_by %> by <%= @user.blocked_by.name || @user.blocked_by.email_address %><% end %>.
+        Blocked <%= local_time_ago(@user.blocked_at) %><% if @user.blocked_by %> by <%= @user.blocked_by.name || @user.blocked_by.email_address %><% end %>.
         They cannot log in and receive no emails.
       </div>
     </div>
@@ -59,7 +59,8 @@
     { id: "emails", label: "Emails", active: current_tab == "emails", count: @unread_reply_count > 0 ? @unread_reply_count : nil },
     { id: "application", label: "Application", active: current_tab == "application", disabled: @membership.nil? },
     { id: "audit", label: "Audit Log", active: current_tab == "audit", count: @audit_events_on_user.size + @audit_events_by_user.size > 0 ? @audit_events_on_user.size + @audit_events_by_user.size : nil },
-    { id: "logins", label: "Login History", active: current_tab == "logins", count: @login_events_count > 0 ? @login_events_count : nil }
+    { id: "logins", label: "Login History", active: current_tab == "logins", count: @login_events_count > 0 ? @login_events_count : nil },
+    { id: "devices", label: "Devices", active: current_tab == "devices", count: @device_sightings_count > 0 ? @device_sightings_count : nil }
   ] %>
   <%= render "shared/tabs", tabs: tabs, size: "sm" %>
 
@@ -99,7 +100,7 @@
                     <% if @user.membership&.approved_by %>
                       <span class="text-xs text-muted">
                         by <%= @user.membership.approved_by.name || @user.membership.approved_by.email_address %>
-                        <%= @user.membership.approved_at&.strftime("%b %d") %>
+                        <%= admin_date(@user.membership.approved_at) %>
                       </span>
                     <% end %>
                   </span>
@@ -118,7 +119,7 @@
                   <span class="row-label">Email Verified</span>
                   <span class="row-value">
                     <% if @user.email_verified_at %>
-                      <span class="badge badge-success"><%= @user.email_verified_at.strftime("%d %b %Y") %></span>
+                      <span class="badge badge-success"><%= admin_date(@user.email_verified_at) %></span>
                     <% else %>
                       <span class="badge badge-neutral">Not Verified</span>
                     <% end %>
@@ -128,7 +129,7 @@
                   <span class="row-label">Accepted TOS</span>
                   <span class="row-value">
                     <% if @user.accepted_tos_at %>
-                      <span class="badge badge-success"><%= @user.accepted_tos_at.strftime("%d %b %Y") %></span>
+                      <span class="badge badge-success"><%= admin_date(@user.accepted_tos_at) %></span>
                     <% else %>
                       <span class="badge badge-neutral">Not Accepted</span>
                     <% end %>
@@ -136,7 +137,7 @@
                 </div>
                 <div class="row">
                   <span class="row-label">Joined</span>
-                  <span class="row-value"><%= @user.created_at.strftime("%d %b %Y") %></span>
+                  <span class="row-value"><%= admin_date(@user.created_at) %></span>
                 </div>
                 <div class="row">
                   <span class="row-label">ID</span>
@@ -144,13 +145,26 @@
                 </div>
                 <div class="row">
                   <span class="row-label">Registration IP</span>
-                  <span class="row-value font-mono text-xs">
+                  <span class="row-value">
                     <% if @user.registration_ip.present? %>
+                      <% reg_ip_block = IpBlock.match_block(@user.registration_ip) %>
                       <% ip_user_count = User.sharing_ip_neighborhood(@user.registration_ip).distinct.count %>
-                      <%= link_to @user.registration_ip, admin_users_path(ip: @user.registration_ip), style: "color: var(--bridge);" %>
-                      <% if ip_user_count > 1 %>
-                        <span class="badge badge-warning ml-1" title="<%= ip_user_count %> users share this IP"><%= ip_user_count %></span>
-                      <% end %>
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <code class="text-xs"><%= link_to @user.registration_ip, admin_users_path(ip: @user.registration_ip), style: "color: var(--bridge);" %></code>
+                        <% reg_geo = GeoipService.lookup(@user.registration_ip) %>
+                        <% if reg_geo && reg_geo[:city].present? %>
+                          <span class="text-xs text-muted"><%= [reg_geo[:city], reg_geo[:country]].compact.join(", ") %></span>
+                        <% end %>
+                        <% if ip_user_count > 1 %>
+                          <span class="badge badge-warning" title="<%= ip_user_count %> users share this IP"><%= ip_user_count %> users</span>
+                        <% end %>
+                        <% if reg_ip_block %>
+                          <span class="badge badge-danger">Blocked (<%= reg_ip_block.ip_cidr %>)</span>
+                        <% else %>
+                          <%= button_to "Block", admin_ip_blocks_path, params: { ip_block: { ip_cidr: @user.registration_ip, block_type: "block", reason: "Abuse" } }, method: :post, data: { turbo_confirm: "Block #{@user.registration_ip}?", turbo_submits_with: "Blocking..." }, class: "admin-btn admin-btn--danger", style: "font-size: 11px; padding: 2px 8px;" %>
+                          <%= link_to "Block Subnet", admin_ip_blocks_path(prefill: IpBlock.subnet_for(@user.registration_ip)), class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px;" %>
+                        <% end %>
+                      </div>
                     <% else %>
                       <span class="text-light">—</span>
                     <% end %>
@@ -158,13 +172,26 @@
                 </div>
                 <div class="row">
                   <span class="row-label">Last Sign-in</span>
-                  <span class="row-value font-mono text-xs">
+                  <span class="row-value">
                     <% if @user.last_sign_in_ip.present? %>
-                      <%= link_to @user.last_sign_in_ip, admin_users_path(ip: @user.last_sign_in_ip), style: "color: var(--bridge);" %>
+                      <% login_ip_block = IpBlock.match_block(@user.last_sign_in_ip) %>
                       <% last_session = @user.sessions.order(created_at: :desc).first %>
-                      <% if last_session&.login_city.present? %>
-                        <span class="text-light ml-1"><%= [last_session.login_city, last_session.login_country].compact.join(", ") %></span>
-                      <% end %>
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <code class="text-xs"><%= link_to @user.last_sign_in_ip, admin_users_path(ip: @user.last_sign_in_ip), style: "color: var(--bridge);" %></code>
+                        <% if last_session&.login_city.present? %>
+                          <span class="text-xs text-muted"><%= [last_session.login_city, last_session.login_country].compact.join(", ") %></span>
+                        <% end %>
+                        <% if login_ip_block %>
+                          <span class="badge badge-danger">Blocked (<%= login_ip_block.ip_cidr %>)</span>
+                        <% else %>
+                          <% unless @user.last_sign_in_ip == @user.registration_ip %>
+                            <%= button_to "Block", admin_ip_blocks_path, params: { ip_block: { ip_cidr: @user.last_sign_in_ip, block_type: "block", reason: "Abuse" } }, method: :post, data: { turbo_confirm: "Block #{@user.last_sign_in_ip}?", turbo_submits_with: "Blocking..." }, class: "admin-btn admin-btn--danger", style: "font-size: 11px; padding: 2px 8px;" %>
+                            <%= link_to "Block Subnet", admin_ip_blocks_path(prefill: IpBlock.subnet_for(@user.last_sign_in_ip)), class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px;" %>
+                          <% else %>
+                            <span class="text-xs text-muted">same as registration</span>
+                          <% end %>
+                        <% end %>
+                      </div>
                     <% else %>
                       <span class="text-light">—</span>
                     <% end %>
@@ -175,7 +202,7 @@
                   <span class="row-value">
                     <%= @user.sign_in_count %>
                     <% if @user.last_sign_in_at.present? %>
-                      <span class="text-light text-xs ml-1">(last <%= time_ago_in_words(@user.last_sign_in_at) %> ago)</span>
+                      <span class="text-light text-xs ml-1">(last <%= local_time_ago(@user.last_sign_in_at) %>)</span>
                     <% end %>
                   </span>
                 </div>
@@ -349,14 +376,14 @@
                         <% if conv.user_deleted? %><span class="badge badge-danger ml-2">deleted</span><% end %>
                         <span class="text-light text-xs ml-2">(<%= conv.chat_messages.count %>)</span>
                       </span>
-                      <span class="text-light text-xs"><%= conv.created_at.strftime("%d %b") %></span>
+                      <span class="text-light text-xs"><%= admin_short_datetime(conv.created_at) %></span>
                     </summary>
                     <div class="mt-2 max-h-48 overflow-y-auto">
                       <% conv.chat_messages.by_created.each do |msg| %>
                         <div class="py-2 px-3 rounded text-xs mb-1 <%= msg.role == 'user' ? 'ml-4 bg-blue-50' : 'bg-white' %>">
                           <div class="flex justify-between mb-1">
                             <span class="font-medium" style="color: <%= msg.role == 'user' ? '#1565C0' : 'var(--hills)' %>;"><%= msg.role == 'user' ? 'User' : 'Agent' %></span>
-                            <span class="text-light"><%= msg.created_at.strftime("%H:%M") %></span>
+                            <span class="text-light"><%= admin_time(msg.created_at) %></span>
                           </div>
                           <div><%= msg.content.truncate(200) %></div>
                         </div>
@@ -400,7 +427,7 @@
                         <span class="font-medium"><%= entry[:subject] || "Unknown" %></span>
                         <span class="text-light text-xs ml-2"><%= entry[:mailer]&.sub("_", " · ") || "—" %></span>
                       </span>
-                      <span class="text-light text-xs"><%= entry[:sent_at]&.strftime("%d %b %H:%M") %></span>
+                      <span class="text-light text-xs"><%= admin_short_datetime(entry[:sent_at]) %></span>
                     </summary>
                     <div class="mt-2 text-xs">
                       <span class="text-muted">sent</span>
@@ -409,7 +436,7 @@
                       <% end %>
                       <% if entry[:opened_at] %>
                         → <span style="color: #1565C0;">opened</span>
-                        <span class="text-light">(<%= entry[:opened_at].strftime("%H:%M") %>)</span>
+                        <span class="text-light">(<%= admin_time(entry[:opened_at]) %>)</span>
                       <% end %>
                       <% if entry[:bounced_at] %>
                         → <span style="color: #C62828;">bounced</span>
@@ -421,7 +448,7 @@
                         <div class="mt-1 ml-4">
                           <span style="color: #1565C0;">clicked</span>
                           <span class="text-light" style="word-break: break-all;"><%= click[:url]&.truncate(80) %></span>
-                          <span class="text-light">(<%= click[:clicked_at]&.strftime("%H:%M") %>)</span>
+                          <span class="text-light">(<%= admin_time(click[:clicked_at]) %>)</span>
                         </div>
                       <% end %>
                     </div>
@@ -479,7 +506,7 @@
                     </div>
                     <div class="mb-1"><%= memory.content %></div>
                     <div class="text-light text-xs">
-                      <%= memory.created_at.strftime("%d %b") %>
+                      <%= admin_short_datetime(memory.created_at) %>
                       <% if memory.category.present? %> · <%= memory.category %><% end %>
                       <% if memory.reinforcement_count > 1 %> · ×<%= memory.reinforcement_count %><% end %>
                     </div>
@@ -564,7 +591,7 @@
                         <%= view.duration_seconds >= 60 ? "#{view.duration_seconds / 60}m #{view.duration_seconds % 60}s" : "#{view.duration_seconds}s" %>
                       </td>
                       <td class="py-2 text-right text-xs text-light">
-                        <%= time_ago_in_words(view.visited_at) %> ago
+                        <%= local_time_ago(view.visited_at) %>
                       </td>
                     </tr>
                   <% end %>
@@ -648,7 +675,7 @@
                       <% end %>
                     <% end %>
                   </span>
-                  <span class="text-light text-xs"><%= email.sent_at&.strftime("%d %b %H:%M") %></span>
+                  <span class="text-light text-xs"><%= admin_short_datetime(email.sent_at) %></span>
                 </summary>
                 <div class="mt-2 text-xs space-y-2">
                   <%# Sent email preview %>
@@ -676,7 +703,7 @@
                           <% end %>
                         </span>
                         <span class="flex items-center gap-2">
-                          <span class="text-light"><%= reply.received_at&.strftime("%d %b %H:%M") || reply.created_at.strftime("%d %b %H:%M") %></span>
+                          <span class="text-light"><%= admin_short_datetime(reply.received_at || reply.created_at) %></span>
                           <%= button_to toggle_reply_read_admin_user_path(@user, reply_id: reply.id), method: :post, class: "inline", style: "background: none; border: none; padding: 0; cursor: pointer; font-size: 10px; color: #666;" do %>
                             <%= reply.admin_read_at.present? ? "mark unread" : "mark read" %>
                           <% end %>
@@ -765,7 +792,7 @@
                 <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
                   <div class="flex items-center justify-between gap-2 mb-1">
                     <span class="badge <%= badge_class %>"><%= event.action.titleize %></span>
-                    <span class="text-xs text-light"><%= time_ago_in_words(event.created_at) %> ago</span>
+                    <span class="text-xs text-light"><%= local_time_ago(event.created_at) %></span>
                   </div>
                   <div class="text-xs">
                     <span class="text-muted">by</span>
@@ -822,7 +849,7 @@
                 <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
                   <div class="flex items-center justify-between gap-2 mb-1">
                     <span class="badge <%= badge_class %>"><%= event.action.titleize %></span>
-                    <span class="text-xs text-light"><%= time_ago_in_words(event.created_at) %> ago</span>
+                    <span class="text-xs text-light"><%= local_time_ago(event.created_at) %></span>
                   </div>
                   <div class="text-xs">
                     <% if event.target_user %>
@@ -862,6 +889,7 @@
                     <th>IP Address</th>
                     <th>Location</th>
                     <th>Browser / OS</th>
+                    <th>Device</th>
                     <th>When</th>
                   </tr>
                 </thead>
@@ -882,9 +910,16 @@
                       <td class="text-xs" style="max-width: 250px; word-break: break-word;">
                         <%= parse_user_agent(event.user_agent) %>
                       </td>
+                      <td class="text-xs">
+                        <% if event.device_id.present? %>
+                          <%= link_to event.device_id.first(8) + "...", admin_user_path(@user, tab: "devices"), class: "font-mono", style: "color: var(--bridge);" %>
+                        <% else %>
+                          <span class="text-light">&mdash;</span>
+                        <% end %>
+                      </td>
                       <td class="text-xs text-light" style="white-space: nowrap;">
-                        <%= event.created_at.strftime("%b %d, %Y %H:%M") %>
-                        <span class="text-light">(<%= time_ago_in_words(event.created_at) %> ago)</span>
+                        <%= admin_datetime(event.created_at) %>
+                        <span class="text-light">(<%= local_time_ago(event.created_at) %>)</span>
                       </td>
                     </tr>
                   <% end %>
@@ -903,13 +938,16 @@
                         <span class="text-light">&mdash;</span>
                       <% end %>
                     </span>
-                    <span class="text-xs text-light"><%= time_ago_in_words(event.created_at) %> ago</span>
+                    <span class="text-xs text-light"><%= local_time_ago(event.created_at) %></span>
                   </div>
                   <div class="text-xs text-muted">
                     <% location = [event.city, event.country].compact.join(", ") %>
                     <%= location.present? ? location : "" %>
                     <% if event.user_agent.present? %>
                       &middot; <%= parse_user_agent(event.user_agent) %>
+                    <% end %>
+                    <% if event.device_id.present? %>
+                      &middot; Device: <%= link_to event.device_id.first(8) + "...", admin_user_path(@user, tab: "devices"), class: "font-mono", style: "color: var(--bridge);" %>
                     <% end %>
                   </div>
                 </div>
@@ -924,6 +962,139 @@
       <% else %>
         <div class="card p-8 text-center">
           <p class="text-light">Select the Login History tab to view</p>
+        </div>
+      <% end %>
+    </div>
+
+    <%# ═══════════════ Devices Tab ═══════════════ %>
+    <div class="tab-pane <%= 'active' if current_tab == 'devices' %>">
+      <% if current_tab == "devices" %>
+        <% if @device_sightings.blank? %>
+          <div class="card p-4">
+            <p class="text-light">No devices recorded for this user.</p>
+          </div>
+        <% else %>
+          <% @device_sightings.each do |sighting| %>
+            <% device = sighting.device_fingerprint %>
+            <% c = device.components || {} %>
+            <%# Build human-readable device summary %>
+            <%
+              platform_name = case c["platform"].to_s
+                when /MacIntel|Macintosh/i then "Mac"
+                when /Win32|Win64|Windows/i then "Windows"
+                when /Linux/i then "Linux"
+                when /iPhone/i then "iPhone"
+                when /iPad/i then "iPad"
+                when /Android/i then "Android"
+                else c["platform"].presence || "Unknown"
+              end
+              gpu = c["webglRenderer"].to_s
+              gpu_short = if gpu.include?("Apple M4")
+                gpu[/Apple M\d+\s*\w*/] || "Apple Silicon"
+              elsif gpu.include?("Apple M")
+                gpu[/Apple M\d+\s*\w*/] || "Apple Silicon"
+              elsif gpu.include?("NVIDIA")
+                gpu[/NVIDIA[^,]*/] || "NVIDIA GPU"
+              elsif gpu.include?("AMD")
+                gpu[/AMD[^,]*/] || "AMD GPU"
+              elsif gpu.include?("Intel")
+                gpu[/Intel[^,]*/] || "Intel GPU"
+              else
+                gpu.presence
+              end
+              screen = c["screen"]
+              retina = c["pixelRatio"].to_i > 1 ? " @#{c["pixelRatio"]}x" : ""
+              device_summary = [platform_name, gpu_short, screen ? "#{screen}#{retina}" : nil].compact.join(" · ")
+            %>
+            <div class="card mb-4">
+              <%# Device header %>
+              <div class="p-4" style="border-bottom: 1px solid var(--fog);">
+                <div class="flex items-start justify-between gap-4">
+                  <div>
+                    <div class="text-sm font-semibold mb-1"><%= device_summary %></div>
+                    <div class="font-mono text-xs text-light"><%= device.device_id %></div>
+                  </div>
+                  <div class="text-right text-xs text-light whitespace-nowrap">
+                    <div>First seen <%= admin_datetime(device.first_seen_at) %></div>
+                    <div>Last seen <%= admin_datetime(device.last_seen_at) %></div>
+                  </div>
+                </div>
+              </div>
+
+              <%# Cross-account warning %>
+              <% other_sightings = device.device_sightings.reject { |s| s.user_id == @user.id } %>
+              <% if other_sightings.any? %>
+                <div class="p-4" style="border-bottom: 1px solid var(--fog); background: #fef3cd;">
+                  <p class="text-xs font-semibold mb-2" style="color: #856404;">
+                    ⚠ Shared with <%= other_sightings.size %> other <%= "account".pluralize(other_sightings.size) %>
+                  </p>
+                  <div class="flex flex-wrap gap-2">
+                    <% other_sightings.each do |os| %>
+                      <% other_user = os.user %>
+                      <%= link_to admin_user_path(other_user), class: "inline-flex items-center gap-1 px-2 py-1 rounded text-xs", style: "background: #fff; border: 1px solid #e0d5c5; color: var(--bridge);" do %>
+                        <%= other_user.name || other_user.email_address %>
+                        <% if other_user.blocked? %>
+                          <span class="inline-block px-1 py-0.5 text-xs rounded font-semibold" style="background: #f8d7da; color: #842029;">blocked</span>
+                        <% end %>
+                      <% end %>
+                    <% end %>
+                  </div>
+                </div>
+              <% end %>
+
+              <%# Fingerprint details — always visible, full values %>
+              <% if c.present? %>
+                <div class="p-4" style="border-bottom: 1px solid var(--fog);">
+                  <table class="w-full" style="border-collapse: collapse;">
+                    <% component_labels = {
+                      "platform" => "Platform",
+                      "screen" => "Screen",
+                      "pixelRatio" => "Pixel Ratio",
+                      "screenDepth" => "Color Depth",
+                      "language" => "Language",
+                      "timezone" => "Timezone",
+                      "hardwareConcurrency" => "CPU Threads",
+                      "maxTouchPoints" => "Touch Points",
+                      "webglRenderer" => "GPU Renderer",
+                      "webglVendor" => "GPU Vendor",
+                      "canvas" => "Canvas Hash"
+                    } %>
+                    <% component_labels.each do |key, label| %>
+                      <% next unless c[key].present? %>
+                      <tr>
+                        <td class="text-xs text-light py-1 pr-4 whitespace-nowrap align-top" style="width: 120px;"><%= label %></td>
+                        <td class="text-xs font-mono py-1 break-all"><%= c[key] %></td>
+                      </tr>
+                    <% end %>
+                    <%# Show any extra keys not in the label map %>
+                    <% c.each do |key, value| %>
+                      <% next if component_labels.key?(key) %>
+                      <tr>
+                        <td class="text-xs text-light py-1 pr-4 whitespace-nowrap align-top" style="width: 120px;"><%= key %></td>
+                        <td class="text-xs font-mono py-1 break-all"><%= value %></td>
+                      </tr>
+                    <% end %>
+                  </table>
+                </div>
+              <% end %>
+
+              <%# IP at sighting %>
+              <% if sighting.ip_address.present? %>
+                <div class="p-4">
+                  <span class="text-xs text-light">IP at sighting:</span>
+                  <span class="font-mono text-xs"><%= link_to sighting.ip_address, admin_users_path(ip: sighting.ip_address), style: "color: var(--bridge);" %></span>
+                  <% geo = GeoipService.lookup(sighting.ip_address) %>
+                  <% if geo %>
+                    <span class="text-xs text-light ml-1">(<%= [geo[:city], geo[:country]].compact.join(", ") %>)</span>
+                  <% end %>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        <% end %>
+      <% else %>
+        <div class="card p-8 text-center">
+          <p class="text-light">Select the Devices tab to view</p>
         </div>
       <% end %>
     </div>

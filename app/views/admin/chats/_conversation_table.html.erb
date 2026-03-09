@@ -44,7 +44,7 @@
                 <span class="font-medium"><%= conv.message_count %></span>
               </td>
               <td>
-                <span class="text-muted text-xs"><%= time_ago_in_words(conv.updated_at) %> ago</span>
+                <span class="text-muted text-xs"><%= local_time_ago(conv.updated_at) %></span>
               </td>
               <td>
                 <% tools = (tools_by_conversation || {})[conv.id] || [] %>
@@ -73,7 +73,7 @@
               </div>
               <div class="text-right">
                 <div class="font-medium"><%= conv.message_count %> msgs</div>
-                <div class="text-xs text-light"><%= time_ago_in_words(conv.updated_at) %></div>
+                <div class="text-xs text-light"><%= local_time_ago(conv.updated_at) %></div>
               </div>
             </div>
           <% end %>

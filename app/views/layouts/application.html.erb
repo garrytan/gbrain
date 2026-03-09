@@ -120,7 +120,7 @@
     </style>
   </head>
 
-  <body class="bg-white min-h-screen" data-controller="flash">
+  <body class="bg-white min-h-screen" data-controller="flash device-fingerprint" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
     <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <% if current_user&.admin? && @post.present? %>
       <%= render "admin/posts/admin_bar", post: @post %>

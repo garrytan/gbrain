@@ -28,6 +28,8 @@ gem "pagy"
 gem "tailwindcss-rails"
 gem "active_storage_validations"
 gem "rack-attack"              # Rate limiting and throttling
+gem "redis", "~> 5.0"          # Redis client for hit counters, cache, and throttle tracking
+gem "connection_pool"           # Thread-safe Redis connection pooling
 
 # AI Chat
 gem "anthropic"

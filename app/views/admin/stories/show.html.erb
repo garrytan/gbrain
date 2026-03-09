@@ -257,7 +257,7 @@
                   <% end %>
                 </td>
                 <td class="px-3 py-2 text-xs text-slate-500">
-                  <%= (post.display_date || post.created_at)&.strftime("%b %d") %>
+                  <%= admin_short_datetime(post.display_date || post.created_at) %>
                 </td>
                 <td class="px-3 py-2">
                   <%= button_to "Remove", remove_post_admin_story_path(@story, post_id: post.id), method: :delete, class: "text-xs text-red-600 hover:text-red-800", data: { turbo_confirm: "Remove this post from the story?" } %>
@@ -291,7 +291,7 @@
                     </div>
                   </td>
                   <td class="px-3 py-2 text-xs text-slate-500">
-                    <%= (post.display_date || post.created_at)&.strftime("%b %d") %>
+                    <%= admin_short_datetime(post.display_date || post.created_at) %>
                   </td>
                   <td class="px-3 py-2">
                     <%= button_to "Add", add_post_admin_story_path(@story, post_id: post.id), method: :post, class: "btn btn-xs btn-secondary", data: { turbo_submits_with: "..." } %>
@@ -323,7 +323,7 @@
         <% if @story.admin_edited_at? %>
           <div class="flex items-center gap-1.5 mb-3 px-2 py-1.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
             <span>&#x270E;</span>
-            <span>Admin edited <%= time_ago_in_words(@story.admin_edited_at) %> ago</span>
+            <span>Admin edited <%= local_time_ago(@story.admin_edited_at) %></span>
           </div>
         <% end %>
         <% if @story.generation_status == "generating" %>
@@ -356,7 +356,7 @@
           <% end %>
         <% end %>
         <% if @story.generated_at %>
-          <p class="text-xs text-slate-500 mt-2">Last generated: <%= time_ago_in_words(@story.generated_at) %> ago</p>
+          <p class="text-xs text-slate-500 mt-2">Last generated: <%= local_time_ago(@story.generated_at) %></p>
         <% end %>
         <p class="text-xs text-slate-400 mt-2">Re-clustering preserves admin-edited stories' titles and TLDRs.</p>
       </div>
@@ -397,10 +397,10 @@
       <%# Meta %>
       <div class="card p-4 text-xs text-slate-500 space-y-1">
         <p>ID: <%= @story.id %></p>
-        <p>Created: <%= @story.created_at.strftime("%b %d, %Y %H:%M") %></p>
-        <p>Updated: <%= @story.updated_at.strftime("%b %d, %Y %H:%M") %></p>
+        <p>Created: <%= admin_datetime(@story.created_at) %></p>
+        <p>Updated: <%= admin_datetime(@story.updated_at) %></p>
         <% if @story.generated_at %>
-          <p>Generated: <%= @story.generated_at.strftime("%b %d, %Y %H:%M") %></p>
+          <p>Generated: <%= admin_datetime(@story.generated_at) %></p>
         <% end %>
       </div>
     </div>

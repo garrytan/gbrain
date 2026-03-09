@@ -61,7 +61,7 @@
             <tr class="border-b border-slate-100 hover:bg-slate-50">
               <td class="px-3 py-2">
                 <% if story.admin_edited_at? %>
-                  <span class="inline-block text-amber-500 text-xs mr-1" title="Admin edited <%= time_ago_in_words(story.admin_edited_at) %> ago">&#x270E;</span>
+                  <span class="inline-block text-amber-500 text-xs mr-1" title="Admin edited <%= local_time_ago(story.admin_edited_at) %>">&#x270E;</span>
                 <% end %>
                 <%= link_to story.title.truncate(60), admin_story_path(story), class: "text-slate-800 hover:text-rose-700 font-medium" %>
                 <% if story.tldr.present? %>
@@ -75,7 +75,7 @@
                 <% end %>
               </td>
               <td class="px-3 py-2 text-xs text-slate-500">
-                <%= story.latest_post_at&.strftime("%b %d") %>
+                <%= admin_short_datetime(story.latest_post_at) %>
               </td>
               <td class="px-3 py-2">
                 <% if story.pinned? %>

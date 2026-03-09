@@ -56,10 +56,10 @@
       <span class="font-medium" style="text-transform: capitalize;"><%= membership.membership_type %></span>
     </div>
     <% if membership.applied_at %>
-      <div><span class="text-muted">Applied:</span> <%= membership.applied_at.strftime("%b %d, %Y") %></div>
+      <div><span class="text-muted">Applied:</span> <%= admin_date(membership.applied_at) %></div>
     <% end %>
     <% if membership.approved_at %>
-      <div><span class="text-muted">Approved:</span> <%= membership.approved_at.strftime("%b %d, %Y") %></div>
+      <div><span class="text-muted">Approved:</span> <%= admin_date(membership.approved_at) %></div>
     <% end %>
     <% if membership.approved_by %>
       <div>
@@ -68,10 +68,10 @@
       </div>
     <% end %>
     <% if membership.activated_at %>
-      <div><span class="text-muted">Activated:</span> <%= membership.activated_at.strftime("%b %d, %Y") %></div>
+      <div><span class="text-muted">Activated:</span> <%= admin_date(membership.activated_at) %></div>
     <% end %>
     <% if membership.expires_at %>
-      <div><span class="text-muted">Expires:</span> <%= membership.expires_at.strftime("%b %d, %Y") %></div>
+      <div><span class="text-muted">Expires:</span> <%= admin_date(membership.expires_at) %></div>
     <% end %>
     <% if membership.applied? %>
       <div class="flex gap-2 ml-auto">
@@ -99,7 +99,7 @@
       <div>
         <h2 class="text-lg font-semibold">Background Screening</h2>
         <% if screening.screened_at.present? %>
-          <p class="text-xs text-muted">Screened <%= screening.screened_at.strftime("%b %d, %Y at %H:%M") %></p>
+          <p class="text-xs text-muted">Screened <%= admin_datetime(screening.screened_at) %></p>
         <% end %>
       </div>
       <div class="flex items-center gap-2">
@@ -235,7 +235,7 @@
                       <div class="mt-1 flex items-center gap-3 text-xs" style="color: #9ca3af;">
                         <% if tweet["created_at"].present? %>
                           <% parsed = Time.parse(tweet["created_at"]) rescue nil %>
-                          <span><%= parsed ? parsed.strftime("%b %-d, %Y %l:%M %p") : tweet["created_at"] %></span>
+                          <span><%= parsed ? admin_datetime(parsed) : tweet["created_at"] %></span>
                         <% end %>
                         <% if tweet["id"].present? && x_username.present? %>
                           <a href="https://x.com/<%= x_username %>/status/<%= tweet["id"] %>" target="_blank" class="link" style="font-size: inherit;">View</a>
@@ -493,7 +493,7 @@
           <% else %>
             <%= sc.display_name || sc.uid %>
           <% end %>
-          <span class="text-xs text-muted">verified <%= sc.verified_at&.strftime("%b %d, %Y %H:%M") %></span>
+          <span class="text-xs text-muted">verified <%= admin_datetime(sc.verified_at) %></span>
         </div>
       <% end %>
       <% if active_connections.empty? %>
@@ -535,8 +535,8 @@
               <% else %>
                 <%= sc.display_name || sc.uid %>
               <% end %>
-              <span class="text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700">disconnected <%= sc.disconnected_at.strftime("%b %d, %Y %H:%M") %></span>
-              <span class="text-xs text-muted">verified <%= sc.verified_at&.strftime("%b %d, %Y %H:%M") %></span>
+              <span class="text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700">disconnected <%= admin_datetime(sc.disconnected_at) %></span>
+              <span class="text-xs text-muted">verified <%= admin_datetime(sc.verified_at) %></span>
             </div>
           <% end %>
         </div>

@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.17.1.0] - 2026-03-09
+
+### Added
+- **IP blocking system** — Admin CRUD for IP blocklist/allowlist (`/admin/ip_blocks`), Rack::Attack enforcement with fail-open design, Redis-backed hit counters, GeoIP location display, batch affected-user detection, subnet blocking.
+- **Device fingerprinting** — Persistent device tracking via signed httponly cookie + browser fingerprint (canvas, WebGL, audio, fonts). Deduplicates by hardware hash, merges orphan records on cookie clear. Cross-account detection in admin user Devices tab.
+- **Daily IP block report** — `IpBlockReportJob` at 8am PT sends admin email with hit counts, false-positive detection (approved members behind blocked IPs), block candidates from throttle data, and device-based evasion alerts.
+- **Redis infrastructure** — `ConnectionPool`-based `REDIS_POOL` constant, `NullPool` for environments without Redis, `redis_cache_store` for Rails.cache, per-worker Redis DBs in parallel tests.
+- **Timezone-aware admin timestamps** — 4 helpers (`admin_datetime`, `admin_date`, `admin_short_datetime`, `admin_time`) wrapping `local_time` gem. Converts 12 highest-traffic admin pages from UTC strftime to browser-local time.
+
+### Changed
+- **Admin user show IP section** — Block status indicators (shows "Blocked" badge with matching CIDR when IP is already blocked), proper `button_to` Block buttons with confirmation dialogs, GeoIP location for registration IP, "same as registration" dedup for matching IPs.
+- **Admin nav** — Added IP Blocks link with active block count badge.
+
+### Fixed
+- **Parallel test Redis races** — Per-worker Redis DB assignment prevents `flushdb` collisions between test workers.
+
 ## [1.17.0.3] - 2026-03-09
 
 ### Changed
@@ -28,6 +44,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`UserEmail#derived_mailer_class`** — Maps `email_type` to Resend mailer tag format for bridge attribution.
 - **5 new EmailEvent analytics methods** — `unique_clicks_by_mailer`, `weekly_sent_by_mailer`, `weekly_unique_clicks_by_mailer`, `top_clicked_urls`, `unengaged_member_count`.
 - **Jamie handoff doc** — `docs/designs/JAMIE_EVENT_MAILER_TASKS.md` for EventMailer URL shortening work.
+- **Redis infrastructure** — ConnectionPool + NullPool deploy-safe fallback. Rails.cache switched from SolidCache to `redis_cache_store` in production/staging. CI gets Docker Redis containers. All Redis operations silently no-op when `REDIS_URL` is not set.
+- **IP blocking** — Block IPs and CIDR subnets (`/admin/ip_blocks`) with allowlist override. Enforced at Rack layer via Rack::Attack blocklist with stealth 200 empty body response. PostgreSQL `inet` column with GiST index for fast CIDR containment. In-memory cached blocklist (1-min TTL) means zero DB queries on blocked requests. Fail-open on any error. Private/loopback IP rejection prevents self-lockout.
+- **IP block admin UI** — Create block/allow entries with reason presets (Spam, Bot, Abuse, VPN Range, Tor Exit Node, Data Center), expiration dates. Index shows GeoIP location, 24h hit counts (Redis), batch affected user counts (single SQL query). "Block IP" and "Block Subnet" buttons on admin user show page. "Block this IP" button on admin users index when filtering by IP.
+- **IP block hit counters** — Redis-only atomic counters (`HINCRBY`) with 48h TTL auto-expire. No PostgreSQL table, no flush/prune jobs. Tracks per-block hit counts, top IPs, sample metadata (user agent + path).
+- **Throttle event tracking** — Rack::Attack throttle events counted in Redis for block candidate detection in daily report.
+- **Device fingerprinting** — Persistent device ID via httponly signed cookie (`_gl_did`) with localStorage backup for resilience against cookie clears. Browser fingerprint collection (canvas hash, WebGL renderer, screen, timezone, language, platform, hardware concurrency) via Stimulus controller with SHA-256 change detection. Device sightings link devices to users for cross-account detection.
+- **Device info in admin** — New "Devices" tab on admin user show page. Shows device IDs, fingerprint components (expandable), cross-account warnings when a device is shared with other users, blocked user badges on cross-account links.
+- **Daily IP block report** — `IpBlockReportJob` runs at 8am PT. Email summarizes blocked traffic (hit counts, GeoIP, affected users), flags potential false positives (approved members matching blocked IPs), surfaces block candidates (IPs throttled 5+ times from Redis), and alerts on blocked users' devices appearing on new accounts. Color-coded HTML tables (red=false positive, yellow=candidate, green=quiet). Skips email if nothing to report.
+- **Sidebar nav badge** — Active IP block count in admin sidebar under System section.
 
 ### Changed
 - **DRY extraction** — `parse_days` and `safe_rate` moved from `DeliverabilityController` to `Admin::BaseController` for reuse across email admin pages.

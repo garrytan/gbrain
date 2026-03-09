@@ -25,6 +25,18 @@ module ActiveSupport
     # threshold: 50 avoids parallel DB setup deadlocks for small test runs
     parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 16).to_i, threshold: 50)
 
+    # Each parallel worker gets its own Redis DB (0–15) to prevent cross-worker flushdb races.
+    # Redis default config supports DBs 0-15 (databases=16), so we use worker index directly.
+    parallelize_setup do |worker|
+      if ENV["REDIS_URL"].present?
+        redis_db = worker
+        Object.send(:remove_const, :REDIS_POOL)
+        Object.const_set(:REDIS_POOL, ConnectionPool.new(size: 5, timeout: 3) do
+          Redis.new(url: ENV["REDIS_URL"], db: redis_db)
+        end)
+      end
+    end
+
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
     fixtures :all
 
@@ -95,6 +107,9 @@ module ActiveSupport
     # Use PROMPT_EVAL=1 for eval tests that need real LLM calls.
     # ─────────────────────────────────────────────────────────
     setup do
+      # Flush Redis between tests to prevent cross-test state leakage
+      REDIS_POOL.with { |r| r.respond_to?(:flushdb) && r.flushdb }
+
       unless ENV["PROMPT_EVAL"]
         # Stub X/Twitter API - only stub methods that make network calls
         # NOTE: full_text is NOT stubbed - it just parses data, no network call

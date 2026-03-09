@@ -1492,6 +1492,73 @@ ALTER SEQUENCE public.cron_logs_id_seq OWNED BY public.cron_logs.id;
 
 
 --
+-- Name: device_fingerprints; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.device_fingerprints (
+    id bigint NOT NULL,
+    device_id uuid NOT NULL,
+    fingerprint_hash character varying,
+    components jsonb DEFAULT '{}'::jsonb,
+    first_seen_at timestamp(6) without time zone NOT NULL,
+    last_seen_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: device_fingerprints_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.device_fingerprints_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: device_fingerprints_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.device_fingerprints_id_seq OWNED BY public.device_fingerprints.id;
+
+
+--
+-- Name: device_sightings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.device_sightings (
+    id bigint NOT NULL,
+    device_fingerprint_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    ip_address character varying,
+    created_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: device_sightings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.device_sightings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: device_sightings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.device_sightings_id_seq OWNED BY public.device_sightings.id;
+
+
+--
 -- Name: digest_runs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2242,6 +2309,41 @@ ALTER SEQUENCE public.ingest_logs_id_seq OWNED BY public.ingest_logs.id;
 
 
 --
+-- Name: ip_blocks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ip_blocks (
+    id bigint NOT NULL,
+    ip_cidr inet NOT NULL,
+    block_type integer DEFAULT 0 NOT NULL,
+    reason text,
+    blocked_by_id bigint NOT NULL,
+    expires_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: ip_blocks_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.ip_blocks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: ip_blocks_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.ip_blocks_id_seq OWNED BY public.ip_blocks.id;
+
+
+--
 -- Name: jurisdictions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2327,7 +2429,8 @@ CREATE TABLE public.login_events (
     city character varying,
     country character varying,
     user_agent character varying,
-    created_at timestamp(6) without time zone NOT NULL
+    created_at timestamp(6) without time zone NOT NULL,
+    device_id uuid
 );
 
 
@@ -4568,6 +4671,20 @@ ALTER TABLE ONLY public.cron_logs ALTER COLUMN id SET DEFAULT nextval('public.cr
 
 
 --
+-- Name: device_fingerprints id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_fingerprints ALTER COLUMN id SET DEFAULT nextval('public.device_fingerprints_id_seq'::regclass);
+
+
+--
+-- Name: device_sightings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_sightings ALTER COLUMN id SET DEFAULT nextval('public.device_sightings_id_seq'::regclass);
+
+
+--
 -- Name: digest_runs id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -4698,6 +4815,13 @@ ALTER TABLE ONLY public.incumbents ALTER COLUMN id SET DEFAULT nextval('public.i
 --
 
 ALTER TABLE ONLY public.ingest_logs ALTER COLUMN id SET DEFAULT nextval('public.ingest_logs_id_seq'::regclass);
+
+
+--
+-- Name: ip_blocks id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ip_blocks ALTER COLUMN id SET DEFAULT nextval('public.ip_blocks_id_seq'::regclass);
 
 
 --
@@ -5322,6 +5446,22 @@ ALTER TABLE ONLY public.cron_logs
 
 
 --
+-- Name: device_fingerprints device_fingerprints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_fingerprints
+    ADD CONSTRAINT device_fingerprints_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: device_sightings device_sightings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_sightings
+    ADD CONSTRAINT device_sightings_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: digest_runs digest_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5471,6 +5611,14 @@ ALTER TABLE ONLY public.incumbents
 
 ALTER TABLE ONLY public.ingest_logs
     ADD CONSTRAINT ingest_logs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ip_blocks ip_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ip_blocks
+    ADD CONSTRAINT ip_blocks_pkey PRIMARY KEY (id);
 
 
 --
@@ -6835,6 +6983,41 @@ CREATE INDEX index_cron_logs_on_task_key_and_started_at ON public.cron_logs USIN
 
 
 --
+-- Name: index_device_fingerprints_on_device_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_device_fingerprints_on_device_id ON public.device_fingerprints USING btree (device_id);
+
+
+--
+-- Name: index_device_fingerprints_on_fingerprint_hash; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_device_fingerprints_on_fingerprint_hash ON public.device_fingerprints USING btree (fingerprint_hash);
+
+
+--
+-- Name: index_device_sightings_on_device_fingerprint_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_device_sightings_on_device_fingerprint_id ON public.device_sightings USING btree (device_fingerprint_id);
+
+
+--
+-- Name: index_device_sightings_on_device_fingerprint_id_and_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_device_sightings_on_device_fingerprint_id_and_user_id ON public.device_sightings USING btree (device_fingerprint_id, user_id);
+
+
+--
+-- Name: index_device_sightings_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_device_sightings_on_user_id ON public.device_sightings USING btree (user_id);
+
+
+--
 -- Name: index_districts_on_boundary; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7234,6 +7417,27 @@ CREATE INDEX index_ingest_logs_on_x_post_id_and_created_at ON public.ingest_logs
 
 
 --
+-- Name: index_ip_blocks_on_blocked_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ip_blocks_on_blocked_by_id ON public.ip_blocks USING btree (blocked_by_id);
+
+
+--
+-- Name: index_ip_blocks_on_ip_cidr; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ip_blocks_on_ip_cidr ON public.ip_blocks USING gist (ip_cidr inet_ops);
+
+
+--
+-- Name: index_ip_blocks_on_ip_cidr_and_block_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_ip_blocks_on_ip_cidr_and_block_type ON public.ip_blocks USING btree (ip_cidr, block_type);
+
+
+--
 -- Name: index_jurisdictions_on_code; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7280,6 +7484,13 @@ CREATE INDEX index_link_clicks_on_user_id ON public.link_clicks USING btree (use
 --
 
 CREATE INDEX index_link_clicks_on_user_id_and_created_at ON public.link_clicks USING btree (user_id, created_at);
+
+
+--
+-- Name: index_login_events_on_device_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_login_events_on_device_id ON public.login_events USING btree (device_id);
 
 
 --
@@ -8840,6 +9051,14 @@ ALTER TABLE ONLY public.posts
 
 
 --
+-- Name: device_sightings fk_rails_070b7879eb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_sightings
+    ADD CONSTRAINT fk_rails_070b7879eb FOREIGN KEY (device_fingerprint_id) REFERENCES public.device_fingerprints(id);
+
+
+--
 -- Name: event_meeting_emails fk_rails_0985c6f299; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8861,6 +9080,14 @@ ALTER TABLE ONLY public.x_threads
 
 ALTER TABLE ONLY public.posts
     ADD CONSTRAINT fk_rails_0bef75fa87 FOREIGN KEY (article_idea_id) REFERENCES public.article_ideas(id);
+
+
+--
+-- Name: device_sightings fk_rails_0e68d08151; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_sightings
+    ADD CONSTRAINT fk_rails_0e68d08151 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -10032,6 +10259,14 @@ ALTER TABLE ONLY public.highlight_sets
 
 
 --
+-- Name: ip_blocks fk_rails_f5d3dfc5ed; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ip_blocks
+    ADD CONSTRAINT fk_rails_f5d3dfc5ed FOREIGN KEY (blocked_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: processing_runs fk_rails_f6be7f2d8b; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10136,6 +10371,10 @@ SET search_path TO "$user", public;
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260309025720'),
 ('20260308203451'),
+('20260308200003'),
+('20260308200002'),
+('20260308200001'),
+('20260308200000'),
 ('20260308161832'),
 ('20260308150000'),
 ('20260308072339'),

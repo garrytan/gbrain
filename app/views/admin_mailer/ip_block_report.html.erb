@@ -1,0 +1,132 @@
+<h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #2F2C27;"><a href="<%= admin_ip_blocks_url %>" style="color: #2F2C27; text-decoration: none;">IP Block Report</a></h2>
+<p style="margin: 0 0 24px; color: #7A7570; font-size: 14px;"><%= @report[:date].strftime('%B %d, %Y') %> &mdash; <%= @report[:total_hits] %> blocked requests in 24h &mdash; <a href="<%= admin_ip_blocks_url %>" style="color: #7A7570;">View in Admin</a></p>
+
+<%# ═══ Device Alerts ═══ %>
+<% if @report[:device_alerts].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #842029;">Device Alerts</h3>
+  <p style="margin: 0 0 12px; color: #7A7570; font-size: 13px;">Blocked users' devices appeared on new accounts in the last 24h.</p>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Device</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">New Account</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Blocked Users</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">IP</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:device_alerts].each do |alert| %>
+        <tr style="border-bottom: 1px solid #E2DFDA; background: #f8d7da;">
+          <td style="padding: 10px 12px; font-family: monospace; font-size: 13px;"><%= alert[:device_id] %>...</td>
+          <td style="padding: 10px 12px; font-size: 13px;"><a href="<%= admin_user_url(alert[:new_user][:id]) %>" style="color: #4A6741; text-decoration: none;"><%= alert[:new_user][:name] || alert[:new_user][:email] %></a></td>
+          <td style="padding: 10px 12px; font-size: 13px;"><% alert[:blocked_users].each_with_index do |u, i| %><%= ", " if i > 0 %><a href="<%= admin_user_url(u[:id]) %>" style="color: #4A6741; text-decoration: none;"><%= u[:name] || u[:email] %></a><% end %></td>
+          <td style="padding: 10px 12px; font-family: monospace; font-size: 13px;"><%= alert[:ip] %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<%# ═══ Blocked IP Summary ═══ %>
+<% if @report[:blocked_summary].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #2F2C27;">Active Blocks (<%= @report[:blocked_summary].size %>)</h3>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">IP/CIDR</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Location</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Reason</th>
+        <th style="padding: 8px 12px; text-align: center; color: #7A7570; font-size: 12px; text-transform: uppercase;">Hits (24h)</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Affected Users</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:blocked_summary].each do |block| %>
+        <% row_bg = block[:false_positive] ? "#f8d7da" : (block[:hits_24h] == 0 ? "#d4edda" : "transparent") %>
+        <tr style="border-bottom: 1px solid #E2DFDA; background: <%= row_bg %>;">
+          <td style="padding: 10px 12px; font-family: monospace; font-size: 13px;"><%= block[:ip_cidr] %></td>
+          <td style="padding: 10px 12px; color: #7A7570; font-size: 13px;"><%= block[:location] || "&mdash;".html_safe %></td>
+          <td style="padding: 10px 12px; font-size: 13px;"><%= block[:reason] %></td>
+          <td style="padding: 10px 12px; text-align: center; font-weight: 600;"><%= block[:hits_24h] %></td>
+          <td style="padding: 10px 12px; font-size: 13px;">
+            <% if block[:affected_users].any? %>
+              <% block[:affected_users].each do |u| %>
+                <span><a href="<%= admin_user_url(u[:id]) %>" style="color: #4A6741; text-decoration: none;"><%= u[:name] || u[:email] %></a><% if u[:blocked] %> <span style="color: #842029;">(blocked)</span><% end %></span><br>
+              <% end %>
+              <% if block[:affected_user_count] > 5 %>
+                <span style="color: #7A7570;">+<%= block[:affected_user_count] - 5 %> more</span>
+              <% end %>
+            <% else %>
+              <span style="color: #7A7570;">&mdash;</span>
+            <% end %>
+          </td>
+        </tr>
+        <% if block[:false_positive] %>
+          <tr>
+            <td colspan="5" style="padding: 4px 12px 12px 24px; color: #842029; font-size: 13px;">
+              Potential false positive &mdash; active members affected:
+              <%= block[:false_positive_users].map { |u| u[:name] || u[:email] }.join(", ") %>
+            </td>
+          </tr>
+        <% end %>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<%# ═══ Block Candidates ═══ %>
+<% if @report[:block_candidates].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #856404;">Block Candidates (<%= @report[:block_candidates].size %>)</h3>
+  <p style="margin: 0 0 12px; color: #7A7570; font-size: 13px;">IPs throttled 5+ times in 24h. Consider blocking repeat offenders.</p>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">IP</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Location</th>
+        <th style="padding: 8px 12px; text-align: center; color: #7A7570; font-size: 12px; text-transform: uppercase;">Throttled</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Known Users</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:block_candidates].each do |candidate| %>
+        <tr style="border-bottom: 1px solid #E2DFDA; background: #fff3cd;">
+          <td style="padding: 10px 12px; font-family: monospace; font-size: 13px;"><%= candidate[:ip] %></td>
+          <td style="padding: 10px 12px; color: #7A7570; font-size: 13px;"><%= candidate[:location] || "&mdash;".html_safe %></td>
+          <td style="padding: 10px 12px; text-align: center; font-weight: 600;"><%= candidate[:throttle_count] %></td>
+          <td style="padding: 10px 12px; font-size: 13px;">
+            <% if candidate[:known_users].any? %>
+              <% candidate[:known_users].each do |u| %>
+                <span><a href="<%= admin_user_url(u[:id]) %>" style="color: #4A6741; text-decoration: none;"><%= u[:name] || u[:email] %></a><% if u[:blocked] %> <span style="color: #842029;">(blocked)</span><% end %></span><br>
+              <% end %>
+            <% else %>
+              <span style="color: #7A7570;">No known users</span>
+            <% end %>
+          </td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<%# ═══ Allowlist ═══ %>
+<% if @report[:allowlist].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #2F2C27;">Active Allowlist (<%= @report[:allowlist].size %>)</h3>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">IP/CIDR</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Reason</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Added By</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:allowlist].each do |entry| %>
+        <tr style="border-bottom: 1px solid #E2DFDA;">
+          <td style="padding: 10px 12px; font-family: monospace; font-size: 13px;"><%= entry[:ip_cidr] %></td>
+          <td style="padding: 10px 12px; font-size: 13px;"><%= entry[:reason] %></td>
+          <td style="padding: 10px 12px; font-size: 13px;"><%= entry[:blocked_by] %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>

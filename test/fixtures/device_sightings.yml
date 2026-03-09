@@ -1,0 +1,11 @@
+admin_on_device_one:
+  device_fingerprint: device_one
+  user: admin_user
+  ip_address: "203.0.113.1"
+  created_at: <%= 1.week.ago %>
+
+regular_on_device_one:
+  device_fingerprint: device_one
+  user: regular_user
+  ip_address: "203.0.113.2"
+  created_at: <%= 3.days.ago %>

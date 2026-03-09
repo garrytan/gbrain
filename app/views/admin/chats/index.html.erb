@@ -40,7 +40,7 @@
         <% end %>
       </div>
       <div class="flex justify-between text-xs text-light mt-1">
-        <span><%= 29.days.ago.strftime("%b %d") %></span>
+        <span><%= admin_short_datetime(29.days.ago) %></span>
         <span>Today</span>
       </div>
     </div>
@@ -78,7 +78,7 @@
                     <span style="color: var(--bridge);">&#10007;</span>
                   <% end %>
                 </td>
-                <td><span class="text-muted text-xs"><%= gap[:last_asked] ? time_ago_in_words(gap[:last_asked]) + " ago" : "—" %></span></td>
+                <td><span class="text-muted text-xs"><%= gap[:last_asked] ? local_time_ago(gap[:last_asked]) : "—" %></span></td>
               </tr>
             <% end %>
           </tbody>
@@ -92,7 +92,7 @@
             <div class="flex items-center justify-between">
               <div class="flex-1 min-w-0">
                 <div class="font-medium text-primary"><%= gap[:query] %></div>
-                <div class="text-xs text-muted"><%= gap[:count] %> times &middot; <%= gap[:last_asked] ? time_ago_in_words(gap[:last_asked]) + " ago" : "—" %></div>
+                <div class="text-xs text-muted"><%= gap[:count] %> times &middot; <%= gap[:last_asked] ? local_time_ago(gap[:last_asked]) : "—" %></div>
               </div>
               <% if gap[:found_results] %>
                 <span style="color: var(--hills); font-size: 18px;">&#10003;</span>
@@ -218,7 +218,7 @@
             <% @error_messages.each do |msg| %>
               <% conv = msg.chat_conversation %>
               <tr style="background: #fef2f2;">
-                <td><span class="text-xs text-muted"><%= msg.created_at.strftime("%b %d %H:%M") %></span></td>
+                <td><span class="text-xs text-muted"><%= admin_short_datetime(msg.created_at) %></span></td>
                 <td>
                   <% if conv&.user %>
                     <%= link_to conv.user.name || conv.user.email_address, admin_user_path(conv.user), class: "link" %>
@@ -248,7 +248,7 @@
           <div style="padding: 10px 12px; background: #fef2f2; <%= i < @error_messages.size - 1 ? "border-bottom: 1px solid var(--fog);" : "" %>">
             <div class="flex items-center justify-between mb-1">
               <span class="badge badge-danger"><%= msg.metadata&.dig("error") || "Unknown" %></span>
-              <span class="text-xs text-light"><%= msg.created_at.strftime("%b %d %H:%M") %></span>
+              <span class="text-xs text-light"><%= admin_short_datetime(msg.created_at) %></span>
             </div>
             <div class="text-xs"><%= msg.metadata&.dig("error_message")&.truncate(120) || "—" %></div>
             <% if conv %>

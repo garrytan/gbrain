@@ -21,6 +21,17 @@ class AdminMailer < ApplicationMailer
     mail(to: @author.email_address, subject: "Draft ready: #{post.title.truncate(60)}")
   end
 
+  def ip_block_report(report)
+    @report = report
+    false_positive_count = report[:blocked_summary].count { |b| b[:false_positive] }
+
+    admins = User.where(admin: true).where.not(email_address: "admin@garryslist.org")
+    mail(
+      to: admins.pluck(:email_address),
+      subject: "IP Block Report — #{report[:date]} — #{report[:total_hits]} hits, #{false_positive_count} potential false positives"
+    )
+  end
+
   def weekly_knowledge_gaps(gaps, period_start:, period_end:)
     @gaps = gaps
     @period_start = period_start

@@ -1,0 +1,39 @@
+# Blocklist entries
+blocked_ip:
+  ip_cidr: "203.0.113.50"
+  block_type: 0
+  reason: "Spam"
+  blocked_by: admin_user
+
+blocked_subnet:
+  ip_cidr: "198.51.100.0/24"
+  block_type: 0
+  reason: "Bot farm"
+  blocked_by: admin_user
+
+blocked_ipv6:
+  ip_cidr: "2001:db8:abcd::1"
+  block_type: 0
+  reason: "Abuse"
+  blocked_by: admin_user
+
+expiring_block:
+  ip_cidr: "192.0.2.99"
+  block_type: 0
+  reason: "Temporary block"
+  blocked_by: admin_user
+  expires_at: <%= 1.day.from_now %>
+
+expired_block:
+  ip_cidr: "192.0.2.100"
+  block_type: 0
+  reason: "Already expired"
+  blocked_by: admin_user
+  expires_at: <%= 1.day.ago %>
+
+# Allowlist entries
+allowed_ip:
+  ip_cidr: "203.0.113.99"
+  block_type: 1
+  reason: "Office IP"
+  blocked_by: admin_user

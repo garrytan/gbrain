@@ -41,7 +41,7 @@
       <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
         <div>
           <div class="admin-text-muted text-xs uppercase tracking-wide mb-1">Created</div>
-          <div><%= @bundle.created_at.strftime("%b %d, %Y %H:%M") %></div>
+          <div><%= admin_datetime(@bundle.created_at) %></div>
         </div>
         <div>
           <div class="admin-text-muted text-xs uppercase tracking-wide mb-1">Items</div>
@@ -118,7 +118,7 @@
               <span>@<%= source.metadata["author_username"] %></span>
             <% end %>
             <% if source.published_at %>
-              <span><%= source.published_at.strftime("%b %d, %Y") %></span>
+              <span><%= admin_date(source.published_at) %></span>
             <% end %>
             <% if source.word_count.present? %>
               <span><%= number_with_delimiter(source.word_count) %> words</span>

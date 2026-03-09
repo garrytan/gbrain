@@ -147,6 +147,33 @@ fi
 
 export INSTANCE=$WORKSPACE_NAME
 
+echo "▶ Step 2b: Ensuring Redis is installed and running"
+# Ensure Redis is installed and running (idempotent)
+if command -v brew &>/dev/null; then
+  if ! brew list redis &>/dev/null; then
+    echo "  Installing Redis via Homebrew..."
+    brew install redis
+  else
+    echo "  Redis already installed"
+  fi
+  if ! brew services list | grep -q "redis.*started"; then
+    echo "  Starting Redis (login auto-start)..."
+    brew services start redis
+  else
+    echo "  Redis already running"
+  fi
+else
+  echo "  WARNING: Homebrew not found — install Redis manually"
+fi
+
+# Write REDIS_URL to .env for local development (IP block counters, Rails.cache)
+if ! grep -q "^REDIS_URL=" .env; then
+  echo "REDIS_URL=redis://localhost:6379/0" >> .env
+  echo "  Added REDIS_URL to .env"
+else
+  echo "  REDIS_URL already set in .env"
+fi
+
 # Write PORT to .env so mailer default_url_options picks up the correct port.
 # Conductor sets CONDUCTOR_PORT; worktrees compute a hash-based port later.
 if [ -n "$CONDUCTOR_PORT" ]; then
@@ -161,7 +188,7 @@ fi
 echo ""
 
 # ─── Step 2b: Git hooks ──────────────────────────────────────
-echo "▶ Step 2b: Configuring git hooks"
+echo "▶ Step 2c: Configuring git hooks"
 git config core.hooksPath .githooks
 echo "  Set core.hooksPath to .githooks"
 echo ""

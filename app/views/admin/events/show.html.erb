@@ -3,7 +3,7 @@
     <div>
       <h1 class="text-xl font-semibold"><%= @event.name %></h1>
       <% if @event.event_date %>
-        <p class="text-muted text-sm"><%= @event.event_date.strftime("%B %d, %Y at %l:%M %p") %></p>
+        <p class="text-muted text-sm"><%= admin_datetime(@event.event_date) %></p>
       <% end %>
     </div>
     <div class="flex gap-2">
@@ -111,7 +111,7 @@
           <%= @event.event_meeting_groups.count %> groups &middot;
           <%= @event.event_meeting_emails.count %> emails
           <% if @event.you_should_meet_generated_at %>
-            &middot; Generated <%= time_ago_in_words(@event.you_should_meet_generated_at) %> ago
+            &middot; Generated <%= local_time_ago(@event.you_should_meet_generated_at) %>
           <% end %>
         </p>
       <% when "failed" %>
@@ -217,7 +217,7 @@
               </td>
               <td class="text-muted">
                 <% responded = member.try(:invitation_responded_at) %>
-                <%= responded&.strftime("%b %d, %Y") %>
+                <%= admin_date(responded) %>
               </td>
               <td>
                 <% if member.try(:invitation_status).nil? %>

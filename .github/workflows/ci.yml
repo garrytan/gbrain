@@ -90,6 +90,11 @@ jobs:
             'apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector && rm -rf /var/lib/apt/lists/*'
           docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
+      - name: Start Redis
+        run: |
+          docker run -d --name redis -p 6379:6379 redis:7-alpine
+          until docker exec redis redis-cli ping 2>/dev/null; do sleep 1; done
+
       - name: Install packages
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick libidn11-dev
 
@@ -106,6 +111,7 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
+          REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
           PARALLEL_WORKERS: "16"
         run: bin/rails db:test:prepare db:migrate:queue test
@@ -145,6 +151,11 @@ jobs:
             'apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector && rm -rf /var/lib/apt/lists/*'
           docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
+      - name: Start Redis
+        run: |
+          docker run -d --name redis -p 6379:6379 redis:7-alpine
+          until docker exec redis redis-cli ping 2>/dev/null; do sleep 1; done
+
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick libidn11-dev
 
@@ -174,5 +185,6 @@ jobs:
           CI: "true"
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_queue
+          REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
         run: bin/e2e

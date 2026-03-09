@@ -9,6 +9,7 @@ Rails.application.routes.draw do
   # Authentication
   resource :session
   resources :passwords, param: :token
+  resources :device_fingerprints, only: [:create]
   # Apply flow (single entry point for new users)
   get "apply", to: "applications#new", as: :apply
   post "apply", to: "applications#create"
@@ -189,6 +190,7 @@ Rails.application.routes.draw do
       post :clear, on: :member
     end
     resources :audit_events, only: [:index]
+    resources :ip_blocks, only: [:index, :create, :destroy]
     resources :organizations do
       delete :disconnect_x, on: :member
     end

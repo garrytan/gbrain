@@ -16,6 +16,10 @@ module CookieNames
     @invited ||= scoped(:invited)
   end
 
+  def self.device_id
+    @device_id ||= scoped(:_gl_did)
+  end
+
   def self.admin
     @admin ||= scoped(:gl_admin)
   end

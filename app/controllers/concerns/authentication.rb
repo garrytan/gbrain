@@ -115,10 +115,12 @@ module Authentication
         end
 
         # Durable login log — survives session deletion (logout, password reset, block)
+        device_id = cookies.signed[CookieNames.device_id]
         begin
           LoginEvent.create!(
             user: user,
             ip_address: ip,
+            device_id: device_id,
             latitude: geo&.dig(:latitude),
             longitude: geo&.dig(:longitude),
             city: geo&.dig(:city),
@@ -127,6 +129,11 @@ module Authentication
           )
         rescue => e
           Rails.logger.error("[LoginEvent] Failed to log login for user #{user.id}: #{e.message}")
+        end
+
+        # Record device sighting — links device to user for cross-account detection
+        if device_id.present?
+          DeviceFingerprint.record_sighting!(device_id: device_id, user: user, ip: ip)
         end
       end
     end

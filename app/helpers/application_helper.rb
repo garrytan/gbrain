@@ -716,4 +716,26 @@ module ApplicationHelper
 
     "#{browser} / #{os}"
   end
+
+  # Timezone-aware admin timestamp helpers (uses local_time gem).
+  # All return "—" for nil timestamps.
+  def admin_datetime(t)
+    return "—" if t.nil?
+    local_time(t, format: "%b %-d, %Y %-l:%M%P")
+  end
+
+  def admin_date(t)
+    return "—" if t.nil?
+    local_time(t, format: "%b %-d, %Y")
+  end
+
+  def admin_short_datetime(t)
+    return "—" if t.nil?
+    local_time(t, format: "%b %-d %-l:%M%P")
+  end
+
+  def admin_time(t)
+    return "—" if t.nil?
+    local_time(t, format: "%-l:%M%P")
+  end
 end

@@ -107,6 +107,7 @@ Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue
 | `NewsCrawlJob` | Every 6 hours at :30 | Crawl news publication RSS feeds |
 | `ReadingChannelSyncService` | Daily at 2am | Sync reading behavior into channel preferences |
 | `DigestGenerationJob` | Saturday 9pm | Generate weekly email digest |
+| `IpBlockReportJob` | Daily at 8am PT (16:00 UTC) | Daily IP block report email to admins |
 | `SolidQueue::Job.clear_finished_in_batches` | Every hour at :12 | Clean up completed jobs |
 
 ### Queue Monitoring
@@ -262,6 +263,161 @@ bin/rails runner "puts YAML.load_file('config/recurring.yml')['production'].keys
 
 # Check pending jobs
 bin/rails runner "puts SolidQueue::Job.where(finished_at: nil).count"
+```
+
+## Redis
+
+Redis is used for IP block hit counters, Rack::Attack throttle tracking, and Rails.cache in production.
+
+### Setup
+
+`bin/setup-workspace` handles this automatically (Step 2b). Manual setup:
+
+```bash
+brew install redis
+brew services start redis        # auto-starts on boot
+echo "REDIS_URL=redis://localhost:6379/0" >> .env
+```
+
+### Configuration
+
+- `config/initializers/redis.rb` — `REDIS_POOL` (ConnectionPool with NullPool fallback)
+- `config/environments/production.rb` — `config.cache_store = :redis_cache_store`
+- Production: `REDIS_URL` env var (set via `fly secrets`)
+- Dev without Redis: falls back to `NullPool` (returns nil for all operations, no errors)
+
+### Verify
+
+```ruby
+REDIS_POOL.with { |r| r.ping }  # => "PONG" (or nil if NullPool)
+```
+
+## IP Blocking & Anti-Abuse
+
+### Architecture
+
+```
+Request → Rack::Attack (rack_attack.rb)
+            ├── Blocklist check: IpBlock.match_block(ip)
+            │     └── Stealth 200 empty body (attacker doesn't know they're blocked)
+            ├── Allowlist bypass: IpBlock.allowed?(ip)
+            └── Throttle rules (signup, login, fingerprint)
+                  └── Redis HINCRBY for cross-process counters
+```
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `app/models/ip_block.rb` | Block/Allow records, CIDR matching, `HitCounter` concern |
+| `config/initializers/rack_attack.rb` | Blocklist, allowlist, throttle rules, stealth responder |
+| `app/controllers/admin/ip_blocks_controller.rb` | Admin CRUD + affected user queries |
+| `app/views/admin/ip_blocks/index.html.erb` | Admin UI at `/admin/ip_blocks` |
+
+### Admin UI (`/admin/ip_blocks`)
+
+- **Add blocks/allows** with IP or CIDR, reason, optional expiry
+- **Blocklist** shows hits (24h from Redis), affected users (linked), GeoIP location
+- **Allowlist** overrides blocks (e.g., office IP in a blocked subnet)
+- From `/admin/users?ip=X`: "Block this IP" (instant) and "Block Subnet" (prefill /24)
+- From `/admin/users/:id` show page: "Block" and "Block Subnet" links next to each IP
+
+### Console Commands
+
+```ruby
+# Check if an IP is blocked
+IpBlock.blocked?("1.2.3.4")
+
+# Find which block matches
+IpBlock.match_block("1.2.3.4")  # => BlockMatch(id:, ip_cidr:) or nil
+
+# Get /24 subnet for an IP
+IpBlock.subnet_for("1.2.3.4")   # => "1.2.3.0/24"
+
+# Hit counts for last 24h
+IpBlock::HitCounter.counts_for(IpBlock.blocks.pluck(:id), hours: 24)
+
+# View all active blocks
+IpBlock.blocks.includes(:blocked_by).each { |b| puts "#{b.ip_cidr} — #{b.reason} by #{b.blocked_by&.name}" }
+```
+
+### Important Notes
+
+- Blocks use PostgreSQL `inet` column with GiST index for CIDR range matching
+- Stealth mode: blocked requests get `200 OK` with empty body (not 403)
+- Private/loopback IPs (`127.0.0.1`, `::1`, `10.x`, `192.168.x`) cannot be blocked (model validation)
+- `match_block` is fail-open: any exception returns nil (never accidentally blocks)
+- Hit counts stored in Redis with 48h TTL, auto-expire
+
+## Device Fingerprinting
+
+Tracks devices across accounts to detect ban evasion.
+
+### How It Works
+
+1. **Device ID** — httponly signed cookie (`_gl_did_<port>`) set on first visit, backed up to localStorage
+2. **Browser Fingerprint** — JS collects screen, timezone, language, plugins, canvas hash → POST to `/device_fingerprints`
+3. **Sightings** — on each login, `DeviceSighting` links user + device + IP + timestamp
+4. **Cross-account detection** — admin user show "Devices" tab shows if a device is shared with other accounts
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `app/javascript/controllers/device_fingerprint_controller.js` | Stimulus controller, collects fingerprint |
+| `app/controllers/device_fingerprints_controller.rb` | Receives fingerprint POST, upserts records |
+| `config/initializers/cookie_names.rb` | Port-scoped cookie names for dev isolation |
+| `app/controllers/concerns/authentication.rb` | Records sighting on login |
+| `app/views/admin/users/show.html.erb` | "Devices" tab on user profile |
+
+### Console Commands
+
+```ruby
+# Find devices for a user
+user = User.find(123)
+user.device_sightings.includes(:device_fingerprint).each do |s|
+  puts "#{s.device_fingerprint.device_id.first(8)}... — #{s.ip_address} — #{s.created_at}"
+end
+
+# Find all users who share a device with a blocked user
+blocked = User.blocked
+DeviceSighting.joins(:device_fingerprint)
+  .where(device_fingerprints: { id: DeviceSighting.where(user: blocked).select(:device_fingerprint_id) })
+  .where.not(user: blocked)
+  .includes(:user).map(&:user).uniq
+```
+
+## Daily IP Block Report
+
+Automated email sent to all admins at 8am PT daily.
+
+### What It Includes
+
+- **Device Alerts** (red) — blocked users' devices appeared on new accounts in 24h
+- **Active Blocks** — per-block: hits, GeoIP, affected users (linked to admin), false positive warnings
+- **Block Candidates** (yellow) — IPs throttled 5+ times, not yet blocked
+- **Allowlist** — current allowlist entries
+
+All user names in the email link directly to their admin profile.
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `app/services/ip_block_report_service.rb` | Generates report data |
+| `app/jobs/ip_block_report_job.rb` | Thin orchestration, skips if nothing to report |
+| `app/views/admin_mailer/ip_block_report.html.erb` | HTML email template |
+| `config/recurring.yml` | `ip_block_report_daily` at `0 16 * * *` (8am PT = 16:00 UTC) |
+
+### Manual Trigger
+
+```ruby
+# Preview the email
+report = IpBlockReportService.new.generate
+AdminMailer.ip_block_report(report).deliver_now  # opens in letter_opener locally
+
+# Check report data without sending
+pp IpBlockReportService.new.generate
 ```
 
 ## Email Digests
@@ -1038,6 +1194,7 @@ bin/importmap audit                  # Check for vulnerabilities
 | `X_API_TIER` | X API tier for rate limiting | `basic`, `pro` |
 | `ENRICH_CONTEXT` | Enable thread enrichment in import | `1` |
 | `CRAWL_URLS` | Enable URL crawling in import | `1` |
+| `REDIS_URL` | Redis connection for cache, IP block counters | `redis://localhost:6379/0` |
 | `FORCE` | Skip confirmation prompts | `1` |
 
 ## Logs

@@ -74,7 +74,7 @@
                   <div class="text-sm text-muted" style="max-width: 350px;"><%= summary_text.truncate(200) %></div>
                 <% end %>
               </td>
-              <td class="text-muted"><%= membership.applied_at&.strftime("%d %b %Y") %></td>
+              <td class="text-muted"><%= admin_date(membership.applied_at) %></td>
               <td>
                 <% if membership.lifetime? %>
                   <span class="badge badge-gold">Lifetime</span>
@@ -145,7 +145,7 @@
           <% if summary_text.present? %>
             <div class="text-xs text-muted mt-1"><%= summary_text.truncate(150) %></div>
           <% end %>
-          <div class="mt-1 text-xs text-muted"><%= membership.applied_at&.strftime("%d %b %Y") %></div>
+          <div class="mt-1 text-xs text-muted"><%= admin_date(membership.applied_at) %></div>
         </div>
       <% end %>
     </div>

@@ -25,7 +25,7 @@
       <%# Members Only badge removed — all posts are now public %>
       <span class="text-muted">by <%= @post.byline_text %></span>
       <% if @post.published_at %>
-        <span class="text-light">· Published <%= @post.published_at.strftime("%d %b %Y at %H:%M") %></span>
+        <span class="text-light">· Published <%= admin_datetime(@post.published_at) %></span>
       <% end %>
     </div>
   </div>

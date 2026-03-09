@@ -10,6 +10,8 @@ class User < ApplicationRecord
 
   has_many :sessions, dependent: :destroy
   has_many :login_events, dependent: :destroy
+  has_many :device_sightings, dependent: :destroy
+  has_many :device_fingerprints, through: :device_sightings
   has_many :posts, foreign_key: :author_id, dependent: :destroy
   has_many :comments, dependent: :destroy
   has_many :comment_subscriptions, dependent: :destroy

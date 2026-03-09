@@ -15,6 +15,24 @@ class Rack::Attack
   # Use Rails cache for storing rate limit data
   Rack::Attack.cache.store = Rails.cache
 
+  ### IP Blocklist ###
+  # Check blocked IPs BEFORE throttle rules. Returns stealth 200 empty body.
+  # Allowlist overrides blocks. Fail-open on any error (site stays up).
+  blocklist("blocked_ip") do |req|
+    ip = real_ip(req)
+    if (block_match = IpBlock.match_block(ip))
+      IpBlock::HitCounter.increment(block_match.id, ip: ip, user_agent: req.user_agent, path: req.path)
+      Rails.logger.info("[Rack::Attack] Blocked #{ip} matching #{block_match.ip_cidr} — #{req.request_method} #{req.path}")
+      true
+    end
+  end
+
+  # Stealth response for blocked IPs — 200 OK with empty body.
+  # Avoids tipping off attackers that they've been detected.
+  self.blocklisted_responder = lambda do |_request|
+    [200, { "Content-Type" => "text/html", "Content-Length" => "0" }, [""]]
+  end
+
   ### Throttle Spammy Clients ###
   # Block requests from a single IP that exceed 1500 requests per 5 minutes
   # Very generous - only catches aggressive scrapers/bots, not real users
@@ -84,6 +102,12 @@ class Rack::Attack
     real_ip(req) if req.path == "/passwords" && req.post?
   end
 
+  ### Device Fingerprint ###
+  # Limit fingerprint submissions to 5 per minute per IP
+  throttle("fingerprint/ip", limit: 5, period: 1.minute) do |req|
+    real_ip(req) if req.path == "/device_fingerprints" && req.post?
+  end
+
   ### CSP Violation Reports ###
   # Browsers can send many CSP reports from extensions — cap at 10/min per IP
   throttle("csp/ip", limit: 10, period: 1.minute) do |req|
@@ -121,10 +145,21 @@ class Rack::Attack
   end
 end
 
-# Log throttled requests in production
+# Log throttled requests and track counts in Redis for daily block report
 ActiveSupport::Notifications.subscribe("throttle.rack_attack") do |_name, _start, _finish, _id, payload|
   req = payload[:request]
   ip = req.get_header("HTTP_FLY_CLIENT_IP") || req.ip
   Rails.logger.warn("[Rack::Attack] Throttled #{req.env['rack.attack.match_discriminator']} " \
                     "#{req.request_method} #{req.path} from #{ip}")
+
+  # Track throttle counts in Redis for block candidate detection (daily report)
+  begin
+    REDIS_POOL.with do |r|
+      key = "ip_block:throttle_counts:#{Date.current}"
+      r.hincrby(key, ip, 1)
+      r.expire(key, 172_800) # 48h TTL
+    end
+  rescue => e
+    Rails.logger.error("[Rack::Attack] Failed to log throttle to Redis: #{e.class}")
+  end
 end

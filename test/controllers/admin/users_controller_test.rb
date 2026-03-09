@@ -509,6 +509,17 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_not_includes emails, users(:verified_user).email_address
   end
 
+  # ─────────────────────────────────────────────────
+  # Timezone-aware timestamps
+  # ─────────────────────────────────────────────────
+
+  test "show page renders local_time tags for timestamps" do
+    user = users(:regular_user)
+    get admin_user_path(user)
+    assert_response :success
+    assert_select "time[data-local]", minimum: 1
+  end
+
   # ── Comment Approval (T19, T20) ──
 
   test "T19: toggle_comment_approval flips flag and logs audit event" do

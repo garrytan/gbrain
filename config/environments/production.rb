@@ -54,8 +54,18 @@ Rails.application.configure do
   # Don't log any deprecations.
   config.active_support.report_deprecations = false
 
-  # Replace the default in-process memory cache store with a durable alternative.
-  config.cache_store = :solid_cache_store
+  # Redis for cache (Rack::Attack throttle state, IP blocklist, admin nav counts).
+  # Falls back to memory_store if REDIS_URL is not set (deploy-safe).
+  if ENV["REDIS_URL"].present?
+    config.cache_store = :redis_cache_store, {
+      url: ENV["REDIS_URL"],
+      error_handler: ->(method:, returning:, exception:) {
+        Rails.logger.warn("[Redis Cache] #{method} failed: #{exception.class}: #{exception.message}")
+      }
+    }
+  else
+    config.cache_store = :solid_cache_store
+  end
 
   # Replace the default in-process and non-durable queuing backend for Active Job.
   config.active_job.queue_adapter = :solid_queue

@@ -11,7 +11,7 @@
         <% end %>
         &middot; <%= @conversation.message_count %> messages
         <% if @messages.any? %>
-          &middot; <%= @messages.first.created_at.strftime("%b %d") %> &ndash; <%= @messages.last.created_at.strftime("%b %d, %H:%M") %>
+          &middot; <%= admin_short_datetime(@messages.first.created_at) %> &ndash; <%= admin_short_datetime(@messages.last.created_at) %>
         <% end %>
         <% if @conversation.user_deleted? %>
           <span class="badge badge-danger ml-2">User deleted this conversation</span>
@@ -37,7 +37,7 @@
           <span class="text-xs font-semibold" style="color: <%= is_user ? '#1565C0' : 'var(--hills)' %>;">
             <%= is_user ? "User" : msg.role == "system" ? "System" : "Agent" %>
           </span>
-          <span class="text-xs text-light"><%= msg.created_at.strftime("%b %d, %H:%M:%S") %></span>
+          <span class="text-xs text-light"><%= admin_short_datetime(msg.created_at) %></span>
         </div>
 
         <%# Message content (full, no truncation) %>

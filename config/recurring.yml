@@ -129,6 +129,12 @@ production:
     queue: low
     schedule: every Wednesday at 2am
 
+  # Daily IP block report - 8am PT (summarizes blocked traffic, false positives, block candidates)
+  ip_block_report_daily:
+    class: IpBlockReportJob
+    queue: low
+    schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
+
   # Story Finder news scan - 3x/day (6am, noon, 6pm PT)
   # Searches Exa per channel, clusters with Sonnet, scores story pitches
   news_scan_morning:

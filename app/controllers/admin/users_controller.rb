@@ -151,6 +151,14 @@ class Admin::UsersController < Admin::BaseController
     end
     @login_events_count = @user.login_events.count
 
+    # Devices tab data (conditionally loaded)
+    @device_sightings_count = @user.device_sightings.count
+    if params[:tab] == "devices"
+      @device_sightings = @user.device_sightings
+        .includes(device_fingerprint: { device_sightings: :user })
+        .order(created_at: :desc)
+    end
+
     # Membership application tab data
     @membership = Membership.includes(:approved_by).find_by(user_id: @user.id)
     if @membership

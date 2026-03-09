@@ -1,0 +1,124 @@
+import { Controller } from "@hotwired/stimulus"
+
+// Collects browser fingerprint components and POSTs to /device_fingerprints.
+// Only POSTs when fingerprint changes (compared via SHA-256 hash in localStorage).
+//
+// Attached to <body> — runs on every page load.
+//
+// Components collected:
+//   - Screen resolution, depth, pixel ratio
+//   - Canvas hash (unique per GPU/font rendering)
+//   - WebGL renderer/vendor
+//   - Timezone, language, platform
+//   - Hardware concurrency, max touch points
+//
+// NOT collected: fonts (low value vs. latency cost)
+export default class extends Controller {
+  async connect() {
+    // Backup device ID to localStorage for resilience against cookie clears
+    const deviceId = this.element.dataset.deviceId
+    if (deviceId) {
+      try { localStorage.setItem("gl_device_id", deviceId) } catch {}
+    }
+
+    // Collect fingerprint components
+    const components = this.collectComponents()
+    const hash = await this.hashComponents(components)
+
+    // Only POST if fingerprint changed
+    try {
+      const storedHash = localStorage.getItem("gl_fp_hash")
+      if (storedHash === hash) return
+    } catch {}
+
+    // POST fingerprint to server
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+    if (!csrfToken) return
+
+    try {
+      const response = await fetch("/device_fingerprints", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken
+        },
+        body: JSON.stringify({ components })
+      })
+
+      if (response.ok || response.status === 204) {
+        try { localStorage.setItem("gl_fp_hash", hash) } catch {}
+      }
+    } catch {
+      // Silently fail — fingerprinting is non-critical
+    }
+  }
+
+  collectComponents() {
+    const components = {}
+
+    // Screen
+    components.screen = `${screen.width}x${screen.height}`
+    components.screenDepth = screen.colorDepth
+    components.pixelRatio = window.devicePixelRatio
+
+    // Platform & hardware
+    components.platform = navigator.platform
+    components.hardwareConcurrency = navigator.hardwareConcurrency
+    components.maxTouchPoints = navigator.maxTouchPoints
+    components.language = navigator.language
+    components.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+    // Canvas fingerprint
+    components.canvas = this.canvasHash()
+
+    // WebGL
+    const gl = this.getWebGLContext()
+    if (gl) {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info")
+      if (dbg) {
+        components.webglRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)
+        components.webglVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)
+      }
+    }
+
+    return components
+  }
+
+  canvasHash() {
+    try {
+      const canvas = document.createElement("canvas")
+      canvas.width = 200
+      canvas.height = 50
+      const ctx = canvas.getContext("2d")
+      ctx.textBaseline = "top"
+      ctx.font = "14px Arial"
+      ctx.fillStyle = "#f60"
+      ctx.fillRect(125, 1, 62, 20)
+      ctx.fillStyle = "#069"
+      ctx.fillText("fingerprint", 2, 15)
+      ctx.fillStyle = "rgba(102, 204, 0, 0.7)"
+      ctx.fillText("fingerprint", 4, 17)
+      return canvas.toDataURL().slice(-50) // last 50 chars are enough
+    } catch {
+      return null
+    }
+  }
+
+  getWebGLContext() {
+    try {
+      const canvas = document.createElement("canvas")
+      return canvas.getContext("webgl") || canvas.getContext("experimental-webgl")
+    } catch {
+      return null
+    }
+  }
+
+  async hashComponents(components) {
+    const str = JSON.stringify(Object.entries(components).sort())
+    const encoder = new TextEncoder()
+    const data = encoder.encode(str)
+    const hashBuffer = await crypto.subtle.digest("SHA-256", data)
+    const hashArray = Array.from(new Uint8Array(hashBuffer))
+    return hashArray.map(b => b.toString(16).padStart(2, "0")).join("")
+  }
+}

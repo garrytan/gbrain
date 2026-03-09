@@ -1266,4 +1266,43 @@ class ApplicationHelperTest < ActionView::TestCase
     assert_not_includes result, 'rel="dofollow"'
     assert_includes result, "&lt;a"
   end
+
+  # ─── Admin timestamp helpers ────────────────────────────────
+  include LocalTimeHelper
+
+  test "admin_datetime returns time tag with correct format" do
+    t = Time.utc(2026, 3, 8, 22, 30, 0)
+    result = admin_datetime(t)
+    assert_includes result, "<time"
+    assert_includes result, 'data-format="%b %-d, %Y %-l:%M%P"'
+    assert_includes result, 'datetime="2026-03-08T22:30:00Z"'
+  end
+
+  test "admin_date returns time tag with date-only format" do
+    t = Time.utc(2026, 3, 8, 22, 30, 0)
+    result = admin_date(t)
+    assert_includes result, "<time"
+    assert_includes result, 'data-format="%b %-d, %Y"'
+  end
+
+  test "admin_short_datetime returns time tag with short format" do
+    t = Time.utc(2026, 3, 8, 22, 30, 0)
+    result = admin_short_datetime(t)
+    assert_includes result, "<time"
+    assert_includes result, 'data-format="%b %-d %-l:%M%P"'
+  end
+
+  test "admin_time returns time tag with time-only format" do
+    t = Time.utc(2026, 3, 8, 22, 30, 0)
+    result = admin_time(t)
+    assert_includes result, "<time"
+    assert_includes result, 'data-format="%-l:%M%P"'
+  end
+
+  test "admin timestamp helpers return em-dash for nil" do
+    assert_equal "—", admin_datetime(nil)
+    assert_equal "—", admin_date(nil)
+    assert_equal "—", admin_short_datetime(nil)
+    assert_equal "—", admin_time(nil)
+  end
 end

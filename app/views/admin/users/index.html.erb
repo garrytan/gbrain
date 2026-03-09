@@ -32,6 +32,21 @@
     </div>
   <% end %>
 
+  <%# IP filter badge with Block action %>
+  <% if params[:ip].present? %>
+    <div class="flex items-center gap-2 text-sm flex-wrap mb-3">
+      <span class="text-muted">IP:</span>
+      <span class="badge badge-info font-mono"><%= params[:ip] %></span>
+      <%= link_to "×", admin_users_path(request.query_parameters.except("ip")), class: "text-xs text-muted", style: "text-decoration: none; font-weight: 600;" %>
+      <% unless IpBlock.blocked?(params[:ip]) %>
+        <%= button_to "Block this IP", admin_ip_blocks_path, params: { ip_block: { ip_cidr: params[:ip], block_type: "block", reason: "Abuse" } }, method: :post, data: { turbo_confirm: "Block #{params[:ip]}?", turbo_submits_with: "Blocking..." }, class: "ml-2 admin-btn admin-btn--danger" %>
+        <%= link_to "Block Subnet", admin_ip_blocks_path(prefill: IpBlock.subnet_for(params[:ip])), class: "admin-btn admin-btn--secondary" %>
+      <% else %>
+        <span class="ml-2 text-xs text-red-600 font-medium">Already blocked</span>
+      <% end %>
+    </div>
+  <% end %>
+
   <%# User Search %>
   <div data-controller="admin-user-search"
        data-admin-user-search-url-value="<%= search_admin_users_path(format: :json) %>"
@@ -104,7 +119,7 @@
                 <span class="badge badge-neutral">Unverified</span>
               <% end %>
             </td>
-            <td class="text-muted"><%= user.created_at.strftime("%d %b %Y") %></td>
+            <td class="text-muted"><%= admin_date(user.created_at) %></td>
             <td style="text-align: right;">
               <%= link_to "View", admin_user_path(user), class: "link" %>
             </td>
@@ -154,7 +169,7 @@
           </div>
         </div>
         <div class="mt-1 flex items-center justify-between">
-          <span class="text-xs text-muted">Joined <%= user.created_at.strftime("%d %b %Y") %></span>
+          <span class="text-xs text-muted">Joined <%= admin_date(user.created_at) %></span>
           <% if @bounced_emails.include?(user.email_address) %>
             <span class="badge badge-danger">Bounced</span>
           <% elsif user.email_verified_at %>

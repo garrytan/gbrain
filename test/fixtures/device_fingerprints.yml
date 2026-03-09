@@ -1,0 +1,13 @@
+device_one:
+  device_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+  fingerprint_hash: "abc123hash"
+  components: <%= { screen: "1920x1080", platform: "MacIntel", language: "en-US" }.to_json %>
+  first_seen_at: <%= 1.week.ago %>
+  last_seen_at: <%= 1.day.ago %>
+
+device_two:
+  device_id: "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+  fingerprint_hash: "def456hash"
+  components: <%= { screen: "1440x900", platform: "Win32", language: "en-US" }.to_json %>
+  first_seen_at: <%= 2.days.ago %>
+  last_seen_at: <%= 1.hour.ago %>

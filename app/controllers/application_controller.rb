@@ -5,6 +5,7 @@ class ApplicationController < ActionController::Base
   # Only allow modern browsers supporting webp images, web push, badges, import maps, CSS nesting, and CSS :has.
   allow_browser versions: :modern
 
+  before_action :ensure_device_id  # MUST BE FIRST — before invite gate halts chain
   before_action :set_mailer_host
   before_action :require_invite_or_login
   before_action :capture_external_referrer
@@ -32,6 +33,15 @@ class ApplicationController < ActionController::Base
   def email_param
     raw = params[:email_address]
     raw.is_a?(String) ? raw.strip.downcase : nil
+  end
+
+  # Set a persistent device ID cookie for device fingerprinting.
+  # httponly signed cookie, 10-year expiry, UUID v4.
+  def ensure_device_id
+    return if cookies.signed[CookieNames.device_id].present?
+    cookies.signed.permanent[CookieNames.device_id] = {
+      value: SecureRandom.uuid, httponly: true, same_site: :lax
+    }
   end
 
   def capture_external_referrer
