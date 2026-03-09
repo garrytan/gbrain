@@ -87,6 +87,9 @@ module Authentication
       user.sessions.create!(user_agent: request.user_agent, ip_address: ip).tap do |new_session|
         Current.session = new_session
         cookies.signed.permanent[CookieNames.session] = { value: new_session.id, httponly: true, same_site: :lax }
+        if user.admin?
+          cookies.signed.permanent[CookieNames.admin] = { value: user.id, httponly: true, same_site: :lax }
+        end
 
         # IP tracking — must not break login if columns missing or error
         begin
@@ -143,6 +146,7 @@ module Authentication
     def terminate_session
       Current.session.user.sessions.delete_all
       cookies.delete(CookieNames.session)
+      cookies.delete(CookieNames.admin)
     end
 
     def require_admin

@@ -160,12 +160,12 @@ Rails.application.routes.draw do
     end
   end
 
-  # Solid Queue dashboard (admin only)
+  # Admin-only operational endpoints (requires admin cookie, returns 404 for non-admins)
   constraints ->(request) {
-    session_record = Session.find_by(id: request.cookie_jar.signed[:session_id])
-    session_record&.user&.admin?
+    request.cookie_jar.signed[CookieNames.admin].present?
   } do
     mount MissionControl::Jobs::Engine, at: "/jobs"
+    get "health" => "health#show", as: :health_check
   end
 
   # Writer portal
@@ -637,9 +637,8 @@ Rails.application.routes.draw do
   # CSP violation reports
   post "csp-violations", to: "csp_violations#create"
 
-  # Health checks
+  # Health check (Fly.io uses /up — /health is behind admin cookie constraint above)
   get "up" => "rails/health#show", as: :rails_health_check
-  get "health" => "health#show", as: :health_check
 
   # Playwright E2E test helpers (test env only)
   if Rails.env.test?

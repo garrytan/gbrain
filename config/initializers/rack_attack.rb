@@ -19,7 +19,7 @@ class Rack::Attack
   # Block requests from a single IP that exceed 1500 requests per 5 minutes
   # Very generous - only catches aggressive scrapers/bots, not real users
   throttle("req/ip", limit: 1500, period: 5.minutes) do |req|
-    real_ip(req) unless req.path.start_with?("/assets", "/up", "/health", "/csp-violations")
+    real_ip(req) unless req.path.start_with?("/assets", "/up", "/csp-violations")
   end
 
   ### Prevent Brute-Force Login Attacks ###

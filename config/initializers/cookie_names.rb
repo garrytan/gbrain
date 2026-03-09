@@ -16,6 +16,10 @@ module CookieNames
     @invited ||= scoped(:invited)
   end
 
+  def self.admin
+    @admin ||= scoped(:gl_admin)
+  end
+
   def self.dev_port
     @dev_port ||= begin
       env_file = Rails.root.join(".env")

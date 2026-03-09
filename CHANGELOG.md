@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.17.0.3] - 2026-03-09
+
+### Changed
+- **Lock down /health and /jobs with admin cookie** — `/health` endpoint now requires a signed `gl_admin` cookie (set on admin login) instead of being publicly accessible. `/jobs` (SolidQueue dashboard) unified under the same admin cookie constraint, eliminating per-request DB lookups. Non-admins get 404 — endpoints are invisible. Fly.io health checks (`/up`) unaffected.
+
 ## [1.17.0.2] - 2026-03-09
 
 ### Fixed

@@ -5,12 +5,14 @@ class CookieNamesTest < ActiveSupport::TestCase
     # Clear memoized values so each test gets a fresh read
     CookieNames.instance_variable_set(:@session, nil)
     CookieNames.instance_variable_set(:@invited, nil)
+    CookieNames.instance_variable_set(:@admin, nil)
     CookieNames.instance_variable_set(:@dev_port, nil)
   end
 
   teardown do
     CookieNames.instance_variable_set(:@session, nil)
     CookieNames.instance_variable_set(:@invited, nil)
+    CookieNames.instance_variable_set(:@admin, nil)
     CookieNames.instance_variable_set(:@dev_port, nil)
   end
 
@@ -30,9 +32,15 @@ class CookieNamesTest < ActiveSupport::TestCase
     assert port > 0
   end
 
+  test "admin returns port-suffixed name in non-production env" do
+    port = CookieNames.dev_port
+    assert_equal :"gl_admin_#{port}", CookieNames.admin
+  end
+
   test "cookie names are symbols" do
     assert_kind_of Symbol, CookieNames.session
     assert_kind_of Symbol, CookieNames.invited
+    assert_kind_of Symbol, CookieNames.admin
   end
 
   test "cookie names include port number" do

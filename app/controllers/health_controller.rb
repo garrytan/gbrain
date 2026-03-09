@@ -1,6 +1,4 @@
 class HealthController < ApplicationController
-  allow_unauthenticated_access
-
   def show
     checks = {
       status: "ok",
