@@ -5946,6 +5946,13 @@ CREATE INDEX idx_eligible_unclassified ON public.x_posts USING btree (x_account_
 
 
 --
+-- Name: idx_email_events_bridge_idempotency; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_email_events_bridge_idempotency ON public.email_events USING btree (resend_email_id, user_id, event_type, ((payload ->> 'short_link_id'::text))) WHERE ((payload ->> 'source'::text) = 'gli_st_bridge'::text);
+
+
+--
 -- Name: idx_email_events_unique_webhook_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10127,6 +10134,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260309025720'),
 ('20260308203451'),
 ('20260308161832'),
 ('20260308150000'),

@@ -549,6 +549,7 @@ Rails.application.routes.draw do
       get "spam_test_status/:id", action: :spam_test_status, as: :spam_test_status, on: :member
       get "spam_test/:id", action: :spam_test_detail, as: :spam_test_detail, on: :member
     end
+    resource :email_stats, only: [:show], controller: "email_stats"
     resources :digests, only: [:index, :show, :create] do
       member do
         get :generation_status

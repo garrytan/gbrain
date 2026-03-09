@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.17.0.0] - 2026-03-08
+
+### Added
+- **Email engagement dashboard** — New `/admin/email_stats` page showing click rates by email type, top clicked links, unengaged member count, per-type sparkline trends, and collapsible weekly breakdowns. 5-minute cached queries.
+- **gli.st → EmailEvent bridge** — `RecordLinkClickJob` now creates `EmailEvent` records from gli.st short URL clicks, making EmailEvent the single source of truth for click analytics. Defensive bridge with 4 guard clauses and failure isolation.
+- **Historical backfill service** — `LinkClickBackfillService` + `email:backfill_clicks` rake task to retroactively import existing `LinkClick` records into `EmailEvent` with original timestamps preserved. Dry-run by default, force flag for re-runs.
+- **`UserEmail#derived_mailer_class`** — Maps `email_type` to Resend mailer tag format for bridge attribution.
+- **5 new EmailEvent analytics methods** — `unique_clicks_by_mailer`, `weekly_sent_by_mailer`, `weekly_unique_clicks_by_mailer`, `top_clicked_urls`, `unengaged_member_count`.
+- **Jamie handoff doc** — `docs/designs/JAMIE_EVENT_MAILER_TASKS.md` for EventMailer URL shortening work.
+
+### Changed
+- **DRY extraction** — `parse_days` and `safe_rate` moved from `DeliverabilityController` to `Admin::BaseController` for reuse across email admin pages.
+
 ## [1.16.6.0] - 2026-03-08
 
 ### Added

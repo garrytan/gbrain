@@ -99,4 +99,38 @@ class UserEmailTest < ActiveSupport::TestCase
     result = UserEmail.resolve_signoff_in("Hello {{signoff}}", "Forrest")
     assert_equal "Hello -Forrest", result
   end
+
+  # ─── derived_mailer_class ──────────────────────────────────
+
+  test "derived_mailer_class maps digest to DigestMailer_digest" do
+    email = user_emails(:sent_email)
+    assert_equal "DigestMailer_digest", email.derived_mailer_class
+  end
+
+  test "derived_mailer_class maps welcome to UserMailer_welcome" do
+    email = user_emails(:sending_welcome_email)
+    assert_equal "UserMailer_welcome", email.derived_mailer_class
+  end
+
+  test "derived_mailer_class maps response to UserMailer_response" do
+    email = user_emails(:response_edited_one)
+    assert_equal "UserMailer_response", email.derived_mailer_class
+  end
+
+  test "derived_mailer_class maps all event email types" do
+    {
+      "event_invitation" => "EventMailer_drip",
+      "event_initial_invite" => "EventMailer_ai_event_email",
+      "event_follow_up" => "EventMailer_ai_event_email",
+      "event_you_should_meet" => "EventMailer_ai_ysm_email"
+    }.each do |email_type, expected|
+      email = UserEmail.new(email_type: email_type)
+      assert_equal expected, email.derived_mailer_class, "Expected #{expected} for email_type=#{email_type}"
+    end
+  end
+
+  test "derived_mailer_class returns nil for unknown email_type" do
+    email = UserEmail.new(email_type: "unknown")
+    assert_nil email.derived_mailer_class
+  end
 end

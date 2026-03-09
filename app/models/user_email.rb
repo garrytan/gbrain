@@ -6,6 +6,18 @@ class UserEmail < ApplicationRecord
   EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
+  # Maps email_type → mailer_class tag (must match ApplicationMailer#tag_for_resend output).
+  # Used by RecordLinkClickJob bridge to create EmailEvent records from gli.st clicks.
+  MAILER_CLASS_MAP = {
+    "digest" => "DigestMailer_digest",
+    "welcome" => "UserMailer_welcome",
+    "response" => "UserMailer_response",
+    "event_invitation" => "EventMailer_drip",
+    "event_initial_invite" => "EventMailer_ai_event_email",
+    "event_follow_up" => "EventMailer_ai_event_email",
+    "event_you_should_meet" => "EventMailer_ai_ysm_email"
+  }.freeze
+
   belongs_to :digest_run, optional: true
   belongs_to :event_email_run, optional: true
   belongs_to :user, optional: true
@@ -147,6 +159,10 @@ class UserEmail < ApplicationRecord
     name = admin&.first_name || "Garry"
     resolved = self.class.resolve_signoff_in(final_body.presence || generated_body, name)
     update!(final_body: resolved) if resolved != final_body
+  end
+
+  def derived_mailer_class
+    MAILER_CLASS_MAP[email_type]
   end
 
   private

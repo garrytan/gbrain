@@ -135,4 +135,92 @@ class EmailEventTest < ActiveSupport::TestCase
   test "email_log_for returns empty array when no events" do
     assert_equal [], EmailEvent.email_log_for(@user)
   end
+
+  # ─── Click engagement stats ──────────────────────────────────
+
+  test "unique_clicks_by_mailer groups by mailer class" do
+    seed_click_events("DigestMailer_digest", 3)
+    seed_click_events("UserMailer_welcome", 1)
+
+    result = EmailEvent.unique_clicks_by_mailer(since: 1.day.ago)
+    assert_equal 3, result["DigestMailer_digest"]
+    assert_equal 1, result["UserMailer_welcome"]
+  end
+
+  test "weekly_sent_by_mailer groups by mailer and week" do
+    EmailEvent.create!(email_address: "a@example.com", event_type: "sent",
+      mailer_class: "DigestMailer_digest", created_at: Date.current.beginning_of_week)
+    EmailEvent.create!(email_address: "b@example.com", event_type: "sent",
+      mailer_class: "DigestMailer_digest", created_at: 1.week.ago.beginning_of_week)
+
+    result = EmailEvent.weekly_sent_by_mailer(since: 2.weeks.ago)
+    assert result.keys.length >= 2, "Expected at least 2 week groups"
+    assert result.values.all? { |v| v >= 1 }
+  end
+
+  test "weekly_unique_clicks_by_mailer counts distinct resend_email_ids" do
+    EmailEvent.create!(email_address: "a@example.com", event_type: "clicked",
+      mailer_class: "DigestMailer_digest", resend_email_id: "re_same",
+      clicked_url: "https://garryslist.org/a", created_at: 1.day.ago)
+    EmailEvent.create!(email_address: "a@example.com", event_type: "clicked",
+      mailer_class: "DigestMailer_digest", resend_email_id: "re_same",
+      clicked_url: "https://garryslist.org/b", created_at: 1.day.ago)
+
+    result = EmailEvent.weekly_unique_clicks_by_mailer(since: 1.week.ago)
+    week_key = result.keys.find { |(mailer, _)| mailer == "DigestMailer_digest" }
+    assert_equal 1, result[week_key], "Same resend_email_id should count as 1 unique click"
+  end
+
+  test "top_clicked_urls returns top URLs by unique email count" do
+    3.times do |i|
+      EmailEvent.create!(email_address: "u#{i}@example.com", event_type: "clicked",
+        resend_email_id: "re_a_#{i}", clicked_url: "https://garryslist.org/popular")
+    end
+    EmailEvent.create!(email_address: "u@example.com", event_type: "clicked",
+      resend_email_id: "re_b_1", clicked_url: "https://garryslist.org/unpopular")
+
+    result = EmailEvent.top_clicked_urls(since: 1.day.ago, limit: 5)
+    urls = result.keys
+    assert_equal "https://garryslist.org/popular", urls.first
+    assert_equal 3, result["https://garryslist.org/popular"]
+    assert_equal 1, result["https://garryslist.org/unpopular"]
+  end
+
+  test "unengaged_member_count counts users with sends but no clicks" do
+    user_a = users(:verified_user)
+    user_b = users(:regular_user)
+
+    5.times do |i|
+      EmailEvent.create!(email_address: user_a.email_address, event_type: "sent",
+        user_id: user_a.id, resend_email_id: "re_ua_#{i}")
+    end
+
+    5.times do |i|
+      EmailEvent.create!(email_address: user_b.email_address, event_type: "sent",
+        user_id: user_b.id, resend_email_id: "re_ub_#{i}")
+    end
+    EmailEvent.create!(email_address: user_b.email_address, event_type: "clicked",
+      user_id: user_b.id, resend_email_id: "re_ub_0", clicked_url: "https://garryslist.org/x")
+
+    count = EmailEvent.unengaged_member_count(since: 1.day.ago)
+    assert_equal 1, count
+  end
+
+  test "unengaged_member_count returns 0 when no sent users" do
+    assert_equal 0, EmailEvent.unengaged_member_count(since: 1.day.ago)
+  end
+
+  private
+
+  def seed_click_events(mailer_class, count)
+    count.times do |i|
+      EmailEvent.create!(
+        email_address: "click#{i}@example.com",
+        event_type: "clicked",
+        mailer_class: mailer_class,
+        resend_email_id: "re_#{mailer_class}_#{i}_#{SecureRandom.hex(4)}",
+        clicked_url: "https://garryslist.org/post-#{i}"
+      )
+    end
+  end
 end

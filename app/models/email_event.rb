@@ -86,6 +86,54 @@ class EmailEvent < ApplicationRecord
       .group(:mailer_class, :event_type).count
   end
 
+  # ── Click engagement stats (used by admin email stats dashboard) ──
+
+  # Unique emails that had at least one click, grouped by mailer
+  def self.unique_clicks_by_mailer(since:)
+    where("created_at >= ?", since)
+      .where(event_type: "clicked").where.not(mailer_class: nil)
+      .group(:mailer_class).distinct.count(:resend_email_id)
+  end
+
+  # Sent count grouped by mailer and week
+  def self.weekly_sent_by_mailer(since:)
+    where("created_at >= ?", since)
+      .where(event_type: "sent").where.not(mailer_class: nil)
+      .group(:mailer_class, Arel.sql("DATE_TRUNC('week', created_at)::date"))
+      .count
+  end
+
+  # Unique clicked emails grouped by mailer and week
+  def self.weekly_unique_clicks_by_mailer(since:)
+    where("created_at >= ?", since)
+      .where(event_type: "clicked").where.not(mailer_class: nil)
+      .group(:mailer_class, Arel.sql("DATE_TRUNC('week', created_at)::date"))
+      .distinct.count(:resend_email_id)
+  end
+
+  # Top clicked URLs by unique email count
+  def self.top_clicked_urls(since:, limit: 10)
+    where("created_at >= ?", since)
+      .where(event_type: "clicked").where.not(clicked_url: nil)
+      .group(:clicked_url).order(Arel.sql("COUNT(DISTINCT resend_email_id) DESC"))
+      .limit(limit)
+      .distinct.count(:resend_email_id)
+  end
+
+  # Members who received min_emails but never clicked
+  def self.unengaged_member_count(since:, min_emails: 5)
+    sent_subquery = where("created_at >= ?", since)
+      .where(event_type: "sent").where.not(user_id: nil)
+      .group(:user_id).having("COUNT(*) >= ?", min_emails)
+      .select(:user_id)
+
+    clicked_subquery = where("created_at >= ?", since)
+      .where(event_type: "clicked").where.not(user_id: nil)
+      .select(:user_id)
+
+    User.where(id: sent_subquery).where.not(id: clicked_subquery).count
+  end
+
   # ── Per-user stats ──
 
   # Aggregate counts for an email address

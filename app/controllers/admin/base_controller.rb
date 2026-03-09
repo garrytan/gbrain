@@ -9,6 +9,16 @@ class Admin::BaseController < ApplicationController
     Rails.cache.delete("admin/nav_counts")
   end
 
+  def parse_days
+    days = params[:days].to_i
+    [7, 30, 90].include?(days) ? days : 30
+  end
+
+  def safe_rate(numerator, denominator)
+    return 0.0 if denominator == 0
+    (numerator.to_f / denominator * 100).round(1)
+  end
+
   def set_nav_counts
     counts = Rails.cache.fetch("admin/nav_counts", expires_in: 5.minutes) do
       writers = User.contributing_writers.select(:id, :name, :email_address).to_a

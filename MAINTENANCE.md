@@ -941,6 +941,20 @@ bin/rails s3:verify                    # Test CloudFront configuration
 bin/rails s3:sync                      # Instructions for bucket migration
 ```
 
+## Email Click Tracking
+
+### Backfill LinkClicks → EmailEvent
+
+One-time task to backfill historical `gli.st` clicks into `EmailEvent` for consistent analytics.
+
+```bash
+bin/rails email:backfill_clicks            # Dry run (default) — shows what would be created
+DRY_RUN=0 bin/rails email:backfill_clicks  # Real run — creates EmailEvent records
+FORCE=1 DRY_RUN=0 bin/rails email:backfill_clicks  # Re-run even if backfill records exist
+```
+
+Records are tagged with `payload.source = "gli_st_backfill"`. Original `created_at` timestamps are preserved.
+
 ## Email (Resend)
 
 ### Delivery
