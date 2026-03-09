@@ -1,6 +1,35 @@
 #!/bin/bash
 set -e
 
+# ─── Step 0: Ensure rbenv + postgres are in ~/.zshenv ────────
+# .zshenv is sourced by ALL zsh processes (including non-interactive agent
+# subshells), unlike .zshrc which only runs for interactive shells.
+# This ensures bin/test-lane, bin/e2e, etc. get the right Ruby + psql.
+
+if ! grep -q 'rbenv init' ~/.zshenv 2>/dev/null; then
+  echo '' >> ~/.zshenv
+  echo '# rbenv (added by jamie-setup-workspace)' >> ~/.zshenv
+  echo 'eval "$(rbenv init - zsh)"' >> ~/.zshenv
+  echo "  Added rbenv init to ~/.zshenv"
+fi
+
+if ! grep -q 'postgresql@17' ~/.zshenv 2>/dev/null; then
+  cat >> ~/.zshenv <<'PSQL'
+
+# PostgreSQL 17 (added by jamie-setup-workspace)
+if [ -d /opt/homebrew/opt/postgresql@17/bin ]; then
+  export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"
+fi
+PSQL
+  echo "  Added postgresql@17 PATH to ~/.zshenv"
+fi
+
+# Source it for THIS script's execution too
+eval "$(rbenv init - zsh)"
+if [ -d /opt/homebrew/opt/postgresql@17/bin ]; then
+  export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"
+fi
+
 # Jamie's Conductor workspace setup — self-contained, always restores prod.
 # Usage:
 #   bin/jamie-setup-workspace              # Auto-detect name from pwd
@@ -104,6 +133,7 @@ echo ""
 # ─── Step 6: npm install ─────────────────────────────────────
 echo "▶ Installing node dependencies"
 npm install --silent
+npx playwright install chromium
 echo ""
 
 # ─── Step 7: Create databases ────────────────────────────────
