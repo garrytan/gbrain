@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.18.1.0] - 2026-03-10
+
+### Changed
+- **Story Finder fullscreen layout** — Story Finder now uses the fullscreen admin layout with "Back to Admin" top bar, giving it full viewport width instead of being constrained by the sidebar. Added `content_for :fullscreen_scrollable` flag to allow scrolling in fullscreen mode while keeping other fullscreen pages (Inbox, Thread Designer) on `overflow: hidden`.
+- **Mobile-responsive composer** — On mobile (<1024px), the composer sidebar becomes a slide-up drawer triggered by a floating action button (FAB). FAB shows item count and pulses when items are added. Overlay backdrop locks body scroll while drawer is open. Escape key closes the drawer.
+- **DRY queue item rendering** — Extracted `renderQueueItem()` helper in `story_composer_controller.js`, replacing duplicated HTML in `addToQueue` and `restoreQueue`.
+
 ## [1.18.0.0] - 2026-03-09
 
 ### Added

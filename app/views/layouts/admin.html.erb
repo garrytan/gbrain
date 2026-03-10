@@ -251,7 +251,7 @@
         </div>
         <script>setTimeout(function(){ var el = document.getElementById('bearFlash'); if(el) el.style.opacity='0'; setTimeout(function(){ if(el) el.style.display='none'; }, 400); }, 4000);</script>
       <% end %>
-      <main class="admin-main flex-1" style="height: calc(100dvh - 32px); overflow: hidden;">
+      <main class="admin-main flex-1" style="height: calc(100dvh - 32px); overflow: <%= content_for?(:fullscreen_scrollable) ? 'auto' : 'hidden' %>;">
         <%= yield %>
       </main>
     <% else %>

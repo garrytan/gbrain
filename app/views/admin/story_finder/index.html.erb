@@ -1,6 +1,11 @@
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Story Finder" %>
+<% content_for :fullscreen_scrollable, true %>
+
 <%= render "admin/shared/story_finder_styles" %>
 
-<div class="admin-panel min-h-screen p-4 md:p-6" data-controller="story-composer"
+<div class="admin-panel min-h-screen p-4 md:p-6" style="height: 100%; overflow-y: auto;"
+     data-controller="story-composer"
      data-story-composer-generate-url-value="<%= generate_from_urls_admin_posts_path %>">
   <%# ─── Header ─── %>
   <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
@@ -128,7 +133,7 @@
       </div>
 
       <%# ─── Composer (Right Sticky Sidebar) ─── %>
-      <div class="composer-sidebar">
+      <div class="composer-sidebar" data-story-composer-target="sidebar">
         <div class="composer-panel">
           <div class="composer-header">
             <span>Story Brief <span class="composer-count" data-story-composer-target="count">0 items</span></span>
@@ -166,6 +171,16 @@
       j/k navigate &middot; a add &middot; g generate
     </div>
   <% end %>
+
+  <%# Mobile composer FAB — hidden on desktop via CSS %>
+  <button class="composer-fab"
+          data-action="story-composer#toggleDrawer"
+          data-story-composer-target="fab">
+    Brief <span data-story-composer-target="fabCount">0</span>
+  </button>
+  <div class="composer-overlay hidden"
+       data-action="click->story-composer#toggleDrawer"
+       data-story-composer-target="overlay"></div>
 
   <%# Toast container %>
   <div data-story-composer-target="toast"></div>

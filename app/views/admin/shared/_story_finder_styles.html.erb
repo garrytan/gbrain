@@ -3,19 +3,107 @@
   .wire-room { display: grid; grid-template-columns: 1fr; gap: 24px; }
   @media (min-width: 1024px) { .wire-room { grid-template-columns: 1fr 340px; } }
 
-  /* Composer sidebar */
+  /* ═══ Composer sidebar — desktop: sticky, mobile: slide-up drawer ═══ */
   .composer-sidebar {
     position: sticky;
-    top: 68px;
+    top: 44px;
     align-self: start;
-    max-height: calc(100vh - 84px);
+    max-height: calc(100vh - 56px);
     overflow-y: auto;
   }
+
+  /* Mobile drawer mode (<lg) */
+  @media (max-width: 1023px) {
+    .composer-sidebar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      top: auto;
+      z-index: 50;
+      max-height: 70vh;
+      border-radius: 12px 12px 0 0;
+      transform: translateY(100%);
+      transition: transform 0.3s ease;
+      box-shadow: 0 -4px 20px rgba(0,0,0,0.15);
+    }
+    .composer-sidebar.composer-open {
+      transform: translateY(0);
+    }
+    .composer-textarea {
+      max-height: 40vh;
+      overflow-y: auto;
+    }
+  }
+
+  /* Desktop: hide mobile-only elements */
+  @media (min-width: 1024px) {
+    .composer-fab { display: none !important; }
+    .composer-overlay { display: none !important; }
+  }
+
+  /* ═══ Mobile FAB (floating action button) ═══ */
+  .composer-fab {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    z-index: 40;
+    background: var(--color-bridge);
+    color: #fff;
+    border: none;
+    border-radius: 24px;
+    padding: 10px 18px;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: 'Source Sans 3', -apple-system, sans-serif;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+    transition: transform 0.15s, box-shadow 0.15s;
+  }
+  .composer-fab:hover {
+    transform: scale(1.05);
+    box-shadow: 0 6px 16px rgba(0,0,0,0.25);
+  }
+  .composer-fab:active {
+    transform: scale(0.97);
+  }
+  .composer-fab .fab-count {
+    display: inline-block;
+    background: rgba(255,255,255,0.25);
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 10px;
+    margin-left: 4px;
+  }
+  @keyframes fab-pulse {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.12); }
+    100% { transform: scale(1); }
+  }
+  .composer-fab.pulse {
+    animation: fab-pulse 0.4s ease;
+  }
+
+  /* ═══ Mobile overlay backdrop ═══ */
+  .composer-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.5);
+    z-index: 45;
+    transition: opacity 0.3s;
+  }
+  .composer-overlay.hidden { display: none; }
+
   .composer-panel {
     background: var(--color-earth-dark);
     color: #d4d0ca;
     border-radius: 6px;
     padding: 16px;
+  }
+  @media (max-width: 1023px) {
+    .composer-panel {
+      border-radius: 0;
+    }
   }
   .composer-panel .composer-header {
     display: flex;

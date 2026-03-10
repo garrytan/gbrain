@@ -7,6 +7,10 @@ import { Controller } from "@hotwired/stimulus"
 // When generateUrlValue is set, submit uses AJAX (stays on page,
 // auto-clears, adds to queue). Otherwise falls back to standard form submit.
 //
+// On mobile (<lg), the composer is a slide-up drawer triggered by
+// a floating action button (FAB). The FAB shows item count and
+// pulses when items are added.
+//
 // Targets:
 //   textarea   — the composition area (dark, monospace)
 //   count      — the "N items" badge in the header
@@ -15,6 +19,10 @@ import { Controller } from "@hotwired/stimulus"
 //   queue      — container for queued generation items
 //   toast      — container for toast notifications
 //   cluster    — all cluster cards (for keyboard navigation)
+//   sidebar    — the composer sidebar div (for drawer toggle)
+//   fab        — mobile floating action button
+//   fabCount   — count badge inside the FAB
+//   overlay    — backdrop overlay for mobile drawer
 export default class extends Controller {
   static values = {
     generateUrl: { type: String, default: "" }
@@ -22,7 +30,8 @@ export default class extends Controller {
 
   static targets = [
     "textarea", "count", "submitBtn", "outlineOnly",
-    "queue", "toast", "cluster"
+    "queue", "toast", "cluster",
+    "sidebar", "fab", "fabCount", "overlay"
   ]
 
   connect() {
@@ -34,6 +43,23 @@ export default class extends Controller {
 
   disconnect() {
     document.removeEventListener("keydown", this._handleKeydown)
+    // Ensure body scroll is restored if drawer was open
+    document.body.style.overflow = ""
+  }
+
+  // ─── Mobile Drawer ──────────────────────────────────────
+
+  toggleDrawer() {
+    if (!this.hasSidebarTarget) return
+
+    const isOpen = this.sidebarTarget.classList.toggle("composer-open")
+
+    if (this.hasOverlayTarget) {
+      this.overlayTarget.classList.toggle("hidden", !isOpen)
+    }
+
+    // Lock/unlock body scroll
+    document.body.style.overflow = isOpen ? "hidden" : ""
   }
 
   // ─── Cluster [+] Actions ───────────────────────────────
@@ -54,6 +80,7 @@ export default class extends Controller {
     this.appendToTextarea(block)
     this.updateCount()
     this.flashButton(btn)
+    this.pulseFab()
   }
 
   addSingle(event) {
@@ -65,6 +92,7 @@ export default class extends Controller {
     this.appendToTextarea(`${url}\n`)
     this.updateCount()
     this.flashButton(btn)
+    this.pulseFab()
   }
 
   clear() {
@@ -187,6 +215,7 @@ export default class extends Controller {
       case "k": this.navigateCluster(-1); event.preventDefault(); break
       case "a": this.addFocusedCluster(); event.preventDefault(); break
       case "g": this.submit(); event.preventDefault(); break
+      case "Escape": this.closeDrawer(); break
     }
   }
 
@@ -226,14 +255,7 @@ export default class extends Controller {
     // Show queue section
     if (this.hasQueueTarget) {
       this.queueTarget.style.display = ""
-      const itemHtml = `<div class="queue-item">
-        <span style="color: #16a34a;">&#10003;</span>
-        <a href="${this.escapeHtml(editUrl)}" target="_blank" rel="noopener">
-          ${this.escapeHtml(headline.length > 40 ? headline.substring(0, 40) + "..." : headline)}
-          <span style="font-size: 10px;">&#8599;</span>
-        </a>
-      </div>`
-      this.queueTarget.insertAdjacentHTML("beforeend", itemHtml)
+      this.queueTarget.insertAdjacentHTML("beforeend", this.renderQueueItem(item))
     }
 
     // Persist to sessionStorage
@@ -249,14 +271,7 @@ export default class extends Controller {
 
     this.queueTarget.style.display = ""
     for (const item of queue) {
-      const itemHtml = `<div class="queue-item">
-        <span style="color: #16a34a;">&#10003;</span>
-        <a href="${this.escapeHtml(item.editUrl)}" target="_blank" rel="noopener">
-          ${this.escapeHtml((item.headline || "Untitled").substring(0, 40))}
-          <span style="font-size: 10px;">&#8599;</span>
-        </a>
-      </div>`
-      this.queueTarget.insertAdjacentHTML("beforeend", itemHtml)
+      this.queueTarget.insertAdjacentHTML("beforeend", this.renderQueueItem(item))
     }
   }
 
@@ -297,11 +312,18 @@ export default class extends Controller {
   }
 
   updateCount() {
-    if (!this.hasCountTarget) return
+    if (!this.hasCountTarget && !this.hasFabCountTarget) return
     // Count URL lines (lines starting with http)
     const lines = this.textareaTarget.value.split("\n")
     const urlCount = lines.filter(l => l.startsWith("http")).length
-    this.countTarget.textContent = `${urlCount} item${urlCount !== 1 ? "s" : ""}`
+    const label = `${urlCount} item${urlCount !== 1 ? "s" : ""}`
+
+    if (this.hasCountTarget) {
+      this.countTarget.textContent = label
+    }
+    if (this.hasFabCountTarget) {
+      this.fabCountTarget.textContent = urlCount
+    }
   }
 
   autoResize() {
@@ -313,6 +335,29 @@ export default class extends Controller {
   flashButton(btn) {
     btn.classList.add("composer-added")
     setTimeout(() => btn.classList.remove("composer-added"), 600)
+  }
+
+  pulseFab() {
+    if (!this.hasFabTarget) return
+    this.fabTarget.classList.add("pulse")
+    setTimeout(() => this.fabTarget.classList.remove("pulse"), 600)
+  }
+
+  closeDrawer() {
+    if (!this.hasSidebarTarget) return
+    if (!this.sidebarTarget.classList.contains("composer-open")) return
+    this.toggleDrawer()
+  }
+
+  renderQueueItem({ editUrl, headline }) {
+    const displayHeadline = (headline || "Untitled").substring(0, 40)
+    return `<div class="queue-item">
+      <span style="color: #16a34a;">&#10003;</span>
+      <a href="${this.escapeHtml(editUrl)}" target="_blank" rel="noopener">
+        ${this.escapeHtml(displayHeadline)}${(headline || "").length > 40 ? "..." : ""}
+        <span style="font-size: 10px;">&#8599;</span>
+      </a>
+    </div>`
   }
 
   extractHeadline(prompt) {
