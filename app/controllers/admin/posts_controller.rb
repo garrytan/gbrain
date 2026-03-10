@@ -151,9 +151,15 @@ class Admin::PostsController < Admin::BaseController
   def generate_from_urls
     outline_only = params[:outline_only] == "1"
     post = PostCreationService.new(prompt: params[:prompt].to_s, author: current_user, outline_only: outline_only).create!
-    redirect_to edit_admin_post_path(post), notice: "Generation started — you'll see progress below."
+    respond_to do |format|
+      format.html { redirect_to edit_admin_post_path(post), notice: "Generation started — you'll see progress below." }
+      format.json { render json: { post_id: post.id, edit_url: edit_admin_post_url(post), title: post.title || "Untitled" } }
+    end
   rescue ArgumentError => e
-    redirect_back fallback_location: new_admin_post_path, alert: e.message
+    respond_to do |format|
+      format.html { redirect_back fallback_location: new_admin_post_path, alert: e.message }
+      format.json { render json: { error: e.message }, status: :unprocessable_entity }
+    end
   end
 
   def edit

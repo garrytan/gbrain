@@ -381,6 +381,11 @@ Rails.application.routes.draw do
         post :reingest_all
       end
     end
+    scope "story_finder", controller: "story_finder", as: "story_finder" do
+      get "/", action: :index
+      post "scan_all", action: :scan_all
+      get "scan_status", action: :scan_status
+    end
     resources :channels, only: [:index, :show, :edit, :update] do
       member do
         post :regenerate_summary

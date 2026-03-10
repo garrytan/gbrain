@@ -135,19 +135,10 @@ production:
     queue: low
     schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
 
-  # Story Finder news scan - 3x/day (6am, noon, 6pm PT)
-  # Searches Exa per channel, clusters with Sonnet, scores story pitches
-  news_scan_morning:
+  # Story Finder daily news scan - 6am PT
+  # Searches Exa per channel, clusters with Sonnet, scores story pitches.
+  # Sends Story Finder digest email to admins if clusters found.
+  news_scan_daily:
     class: NewsScanJob
     queue: low
     schedule: "0 14 * * *"  # 6am PT = 14:00 UTC
-
-  news_scan_midday:
-    class: NewsScanJob
-    queue: low
-    schedule: "0 20 * * *"  # 12pm PT = 20:00 UTC
-
-  news_scan_evening:
-    class: NewsScanJob
-    queue: low
-    schedule: "0 2 * * *"   # 6pm PT = 02:00 UTC next day

@@ -1,0 +1,192 @@
+require "test_helper"
+
+class Admin::StoryFinderControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @admin = users(:admin_user)
+    @channel = channels(:housing)
+    @channel2 = channels(:public_safety)
+    sign_in_as @admin
+  end
+
+  # ═══════════════════════════════════════════════════════════════
+  # Index
+  # ═══════════════════════════════════════════════════════════════
+
+  test "index renders with no scans" do
+    get admin_story_finder_path
+    assert_response :success
+    assert_match "Story Finder", response.body
+    assert_match "No scan results yet", response.body
+  end
+
+  test "index loads clusters across all channels" do
+    scan = create_cron_scan_with_clusters
+    get admin_story_finder_path
+    assert_response :success
+    assert_match "Housing Boom", response.body
+    assert_match "Crime Drop", response.body
+  end
+
+  test "index only shows cron scans (channel_id nil)" do
+    # Create a cron scan and a per-channel admin scan
+    cron_scan = create_cron_scan_with_clusters
+    channel_scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, channel: @channel)
+    article = channel_scan.news_scan_articles.create!(channel: @channel, url: "https://example.com/channel-only", title: "Channel Only")
+    channel_scan.news_scan_clusters.create!(
+      channel: @channel, headline: "Channel-Only Cluster", worthiness_score: 70,
+      article_ids: [article.id], why_interesting: "Only in channel scan"
+    )
+    channel_scan.update!(article_count: 1, cluster_count: 1)
+
+    get admin_story_finder_path
+    assert_response :success
+    # Cron scan clusters should show
+    assert_match "Housing Boom", response.body
+    # Per-channel scan's cluster should NOT show (it's selected via cron scan)
+    assert_no_match "Channel-Only Cluster", response.body
+  end
+
+  test "channel filter shows only that channels clusters" do
+    create_cron_scan_with_clusters
+    get admin_story_finder_path(channel_id: @channel.id)
+    assert_response :success
+    assert_match "Housing Boom", response.body
+    assert_no_match "Crime Drop", response.body
+  end
+
+  test "invalid channel_id filter is ignored gracefully" do
+    create_cron_scan_with_clusters
+    get admin_story_finder_path(channel_id: 999999)
+    assert_response :success
+    # All clusters should show (filter ignored)
+    assert_match "Housing Boom", response.body
+    assert_match "Crime Drop", response.body
+  end
+
+  test "scan_id selects specific scan" do
+    old_scan = create_cron_scan("Old Story", @channel, worthiness: 60)
+    new_scan = create_cron_scan("New Story", @channel, worthiness: 90)
+
+    get admin_story_finder_path(scan_id: old_scan.id)
+    assert_response :success
+    assert_match "Old Story", response.body
+    assert_no_match "New Story", response.body
+  end
+
+  test "invalid scan_id falls back to latest" do
+    create_cron_scan("Latest Story", @channel, worthiness: 80)
+
+    get admin_story_finder_path(scan_id: 999999)
+    assert_response :success
+    assert_match "Latest Story", response.body
+  end
+
+  test "new/developing badges are computed" do
+    # Create previous scan with a cluster
+    prev_scan = NewsScan.create!(status: "complete", started_at: 2.hours.ago, completed_at: 2.hours.ago, channel_id: nil)
+    prev_article = prev_scan.news_scan_articles.create!(channel: @channel, url: "https://example.com/old", title: "Old")
+    prev_scan.news_scan_clusters.create!(
+      channel: @channel, headline: "Previous Cluster", worthiness_score: 70,
+      article_ids: [prev_article.id], why_interesting: "Previous"
+    )
+    prev_scan.update!(article_count: 1, cluster_count: 1)
+
+    # Create current scan with overlapping article (developing) and new article
+    curr_scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, channel_id: nil)
+    # Reuse the same article ID for "developing"
+    curr_scan.news_scan_clusters.create!(
+      channel: @channel, headline: "Developing Story", worthiness_score: 80,
+      article_ids: [prev_article.id], why_interesting: "Developing"
+    )
+    new_article = curr_scan.news_scan_articles.create!(channel: @channel, url: "https://example.com/brand-new", title: "Brand New")
+    curr_scan.news_scan_clusters.create!(
+      channel: @channel, headline: "Brand New Story", worthiness_score: 85,
+      article_ids: [new_article.id], why_interesting: "Completely new"
+    )
+    curr_scan.update!(article_count: 2, cluster_count: 2)
+
+    get admin_story_finder_path
+    assert_response :success
+    assert_match "developing-badge", response.body
+    assert_match "new-badge", response.body
+  end
+
+  test "index requires admin" do
+    sign_out
+    sign_in_as users(:regular_user)
+    get admin_story_finder_path
+    assert_redirected_to root_path
+  end
+
+  # ═══════════════════════════════════════════════════════════════
+  # Scan All
+  # ═══════════════════════════════════════════════════════════════
+
+  test "scan_all enqueues NewsScanJob" do
+    assert_enqueued_with(job: NewsScanJob) do
+      post admin_story_finder_scan_all_path
+    end
+    assert_redirected_to admin_story_finder_path
+    assert_match "Scanning", flash[:notice]
+  end
+
+  test "scan_all rejects when scan already active" do
+    NewsScan.create!(status: "searching", started_at: Time.current, channel_id: nil)
+
+    assert_no_enqueued_jobs(only: NewsScanJob) do
+      post admin_story_finder_scan_all_path
+    end
+    assert_redirected_to admin_story_finder_path
+    assert_match "already in progress", flash[:alert]
+  end
+
+  # ═══════════════════════════════════════════════════════════════
+  # Scan Status
+  # ═══════════════════════════════════════════════════════════════
+
+  test "scan_status returns scanning when active" do
+    NewsScan.create!(status: "searching", started_at: Time.current, channel_id: nil)
+
+    get admin_story_finder_scan_status_path, as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "scanning", data["status"]
+    assert_equal 1, data["active_count"]
+  end
+
+  test "scan_status returns complete when no active scans" do
+    get admin_story_finder_scan_status_path, as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "complete", data["status"]
+  end
+
+  private
+
+  def create_cron_scan_with_clusters
+    scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, channel_id: nil)
+    a1 = scan.news_scan_articles.create!(channel: @channel, url: "https://example.com/housing", title: "Housing Article")
+    a2 = scan.news_scan_articles.create!(channel: @channel2, url: "https://example.com/crime", title: "Crime Article")
+    scan.news_scan_clusters.create!(
+      channel: @channel, headline: "Housing Boom", worthiness_score: 85,
+      article_ids: [a1.id], why_interesting: "Big housing news"
+    )
+    scan.news_scan_clusters.create!(
+      channel: @channel2, headline: "Crime Drop", worthiness_score: 72,
+      article_ids: [a2.id], why_interesting: "Crime stats down"
+    )
+    scan.update!(article_count: 2, cluster_count: 2)
+    scan
+  end
+
+  def create_cron_scan(headline, channel, worthiness: 70)
+    scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, channel_id: nil)
+    article = scan.news_scan_articles.create!(channel: channel, url: "https://example.com/#{headline.parameterize}", title: headline)
+    scan.news_scan_clusters.create!(
+      channel: channel, headline: headline, worthiness_score: worthiness,
+      article_ids: [article.id], why_interesting: "test"
+    )
+    scan.update!(article_count: 1, cluster_count: 1)
+    scan
+  end
+end

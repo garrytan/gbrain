@@ -32,6 +32,21 @@ class AdminMailer < ApplicationMailer
     )
   end
 
+  def story_finder_digest(scan)
+    @scan = scan
+    @total_count = scan.news_scan_clusters.visible.count
+    @clusters = scan.news_scan_clusters.visible.by_score.includes(:channel).limit(10)
+    @finder_url = admin_story_finder_url(scan_id: scan.id)
+
+    recipients = User.where(admin: true).where.not(email_address: "admin@garryslist.org").pluck(:email_address)
+    return if recipients.empty?
+
+    mail(
+      to: recipients,
+      subject: "Story Finder: #{@total_count} stories found (#{scan.created_at.strftime('%b %d')})"
+    )
+  end
+
   def weekly_knowledge_gaps(gaps, period_start:, period_end:)
     @gaps = gaps
     @period_start = period_start

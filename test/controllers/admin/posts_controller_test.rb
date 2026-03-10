@@ -2028,6 +2028,32 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # generate_from_urls JSON format (AJAX composer)
+  # ─────────────────────────────────────────────────────────
+
+  test "generate_from_urls JSON success returns post_id, edit_url, and title" do
+    prompt = "Write about housing https://example.com/article"
+    PostReingestJob.stubs(:perform_later)
+
+    post generate_from_urls_admin_posts_path, params: { prompt: prompt }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert data["post_id"].present?, "Response should include post_id"
+    assert data["edit_url"].present?, "Response should include edit_url"
+    assert data["title"].present?, "Response should include title"
+    assert_match %r{/admin/posts/.+/edit}, data["edit_url"]
+  end
+
+  test "generate_from_urls JSON error returns 422 with error message" do
+    post generate_from_urls_admin_posts_path, params: { prompt: "" }, as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert data["error"].present?, "Response should include error message"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Preview endpoint tests
   # ─────────────────────────────────────────────────────────
 

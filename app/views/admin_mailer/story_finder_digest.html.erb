@@ -1,0 +1,59 @@
+<h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #2F2C27;">Story Finder Digest</h2>
+<p style="margin: 0 0 24px; color: #7A7570; font-size: 14px;">
+  <%= @scan.created_at.strftime('%B %d, %Y %-I:%M%P') %>
+  &middot; <%= @scan.article_count || 0 %> articles
+  &middot; <%= @total_count %> clusters
+</p>
+
+<% if @clusters.any? %>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: center; color: #7A7570; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; width: 50px;">Score</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Story</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; width: 100px;">Channel</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @clusters.each do |cluster| %>
+        <tr style="border-bottom: 1px solid #E2DFDA;">
+          <td style="padding: 10px 12px; text-align: center;">
+            <% score_color = case cluster.worthiness_score
+                 when 80..100 then "#166534"
+                 when 50..79  then "#854d0e"
+                 else "#64748b"
+               end
+               score_bg = case cluster.worthiness_score
+                 when 80..100 then "#dcfce7"
+                 when 50..79  then "#fef9c3"
+                 else "#f1f5f9"
+               end %>
+            <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 700; background: <%= score_bg %>; color: <%= score_color %>;"><%= cluster.worthiness_score %></span>
+          </td>
+          <td style="padding: 10px 12px;">
+            <div style="color: #2F2C27; font-weight: 600; font-size: 14px; margin-bottom: 4px;"><%= cluster.headline %></div>
+            <% if cluster.why_interesting.present? %>
+              <div style="color: #7A7570; font-size: 13px; line-height: 1.4;"><%= cluster.why_interesting %></div>
+            <% end %>
+            <% if cluster.evidence_preview.present? %>
+              <div style="margin-top: 6px;">
+                <% Array(cluster.evidence_preview).first(3).each do |evidence| %>
+                  <div style="font-size: 12px; color: #5C8FB0; margin-bottom: 2px;">
+                    <a href="<%= evidence['url'] %>" style="color: #5C8FB0; text-decoration: none;"><%= evidence['title']&.truncate(60) || evidence['url'] %></a>
+                  </div>
+                <% end %>
+              </div>
+            <% end %>
+          </td>
+          <td style="padding: 10px 12px; color: #7A7570; font-size: 13px;"><%= cluster.channel&.display_name %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% else %>
+  <p style="color: #7A7570; font-size: 14px;">No clusters found in this scan.</p>
+<% end %>
+
+<p style="margin-top: 24px;">
+  <a href="<%= @finder_url %>" style="display: inline-block; padding: 10px 20px; background: #2F2C27; color: #fff; text-decoration: none; border-radius: 6px; font-size: 14px; font-weight: 500;">View in Story Finder &rarr;</a>
+</p>

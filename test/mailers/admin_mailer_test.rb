@@ -259,10 +259,67 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes text, "BART reliability issues"
   end
 
+  # ─── Story Finder digest ────────────────────────────
+
+  test "story_finder_digest sends to admins with correct subject" do
+    scan = create_scan_with_clusters
+    email = AdminMailer.story_finder_digest(scan)
+
+    admin_emails = User.where(admin: true).where.not(email_address: "admin@garryslist.org").pluck(:email_address)
+    assert_equal admin_emails.sort, email.to.sort
+    assert_includes email.subject, "Story Finder"
+    assert_includes email.subject, scan.created_at.strftime("%b %d")
+  end
+
+  test "story_finder_digest body includes cluster headlines and channels" do
+    scan = create_scan_with_clusters
+    email = AdminMailer.story_finder_digest(scan)
+    html = email.html_part.body.to_s
+
+    assert_includes html, "Housing Breakthrough"
+    assert_includes html, CGI.escapeHTML(channels(:housing).display_name)
+    assert_includes html, "85"
+    assert_includes html, "View in Story Finder"
+  end
+
+  test "story_finder_digest text part includes cluster headlines" do
+    scan = create_scan_with_clusters
+    email = AdminMailer.story_finder_digest(scan)
+    text = email.text_part.body.to_s
+
+    assert_includes text, "Housing Breakthrough"
+    assert_includes text, "85"
+    assert_includes text, "View in Story Finder"
+  end
+
+  test "story_finder_digest with no visible clusters still generates" do
+    scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, channel_id: nil)
+    scan.update!(article_count: 0, cluster_count: 0)
+
+    email = AdminMailer.story_finder_digest(scan)
+    html = email.html_part.body.to_s
+    assert_includes html, "No clusters found"
+  end
+
   # ─── List-Unsubscribe header absence ──────────────────
 
   test "new_applicant_screened does NOT include List-Unsubscribe header" do
     email = AdminMailer.new_applicant_screened(@user)
     assert_nil email["List-Unsubscribe"], "Transactional email should not have List-Unsubscribe"
+  end
+
+  private
+
+  def create_scan_with_clusters
+    channel = channels(:housing)
+    scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current, channel_id: nil)
+    article = scan.news_scan_articles.create!(channel: channel, url: "https://example.com/housing-breakthrough", title: "Housing Breakthrough")
+    scan.news_scan_clusters.create!(
+      channel: channel, headline: "Housing Breakthrough", worthiness_score: 85,
+      article_ids: [article.id], why_interesting: "Major housing policy shift",
+      evidence_preview: [{ "title" => "SF Housing Bill Passes", "url" => "https://example.com/bill" }]
+    )
+    scan.update!(article_count: 1, cluster_count: 1)
+    scan
   end
 end

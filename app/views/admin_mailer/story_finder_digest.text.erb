@@ -1,0 +1,13 @@
+Story Finder Digest
+<%= @scan.created_at.strftime('%B %d, %Y %-I:%M%P') %> · <%= @scan.article_count || 0 %> articles · <%= @total_count %> clusters
+
+<% @clusters.each do |cluster| %>
+[<%= cluster.worthiness_score %>] <%= cluster.headline %> (<%= cluster.channel&.display_name %>)
+<%= cluster.why_interesting %>
+<% Array(cluster.evidence_preview).first(3).each do |evidence| %>
+  - <%= evidence['title'] || evidence['url'] %>
+    <%= evidence['url'] %>
+<% end %>
+
+<% end %>
+View in Story Finder: <%= @finder_url %>

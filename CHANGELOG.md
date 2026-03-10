@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.18.0.0] - 2026-03-09
+
+### Added
+- **Top-level Story Finder** — New `/admin/story_finder` page aggregating news scan clusters across ALL channels, ranked by worthiness score. Scan selector pills, channel filter bar, New/Developing freshness badges, auto-expanded briefs for 80+ scores.
+- **AJAX multi-story composer** — Story composer stays on page after generating a post. Auto-clears textarea, shows queue of generated posts with edit links. Queue persists in sessionStorage across page reloads. Double-click prevention. Works on both `/admin/story_finder` and per-channel Story Finder pages.
+- **"Generate Top 3" button** — One-click auto-queues post generation for the top 3 visible clusters sequentially.
+- **Keyboard shortcuts** — `j`/`k` navigate clusters, `a` adds focused cluster to composer, `g` generates. Only active when no input is focused.
+- **Story Finder daily digest email** — `AdminMailer.story_finder_digest` sends score-coded cluster summary to admins after morning scan. Includes channel names, evidence URLs, and CTA link to Story Finder.
+- **Shared cluster card partial** — Extracted `_cluster_card.html.erb` for DRY rendering across Story Finder pages. Supports channel badges and freshness indicators.
+- **Shared Story Finder styles partial** — Extracted 188-line `<style>` block from channels/show into `_story_finder_styles.html.erb`.
+
+### Changed
+- **News scan reduced to 1x/day** — Removed midday and evening scans; morning 6am scan is sufficient. `CRON_MONITOR_INTERVAL` updated to 25h.
+- **`generate_from_urls` dual format** — Responds to both HTML (redirect) and JSON (API response with `post_id`, `edit_url`, `title`) for AJAX composer support.
+
 ## [1.17.2.0] - 2026-03-09
 
 ### Fixed

@@ -1,0 +1,172 @@
+<%= render "admin/shared/story_finder_styles" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6" data-controller="story-composer"
+     data-story-composer-generate-url-value="<%= generate_from_urls_admin_posts_path %>">
+  <%# ─── Header ─── %>
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Story Finder</h1>
+      <% if @selected_scan %>
+        <div class="text-xs text-muted">
+          <%= @selected_scan.created_at.strftime("%b %d %-I:%M%P") %> scan
+          &middot; <%= @selected_scan.article_count %> articles
+          &middot; <%= @clusters.visible.count %> clusters
+          <% if @selected_scan.error_message.present? %>
+            <span style="color: var(--color-bridge);" title="<%= @selected_scan.error_message %>">&middot; partial errors</span>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+    <div class="flex gap-2">
+      <% if @clusters.visible.count >= 3 %>
+        <button class="btn btn-tab" style="font-size: 12px; padding: 4px 12px;"
+                data-action="story-composer#generateTop3">
+          Generate Top 3
+        </button>
+      <% end %>
+      <div data-controller="poll-scan"
+           data-poll-scan-url-value="<%= admin_story_finder_scan_status_path %>"
+           data-poll-scan-active-value="<%= @active_scan.present? %>">
+        <span data-poll-scan-target="button">
+          <%= button_to "Scan All Channels", admin_story_finder_scan_all_path,
+                method: :post, class: "btn btn-primary",
+                style: "font-size: 12px; padding: 4px 12px;",
+                data: { turbo_confirm: "Run Exa scan for all channels? This makes real API calls." } %>
+        </span>
+        <span data-poll-scan-target="spinner" class="<%= @active_scan.present? ? '' : 'hidden' %>">
+          <span class="btn btn-primary" style="font-size: 12px; padding: 4px 12px; opacity: 0.7; pointer-events: none;">
+            <svg style="width: 14px; height: 14px; animation: spin 1s linear infinite; display: inline-block; vertical-align: middle; margin-right: 4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+            Scanning...
+          </span>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <%# ─── Scan Selector Pills ─── %>
+  <% if @recent_scans.any? %>
+    <div class="scan-selector">
+      <% @recent_scans.each do |scan| %>
+        <%= link_to admin_story_finder_path(scan_id: scan.id, channel_id: params[:channel_id]),
+              class: "scan-pill #{'active' if scan == @selected_scan}" do %>
+          <%= scan.created_at.strftime("%b %d %-I:%M%P") %> &middot; <%= scan.article_count || 0 %>a <%= scan.cluster_count || 0 %>c
+        <% end %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# ─── Channel Filter Bar ─── %>
+  <% if @channels.any? %>
+    <div class="channel-filter">
+      <%= link_to "All",
+            admin_story_finder_path(scan_id: params[:scan_id]),
+            class: params[:channel_id].blank? ? "active" : "" %>
+      <% @channels.each do |channel| %>
+        <%= link_to channel.display_name,
+              admin_story_finder_path(scan_id: params[:scan_id], channel_id: channel.id),
+              class: params[:channel_id].to_s == channel.id.to_s ? "active" : "" %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <% if @active_scan.present? && @clusters.none? %>
+    <%# Scanning in progress, no results yet %>
+    <div class="text-center py-12">
+      <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite; display: inline-block; margin-bottom: 8px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+      <p class="text-muted text-sm">Scanning all channels...</p>
+    </div>
+  <% elsif @selected_scan.nil? %>
+    <%# No scans yet %>
+    <div class="text-center py-12">
+      <p class="text-muted text-sm mb-4">No scan results yet. Run your first scan.</p>
+      <%= button_to "Scan All Channels", admin_story_finder_scan_all_path,
+            method: :post, class: "btn btn-primary" %>
+    </div>
+  <% else %>
+    <%# ─── Wire Room ─── %>
+    <div class="wire-room">
+      <%# ─── Wire Feed (Left) ─── %>
+      <div>
+        <%# Visible clusters %>
+        <% visible_clusters = @clusters.where(dismissed: false) %>
+        <% visible_clusters.each do |cluster| %>
+          <%
+            # Compute freshness badge
+            badge = nil
+            if @previous_article_id_sets.present?
+              current_ids = Set.new(cluster.article_ids || [])
+              has_overlap = @previous_article_id_sets.any? { |prev_ids| (current_ids & Set.new(prev_ids || [])).any? }
+              badge = has_overlap ? "developing" : "new"
+            elsif @previous_scan.nil?
+              badge = "new"
+            end
+          %>
+          <%= render "admin/shared/cluster_card",
+                cluster: cluster,
+                show_channel: true,
+                new_badge: badge %>
+        <% end %>
+
+        <% if visible_clusters.none? %>
+          <p class="text-muted text-sm py-4">No clusters for this filter.</p>
+        <% end %>
+
+        <%# Dismissed clusters (collapsed) %>
+        <% dismissed = @clusters.where(dismissed: true) %>
+        <% if dismissed.any? %>
+          <details class="mb-4">
+            <summary class="text-xs text-muted cursor-pointer" style="margin-bottom: 8px;">
+              <%= dismissed.count %> dismissed (score &lt; 40)
+            </summary>
+            <% dismissed.each do |cluster| %>
+              <div style="opacity: 0.65;">
+                <%= render "admin/shared/cluster_card", cluster: cluster, show_channel: true %>
+              </div>
+            <% end %>
+          </details>
+        <% end %>
+      </div>
+
+      <%# ─── Composer (Right Sticky Sidebar) ─── %>
+      <div class="composer-sidebar">
+        <div class="composer-panel">
+          <div class="composer-header">
+            <span>Story Brief <span class="composer-count" data-story-composer-target="count">0 items</span></span>
+            <button data-action="story-composer#clear" class="text-xs" style="color: var(--color-water); cursor: pointer;">clear</button>
+          </div>
+
+          <textarea name="prompt"
+                    class="composer-textarea"
+                    data-story-composer-target="textarea"
+                    placeholder="Click + on clusters or articles to add URLs here. Then write your editorial direction below the URLs."
+                    rows="12"></textarea>
+
+          <div class="flex items-center gap-2 mt-3">
+            <button type="button" class="btn btn-primary flex-1" style="font-size: 13px;"
+                    data-action="story-composer#submit"
+                    data-story-composer-target="submitBtn">
+              Generate Post &rarr;
+            </button>
+          </div>
+
+          <label class="flex items-center gap-2 mt-2" style="font-size: 11px; color: #9e9a94;">
+            <input type="checkbox" data-story-composer-target="outlineOnly" value="1">
+            Outline only
+          </label>
+
+          <%# Queue section %>
+          <div data-story-composer-target="queue" class="mt-4" style="display: none;">
+            <div style="font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--color-water); margin-bottom: 6px;">Queue</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="text-xs text-muted text-center mt-4" style="opacity: 0.5;">
+      j/k navigate &middot; a add &middot; g generate
+    </div>
+  <% end %>
+
+  <%# Toast container %>
+  <div data-story-composer-target="toast"></div>
+</div>

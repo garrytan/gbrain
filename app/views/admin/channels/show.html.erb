@@ -1,191 +1,4 @@
-<style>
-  /* Wire Room: newsroom-meets-editor aesthetic */
-  .wire-room { display: grid; grid-template-columns: 1fr; gap: 24px; }
-  @media (min-width: 1024px) { .wire-room { grid-template-columns: 1fr 340px; } }
-
-  /* Composer sidebar */
-  .composer-sidebar {
-    position: sticky;
-    top: 68px;
-    align-self: start;
-    max-height: calc(100vh - 84px);
-    overflow-y: auto;
-  }
-  .composer-panel {
-    background: var(--color-earth-dark);
-    color: #d4d0ca;
-    border-radius: 6px;
-    padding: 16px;
-  }
-  .composer-panel .composer-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 12px;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--color-water);
-  }
-  .composer-panel .composer-count {
-    background: var(--color-bridge);
-    color: #fff;
-    font-size: 10px;
-    padding: 2px 8px;
-    border-radius: 10px;
-    font-weight: 600;
-  }
-  .composer-textarea {
-    width: 100%;
-    min-height: 200px;
-    background: #1a1815;
-    color: #c9c5c0;
-    border: 1px solid #3a3730;
-    border-radius: 4px;
-    padding: 12px;
-    font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
-    font-size: 12px;
-    line-height: 1.6;
-    resize: none;
-    outline: none;
-  }
-  .composer-textarea:focus { border-color: var(--color-bridge); }
-  .composer-textarea::placeholder { color: #5a564f; }
-
-  /* Cluster cards */
-  .cluster-card {
-    border: 1px solid var(--color-fog-dark);
-    border-radius: 6px;
-    padding: 14px;
-    margin-bottom: 12px;
-    background: #fff;
-    transition: border-color 0.15s;
-  }
-  .cluster-card:hover { border-color: var(--color-water); }
-  .cluster-card .score-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 24px;
-    border-radius: 4px;
-    font-size: 12px;
-    font-weight: 700;
-    flex-shrink: 0;
-  }
-  .score-green { background: #dcfce7; color: #166534; }
-  .score-yellow { background: #fef9c3; color: #854d0e; }
-  .score-dim { background: #f1f5f9; color: #64748b; }
-  .score-hidden { background: #f1f0ee; color: #9e9a94; }
-
-  /* Add buttons */
-  .add-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border: 1px solid var(--color-fog-dark);
-    border-radius: 4px;
-    background: #fff;
-    color: var(--color-earth);
-    font-size: 16px;
-    cursor: pointer;
-    transition: all 0.15s;
-    flex-shrink: 0;
-    line-height: 1;
-  }
-  .add-btn:hover { background: var(--color-bridge); color: #fff; border-color: var(--color-bridge); }
-  .add-btn.composer-added { background: #166534; color: #fff; border-color: #166534; }
-
-  /* Evidence list */
-  .evidence-item {
-    font-size: 12px;
-    padding: 6px 0;
-    border-bottom: 1px solid var(--color-fog);
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .evidence-item:last-child { border-bottom: none; }
-  .evidence-domain { color: var(--color-water); font-size: 11px; }
-  .evidence-quote { color: var(--color-hills); font-style: italic; font-size: 11px; margin-top: 2px; }
-
-  /* Brief toggle */
-  .brief-toggle {
-    font-size: 12px;
-    color: var(--color-water);
-    cursor: pointer;
-    user-select: none;
-    margin-top: 8px;
-    display: inline-block;
-  }
-  .brief-toggle:hover { color: var(--color-earth); }
-  .brief-content {
-    font-size: 12px;
-    line-height: 1.6;
-    color: var(--color-earth-light);
-    margin-top: 8px;
-    padding: 10px;
-    background: var(--color-fog);
-    border-radius: 4px;
-    white-space: pre-wrap;
-  }
-
-  /* Article card (unclustered) */
-  .article-card {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--color-fog);
-  }
-  .article-card:last-child { border-bottom: none; }
-
-  /* Scan selector pills */
-  .scan-selector {
-    display: flex;
-    gap: 6px;
-    overflow-x: auto;
-    margin-bottom: 12px;
-    padding-bottom: 4px;
-    scrollbar-width: none;
-  }
-  .scan-selector::-webkit-scrollbar { display: none; }
-  .scan-pill {
-    display: inline-block;
-    font-size: 11px;
-    padding: 4px 10px;
-    border: 1px solid var(--color-fog-dark);
-    border-radius: 12px;
-    color: var(--color-water);
-    text-decoration: none;
-    white-space: nowrap;
-    transition: all 0.15s;
-    flex-shrink: 0;
-  }
-  .scan-pill:hover { border-color: var(--color-earth); color: var(--color-earth); }
-  .scan-pill.active {
-    background: var(--color-earth-dark);
-    color: #fff;
-    border-color: var(--color-earth-dark);
-  }
-
-  /* Tabs */
-  .channel-tabs { display: flex; gap: 0; border-bottom: 2px solid var(--color-fog); margin-bottom: 20px; }
-  .channel-tab {
-    padding: 8px 16px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--color-water);
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -2px;
-    transition: all 0.15s;
-  }
-  .channel-tab:hover { color: var(--color-earth); }
-  .channel-tab.active { color: var(--color-earth-dark); border-bottom-color: var(--color-earth-dark); }
-</style>
+<%= render "admin/shared/story_finder_styles" %>
 
 <div class="admin-panel min-h-screen p-4 md:p-6">
   <%# ─── Header ─── %>
@@ -279,7 +92,8 @@
   </div>
 
   <%# ─── Story Finder Tab ─── %>
-  <div data-tabs-target="panel" data-tabs-id="finder" data-controller="story-composer">
+  <div data-tabs-target="panel" data-tabs-id="finder" data-controller="story-composer"
+       data-story-composer-generate-url-value="<%= generate_from_urls_admin_posts_path %>">
     <% if @active_scan.present? %>
       <div class="text-center py-12">
         <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite; display: inline-block; margin-bottom: 8px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
@@ -320,62 +134,7 @@
           <%# Visible clusters %>
           <% visible_clusters = @clusters.where(dismissed: false) %>
           <% visible_clusters.each do |cluster| %>
-            <div class="cluster-card">
-              <div class="flex items-start justify-between gap-3 mb-2">
-                <div class="flex items-center gap-2">
-                  <span class="score-badge score-<%= cluster.score_color %>"><%= cluster.worthiness_score %></span>
-                  <div>
-                    <div class="font-medium text-sm"><%= cluster.headline %></div>
-                    <% if cluster.angle.present? %>
-                      <div class="text-xs text-muted"><%= cluster.angle %> &middot; <%= cluster.article_ids.length %> sources</div>
-                    <% end %>
-                  </div>
-                </div>
-                <button class="add-btn"
-                        data-action="story-composer#add"
-                        data-headline="<%= cluster.headline %>"
-                        data-urls="<%= cluster.article_urls.to_json %>"
-                        title="Add all URLs to composer">+</button>
-              </div>
-
-              <% if cluster.why_interesting.present? %>
-                <p class="text-xs" style="color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
-              <% end %>
-
-              <%# Evidence preview (deduplicated by URL) %>
-              <% if cluster.evidence_preview.present? %>
-                <div style="margin-bottom: 4px;">
-                  <% Array(cluster.evidence_preview).uniq { |e| e["url"] }.each do |evidence| %>
-                    <div class="evidence-item">
-                      <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
-                              data-action="story-composer#addSingle"
-                              data-url="<%= evidence['url'] %>"
-                              title="Add this URL">+</button>
-                      <div class="flex-1 min-w-0">
-                        <div class="text-xs font-medium" style="color: var(--color-earth);">
-                          <%= evidence["title"]&.truncate(80) %>
-                        </div>
-                        <div class="evidence-domain">
-                          <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
-                          <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
-                        </div>
-                        <% if evidence["key_quote"].present? %>
-                          <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
-                        <% end %>
-                      </div>
-                    </div>
-                  <% end %>
-                </div>
-              <% end %>
-
-              <%# LLM Brief toggle %>
-              <% if cluster.editorial_brief.present? %>
-                <details>
-                  <summary class="brief-toggle">&#9656; LLM Brief</summary>
-                  <div class="brief-content"><%= cluster.editorial_brief %></div>
-                </details>
-              <% end %>
-            </div>
+            <%= render "admin/shared/cluster_card", cluster: cluster %>
           <% end %>
 
           <%# Dismissed clusters (collapsed but fully interactive) %>
@@ -386,59 +145,8 @@
                 <%= dismissed.count %> dismissed (score &lt; 40)
               </summary>
               <% dismissed.each do |cluster| %>
-                <div class="cluster-card" style="opacity: 0.65;">
-                  <div class="flex items-start justify-between gap-3 mb-2">
-                    <div class="flex items-center gap-2">
-                      <span class="score-badge score-hidden"><%= cluster.worthiness_score %></span>
-                      <div>
-                        <div class="font-medium text-sm"><%= cluster.headline %></div>
-                        <% if cluster.angle.present? %>
-                          <div class="text-xs text-muted"><%= cluster.angle %> &middot; <%= cluster.article_ids.length %> sources</div>
-                        <% end %>
-                      </div>
-                    </div>
-                    <button class="add-btn"
-                            data-action="story-composer#add"
-                            data-headline="<%= cluster.headline %>"
-                            data-urls="<%= cluster.article_urls.to_json %>"
-                            title="Add all URLs to composer">+</button>
-                  </div>
-
-                  <% if cluster.why_interesting.present? %>
-                    <p class="text-xs" style="color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
-                  <% end %>
-
-                  <% if cluster.evidence_preview.present? %>
-                    <div style="margin-bottom: 4px;">
-                      <% Array(cluster.evidence_preview).uniq { |e| e["url"] }.each do |evidence| %>
-                        <div class="evidence-item">
-                          <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
-                                  data-action="story-composer#addSingle"
-                                  data-url="<%= evidence['url'] %>"
-                                  title="Add this URL">+</button>
-                          <div class="flex-1 min-w-0">
-                            <div class="text-xs font-medium" style="color: var(--color-earth);">
-                              <%= evidence["title"]&.truncate(80) %>
-                            </div>
-                            <div class="evidence-domain">
-                              <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
-                              <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
-                            </div>
-                            <% if evidence["key_quote"].present? %>
-                              <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
-                            <% end %>
-                          </div>
-                        </div>
-                      <% end %>
-                    </div>
-                  <% end %>
-
-                  <% if cluster.editorial_brief.present? %>
-                    <details>
-                      <summary class="brief-toggle">&#9656; LLM Brief</summary>
-                      <div class="brief-content"><%= cluster.editorial_brief %></div>
-                    </details>
-                  <% end %>
+                <div style="opacity: 0.65;">
+                  <%= render "admin/shared/cluster_card", cluster: cluster %>
                 </div>
               <% end %>
             </details>
@@ -476,24 +184,39 @@
           <div class="composer-panel">
             <div class="composer-header">
               <span>Story Brief <span class="composer-count" data-story-composer-target="count">0 items</span></span>
-              <button onclick="this.closest('[data-controller=story-composer]').querySelector('textarea').value=''; this.closest('[data-controller=story-composer]').querySelector('[data-story-composer-target=count]').textContent='0 items'" class="text-xs" style="color: var(--color-water); cursor: pointer;">clear</button>
+              <button data-action="story-composer#clear" class="text-xs" style="color: var(--color-water); cursor: pointer;">clear</button>
             </div>
 
-            <%= form_with url: generate_from_urls_admin_posts_path, method: :post, local: true do %>
-              <textarea name="prompt"
-                        class="composer-textarea"
-                        data-story-composer-target="textarea"
-                        placeholder="Click + on clusters or articles to add URLs here. Then write your editorial direction below the URLs."
-                        rows="12"></textarea>
-              <button type="submit" class="btn btn-primary w-full mt-3" style="font-size: 13px;">
+            <textarea name="prompt"
+                      class="composer-textarea"
+                      data-story-composer-target="textarea"
+                      placeholder="Click + on clusters or articles to add URLs here. Then write your editorial direction below the URLs."
+                      rows="12"></textarea>
+
+            <div class="flex items-center gap-2 mt-3">
+              <button type="button" class="btn btn-primary flex-1" style="font-size: 13px;"
+                      data-action="story-composer#submit"
+                      data-story-composer-target="submitBtn">
                 Generate Post &rarr;
               </button>
-            <% end %>
-          </div>
+            </div>
 
+            <label class="flex items-center gap-2 mt-2" style="font-size: 11px; color: #9e9a94;">
+              <input type="checkbox" data-story-composer-target="outlineOnly" value="1">
+              Outline only
+            </label>
+
+            <%# Queue section %>
+            <div data-story-composer-target="queue" class="mt-4" style="display: none;">
+              <div style="font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--color-water); margin-bottom: 6px;">Queue</div>
+            </div>
+          </div>
         </div>
       </div>
     <% end %>
+
+    <%# Toast container %>
+    <div data-story-composer-target="toast"></div>
   </div>
   </div><%# Close tabs controller wrapper %>
 </div>

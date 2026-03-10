@@ -92,6 +92,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ### Content Pipeline
 - [x] **Story Finder "search for more sources" on post edit page** — 3-provider progressive source finder with Groq clustering (v1.15.1.0). Perplexity + Exa + Captain in parallel with progressive rendering. Groq Llama 3.3 70B clusters results into editorial story angles (~1.2s). P50 < 5s total, first results at ~2s.
+- [ ] **Story Finder → Story assignment** — Let admins assign a cluster directly to an existing Story from the Story Finder page (dropdown or typeahead on each cluster card). Currently clusters generate standalone posts — linking them to Stories requires a separate admin step. **Files:** `_cluster_card.html.erb` (add assign UI), `admin/stories_controller.rb` (add assign endpoint), `NewsScanCluster` (add `story_id` column). **Effort:** M. **Depends on:** Story Finder top-level page shipped.
 - [ ] **Shared OpenAiCompatibleClient concern** — Extract common Net::HTTP + JSON pattern from GrokSearchService + GroqClusterService. Wait for 3rd consumer. **Effort:** S. **Priority:** P3.
 - [ ] **Migrate NewsScanClusteringService to Groq** — Replace Sonnet with Groq for 4x speed, 50x cost savings. Same ClusterBriefingTool schema. **Effort:** M. **Priority:** P2.
 - [ ] **Archive fallback for paywalled sites** — When Firecrawl fails on paywalled sites, try archive.is or archive.org/web as fallback.
