@@ -18,11 +18,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Bookmarked filter pill** — Inline with tier pills on pending review, filters to posts with admin bookmark notes.
 - **"New Post" button on published posts** — Quick access to `/admin/posts/new` from the published posts page.
 - **Voice & Context dropdowns on Generate with AI** — Select writing voice profile and article context when creating posts via AI generation. Defaults to auto-detect.
+- **X-style tweet cards** — Tier 2/3 tweets now render as white rounded cards with author header (avatar + display name + @handle), X logo, tweet body, date footer, and like counts — matching the look of real X/Twitter post cards.
+- **TweetAuthorAvatarService** — Downloads tweet author profile images from Twitter and re-hosts them on S3/CloudFront. Deduplicates by username across ContentSources. Uses `_bigger` suffix (73×73) for retina-crisp display at 40×40.
+- **Avatar backfill rake task** — `rake avatars:backfill_tweet_authors` for one-time backfill of existing tweet author avatars to S3.
 
 ### Changed
 - **Story Finder fullscreen layout** — Story Finder now uses the fullscreen admin layout with "Back to Admin" top bar, giving it full viewport width instead of being constrained by the sidebar. Added `content_for :fullscreen_scrollable` flag to allow scrolling in fullscreen mode while keeping other fullscreen pages (Inbox, Thread Designer) on `overflow: hidden`.
 - **Mobile-responsive composer** — On mobile (<1024px), the composer sidebar becomes a slide-up drawer triggered by a floating action button (FAB). FAB shows item count and pulses when items are added. Overlay backdrop locks body scroll while drawer is open. Escape key closes the drawer.
 - **DRY queue item rendering** — Extracted `renderQueueItem()` helper in `story_composer_controller.js`, replacing duplicated HTML in `addToQueue` and `restoreQueue`.
+- **Tweet card visual design** — Replaced gray `border-l-4 bg-gray-50` blockquote style with white `rounded-2xl border-gray-200` card design. Avatar with onerror fallback to black initial-letter circle.
+- **Pipeline stores author avatars** — `ThreadIngestionService` and `ContentBundleReingestService` now persist `author_profile_image_url` and call `TweetAuthorAvatarService` to re-host avatars on S3.
+- **CSS isolation for tweet cards** — Added `.prose .tweet-card` overrides to prevent prose styles from bleeding into card layout.
 
 ## [1.18.0.0] - 2026-03-09
 
@@ -34,10 +40,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Story Finder daily digest email** — `AdminMailer.story_finder_digest` sends score-coded cluster summary to admins after morning scan. Includes channel names, evidence URLs, and CTA link to Story Finder.
 - **Shared cluster card partial** — Extracted `_cluster_card.html.erb` for DRY rendering across Story Finder pages. Supports channel badges and freshness indicators.
 - **Shared Story Finder styles partial** — Extracted 188-line `<style>` block from channels/show into `_story_finder_styles.html.erb`.
+- **Three-tier tweet rendering** — Long tweets (>280 chars) auto-render as full-width styled blockquotes instead of Twitter widgets with "Show more" truncation. Tier 1 (<=280): Twitter widget. Tier 2 (281-3500): full-text blockquote with engagement stats. Tier 3 (>3500): sentence-boundary truncation with expand/collapse via `text_clamp_controller`.
+- **`{{blockquote:URL|text}}` embed syntax** — New editorial excerpt syntax for curating specific segments of very long tweets. `TweetBlockquoteRenderer` shares visual design with tier 2 via `render_tweet_aside`.
+- **EmbedRegistry** — Central registry for all `{{type:content}}` template embeds. DRYs 5 repetitive extract-placeholder-replace loops in `markdown_with_embeds` down to ~10 lines. Eliminates `@preloaded_tweets` global state hack — preloaded data now flows through extraction entries.
+- **Engagement stats in tweet blockquotes** — Likes from `ContentSource.metadata["public_metrics"]["like_count"]` displayed in attribution (formatted as "12.5K").
 
 ### Changed
 - **News scan reduced to 1x/day** — Removed midday and evening scans; morning 6am scan is sufficient. `CRON_MONITOR_INTERVAL` updated to 25h.
 - **`generate_from_urls` dual format** — Responds to both HTML (redirect) and JSON (API response with `post_id`, `edit_url`, `title`) for AJAX composer support.
+- **Prompt guidance updated** — `PostPromptBuilder` TWEET EMBEDS section now describes three-tier rendering and `{{blockquote:URL|text}}` syntax. HANDLING LONG TWEETS rewritten: full text is always visible, so LLM should never repeat tweet content.
+- **`strip_self_quotes` extended** — Pattern #4 strips `{{blockquote:URL|text}}` for @garrytan tweets.
+- **`UrlExtractor` extended** — Extracts URLs from `{{blockquote:URL|text}}` embeds.
+- **Eval judge updated** — `no_embed_repetition` criterion and scoring instructions updated for blockquote semantics. `long_tweet_continuation` threshold restored from 0.5 to 0.7.
 
 ## [1.17.2.0] - 2026-03-09
 

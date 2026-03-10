@@ -213,6 +213,29 @@
   max-height: 70vh;
 }
 
+/* Tweet card isolation — override .prose styles inside tweet cards.
+   Tailwind v4 base reset sets border-width: 0 on all elements, so we
+   must force the card border back with !important. */
+.prose .tweet-card {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+  border: 1px solid #cfd9de !important;
+  border-radius: 16px !important;
+  background: #fff !important;
+  overflow: hidden !important;
+}
+.prose .tweet-card p { margin-bottom: 0 !important; }
+.prose .tweet-card .tweet-card-body { font-size: 15px !important; line-height: 20px !important; color: #0f1419 !important; margin: 0 !important; }
+.prose .tweet-card .tweet-card-secondary { color: #536471 !important; }
+.prose .tweet-card .tweet-card-link { font-size: 14px !important; color: #1d9bf0 !important; background: none !important; border: none !important; padding: 0 !important; cursor: pointer !important; }
+.prose .tweet-card .tweet-card-link:hover { text-decoration: underline !important; }
+.prose .tweet-card a { color: inherit !important; text-decoration: none !important; }
+.prose .tweet-card a:hover { color: inherit !important; }
+.prose .tweet-card .tweet-quote-card {
+  border: 1px solid #cfd9de !important;
+  border-radius: 16px !important;
+  overflow: hidden !important;
+}
+
 @layer components {
   /* ═══════════════════════════════════════════════════════════════
      Admin Panel Base Styles

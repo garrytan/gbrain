@@ -35,7 +35,7 @@ class PostGenerationJudge
 
   CRITERIA = {
     no_embed_repetition: {
-      description: "Text around {{tweet:URL}} embeds does NOT repeat the tweet content. The embed shows the full tweet, so surrounding text should add context/analysis, not echo it.",
+      description: "Text around {{tweet:URL}} and {{blockquote:URL|text}} embeds does NOT repeat the tweet content. Long tweets auto-render as full blockquotes (no truncation), so surrounding text should add context/analysis, not echo it. For {{blockquote:URL|text}}, the quoted text is an intentional editorial citation — judge only the surrounding prose, not the quote itself.",
       weight: 0.15
     },
     uses_article_facts: {
@@ -347,8 +347,13 @@ class PostGenerationJudge
       ## SCORING INSTRUCTIONS (be precise):
 
       **1. no_embed_repetition** (0.0-1.0):
-      For each {{tweet:URL}} embed, look up the URL in TWEET CONTENT to see the tweet text.
+      For each {{tweet:URL}} or {{blockquote:URL|text}} embed, look up the URL in TWEET CONTENT to see the tweet text.
       Then check what the SURROUNDING TEXT (paragraph before/after) does with that content.
+
+      NOTE: Long tweets (>280 chars) auto-render as full-text blockquotes, so ALL tweet text is visible
+      to the reader — there is no "Show more" truncation. The surrounding text must add value beyond the tweet.
+      For {{blockquote:URL|text}} embeds, the quoted text is an intentional editorial citation — judge
+      only the surrounding prose, not the citation itself.
 
       KEY DISTINCTION — the surrounding text MUST reference the tweet's topic (that's the whole
       point of writing about it). What matters is WHETHER IT ADDS SOMETHING beyond what the tweet says:

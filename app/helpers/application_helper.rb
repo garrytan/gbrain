@@ -144,129 +144,40 @@ module ApplicationHelper
     @_markdown_sanitizer.sanitize(html, tags: MARKDOWN_SANITIZE_TAGS, attributes: MARKDOWN_SANITIZE_ATTRS)
   end
 
-  # Render markdown with tweet embeds and inline media
-  # Converts {{tweet:URL}} or {{tweet:URL|compact}} to Twitter/X embed blockquotes
-  # Converts {{media:ID}} to inline images or videos
-  # Converts {{excerpt:ID|text}} to styled cutout blocks
-  # Converts {{youtube:URL}} or {{youtube:VIDEO_ID}} to YouTube embeds
-  # Converts {{pdf:URL}} to PDF cards
+  # Render markdown with embed templates: {{tweet:URL}}, {{media:ID}}, {{excerpt:ID|text}},
+  # {{youtube:URL}}, {{pdf:URL}}. Uses EmbedRegistry to DRY the extract-placeholder-replace pipeline.
+  #
+  #   text → EmbedRegistry.extract_all → [protected_text, extractions]
+  #        → markdown(protected_text)
+  #        → EmbedRegistry.render_all(html, extractions) → final HTML
+  #
   def markdown_with_embeds(text, post: nil, bundle: nil)
     return "" if text.blank?
 
-    # Extract tweet placeholders
-    tweet_entries = []
-    protected = text.gsub(/\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+)(?:\|(\w+))?\}\}/) do |_match|
-      tweet_entries << { url: $1, mode: $2 }
-      "TWEET_EMBED_PLACEHOLDER_#{tweet_entries.length - 1}"
-    end
-
-    # Extract media placeholders
-    media_entries = []
-    protected = protected.gsub(/\{\{media:(\d+)(?:\|([^}]+))?\}\}/) do |_match|
-      media_entries << { id: $1.to_i, caption: $2 }
-      "MEDIA_EMBED_PLACEHOLDER_#{media_entries.length - 1}"
-    end
-
-    # Extract excerpt placeholders (optional third |speaker segment)
-    excerpt_entries = []
-    protected = protected.gsub(/\{\{excerpt:(\d+)\|(.+?)(?:\|([^}]+))?\}\}/) do |_match|
-      excerpt_entries << { article_id: $1.to_i, text: $2, speaker: $3&.strip }
-      "EXCERPT_EMBED_PLACEHOLDER_#{excerpt_entries.length - 1}"
-    end
-
-    # Extract YouTube placeholders - supports URL or video ID
-    youtube_entries = []
-    protected = protected.gsub(/\{\{youtube:([^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
-      youtube_entries << { url_or_id: $1.strip, caption: $2 }
-      "YOUTUBE_EMBED_PLACEHOLDER_#{youtube_entries.length - 1}"
-    end
-
-    # Extract PDF placeholders
-    pdf_entries = []
-    protected = protected.gsub(/\{\{pdf:(https?:\/\/[^}|]+)(?:\|([^}]+))?\}\}/) do |_match|
-      pdf_entries << { url: $1.strip, caption: $2 }
-      "PDF_EMBED_PLACEHOLDER_#{pdf_entries.length - 1}"
-    end
-
+    protected, extractions = EmbedRegistry.extract_all(text)
+    EmbedRegistry.preload(extractions, bundle: bundle)
     html = markdown(protected)
-
-    # Batch-preload tweet ContentSources to avoid N+1 queries
-    if tweet_entries.any?
-      tweet_ids = tweet_entries.filter_map { |e| e[:url][/status\/(\d+)/, 1] }
-      preloaded_tweets = ContentSource.where("metadata->>'tweet_id' IN (?)", tweet_ids)
-                                       .index_by { |cs| cs.metadata&.dig("tweet_id") }
-      TweetEmbedRenderer.instance_variable_set(:@preloaded_tweets, preloaded_tweets)
-    end
-
-    # Replace tweet placeholders
-    tweet_entries.each_with_index do |entry, idx|
-      compact = entry[:mode] == "compact"
-      embed_html = TweetEmbedRenderer.render(entry[:url], bundle: bundle, compact: compact)
-      placeholder = "TWEET_EMBED_PLACEHOLDER_#{idx}"
-      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
-      html = html.gsub(placeholder, embed_html)
-    end
-
-    # Clear preloaded tweets cache
-    TweetEmbedRenderer.instance_variable_set(:@preloaded_tweets, nil) if tweet_entries.any?
-
-    # Batch-preload media to avoid N+1 queries
-    preloaded_media = if media_entries.any?
-      ContentMedia.includes(:content_source).where(id: media_entries.map { |e| e[:id] }).index_by(&:id)
-    else
-      {}
-    end
-
-    # Replace media placeholders
-    media_entries.each_with_index do |entry, idx|
-      media = preloaded_media[entry[:id]]
-      if media
-        embed_html = InlineMediaRenderer.render(media, caption: entry[:caption])
-        placeholder = "MEDIA_EMBED_PLACEHOLDER_#{idx}"
-        html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
-        html = html.gsub(placeholder, embed_html)
-      end
-    end
-
-    # Replace excerpt placeholders
-    excerpt_entries.each_with_index do |entry, idx|
-      embed_html = ExcerptRenderer.render(entry[:text], article_id: entry[:article_id], speaker: entry[:speaker], post: post, bundle: bundle)
-      placeholder = "EXCERPT_EMBED_PLACEHOLDER_#{idx}"
-      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
-      html = html.gsub(placeholder, embed_html)
-    end
-
-    # Replace YouTube placeholders
-    youtube_entries.each_with_index do |entry, idx|
-      video_id = extract_youtube_video_id(entry[:url_or_id])
-      if video_id
-        youtube_content = find_youtube_content(video_id, bundle: bundle)
-        embed_html = if youtube_content
-          if youtube_content[:type] == :content_source
-            render_youtube_from_source(youtube_content[:record], caption: entry[:caption])
-          else
-            InlineMediaRenderer.render(youtube_content[:record], caption: entry[:caption])
-          end
-        else
-          # Fallback: render YouTube embed directly without stored metadata
-          render_youtube_fallback(video_id, caption: entry[:caption])
-        end
-        placeholder = "YOUTUBE_EMBED_PLACEHOLDER_#{idx}"
-        html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
-        html = html.gsub(placeholder, embed_html)
-      end
-    end
-
-    # Replace PDF placeholders
-    pdf_entries.each_with_index do |entry, idx|
-      embed_html = render_pdf_card(entry[:url], caption: entry[:caption])
-      placeholder = "PDF_EMBED_PLACEHOLDER_#{idx}"
-      html = html.gsub(/<p>\s*#{placeholder}\s*<\/p>/, embed_html)
-      html = html.gsub(placeholder, embed_html)
-    end
-
-    @needs_twitter_widgets = tweet_entries.any?
+    html = EmbedRegistry.render_all(html, extractions, bundle: bundle, post: post, context: self)
+    @needs_twitter_widgets = extractions.any? { |e| e[:handler][:needs_twitter_widgets] }
     html.html_safe
+  end
+
+  # Render a YouTube embed from an EmbedRegistry extraction entry.
+  # Delegates to existing YouTube helper methods.
+  def render_youtube_embed(entry, bundle: nil)
+    video_id = extract_youtube_video_id(entry[:url_or_id])
+    return nil unless video_id
+
+    youtube_content = find_youtube_content(video_id, bundle: bundle)
+    if youtube_content
+      if youtube_content[:type] == :content_source
+        render_youtube_from_source(youtube_content[:record], caption: entry[:caption])
+      else
+        InlineMediaRenderer.render(youtube_content[:record], caption: entry[:caption])
+      end
+    else
+      render_youtube_fallback(video_id, caption: entry[:caption])
+    end
   end
 
   # Extract video ID from URL or return as-is if already an ID

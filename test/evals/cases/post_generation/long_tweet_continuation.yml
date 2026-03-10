@@ -1,8 +1,9 @@
 name: long_tweet_continuation
 description: |
   Tests that when embedding a long tweet (>280 chars), the generated post
-  continues the thought immediately after the embed to surface content
-  hidden behind Twitter's "Show more" link.
+  adds analysis beyond the tweet content. The three-tier renderer auto-renders
+  long tweets as full blockquotes (no "Show more" truncation), so the LLM
+  should NOT repeat the tweet but should discuss the themes.
 
 # Create ephemeral bundle with a long tweet
 content:
@@ -23,24 +24,22 @@ expectations:
 
   - type: has_tldr
 
-  # Must embed the tweet
+  # Must embed the tweet (either {{tweet:}} or {{blockquote:}} syntax)
   - type: body_contains
     patterns:
-      - "{{tweet:"
+      - "/\\{\\{(?:tweet|blockquote):/i"
 
-  # After the embed, should continue with key points from the truncated portion
-  # The "10x voting power" and "control" points are hidden behind Show more
+  # Post should discuss the wealth tax / founder control themes
+  # (the full tweet is now visible, so the post adds analysis around it)
   - type: body_contains
     patterns:
-      - "/voting power|control|strip.*control|lose.*control/i"
+      - "/voting power|control|founder|wealth tax|liquidat/i"
 
-  # Quality check - specifically test that long tweets are handled well
-  # Note: uses_article_facts and attribution_accuracy are NOT scored for tweet-only bundles
-  # no_embed_repetition lowered to 0.5: this test expects body to CONTINUE the tweet's
-  # hidden content (voting power, control), which the judge can't fully distinguish from "repeating"
+  # Quality check - long tweets now render full text, so no_embed_repetition
+  # can use normal threshold (0.7) since the judge knows all text is visible
   - type: quality_check
     criteria:
-      no_embed_repetition: 0.5
+      no_embed_repetition: 0.7
       voice_fidelity: 0.6
       valid_structure: 0.8
     skip_if_no_articles:

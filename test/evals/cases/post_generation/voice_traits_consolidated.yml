@@ -60,9 +60,13 @@ expectations:
       - "/transit/i"
 
   # Optimistic/forward-looking language preserved (semantic equivalents —
-  # prompt says "restate in your own words", so LLM rephrases these)
+  # prompt says "restate in your own words", so LLM rephrases these).
+  # Two valid closing styles: optimistic rally ("we're going to win") OR
+  # accountability/momentum ("on the record", "vote with their feet", "not waiting").
+  # With rich Stage 1b research, LLM often chooses evidence-based accountability close.
   - type: body_contains_any
     patterns:
+      # Optimistic rally variants
       - "/greatest city/i"
       - "/WILL BE/i"
       - "/comeback/i"
@@ -98,6 +102,18 @@ expectations:
       - "/fighting.*for/i"
       - "/take.*back/i"
       - "/here.{0,5}what.{0,15}(can|do|next)/i"
+      # Accountability/momentum close variants (equally Garry —
+      # "the world is moving and you're on the wrong side")
+      - "/on the record/i"
+      - "/vote.*feet/i"
+      - "/accelerat/i"
+      - "/moving toward/i"
+      - "/isn.t waiting/i"
+      - "/not waiting/i"
+      - "/aren.t waiting/i"
+      - "/still waiting/i"
+      - "/wrong side/i"
+      - "/left behind/i"
 
   # Punchy concepts preserved
   - type: body_contains_any

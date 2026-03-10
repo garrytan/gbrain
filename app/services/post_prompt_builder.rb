@@ -163,7 +163,7 @@ class PostPromptBuilder
          - BAD: "New taxes being considered by city officials"
          - GOOD: "They promised relief. Now they're breaking the deal while downtown dies."
 
-      3. **TLDR**: 1-2 sentences, max 300 characters. Direct, specific, punchy.
+      3. **TLDR**: 1-2 sentences, max 280 characters (tweet-length). Direct, specific, punchy.
          - If longer than 20 words, use **bold** on the single most important phrase (5-10 words)
          - Example: "The UC Regents have finally admitted what parents knew all along: **the SAT ban was a mistake**."
 
@@ -261,11 +261,13 @@ class PostPromptBuilder
 
       **TWEET EMBEDS:**
       - Use `{{tweet:URL}}` for expanded mode or `{{tweet:URL|compact}}` for compact mode
+      - Use `{{blockquote:URL|relevant quote}}` to excerpt a specific segment of a very long tweet
       - **IF the outline has a Tweet Embed Plan section, you MUST use those exact URLs and modes**
       - Compact mode hides media cards - use when the tweet's image duplicates the featured image or another embed
       - For SHORT tweets (<280 chars): The embed shows full text, so don't repeat it
-      - For LONG tweets (marked as LONG in Available Tweets): The embed shows only ~200 chars
-      - **CRITICAL: DO NOT ECHO THE TWEET** - The embed displays the full tweet text. Your surrounding paragraphs must ADD context, analysis, or reaction - NOT repeat what the tweet says.
+      - For LONG tweets (281-3500 chars): `{{tweet:URL}}` auto-renders as a full blockquote showing ALL text — no "Show more" truncation. DO NOT repeat the tweet's content.
+      - For VERY LONG tweets (>3500 chars): `{{tweet:URL}}` auto-renders with expand/collapse. Use `{{blockquote:URL|text}}` ONLY to highlight a specific segment.
+      - **CRITICAL: DO NOT ECHO THE TWEET** - The embed displays the full tweet text (short or long). Your surrounding paragraphs must ADD context, analysis, or reaction - NOT repeat what the tweet says.
 
       **EMBED REPETITION - WHAT NOT TO DO:**
       BAD: "Garry said that 70% of billionaires will leave. {{tweet:URL}} As Garry noted, 70% will leave."
@@ -279,10 +281,11 @@ class PostPromptBuilder
       - Provide CONTEXT, ANALYSIS, or REACTION around the embed
 
       **HANDLING LONG TWEETS:**
-      When embedding a LONG tweet, readers see ~200 chars before "Show more". After the embed,
-      ADD NEW CONTEXT that the tweet doesn't contain — your analysis, supporting evidence, or
-      implications. Do NOT restate the tweet's remaining points. The reader can click "Show more"
-      to see the full tweet. Your job is to add value BEYOND what the tweet says.
+      Long tweets (>280 chars) now render as full-text blockquotes — NO "Show more" truncation.
+      The reader sees ALL the tweet text. So: DO NOT repeat or summarize the tweet. Instead,
+      add your analysis, supporting evidence, or implications BEYOND what the tweet says.
+      For very long tweets (>3500 chars), use `{{blockquote:URL|specific excerpt}}` only if
+      you need to highlight one specific part for editorial purposes.
 
       **WHICH TWEETS TO EMBED:**
       - **If outline has tweet_embeds planned, use those exact tweets and modes**
@@ -848,7 +851,7 @@ class PostPromptBuilder
       data[:is_long] = true if is_long
       data[:type] = "quote_tweet" if is_quote
       data[:type] = "reply" if is_reply && !is_quote
-      data[:embed_note] = "LONG — embed truncates at ~200 chars. See Source Content for full text." if is_long
+      data[:embed_note] = "LONG — renders as full blockquote automatically. Use {{blockquote:URL|text}} only to excerpt a specific segment." if is_long
 
       # Add age indicator for @garrytan tweets (helps LLM decide on embed usage)
       if username == "garrytan"
@@ -1544,6 +1547,7 @@ class PostPromptBuilder
       **NO SELF-QUOTING (HARD RULE):**
       - NEVER use `> ` markdown blockquotes for @garrytan's words — just write as regular prose
       - NEVER use `{{excerpt:ID|text|Garry Tan}}` — excerpt cutouts are for OTHER people's words
+      - NEVER use `{{blockquote:URL|text}}` for @garrytan's tweets — just write the argument directly
       - Blockquotes and excerpt cutouts exist for EXTERNAL voices: officials, journalists, experts
     VOICE
 

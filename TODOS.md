@@ -22,7 +22,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 ## P1: Should Do Soon
 
 ### Post Generation
-- [ ] **Long tweet embed redesign** — Instead of embedding long tweets (>280 chars) as `{{tweet:URL}}` iframes (which hide content behind "Show more"), blockquote the relevant segment and link to the original tweet. This fixes the `no_embed_repetition` contradiction where the body must repeat hidden tweet content to surface it for readers. Needs new `{{blockquote:URL|text}}` template syntax in `PostContentRenderer`, update to `PostPromptBuilder` embed guidance, and updated `long_tweet_continuation` eval case. **Files:** `app/helpers/post_content_helper.rb` (template renderer), `app/services/post_prompt_builder.rb` (embed guidance), `test/evals/cases/post_generation/long_tweet_continuation.yml`. **Depends on:** v3 prompt changes shipped and eval baseline established.
+- [x] **Long tweet embed redesign** — DONE (v1.18.0.0): Three-tier tweet rendering (<=280: widget, 281-3500: full blockquote, >3500: truncated + expand/collapse). EmbedRegistry refactor DRYs 5 extraction loops. New `{{blockquote:URL|text}}` syntax for editorial excerpts. Engagement stats in attribution. Updated prompt guidance and evals.
 
 ### X Thread Posting
 - [ ] **Auto-thread on post publish** — When a Post is published, automatically generate an XThread and schedule it. Add callback/job in `Post#publish!` that creates XThread + `XThreadDesignJob`, auto-schedules after generation completes. Admin can still review/edit before scheduled time. **Depends on:** X Thread v1 proven reliable with manual posting first.
@@ -131,6 +131,10 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Remove default_scope from ContentMedia and ContentBundleItem** — Replace with explicit named scopes. 50+ call sites to audit.
 
 ## P3: Nice to Have / Future
+
+### Embed System
+- [ ] **Apply EmbedRegistry to `markdown_with_chat_embeds`** — Same DRY refactor as `markdown_with_embeds`, ~30 min. Chat embeds currently use the old copy-paste extraction pattern. **Files:** `app/helpers/application_helper.rb` (chat embed method). **Depends on:** EmbedRegistry shipped (v1.18.0.0).
+- [ ] **Thread-aware tweet rendering** — Show "1/N" badge for tweets that are part of threads. Uses `ContentSource.conversation_id` and `parent_content_source_id` to detect thread membership. **Files:** `app/services/tweet_embed_renderer.rb` (`render_tweet_aside`). **Depends on:** Three-tier rendering shipped (v1.18.0.0).
 
 ### React Infrastructure
 - [ ] **Wire ReactMountErrorBoundary to error reporting service** — When Sentry/Honeybadger is added, update `componentDidCatch` in `app/javascript/react/shared/reactMount.tsx` to forward errors. Currently only logs to console.error which is invisible in prod without DevTools open.

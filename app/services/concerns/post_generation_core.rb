@@ -932,6 +932,12 @@ module PostGenerationCore
       ""
     end
 
+    # 4. Strip {{blockquote:URL|text}} for @garrytan tweets
+    body = body.gsub(/\{\{blockquote:https?:\/\/(?:twitter|x)\.com\/garrytan\/status\/\d+\|[^}]+\}\}\s*\n?/i) do
+      stripped_count += 1
+      ""
+    end
+
     if stripped_count > 0
       log_info "Stripped #{stripped_count} self-quote(s) (author quoting themselves)"
     end

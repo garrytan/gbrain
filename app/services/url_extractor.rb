@@ -13,11 +13,18 @@ class UrlExtractor
   # Captures: [0] = full URL, [1] = tweet ID
   TWEET_EMBED_PATTERN = /\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/(\d+))[^}]*\}\}/
 
+  # Matches {{blockquote:URL|text}} embeds in post bodies.
+  # Captures: [0] = full URL
+  BLOCKQUOTE_EMBED_PATTERN = /\{\{blockquote:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+)\|[^}]+\}\}/
+
   def self.extract(body, related_links = nil)
     urls = Set.new
 
     # Extract markdown links from body: [text](url)
     body&.scan(/\[.*?\]\((https?:\/\/[^\)]+)\)/)&.each { |m| urls << m[0] }
+
+    # Extract blockquote embed URLs: {{blockquote:URL|text}}
+    body&.scan(BLOCKQUOTE_EMBED_PATTERN)&.each { |m| urls << m[0] }
 
     # Extract from related_links array
     Array(related_links).each do |link|

@@ -741,6 +741,7 @@ class ThreadIngestionService
         author_bio: tweet_data.dig("author", "description"),
         author_followers: tweet_data.dig("author", "public_metrics", "followers_count"),
         author_verified: tweet_data.dig("author", "verified"),
+        author_profile_image_url: tweet_data.dig("author", "profile_image_url"),
         tweet_type: tweet_type,
         public_metrics: tweet_data["public_metrics"],
         in_reply_to_user_id: tweet_data["in_reply_to_user_id"],
@@ -749,6 +750,15 @@ class ThreadIngestionService
     )
 
     log "    [ContentSource:#{tweet_source.id}] Created tweet @#{author_username}"
+
+    # Download and re-host author avatar on S3
+    if tweet_data.dig("author", "profile_image_url").present?
+      TweetAuthorAvatarService.download_and_store(
+        username: author_username,
+        url: tweet_data.dig("author", "profile_image_url"),
+        content_source: tweet_source
+      )
+    end
 
     # Cache to XPost
     XPost.retrieve_from_data(tweet_data)

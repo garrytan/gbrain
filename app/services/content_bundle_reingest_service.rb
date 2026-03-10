@@ -153,10 +153,20 @@ class ContentBundleReingestService
       metadata: source.metadata.merge(
         "author_username" => author_username,
         "author_id" => fresh_data["author_id"],
+        "author_profile_image_url" => fresh_data.dig("author", "profile_image_url"),
         "public_metrics" => fresh_data["public_metrics"],
         "refreshed_at" => Time.current.iso8601
       )
     )
+
+    # Download/refresh author avatar on S3
+    if fresh_data.dig("author", "profile_image_url").present? && source.metadata["author_avatar_cdn_url"].blank?
+      TweetAuthorAvatarService.download_and_store(
+        username: author_username,
+        url: fresh_data.dig("author", "profile_image_url"),
+        content_source: source
+      )
+    end
 
     if content_changed
       log "    Content updated"
