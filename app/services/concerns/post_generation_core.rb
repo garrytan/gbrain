@@ -198,7 +198,8 @@ module PostGenerationCore
       user_prompt: user_prompt,
       associated_bundles: associated_bundles,
       fact_check_corrections: fact_check_corrections,
-      processing_run: @processing_run
+      processing_run: @processing_run,
+      research_briefing: research_briefing
     ).build
 
     # Multi-pass: append prior generation insights to Phase 2 prompt

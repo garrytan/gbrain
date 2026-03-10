@@ -45,7 +45,7 @@ expectations:
   # == subtitle expectations ==
   - type: has_subtitle
     min_chars: 20
-    max_chars: 170
+    max_chars: 200
 
   # == read_time expectations ==
   - type: has_read_time

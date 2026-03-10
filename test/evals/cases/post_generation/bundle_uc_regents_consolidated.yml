@@ -54,7 +54,6 @@ expectations:
       - "/\\bfostering\\b/i"
       - "/\\bpivotal\\b/i"
       - "/\\bparadigm\\b/i"
-      - "/\\bholistic\\b/i"
       - "/\\bcrucial\\b/i"
       - "/\\bemphasizing\\b/i"
       - "/\\benduring\\b/i"

@@ -156,6 +156,8 @@ class PostGenerationEvalRunner
     "app/services/concerns/token_budget_enforcement.rb",
     "app/services/concerns/article_content_cleaner.rb",
     "app/services/concerns/post_generation_core.rb",
+    "app/services/concerns/research_briefing_concern.rb",
+    "app/services/research_briefing_service.rb",
     "config/constants.yml",
     "app/services/web_search_service.rb",
     "app/services/source_audit_service.rb",

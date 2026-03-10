@@ -4,11 +4,12 @@ class PostPromptBuilder
   include GarryVoiceConcern
   include VoicePromptConcern
   include ArticleContentCleaner
+  include ResearchBriefingConcern
 
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
   ARTICLE_ROLES = %w[linked_article rag_discovered].freeze
 
-  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil)
+  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil)
     @bundle = bundle
     @research = research || {}
     @outline = outline
@@ -16,6 +17,7 @@ class PostPromptBuilder
     @associated_bundles = associated_bundles || []
     @processing_run = processing_run
     @fact_check_corrections = fact_check_corrections
+    @research_briefing = research_briefing
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
   end
@@ -1314,7 +1316,15 @@ class PostPromptBuilder
   end
 
   # Format research context from PostResearchService
+  # Prefers structured briefing (Phase 1b) when available; falls back to flat format.
   def format_research_context
+    briefing_output = format_research_briefing
+    if briefing_output.present?
+      Rails.logger.info "[PostPromptBuilder] Phase 2 context: using structured briefing format"
+      return briefing_output
+    end
+    Rails.logger.info "[PostPromptBuilder] Phase 2 context: falling back to flat research format" if @research_briefing.present?
+
     return "" if @research.blank? || (@research[:prior_takes].blank? && @research[:related_context].blank? && @research[:key_facts].blank?)
 
     parts = ["## Research Context (from Phase 1)", ""]
