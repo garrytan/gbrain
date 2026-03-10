@@ -15,5 +15,5 @@ fly deploy
 **Test in Twitter/X in-app browser:**
 1. Create a spare X account (don't use your real name; make the username a random string of letters and numbers)
 2. Lock it down: Profile pic (left side) -> Settings And Privacy -> Privacy and Safety -> Audience and Tagging -> Protect your posts + Protect your videos
-3. Post a tweet that includes `www.garryslist.dev` (this URL points at the Fly staging app)
+3. Post a tweet that includes `garryslist.dev` (this URL points at the Fly staging app)
 4. Tap the link in your post — it opens in X's in-app browser
