@@ -12,6 +12,12 @@
 #   │ Research → Write →  │  ──→   │ Compare → Research → │
 #   │ Source Audit        │  new   │ Write → Source Audit │
 #   └─────────────────────┘  job   └─────────────────────┘
+#                                          │
+#                                          ▼
+#                                   ┌─────────────────────┐
+#                                   │ Auto Fact-Check      │
+#                                   │ (after final pass)   │
+#                                   └─────────────────────┘
 #
 # Includes ProcessingRun tracking, timeout, and error recovery so
 # posts don't get stuck in "generating" state if the worker dies.
@@ -22,6 +28,7 @@
 #
 class PostRegenerationJob < ApplicationJob
   include AsyncStateSafetyNet
+  include AutoFactCheckable
   include ProcessingRunnable
   include VerboseLogging
 
@@ -92,6 +99,9 @@ class PostRegenerationJob < ApplicationJob
 
     # Chain: enqueue Part B (MEGA) after Part A (LFG) succeeds
     enqueue_chain_part_b! if @chain_next == :mega
+
+    # Auto fact-check after final regeneration (skip Part A of LFG→MEGA chain)
+    enqueue_auto_fact_check! unless @chain_next == :mega
 
   rescue JobTimeout => e
     log "PostRegenerationJob timed out for Post##{@post&.id} (thinking_mode: #{@thinking_mode})"

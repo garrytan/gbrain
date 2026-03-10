@@ -85,11 +85,22 @@ class PostReingestJobTest < ActiveJob::TestCase
     PostReingestJob.define_method(:step_1_process_pending, original_step_1) if original_step_1
   end
 
-  test "perform sets generation_status to generated on success" do
+  test "perform sets generation_status to generated on success when no body" do
     PostReingestJob.perform_now(@post.id)
 
     @post.reload
     assert_equal "generated", @post.generation_status
+  end
+
+  test "perform enqueues FactCheckJob on success when body present" do
+    @post.update!(structured_content: { "body" => "San Francisco voted 8-3 on housing policy." })
+
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "fact_checking", @post.generation_status
+    assert_equal "fact_checking", @post.async_job_type
+    assert_enqueued_jobs 1, only: FactCheckJob
   end
 
   test "perform enqueues GenerateFeaturedImageJob when post has no featured image" do
@@ -700,5 +711,34 @@ class PostReingestJobTest < ActiveJob::TestCase
     run = ProcessingRun.where(post: post).last
     assert_not_nil run, "Should create a ProcessingRun record"
     assert_equal "PostReingestJob", run.job_type
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # AUTO FACT-CHECK
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "does not enqueue FactCheckJob when chain_next mega" do
+    @post.update!(
+      async_job_type: "lfg_mega_reingest_a",
+      structured_content: { "body" => "San Francisco voted 8-3 on housing policy." }
+    )
+
+    PostReingestJob.perform_now(@post.id, thinking_mode: "max_thinking", chain_next: :mega)
+
+    assert_enqueued_jobs 0, only: FactCheckJob
+  end
+
+  test "auto fact-check enqueue failure is non-fatal" do
+    @post.update!(structured_content: { "body" => "San Francisco voted 8-3 on housing policy." })
+
+    FactCheckJob.stubs(:perform_later).raises(StandardError, "Queue unavailable")
+
+    # Should not raise — enqueue failure is rescued
+    PostReingestJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "generated", @post.generation_status
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
   end
 end

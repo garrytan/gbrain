@@ -28,6 +28,7 @@
 #
 class PostReingestJob < ApplicationJob
   include AsyncStateSafetyNet
+  include AutoFactCheckable
   include GracefulShutdown
   include ProcessingRunnable
   include ParallelContentProcessor
@@ -117,6 +118,7 @@ class PostReingestJob < ApplicationJob
                    async_job_type: nil, async_job_started_at: nil)
     @bundle.embed_from_post!
 
+    @post.reload
     @post.enqueue_featured_image_generation
 
     # Mark run as complete
@@ -124,6 +126,9 @@ class PostReingestJob < ApplicationJob
 
     # Chain: enqueue Part B (MEGA) after Part A reingest succeeds
     enqueue_chain_part_b! if @chain_next == :mega
+
+    # Auto fact-check after final reingest (skip Part A of LFG→MEGA chain)
+    enqueue_auto_fact_check! unless @chain_next == :mega
 
   rescue JobTimeout => e
     handle_overall_timeout(e)

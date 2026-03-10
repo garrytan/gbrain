@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.18.2.0] - 2026-03-10
+
+### Added
+- **Auto fact-check after regeneration** — FactCheckJob automatically enqueues after every final regeneration pass (PostRegenerationJob and PostReingestJob). Skips intermediate LFG→MEGA Part A passes. Non-fatal: enqueue failure leaves post in "generated" state for manual fact-check.
+- **AutoFactCheckable concern** — Shared concern extracted for DRY enqueue logic across both job types.
+
 ## [1.18.1.0] - 2026-03-10
 
 ### Changed

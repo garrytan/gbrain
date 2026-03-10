@@ -286,18 +286,23 @@ class PostRegenerationJobTest < ActiveJob::TestCase
     assert_enqueued_jobs 0, only: PostRegenerationJob
   end
 
-  test "chain_next nil does not enqueue Part B" do
-    # Start with no async_job_type so we can verify it stays nil
-    @post.update!(async_job_type: nil, async_job_started_at: nil)
+  test "chain_next nil does not enqueue Part B but enqueues FactCheckJob" do
+    @post.update!(
+      async_job_type: nil,
+      async_job_started_at: nil,
+      structured_content: { "body" => "San Francisco voted 8-3 on housing policy." }
+    )
 
     PostRegenerationJob.perform_now(@post.id)
 
     # No Part B enqueued
     assert_enqueued_jobs 0, only: PostRegenerationJob
 
+    # FactCheckJob enqueued instead
+    assert_enqueued_jobs 1, only: FactCheckJob
+
     @post.reload
-    assert_nil @post.async_job_type
-    assert_nil @post.async_job_started_at
+    assert_equal "fact_checking", @post.async_job_type
   end
 
   test "chain_next mega stores chain_next in ProcessingRun metadata" do
@@ -306,5 +311,68 @@ class PostRegenerationJobTest < ActiveJob::TestCase
 
     run = ProcessingRun.where(post: @post).last
     assert_equal "mega", run.metadata["chain_next"]
+  end
+
+  test "chain_next mega does not enqueue FactCheckJob" do
+    @post.update!(
+      async_job_type: "lfg_mega_regen_a",
+      structured_content: { "body" => "San Francisco voted 8-3 on housing policy." }
+    )
+
+    PostRegenerationJob.perform_now(@post.id, thinking_mode: "max_thinking", chain_next: :mega)
+
+    assert_enqueued_jobs 0, only: FactCheckJob
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # AUTO FACT-CHECK
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "enqueues FactCheckJob after successful regeneration" do
+    @post.update!(structured_content: { "body" => "San Francisco voted 8-3 on housing policy." })
+
+    assert_enqueued_with(job: FactCheckJob, args: [@post.id, { previous_status: "generated" }]) do
+      PostRegenerationJob.perform_now(@post.id)
+    end
+
+    @post.reload
+    assert_equal "fact_checking", @post.generation_status
+    assert_equal "fact_checking", @post.async_job_type
+    assert_not_nil @post.async_job_started_at
+  end
+
+  test "does not enqueue FactCheckJob when post has no body" do
+    @post.update!(structured_content: {})
+
+    assert_no_enqueued_jobs(only: FactCheckJob) do
+      PostRegenerationJob.perform_now(@post.id)
+    end
+  end
+
+  test "does not enqueue FactCheckJob on regeneration failure" do
+    @post.update!(structured_content: { "body" => "Some content" })
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.stubs(:regenerate!).raises(StandardError, "LLM error")
+
+    assert_raises StandardError do
+      PostRegenerationJob.perform_now(@post.id)
+    end
+
+    assert_enqueued_jobs 0, only: FactCheckJob
+  end
+
+  test "auto fact-check enqueue failure is non-fatal" do
+    @post.update!(structured_content: { "body" => "San Francisco voted 8-3 on housing policy." })
+
+    # Make FactCheckJob.perform_later raise
+    FactCheckJob.stubs(:perform_later).raises(StandardError, "Queue unavailable")
+
+    # Should not raise — enqueue failure is rescued
+    PostRegenerationJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "generated", @post.generation_status
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
   end
 end
