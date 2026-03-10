@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.18.3.1] - 2026-03-10
+
+### Fixed
+- **Dev toolbar and navbar positioning** — Reverted Jamie's PR #425 `fixed` positioning on the dev toolbar and navbar back to normal document flow. The `fixed` positioning removed elements from document flow, causing the dev toolbar to overlap the navbar and hiding the AdminBar on post pages. The actual iOS Safari fix (removing `overflow-x: hidden` from body) was already applied in that PR's CSS changes.
+
+### Added
+- **Layout regression e2e tests** — Three new Playwright tests verify: dev toolbar doesn't overlap navbar, page content isn't hidden behind navbar, and AdminBar is visible on post pages. Prevents future positioning regressions.
+
 ## [1.18.3.0] - 2026-03-10
 
 ### Fixed

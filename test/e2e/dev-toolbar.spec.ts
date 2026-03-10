@@ -117,3 +117,53 @@ test.describe('Dev toolbar', () => {
     await expect(page.locator('nav').getByRole('link', { name: 'Admin' })).not.toBeVisible();
   });
 });
+
+// ─── Layout regression tests ────────────────────────────────────────
+// These catch the bug from PR #425 where fixed positioning hid the
+// AdminBar and overlapped the dev toolbar with the navbar.
+
+test.describe('Dev toolbar layout', () => {
+  test('dev toolbar does not overlap navbar', async ({ page }) => {
+    await page.goto('/');
+    const toolbar = page.locator('[data-testid="dev-toolbar"]');
+    const nav = page.locator('nav');
+
+    const toolbarBox = await toolbar.boundingBox();
+    const navBox = await nav.boundingBox();
+
+    // Navbar top should be at or below toolbar bottom (no overlap)
+    expect(navBox!.y).toBeGreaterThanOrEqual(toolbarBox!.y + toolbarBox!.height - 1);
+  });
+
+  test('page content is not hidden behind toolbar or navbar', async ({ page }) => {
+    await page.goto('/');
+    const nav = page.locator('nav');
+    const main = page.locator('main');
+
+    const navBox = await nav.boundingBox();
+    const mainBox = await main.boundingBox();
+
+    // Main content top should be at or below navbar bottom
+    expect(mainBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height - 1);
+  });
+
+  test('admin bar visible on post page and not hidden behind navbar', async ({ page }) => {
+    await page.goto('/');
+    await selectAdmin(page, ADMIN_EMAIL);
+
+    await page.goto('/posts/published-test-post');
+
+    const adminBar = page.locator('[data-react-component="AdminBar"]');
+    await expect(adminBar).toHaveAttribute('data-react-mounted', 'true', { timeout: 10000 });
+
+    // AdminBar should be visible (not hidden behind navbar)
+    await expect(adminBar).toBeVisible();
+    const adminBarBox = await adminBar.boundingBox();
+    expect(adminBarBox!.height).toBeGreaterThan(0);
+
+    // AdminBar bottom should be above navbar top (no overlap)
+    const nav = page.locator('nav');
+    const navBox = await nav.boundingBox();
+    expect(adminBarBox!.y + adminBarBox!.height).toBeLessThanOrEqual(navBox!.y + 1);
+  });
+});

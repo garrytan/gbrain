@@ -125,7 +125,7 @@
     <% if current_user&.admin? && @post.present? %>
       <%= render "admin/posts/admin_bar", post: @post %>
     <% end %>
-    <%= render "shared/navbar", dev_toolbar: dev_toolbar? %>
+    <%= render "shared/navbar" %>
 
 
     <main class="overflow-x-hidden">
