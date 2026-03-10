@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.18.1.0] - 2026-03-10
 
+### Added
+- **Server-side pending review filters** — Tier (Quick/LFG/MEGA/LFG→MEGA) and Bookmarked filter pills now filter ALL pending posts via SQL, not just the current page. Proper pagination across filtered results. URL reflects filter state.
+- **Cached `generation_tier` column** — Denormalized from processing run metadata onto the posts table. Backfilled on migration, auto-updated on processing run completion. Eliminates N+1 queries for tier filtering.
+- **Bookmarked filter pill** — Inline with tier pills on pending review, filters to posts with admin bookmark notes.
+- **"New Post" button on published posts** — Quick access to `/admin/posts/new` from the published posts page.
+- **Voice & Context dropdowns on Generate with AI** — Select writing voice profile and article context when creating posts via AI generation. Defaults to auto-detect.
+
 ### Changed
 - **Story Finder fullscreen layout** — Story Finder now uses the fullscreen admin layout with "Back to Admin" top bar, giving it full viewport width instead of being constrained by the sidebar. Added `content_for :fullscreen_scrollable` flag to allow scrolling in fullscreen mode while keeping other fullscreen pages (Inbox, Thread Designer) on `overflow: hidden`.
 - **Mobile-responsive composer** — On mobile (<1024px), the composer sidebar becomes a slide-up drawer triggered by a floating action button (FAB). FAB shows item count and pulses when items are added. Overlay backdrop locks body scroll while drawer is open. Escape key closes the drawer.

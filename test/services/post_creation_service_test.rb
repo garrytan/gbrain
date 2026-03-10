@@ -248,4 +248,30 @@ class PostCreationServiceTest < ActiveSupport::TestCase
 
     assert_equal "failed", post.generation_status
   end
+
+  test "creates post with writing_voice when provided" do
+    voice = WritingVoice.create!(
+      name: "Test Voice", status: :active, is_primary: false, user: @author,
+      voice_dna: { "core_energy" => "analytical", "tonal_signature" => "direct", "rhythm" => "varied" }
+    )
+
+    post = PostCreationService.new(prompt: "Write about housing", author: @author, writing_voice: voice).create!
+
+    assert_equal voice, post.writing_voice
+  end
+
+  test "creates post with writing_context when provided" do
+    ctx = WritingContext.create!(name: "test_svc", slug: "test_svc", description: "Test", is_global: true, position: 99)
+
+    post = PostCreationService.new(prompt: "Write about housing", author: @author, writing_context: ctx).create!
+
+    assert_equal ctx, post.writing_context
+  end
+
+  test "creates post without voice and context when not provided" do
+    post = PostCreationService.new(prompt: "Write about housing", author: @author).create!
+
+    assert_nil post.writing_voice
+    assert_nil post.writing_context
+  end
 end

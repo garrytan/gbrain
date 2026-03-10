@@ -206,7 +206,8 @@ CREATE TABLE public.posts (
     research_briefing jsonb,
     draft_reviewer_ids jsonb DEFAULT '[]'::jsonb,
     writing_voice_id bigint,
-    writing_context_id bigint
+    writing_context_id bigint,
+    generation_tier character varying
 );
 
 
@@ -7907,6 +7908,13 @@ CREATE INDEX index_posts_on_generation_status ON public.posts USING btree (gener
 
 
 --
+-- Name: index_posts_on_generation_tier; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_generation_tier ON public.posts USING btree (generation_tier);
+
+
+--
 -- Name: index_posts_on_publish_at_drafts; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10369,6 +10377,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260310055208'),
 ('20260309025720'),
 ('20260308203451'),
 ('20260308200003'),

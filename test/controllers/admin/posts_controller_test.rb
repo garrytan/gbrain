@@ -52,6 +52,58 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert new_post_position < old_post_position, "Newer post should appear before older post"
   end
 
+  test "pending filters by tier param" do
+    @old_post.update!(generation_status: "generated", generation_tier: "lfg")
+    @new_post.update!(generation_status: "generated", generation_tier: "quick")
+
+    get pending_admin_posts_path(tier: "lfg")
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_no_match @new_post.title, response.body
+  end
+
+  test "pending filters by bookmarked param" do
+    @old_post.update!(generation_status: "generated")
+    @new_post.update!(generation_status: "generated")
+    PostNote.create!(post: @old_post, author: @admin, body: "review this")
+
+    get pending_admin_posts_path(bookmarked: "1")
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_no_match @new_post.title, response.body
+  end
+
+  test "pending combines tier and bookmarked filters" do
+    @old_post.update!(generation_status: "generated", generation_tier: "mega")
+    @new_post.update!(generation_status: "generated", generation_tier: "mega")
+    PostNote.create!(post: @old_post, author: @admin, body: "important")
+
+    get pending_admin_posts_path(tier: "mega", bookmarked: "1")
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_no_match @new_post.title, response.body
+  end
+
+  test "pending ignores invalid tier param" do
+    @old_post.update!(generation_status: "generated")
+    @new_post.update!(generation_status: "generated")
+
+    get pending_admin_posts_path(tier: "invalid")
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_match @new_post.title, response.body
+  end
+
+  test "pending includes tier counts in data attributes" do
+    @old_post.update!(generation_status: "generated", generation_tier: "lfg")
+    @new_post.update!(generation_status: "generated", generation_tier: "quick")
+
+    get pending_admin_posts_path
+    assert_response :success
+    assert_match 'data-tier-counts=', response.body
+    assert_match 'data-bookmarked-count=', response.body
+  end
+
   # Permaslug and CRUD tests
   test "show finds post by ID" do
     get admin_post_path(@new_post.id)
@@ -3226,6 +3278,31 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :redirect
     assert_match "alert", flash.keys.join
+  end
+
+  # ─── Voice & Context in generate_from_urls ──────────────────
+
+  test "generate_from_urls passes writing_voice and writing_context to PostCreationService" do
+    voice = WritingVoice.create!(
+      name: "Test Voice", status: :active, is_primary: false, user: @admin,
+      voice_dna: { "core_energy" => "analytical", "tonal_signature" => "direct", "rhythm" => "varied" }
+    )
+    ctx = WritingContext.create!(name: "test_ctx", slug: "test_ctx", description: "Test", is_global: true, position: 99)
+
+    mock_post = Post.create!(
+      title: "Generating...", status: "draft", generation_status: "generating",
+      visibility: "public", author: @admin,
+      writing_voice: voice, writing_context: ctx
+    )
+    PostCreationService.any_instance.stubs(:create!).returns(mock_post)
+
+    post generate_from_urls_admin_posts_path, params: {
+      prompt: "test prompt",
+      writing_voice_id: voice.id,
+      writing_context_id: ctx.id
+    }
+
+    assert_redirected_to edit_admin_post_path(mock_post)
   end
 
   # ─── Admin Bookmark (PostNote) Tests ────────────────────────

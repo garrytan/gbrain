@@ -12,11 +12,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def pending
-    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
-    if params[:author_id].present?
-      @author_filter = User.find_by(id: params[:author_id].to_i)
-      posts = posts.where(author_id: @author_filter.id) if @author_filter
-    end
+    posts = pending_filtered_posts
     @writer_x_account = (@author_filter || User.garry_tan)&.x_accounts&.active&.first
     @pagy, @posts = pagy(posts, limit: 20)
   end
@@ -117,6 +113,8 @@ class Admin::PostsController < Admin::BaseController
 
   def new
     @post = Post.new(author: current_user)
+    @writing_voices = WritingVoice.where(status: :active).order(:name)
+    @writing_contexts = WritingContext.order(:position)
   end
 
   def create
@@ -150,7 +148,12 @@ class Admin::PostsController < Admin::BaseController
 
   def generate_from_urls
     outline_only = params[:outline_only] == "1"
-    post = PostCreationService.new(prompt: params[:prompt].to_s, author: current_user, outline_only: outline_only).create!
+    voice = WritingVoice.find_by(id: params[:writing_voice_id]) if params[:writing_voice_id].present?
+    writing_context = WritingContext.find_by(id: params[:writing_context_id]) if params[:writing_context_id].present?
+    post = PostCreationService.new(
+      prompt: params[:prompt].to_s, author: current_user,
+      outline_only: outline_only, writing_voice: voice, writing_context: writing_context
+    ).create!
     respond_to do |format|
       format.html { redirect_to edit_admin_post_path(post), notice: "Generation started — you'll see progress below." }
       format.json { render json: { post_id: post.id, edit_url: edit_admin_post_url(post), title: post.title || "Untitled" } }
@@ -890,6 +893,36 @@ class Admin::PostsController < Admin::BaseController
   end
 
   private
+
+  # Server-side filtering for pending review: tier, bookmarked, author.
+  # Returns an ActiveRecord relation (not yet paginated) and sets ivars
+  # for filter state (@tier_filter, @bookmarked_filter, @author_filter,
+  # @filter_counts, @bookmarked_count) used by the view.
+  def pending_filtered_posts
+    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
+
+    if params[:author_id].present?
+      @author_filter = User.find_by(id: params[:author_id])
+      posts = posts.where(author_id: @author_filter.id) if @author_filter
+    end
+
+    @tier_filter = params[:tier] if params[:tier].in?(%w[quick lfg mega lfg_mega])
+    posts = posts.where(generation_tier: @tier_filter) if @tier_filter
+
+    @bookmarked_filter = params[:bookmarked] == "1"
+    if @bookmarked_filter
+      posts = posts.where(id: PostNote.where(author: current_user).select(:post_id))
+    end
+
+    # Counts for filter pills (from base set before tier/bookmarked filter, after author filter)
+    base = Post.pending_review
+    base = base.where(author_id: @author_filter.id) if @author_filter
+    @filter_counts = base.group(:generation_tier).count
+    @filter_counts["all"] = base.count
+    @bookmarked_count = PostNote.where(author: current_user, post_id: base.select(:id)).count
+
+    posts
+  end
 
   # Per-job-type timeouts for stale detection (used by GenerationStalenessDetector)
   STALE_JOB_TIMEOUTS = {

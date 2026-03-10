@@ -3,6 +3,12 @@ import { mountReactComponent } from './shared/reactMount';
 import type { PostStatus, GenerationStatus, Tier } from './types';
 import { ActionButton, Spinner } from './shared/AdminButtons';
 
+declare global {
+  interface Window {
+    Turbo?: { visit: (url: string) => void };
+  }
+}
+
 /** Sticky-note style bookmark note */
 function PostItNote({ body, priority }: { body: string; priority?: number }) {
   // Stable pseudo-random rotation based on body length
@@ -754,51 +760,83 @@ interface AdminPostTableProps {
   initialPosts: Post[];
   context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
   csrfToken: string;
+  // Server-side filter state (pending context only)
+  serverTierFilter?: TierFilter;
+  serverBookmarkedFilter?: boolean;
+  serverTierCounts?: Record<string, number>;
+  serverBookmarkedCount?: number;
 }
 
 type TierFilter = 'all' | 'quick' | 'lfg' | 'mega' | 'lfg_mega';
 
-function TierFilterPills({ value, onChange, counts }: { value: TierFilter; onChange: (v: TierFilter) => void; counts: Record<TierFilter, number> }) {
+function buildFilterUrl(tier: TierFilter, bookmarked: boolean): string {
+  const url = new URL(window.location.href);
+  if (tier && tier !== 'all') {
+    url.searchParams.set('tier', tier);
+  } else {
+    url.searchParams.delete('tier');
+  }
+  if (bookmarked) {
+    url.searchParams.set('bookmarked', '1');
+  } else {
+    url.searchParams.delete('bookmarked');
+  }
+  url.searchParams.delete('page'); // reset pagination on filter change
+  return url.toString();
+}
+
+function TierFilterPills({ value, bookmarked, counts, bookmarkedCount }: {
+  value: TierFilter;
+  bookmarked: boolean;
+  counts: Record<string, number>;
+  bookmarkedCount: number;
+}) {
   const pills: { key: TierFilter; label: string; cls: string }[] = [
-    { key: 'all', label: `All (${counts.all})`, cls: 'bg-fog text-earth-mid border-fog-dark' },
-    { key: 'quick', label: `Quick (${counts.quick})`, cls: 'bg-sky-100 text-sky-700 border-sky-200' },
-    { key: 'lfg', label: `LFG (${counts.lfg})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
-    { key: 'mega', label: `MEGA (${counts.mega})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
-    { key: 'lfg_mega', label: `LFG\u2192MEGA (${counts.lfg_mega})`, cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700 border-violet-200' },
+    { key: 'all', label: `All (${counts.all || 0})`, cls: 'bg-fog text-earth-mid border-fog-dark' },
+    { key: 'quick', label: `Quick (${counts.quick || 0})`, cls: 'bg-sky-100 text-sky-700 border-sky-200' },
+    { key: 'lfg', label: `LFG (${counts.lfg || 0})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
+    { key: 'mega', label: `MEGA (${counts.mega || 0})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
+    { key: 'lfg_mega', label: `LFG\u2192MEGA (${counts.lfg_mega || 0})`, cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700 border-violet-200' },
   ];
 
+  const navigate = (url: string) => {
+    if (typeof window.Turbo !== 'undefined') {
+      window.Turbo.visit(url);
+    } else {
+      window.location.href = url;
+    }
+  };
+
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex items-center gap-1.5 flex-wrap">
       {pills.map(({ key, label, cls }) => (
         <button
           key={key}
-          onClick={() => onChange(key)}
+          onClick={() => navigate(buildFilterUrl(key, bookmarked))}
           className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${value === key ? cls + ' ring-1 ring-offset-1 ring-current' : 'bg-white text-hills border-fog hover:bg-fog'}`}
         >
           {label}
         </button>
       ))}
+      <button
+          onClick={() => navigate(buildFilterUrl(value, !bookmarked))}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+            bookmarked
+              ? 'bg-amber-100 text-amber-700 border-amber-200 ring-1 ring-offset-1 ring-amber-400'
+              : 'bg-white text-hills border-fog hover:bg-fog'
+          }`}
+        >
+          <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+          </svg>
+          Bookmarked ({bookmarkedCount})
+        </button>
     </div>
   );
 }
 
-function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProps) {
+function AdminPostTable({ initialPosts, context, csrfToken, serverTierFilter, serverBookmarkedFilter, serverTierCounts, serverBookmarkedCount }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
-  const [tierFilter, setTierFilter] = useState<TierFilter>('all');
-  const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
-
-  const tierCounts: Record<TierFilter, number> = {
-    all: posts.length,
-    quick: posts.filter((p) => p.generation_tier === 'quick').length,
-    lfg: posts.filter((p) => p.generation_tier === 'lfg').length,
-    mega: posts.filter((p) => p.generation_tier === 'mega').length,
-    lfg_mega: posts.filter((p) => p.generation_tier === 'lfg_mega').length,
-  };
-
-  const bookmarkedCount = posts.filter((p) => p.bookmarked).length;
-
-  let filteredPosts = tierFilter === 'all' ? posts : posts.filter((p) => p.generation_tier === tierFilter);
-  if (showBookmarkedOnly) filteredPosts = filteredPosts.filter((p) => p.bookmarked);
 
   const handleRemove = useCallback((postId: number) => {
     setPosts((current) => current.filter((p) => p.id !== postId));
@@ -810,41 +848,19 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
     );
   }, []);
 
-  if (posts.length === 0) {
-    return (
-      <div className="text-center py-12 text-hills">
-        <p className="text-lg mb-2">No posts</p>
-      </div>
-    );
-  }
-
   const thBase = "px-3 py-2 text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark";
 
   return (
     <>
-      {/* Filters */}
-      {(context === 'pending' || bookmarkedCount > 0) && (
-        <div className="flex justify-between items-center px-3 py-2 border-b border-fog">
-          <div>
-            {bookmarkedCount > 0 && (
-              <button
-                onClick={() => setShowBookmarkedOnly(v => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
-                  showBookmarkedOnly
-                    ? 'bg-amber-100 text-amber-700 border-amber-200 ring-1 ring-offset-1 ring-amber-400'
-                    : 'bg-white text-hills border-fog hover:bg-fog'
-                }`}
-              >
-                <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-                </svg>
-                Bookmarked ({bookmarkedCount})
-              </button>
-            )}
-          </div>
-          {context === 'pending' && (
-            <TierFilterPills value={tierFilter} onChange={setTierFilter} counts={tierCounts} />
-          )}
+      {/* Filters — always visible so users can clear filters when 0 results */}
+      {context === 'pending' && serverTierCounts && (
+        <div className="flex justify-end items-center px-3 py-2 border-b border-fog">
+          <TierFilterPills
+            value={serverTierFilter || 'all'}
+            bookmarked={serverBookmarkedFilter || false}
+            counts={serverTierCounts}
+            bookmarkedCount={serverBookmarkedCount || 0}
+          />
         </div>
       )}
 
@@ -867,7 +883,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
             </tr>
           </thead>
           <tbody>
-            {filteredPosts.map((post) => (
+            {posts.map((post) => (
               <AdminPostRow
                 key={post.id}
                 post={post}
@@ -883,7 +899,7 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
 
       {/* Mobile card layout */}
       <div className="md:hidden">
-        {filteredPosts.map((post) => (
+        {posts.map((post) => (
           <AdminPostCard
             key={post.id}
             post={post}
@@ -895,9 +911,9 @@ function AdminPostTable({ initialPosts, context, csrfToken }: AdminPostTableProp
         ))}
       </div>
 
-      {filteredPosts.length === 0 && (
+      {posts.length === 0 && (
         <div className="text-center py-8 text-hills">
-          <p>No {tierFilter.toUpperCase()} posts on this page</p>
+          <p>No matching posts</p>
         </div>
       )}
     </>
@@ -920,7 +936,21 @@ function mountAdminPostTable(elementId: string) {
 
   const posts: Post[] = JSON.parse(postsData);
 
-  mountReactComponent(container, <AdminPostTable initialPosts={posts} context={context} csrfToken={csrfToken} />, 'AdminPostTable');
+  // Server-side filter state (pending context only)
+  const serverTierFilter = (container.dataset.tierFilter as TierFilter) || undefined;
+  const serverBookmarkedFilter = container.dataset.bookmarkedFilter === '1';
+  const serverTierCounts = container.dataset.tierCounts ? JSON.parse(container.dataset.tierCounts) : undefined;
+  const serverBookmarkedCount = container.dataset.bookmarkedCount ? parseInt(container.dataset.bookmarkedCount, 10) : undefined;
+
+  mountReactComponent(container, <AdminPostTable
+    initialPosts={posts}
+    context={context}
+    csrfToken={csrfToken}
+    serverTierFilter={serverTierFilter}
+    serverBookmarkedFilter={serverBookmarkedFilter}
+    serverTierCounts={serverTierCounts}
+    serverBookmarkedCount={serverBookmarkedCount}
+  />, 'AdminPostTable');
 }
 
 // Auto-mount on DOMContentLoaded and Turbo navigations

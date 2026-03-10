@@ -84,6 +84,11 @@ module ProcessingRunnable
   # @param final_step [String] The final step reached
   def complete_processing_run!(final_step:)
     @processing_run&.complete!(final_step: final_step)
+
+    # Update cached generation_tier column on the post
+    if @processing_run&.post
+      @processing_run.post.update_column(:generation_tier, @processing_run.post.compute_generation_tier)
+    end
   end
 
   # Mark the run as failed.

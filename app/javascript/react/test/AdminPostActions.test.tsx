@@ -321,6 +321,80 @@ describe('AdminPostActions', () => {
     });
   });
 
+  describe('Server-side filter pills', () => {
+    const pendingPost = {
+      ...mockPost,
+      status: 'draft' as const,
+      generation_tier: 'quick',
+    };
+
+    async function renderWithFilters(
+      posts: any[],
+      tierFilter = 'all',
+      bookmarkedFilter = false,
+      tierCounts: Record<string, number> = { all: 1, quick: 1, lfg: 0, mega: 0, lfg_mega: 0 },
+      bookmarkedCount = 0
+    ) {
+      const { AdminPostTable } = await import('../AdminPostActions');
+      return render(
+        <AdminPostTable
+          initialPosts={posts}
+          context="pending"
+          csrfToken={mockCsrfToken}
+          serverTierFilter={tierFilter as any}
+          serverBookmarkedFilter={bookmarkedFilter}
+          serverTierCounts={tierCounts}
+          serverBookmarkedCount={bookmarkedCount}
+        />
+      );
+    }
+
+    it('renders pills with server-provided counts', async () => {
+      await renderWithFilters([pendingPost], 'all', false, { all: 20, quick: 16, lfg: 1, mega: 3, lfg_mega: 0 });
+
+      await waitFor(() => {
+        expect(screen.getByText('All (20)')).toBeInTheDocument();
+        expect(screen.getByText('Quick (16)')).toBeInTheDocument();
+        expect(screen.getByText('LFG (1)')).toBeInTheDocument();
+        expect(screen.getByText('MEGA (3)')).toBeInTheDocument();
+      });
+    });
+
+    it('highlights the active tier filter', async () => {
+      await renderWithFilters([pendingPost], 'quick', false, { all: 5, quick: 3, lfg: 1, mega: 1, lfg_mega: 0 });
+
+      await waitFor(() => {
+        const quickBtn = screen.getByText('Quick (3)');
+        expect(quickBtn.className).toContain('ring-1');
+      });
+    });
+
+    it('renders bookmarked pill with count', async () => {
+      await renderWithFilters([pendingPost], 'all', false, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 2);
+
+      await waitFor(() => {
+        expect(screen.getByText('Bookmarked (2)')).toBeInTheDocument();
+      });
+    });
+
+    it('renders bookmarked pill even with zero count', async () => {
+      await renderWithFilters([pendingPost], 'all', false, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 0);
+
+      await waitFor(() => {
+        expect(screen.getByText('Bookmarked (0)')).toBeInTheDocument();
+      });
+    });
+
+    it('highlights bookmarked pill when active', async () => {
+      await renderWithFilters([pendingPost], 'all', true, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 2);
+
+      await waitFor(() => {
+        const bookmarkedBtn = screen.getByText('Bookmarked (2)');
+        expect(bookmarkedBtn.className).toContain('ring-1');
+      });
+    });
+  });
+
   describe('Fact check approve warning', () => {
     it('approve with pending fact-check shows confirm dialog', async () => {
       const draftPost = {

@@ -149,6 +149,28 @@
               <p class="form-hint">Describe what you want to write about. Optionally paste URLs — tweets, articles, YouTube, PDFs. No URLs? AI will research via search.</p>
             </div>
 
+            <%# ── Voice & Context ── %>
+            <div style="display: flex; gap: 16px; margin-bottom: 20px;">
+              <div style="flex: 1;">
+                <%= form.label :writing_voice_id, "Voice", class: "form-label" %>
+                <select name="writing_voice_id" class="form-input">
+                  <option value="">Auto (primary voice)</option>
+                  <% @writing_voices.each do |v| %>
+                    <option value="<%= v.id %>"><%= v.name %></option>
+                  <% end %>
+                </select>
+              </div>
+              <div style="flex: 1;">
+                <%= form.label :writing_context_id, "Context", class: "form-label" %>
+                <select name="writing_context_id" class="form-input">
+                  <option value="">Auto-detect from content</option>
+                  <% @writing_contexts.each do |c| %>
+                    <option value="<%= c.id %>"><%= c.name.titleize %></option>
+                  <% end %>
+                </select>
+              </div>
+            </div>
+
             <%# ── Sanjana Mode (Outline Only) ── %>
             <label class="option-check">
               <input type="checkbox" name="outline_only" value="1">

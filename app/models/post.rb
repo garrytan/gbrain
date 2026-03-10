@@ -265,9 +265,11 @@ class Post < ApplicationRecord
     generation_status == "reingesting"
   end
 
-  # Derive generation tier from last completed processing run metadata.
+  # Compute generation tier from processing run metadata.
+  # Used by the backfill migration and the ProcessingRunnable hook to update
+  # the cached `generation_tier` column. Callers should read the column directly.
   # Returns "quick", "lfg", "mega", or nil (manual/never generated).
-  def generation_tier
+  def compute_generation_tier
     run = processing_runs.where(status: "complete")
             .where(job_type: %w[PostRegenerationJob PostReingestJob])
             .order(completed_at: :desc).first
