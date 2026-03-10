@@ -1895,10 +1895,7 @@ CREATE TABLE public.event_invitations (
     confirmed_at timestamp(6) without time zone,
     declined_at timestamp(6) without time zone,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    drip_step integer DEFAULT 0 NOT NULL,
-    last_drip_at timestamp(6) without time zone,
-    next_drip_at timestamp(6) without time zone
+    updated_at timestamp(6) without time zone NOT NULL
 );
 
 
@@ -2010,16 +2007,7 @@ CREATE TABLE public.events (
     updated_at timestamp(6) without time zone NOT NULL,
     score_threshold integer,
     auto_invite_enabled boolean DEFAULT false NOT NULL,
-    drip_interval_days integer DEFAULT 3 NOT NULL,
-    drip_1_subject character varying,
-    drip_1_body text,
-    drip_2_subject character varying,
-    drip_2_body text,
-    drip_3_subject character varying,
-    drip_3_body text,
     location character varying,
-    confirmation_subject character varying,
-    confirmation_body text,
     you_should_meet_generated_at timestamp(6) without time zone,
     you_should_meet_status character varying DEFAULT 'idle'::character varying,
     you_should_meet_progress character varying,
@@ -7180,13 +7168,6 @@ CREATE UNIQUE INDEX index_event_invitations_on_event_id_and_user_id ON public.ev
 
 
 --
--- Name: index_event_invitations_on_next_drip_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_event_invitations_on_next_drip_at ON public.event_invitations USING btree (next_drip_at) WHERE (next_drip_at IS NOT NULL);
-
-
---
 -- Name: index_event_invitations_on_user_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10378,6 +10359,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260310055208'),
+('20260309180000'),
 ('20260309025720'),
 ('20260308203451'),
 ('20260308200003'),

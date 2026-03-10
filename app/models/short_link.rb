@@ -13,7 +13,7 @@ class ShortLink < ApplicationRecord
   validates :code, presence: true, uniqueness: true,
             format: { with: /\A[a-z0-9]{6,8}\z/, message: "must be 6-8 lowercase alphanumeric characters" }
   validates :original_url, presence: true, uniqueness: true,
-            format: { with: /\Ahttps:\/\/(garryslist\.org|garryslist\.dev|localhost)/, message: "must be a garryslist URL" }
+            format: { with: /\Ahttps:\/\/(garryslist\.org|garryslist\.dev|garryslist-staging\.fly\.dev|localhost)/, message: "must be a garryslist URL" }
   validates :source, inclusion: { in: %w[email x_post manual], allow_nil: true }
 
   # Find or create a short link for a URL (deduped by original_url).

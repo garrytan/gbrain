@@ -295,7 +295,7 @@ module UserEmailHelper
       # Never shorten magic links, unsubscribe links, or external URLs
       next match if url.include?("auth/magic_link/")
       next match if url.include?("unsubscribe")
-      next match unless url.match?(/\Ahttps?:\/\/(garryslist\.org|garryslist\.dev|localhost)/)
+      next match unless url.match?(/\Ahttps?:\/\/(garryslist\.org|garryslist\.dev|garryslist-staging\.fly\.dev|localhost)/)
 
       begin
         short_link = ShortLink.for_url(url)

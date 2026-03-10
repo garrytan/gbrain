@@ -19,7 +19,7 @@
        generation_completed_at: @run.generation_completed_at&.iso8601,
        sent_at: @run.sent_at&.iso8601,
        event_name: @event.name,
-       event_date: @event.event_date&.strftime("%A, %B %d, %Y at %l:%M %p")&.strip,
+       event_date: @event.event_date&.iso8601,
        event_location: @event.location
      }.to_json %>"
      data-emails-url="<%= admin_event_email_run_emails_path(@event, @run, format: :json) %>"

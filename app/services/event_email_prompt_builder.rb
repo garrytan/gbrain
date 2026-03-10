@@ -142,8 +142,9 @@ class EventEmailPromptBuilder
         specifically chosen — reference something from their profile, essays, or interests
         that connects to the event. Keep it short and direct.
 
-        Include the event name, date, and location. End with a clear call to action
-        to RSVP. Don't oversell — be confident and casual.
+        Include the event name, date, and location. End with something that makes them
+        want to come — but do NOT include RSVP links or URLs in the body. An RSVP button
+        is added automatically by the email template. Don't oversell — be confident and casual.
 
         Target length: 60-120 words.
       SECTION
@@ -156,7 +157,8 @@ class EventEmailPromptBuilder
         it to something specific about them.
 
         NEVER say "still waiting" or "haven't heard from you." Be confident and direct.
-        If they don't come, that's fine.
+        If they don't come, that's fine. Do NOT include RSVP links or URLs — the email
+        template adds an RSVP button automatically.
 
         Target length: 40-80 words.
       SECTION

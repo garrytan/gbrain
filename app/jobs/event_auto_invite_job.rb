@@ -13,12 +13,11 @@ class EventAutoInviteJob < ApplicationJob
       next unless score >= event.score_threshold
       next if EventInvitation.exists?(event: event, user: user)
 
-      invitation = EventInvitation.create!(
+      EventInvitation.create!(
         event: event,
         user: user,
         status: "awaiting_reply"
       )
-      EventEmailSendService.new.send_single!(invitation, drip_step: 1)
     rescue => e
       Rails.logger.error("[EventAutoInviteJob] Failed for event ##{event.id}, user ##{user_id}: #{e.class}: #{e.message}")
     end

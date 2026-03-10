@@ -276,7 +276,6 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_nil invitation.responded_at
     assert_nil invitation.confirmed_at
     assert_nil invitation.declined_at
-    assert_nil invitation.next_drip_at
   end
 
   test "update_invitation_status rejects invalid status" do

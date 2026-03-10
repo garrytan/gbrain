@@ -224,19 +224,19 @@ module BatchEmailActions
       approved_at: email.approved_at,
       sent_at: email.sent_at,
       delivery_events: delivery_events,
-      # YSM emails have structured template content (group, members, talking points)
-      # that only exists in the mailer ERB. Render server-side so the preview matches
-      # what actually gets sent. Other email types are body-only so client-side preview is fine.
-      rendered_preview_html: ysm_rendered_preview(email)
+      # Render full mailer template server-side so the preview matches what gets sent.
+      # YSM has structured sections, invites/follow-ups have the RSVP button.
+      rendered_preview_html: server_rendered_preview(email)
     }
   end
 
-  def ysm_rendered_preview(email)
-    return nil unless email.email_type == "event_you_should_meet" && email.body.present?
+  def server_rendered_preview(email)
+    return nil unless email.body.present?
+    return nil unless email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up])
 
     EventMailer.ai_event_email(email).html_part&.body&.to_s
   rescue => e
-    Rails.logger.warn("[BatchEmailActions] YSM preview render failed: #{e.message}")
+    Rails.logger.warn("[BatchEmailActions] Preview render failed for #{email.email_type}: #{e.message}")
     nil
   end
 end

@@ -68,7 +68,7 @@
           <span class="text-xs text-muted">Auto-add above</span>
           <%= form.number_field :score_threshold, value: @event.score_threshold || 50, style: "padding: 4px 6px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; width: 50px; text-align: center;", min: -100, max: 100 %>
         </div>
-        <p class="text-xs text-muted mb-2" style="line-height: 1.4;">Automatically add members scoring above threshold. Disabling stops adding new members but keeps existing invitations.</p>
+        <p class="text-xs text-muted mb-2" style="line-height: 1.4;">Automatically add members scoring above threshold to the invite list.</p>
         <div class="flex items-center gap-2">
           <%= form.submit "Save", class: "btn btn-secondary btn-sm" %>
           <% if @event.score_threshold.present? && @presenter.eligible_count > 0 %>

@@ -1,7 +1,6 @@
 class EventInvitation < ApplicationRecord
   STATUSES = %w[awaiting_reply confirmed declined].freeze
   RSVP_TOKEN_EXPIRY = 30.days
-  DRIP_STEPS = 3
 
   belongs_to :event
   belongs_to :user
@@ -12,19 +11,13 @@ class EventInvitation < ApplicationRecord
   scope :awaiting_reply, -> { where(status: "awaiting_reply") }
   scope :confirmed, -> { where(status: "confirmed") }
   scope :declined, -> { where(status: "declined") }
-  scope :needs_drip, -> {
-    awaiting_reply
-      .where("next_drip_at <= ?", Time.current)
-      .where("drip_step < ?", DRIP_STEPS)
-  }
 
   def confirm!
     return if status == "confirmed"
     update!(
       status: "confirmed",
       responded_at: Time.current,
-      confirmed_at: Time.current,
-      next_drip_at: nil
+      confirmed_at: Time.current
     )
   end
 
@@ -33,8 +26,7 @@ class EventInvitation < ApplicationRecord
     update!(
       status: "declined",
       responded_at: Time.current,
-      declined_at: Time.current,
-      next_drip_at: nil
+      declined_at: Time.current
     )
   end
 
@@ -43,35 +35,8 @@ class EventInvitation < ApplicationRecord
       status: "awaiting_reply",
       responded_at: nil,
       confirmed_at: nil,
-      declined_at: nil,
-      next_drip_at: nil
+      declined_at: nil
     )
-  end
-
-  def start_drip!(interval_days)
-    update!(
-      drip_step: 1,
-      last_drip_at: Time.current,
-      next_drip_at: interval_days.days.from_now,
-      invited_at: Time.current
-    )
-  end
-
-  def advance_drip!(interval_days)
-    new_step = drip_step + 1
-    update!(
-      drip_step: new_step,
-      last_drip_at: Time.current,
-      next_drip_at: new_step >= DRIP_STEPS ? nil : interval_days.days.from_now
-    )
-  end
-
-  def drip_complete?
-    drip_step >= DRIP_STEPS
-  end
-
-  def in_drip?
-    drip_step > 0 && next_drip_at.present?
   end
 
   # Returns the status of the most recent UserEmail for display in admin UI
