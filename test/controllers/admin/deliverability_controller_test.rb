@@ -90,7 +90,15 @@ class Admin::DeliverabilityControllerTest < ActionDispatch::IntegrationTest
   test "show enables button when no test in progress" do
     get admin_deliverability_path
     assert_response :success
-    assert_select "a.btn-primary", /Run Spam Test/
+    assert_select "button.btn-primary", /Configure and Run Spam Test/
+  end
+
+  test "show renders email type dropdown" do
+    get admin_deliverability_path
+    assert_response :success
+    assert_select "select[name='email_type']" do
+      assert_select "option", count: SpamTest::EMAIL_TYPES.size
+    end
   end
 
   test "show with all param shows all tests" do
@@ -113,6 +121,25 @@ class Admin::DeliverabilityControllerTest < ActionDispatch::IntegrationTest
     spam_test = SpamTest.last
     assert_equal "pending", spam_test.status
     assert_equal @admin, spam_test.triggered_by
+    assert_equal "digest", spam_test.email_type
+  end
+
+  test "run_spam_test accepts email_type param" do
+    assert_difference "SpamTest.count", 1 do
+      post run_spam_test_admin_deliverability_path, params: { email_type: "event_initial_invite" }
+    end
+
+    spam_test = SpamTest.last
+    assert_equal "event_initial_invite", spam_test.email_type
+  end
+
+  test "run_spam_test defaults to digest when email_type is blank" do
+    assert_difference "SpamTest.count", 1 do
+      post run_spam_test_admin_deliverability_path, params: { email_type: "" }
+    end
+
+    spam_test = SpamTest.last
+    assert_equal "digest", spam_test.email_type
   end
 
   test "run_spam_test blocks when test already processing" do
@@ -231,6 +258,57 @@ class Admin::DeliverabilityControllerTest < ActionDispatch::IntegrationTest
     get spam_test_detail_admin_deliverability_path(id: spam_test.id)
     assert_redirected_to admin_deliverability_path
     assert_equal "No detailed results available for this test.", flash[:alert]
+  end
+
+  # ═══ spam_test_preview ═══
+
+  test "spam_test_preview renders raw HTML" do
+    spam_test = SpamTest.create!(
+      status: "completed",
+      rendered_html: "<html><body><h1>Hello</h1></body></html>"
+    )
+
+    get spam_test_preview_admin_deliverability_path(id: spam_test.id)
+    assert_response :success
+    assert_includes response.body, "<h1>Hello</h1>"
+  end
+
+  test "spam_test_preview redirects when no rendered HTML" do
+    spam_test = SpamTest.create!(status: "completed")
+
+    get spam_test_preview_admin_deliverability_path(id: spam_test.id)
+    assert_redirected_to admin_deliverability_path
+    assert_equal "No preview available for this test.", flash[:alert]
+  end
+
+  # ═══ import result banner ═══
+
+  test "show displays import result banner on success" do
+    cache = ActiveSupport::Cache::MemoryStore.new
+    cache.write(ImportSpamTestsJob::CACHE_KEY, {
+      imported: 2, skipped: 3, errors: 0,
+      error_messages: [], completed_at: Time.current
+    })
+    Rails.stubs(:cache).returns(cache)
+
+    get admin_deliverability_path
+    assert_response :success
+    assert_match "2 imported", response.body
+    assert_match "3 skipped", response.body
+  end
+
+  test "show displays import error banner" do
+    cache = ActiveSupport::Cache::MemoryStore.new
+    cache.write(ImportSpamTestsJob::CACHE_KEY, {
+      imported: 0, skipped: 0, errors: 1,
+      error_messages: ["connection refused"], completed_at: Time.current
+    })
+    Rails.stubs(:cache).returns(cache)
+
+    get admin_deliverability_path
+    assert_response :success
+    assert_match "Last import failed", response.body
+    assert_match "connection refused", response.body
   end
 
   # ═══ import_spam_tests ═══

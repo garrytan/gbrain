@@ -19,7 +19,7 @@ class CreateSpamTestJob < ApplicationJob
     seed_emails = result["results"].map { |r| r["email"] }
     mailreach_code = result["public_full_id"]
 
-    SendSeedEmailsJob.perform_later(spam_test.id, seed_emails, mailreach_code)
+    SendSeedEmailsJob.perform_later(spam_test.id, seed_emails, mailreach_code, spam_test.email_type)
   rescue MailreachService::ApiError => e
     spam_test&.mark_failed!("MailReach API error: #{e.message}")
     Rails.logger.error("[CreateSpamTestJob] Failed for SpamTest ##{spam_test_id}: #{e.message}")

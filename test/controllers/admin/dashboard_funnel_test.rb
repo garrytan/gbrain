@@ -28,8 +28,15 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
     }
     expected_labels.each do |key, label|
       assert_select "[data-funnel-stage='#{key}']", count: 1, message: "Missing funnel stage: #{key}"
-      assert_select "[data-funnel-stage='#{key}'] .stat-label", text: label
+      assert_select "[data-funnel-stage='#{key}'] .stat-label", text: /#{Regexp.escape(label)}/
     end
+  end
+
+  test "signups stage has channel info tooltip" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    get admin_root_path
+    assert_select "[data-funnel-stage='signups'] .stat-label span[onclick]", count: 1
+    assert_select "[data-funnel-stage='signups'] .stat-label .info-tip", count: 1
   end
 
   test "shows N/A when visitors nil" do
@@ -167,10 +174,10 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
 
   # ─── Day range tabs ────────────────────────────────────────
 
-  test "defaults to 30 day period" do
+  test "defaults to 7 day period" do
     get admin_root_path
     assert_response :success
-    assert_select "a.btn-tab-active", "30 days"
+    assert_select "a.btn-tab-active", "7 days"
   end
 
   test "respects days param" do
@@ -179,10 +186,10 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
     assert_select "a.btn-tab-active", "7 days"
   end
 
-  test "invalid days param defaults to 30" do
+  test "invalid days param defaults to 7" do
     get admin_root_path(days: 999)
     assert_response :success
-    assert_select "a.btn-tab-active", "30 days"
+    assert_select "a.btn-tab-active", "7 days"
   end
 
   # ─── Conversion rates ─────────────────────────────────────
@@ -220,9 +227,9 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
     get admin_root_path
     assert_response :success
 
-    # details/summary toggle exists
-    assert_select "details[data-weekly-trends]", count: 1
-    assert_select "details[data-weekly-trends] summary", text: /Weekly trends/
+    # Weekly trends section is always visible
+    assert_select "[data-weekly-trends]", count: 1
+    assert_select "[data-weekly-trends] h3", text: /Weekly Trends/
 
     # 5 rows: current week + 4 previous weeks
     trend_rows = css_select("[data-trend-row]")
@@ -332,6 +339,73 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
     get admin_root_path(days: 90)
     assert_response :success
     assert_select "a.btn-tab-active", "90 days"
+  end
+
+  # ─── Channel filter ─────────────────────────────────────────
+
+  test "channel filter defaults to All channels" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    get admin_root_path
+    assert_response :success
+    assert_select "select[data-channel-select] option[selected]", "All channels"
+  end
+
+  test "channel filter highlights selected channel" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    get admin_root_path(channel: "apply")
+    assert_response :success
+    assert_select "select[data-channel-select] option[selected]", "Apply Page"
+  end
+
+  test "invalid channel param defaults to All channels" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    get admin_root_path(channel: "bogus")
+    assert_response :success
+    assert_select "select[data-channel-select] option[selected]", "All channels"
+  end
+
+  test "channel filter scopes signup count" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+
+    # Create users with different channels
+    User.create!(email_address: "apply-ch@test.com", created_at: 1.day.ago,
+      signup_metadata: { "account_creation_channel" => "apply", "signup_source" => "direct" })
+    User.create!(email_address: "login-ch@test.com", created_at: 1.day.ago,
+      signup_metadata: { "account_creation_channel" => "login", "signup_source" => "login" })
+    User.create!(email_address: "grabber-ch@test.com", created_at: 1.day.ago,
+      signup_metadata: { "account_creation_channel" => "email_grabber", "signup_source" => "article" })
+
+    # All channels
+    get admin_root_path(days: 7)
+    all_counts = funnel_stage_counts
+
+    # Filter to apply only
+    get admin_root_path(days: 7, channel: "apply")
+    apply_counts = funnel_stage_counts
+
+    assert apply_counts[:signups] < all_counts[:signups],
+      "Apply filter (#{apply_counts[:signups]}) should show fewer signups than All (#{all_counts[:signups]})"
+    assert apply_counts[:signups] >= 1, "Apply filter should include at least the apply-channel user"
+  end
+
+  test "channel filter still shows visitors but suppresses visitor-to-signup rate" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 1000, signups: 10, applications: 5)
+    get admin_root_path(channel: "apply")
+    assert_response :success
+    # Visitors still visible (site-wide number)
+    assert_select "[data-funnel-stage='visitors'] .stat-value", text: /1,000/
+    # Visitor→Signup rate is mdash (can't compare all visitors to a channel subset)
+    arrow_texts = css_select("[data-funnel-arrow] .text-xs.text-muted").map { |el| el.inner_html.strip }
+    assert arrow_texts.first.include?("&mdash;") || arrow_texts.first.include?("\u2014"),
+      "Visitor→Signup rate should be mdash when channel filter active, got: #{arrow_texts.first}"
+  end
+
+  test "channel filter preserves days param" do
+    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    get admin_root_path(days: 7, channel: "login")
+    assert_response :success
+    assert_select "a.btn-tab-active", "7 days"
+    assert_select "select[data-channel-select] option[selected]", "Login Page"
   end
 
   test "step 3 membership counts in address, civic, and essays but not submitted" do

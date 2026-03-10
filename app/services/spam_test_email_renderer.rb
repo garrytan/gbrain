@@ -1,0 +1,57 @@
+# Renders a real recently-sent email through ActionMailer for use in spam tests.
+#
+# Instead of sending hardcoded HTML to MailReach seed addresses, this finds
+# a real sent UserEmail and renders it through the production mailer pipeline
+# (helpers, layouts, body_to_html, etc.) to get exact production HTML.
+#
+#   SpamTestEmailRenderer.render("digest", mailreach_code: "abc")
+#   # => { html: "<html>...", subject: "California news..." }
+#
+class SpamTestEmailRenderer
+  # Returns { html: String, subject: String }
+  # Raises ActiveRecord::RecordNotFound if no recent sent email of that type exists.
+  # Raises ArgumentError for unknown email types.
+  def self.render(email_type, mailreach_code: nil)
+    user_email = find_source_email(email_type)
+    mail = render_mail(user_email)
+    html = extract_html(mail)
+    html = append_mailreach_code(html, mailreach_code)
+    { html: html, subject: mail.subject }
+  end
+
+  class << self
+    private
+
+    def find_source_email(email_type)
+      unless SpamTest::EMAIL_TYPES.include?(email_type)
+        raise ArgumentError, "Unknown spam test email type: #{email_type}"
+      end
+
+      UserEmail.where(email_type: email_type, status: "sent")
+               .where.not(generated_body: [nil, ""])
+               .order(created_at: :desc)
+               .first! # raises ActiveRecord::RecordNotFound
+    end
+
+    def render_mail(user_email)
+      case user_email.email_type
+      when "digest"
+        DigestMailer.digest(user_email)
+      when "event_initial_invite", "event_follow_up", "event_you_should_meet"
+        EventMailer.ai_event_email(user_email)
+      else
+        raise ArgumentError, "No mailer configured for email type: #{user_email.email_type}"
+      end
+    end
+
+    def extract_html(mail)
+      mail.html_part&.body&.to_s || mail.body.to_s
+    end
+
+    def append_mailreach_code(html, code)
+      return html if code.blank?
+      escaped = ERB::Util.html_escape(code)
+      html.sub("</body>", "<p style=\"font-size: 11px; color: #a0a0a0;\">#{escaped}</p></body>")
+    end
+  end
+end

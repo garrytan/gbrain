@@ -15,7 +15,10 @@ class MagicLinksController < ApplicationController
     unless user
       # Auto-create user for unknown emails
       new_user = User.new(email_address: email)
-      user = new_user if new_user.save
+      if new_user.save
+        new_user.update!(signup_metadata: build_signup_metadata(source: "login", channel: "login"))
+        user = new_user
+      end
     end
 
     if user && !user.blocked?
@@ -72,6 +75,7 @@ class MagicLinksController < ApplicationController
         # Auto-create user for unknown emails
         new_user = User.new(email_address: email)
         if new_user.save
+          new_user.update!(signup_metadata: build_signup_metadata(source: "login", channel: "login"))
           user = new_user
           created = true
         end

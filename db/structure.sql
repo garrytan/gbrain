@@ -3433,7 +3433,9 @@ CREATE TABLE public.spam_tests (
     updated_at timestamp(6) without time zone NOT NULL,
     seeds_total integer,
     seeds_sent integer,
-    seeds_failed integer
+    seeds_failed integer,
+    email_type character varying,
+    rendered_html text
 );
 
 
@@ -10359,6 +10361,9 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260310055208'),
+('20260310000000'),
+('20260309220000'),
+('20260309210558'),
 ('20260309180000'),
 ('20260309025720'),
 ('20260308203451'),

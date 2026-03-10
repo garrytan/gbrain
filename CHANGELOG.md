@@ -64,11 +64,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.17.2.0] - 2026-03-09
 
+### Added
+- **Email type picker for spam tests** — Modal to select email type (digest, event invite, follow-up, you-should-meet) before running inbox placement tests. Type column in admin table.
+- **MailReach import improvements** — Inline JSON import with loading UI, import status endpoint, fetch full test details from API, summary fallback, error tracking with per-test error messages.
+- **Email preview on spam test detail page** — Sandboxed iframe showing rendered email HTML for completed tests with stored content.
+- **Test email rake tasks** — `emails:send_test_event`, `send_test_event_v2`, `send_test_event_v3` for deliverability testing with progressive spam fixes (tracking disabled, HTTPS links, visible unsubscribe).
+
+### Changed
+- **Spam test ordering** — Sort by `COALESCE(tested_at, created_at)` instead of `created_at` so imported tests appear in chronological order.
+- **Nullable email_type** — Allow nil `email_type` on spam tests (imported tests don't have a type).
+
 ### Fixed
 - **Race condition in DeviceFingerprint.record!** — Concurrent requests with the same fingerprint hash but different device IDs could hit unique index violation. Added `rescue RecordNotUnique; retry` with 2-attempt cap.
 - **Canvas fingerprint entropy** — Changed from truncated base64 tail (last 50 chars) to full SHA-256 hash of canvas data URL. Extracted shared `sha256()` helper used by both `canvasHash()` and `hashComponents()`.
 - **Hash type coercion** — `compute_hash` now normalizes values with `.to_s` before hashing so numeric vs string component values (e.g., `cores: 8` vs `cores: "8"`) produce identical hashes.
 - **Throttle time window mismatch** — Changed throttle count tracking from daily Redis keys (~32h window) to hourly keys (precise 24h window), matching the existing HitCounter pattern.
+- **iOS Safari sticky navbar** — Switch from `sticky` to `fixed` positioning for reliable behavior on iOS Safari.
+- **Onboarding funnel channel tracking** — Track signup channel through the funnel with admin dashboard filter.
 
 ### Added
 - **Rack::Attack integration tests** — Blocklist (stealth 200), allowlist bypass, and throttle (429 + Retry-After) integration tests.

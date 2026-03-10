@@ -60,15 +60,17 @@
   <div class="mt-6">
     <h2 class="text-sm font-semibold mb-3">Onboarding Funnel</h2>
 
-    <div class="flex gap-2 mb-4">
+    <%= turbo_frame_tag "onboarding_funnel" do %>
+    <div class="flex gap-2 mb-2">
       <% [
         [1, "Today"],
         [7, "7 days"],
         [30, "30 days"],
         [90, "90 days"]
       ].each do |days, label| %>
-        <%= link_to label, admin_root_path(days: days),
-          class: "btn #{@days == days ? 'btn-tab-active' : 'btn-tab'}" %>
+        <%= link_to label, admin_root_path(days: days, channel: @channel),
+          class: "btn #{@days == days ? 'btn-tab-active' : 'btn-tab'}",
+          data: { turbo_frame: "onboarding_funnel" } %>
       <% end %>
     </div>
 
@@ -93,7 +95,30 @@
           </div>
         <% end %>
         <div class="stat-card flex-1 text-center" data-funnel-stage="<%= stage[:key] %>">
-          <div class="stat-label"><%= stage[:label] %></div>
+          <div class="stat-label">
+            <%= stage[:label] %>
+            <% if stage[:key] == "signups" %>
+              <span style="cursor: pointer; opacity: 0.7; position: relative; display: inline-block;"
+                    onclick="var t=this.querySelector('.info-tip'); t.style.display=t.style.display==='none'?'block':'none'">ⓘ
+                <span class="info-tip" style="display:none; position:absolute; left:50%; transform:translateX(-50%); top:1.4em; background:#334155; color:#fff; padding:6px 10px; border-radius:6px; font-size:12px; white-space:nowrap; z-index:10; font-weight:normal;">
+                  Channel breakdown only applies to data starting 3/5/2026
+                </span>
+              </span>
+            <% end %>
+          </div>
+          <% if stage[:key] == "signups" %>
+            <select onchange="document.getElementById('onboarding_funnel').src = this.value" class="channel-select" data-channel-select>
+              <% [
+                [nil, "All channels"],
+                ["email_grabber", "Email Grabber"],
+                ["apply", "Apply Page"],
+                ["login", "Login Page"]
+              ].each do |channel, label| %>
+                <option value="<%= admin_root_path(days: @days, channel: channel) %>"
+                        <%= "selected" if @channel == channel %>><%= label %></option>
+              <% end %>
+            </select>
+          <% end %>
           <div class="stat-value"><%= stage[:value] %></div>
         </div>
       <% end %>
@@ -104,12 +129,10 @@
       all_rows = [{ label: @current_range_label, rates: @current_week_rates, bold: true }] +
         @weekly_trends.map { |w| { label: w[:label], rates: w[:rates], bold: false } }
     %>
-    <details class="mt-2" data-weekly-trends>
-      <summary class="action-btn" style="font-size: 11px; list-style: none; cursor: pointer;">
-        Weekly trends
-      </summary>
+    <div class="mt-3" data-weekly-trends>
+      <h3 class="text-xs font-semibold mb-1" style="color: var(--earth-mid);">Weekly Trends</h3>
 
-      <div class="mt-2">
+      <div>
         <% all_rows.each do |row| %>
           <div style="border-top: 1px solid var(--fog-dark); <%= row[:bold] ? 'font-weight: 600;' : '' %> font-size: 13px; display: flex; align-items: center;" data-trend-row>
             <%# Date label in first card position %>
@@ -131,6 +154,7 @@
           </div>
         <% end %>
       </div>
-    </details>
+    </div>
+    <% end %>
   </div>
 </div>

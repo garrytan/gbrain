@@ -553,8 +553,10 @@ Rails.application.routes.draw do
       post :run_spam_test, on: :member
       post :cancel_spam_test, on: :member
       post :import_spam_tests, on: :member
+      get :import_status, on: :member
       get "spam_test_status/:id", action: :spam_test_status, as: :spam_test_status, on: :member
       get "spam_test/:id", action: :spam_test_detail, as: :spam_test_detail, on: :member
+      get "spam_test/:id/preview", action: :spam_test_preview, as: :spam_test_preview, on: :member
     end
     resource :email_stats, only: [:show], controller: "email_stats"
     resources :digests, only: [:index, :show, :create] do

@@ -19,12 +19,13 @@ class ApplicationController < ActionController::Base
     ActionMailer::Base.default_url_options = { host: request.host, port: request.port, protocol: request.protocol }
   end
 
-  def build_signup_metadata(source:, extra: {})
+  def build_signup_metadata(source:, channel: nil, extra: {})
     {
       ip_address: real_client_ip,
       user_agent: request.user_agent,
       referrer: session[:external_referrer],
       signup_source: source,
+      account_creation_channel: channel,
       signed_up_at: Time.current.iso8601
     }.merge(extra).compact
   end

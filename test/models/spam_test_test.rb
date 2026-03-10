@@ -116,4 +116,42 @@ class SpamTestTest < ActiveSupport::TestCase
     spam_test = SpamTest.new(status: "pending", triggered_by: nil)
     assert spam_test.valid?
   end
+
+  # ═══ email_type ═══
+
+  test "valid email types" do
+    SpamTest::EMAIL_TYPES.each do |type|
+      spam_test = SpamTest.new(status: "pending", email_type: type)
+      assert spam_test.valid?, "#{type} should be a valid email type"
+    end
+  end
+
+  test "rejects invalid email type" do
+    spam_test = SpamTest.new(status: "pending", email_type: "bogus")
+    assert_not spam_test.valid?
+    assert_includes spam_test.errors[:email_type], "is not included in the list"
+  end
+
+  test "email_type defaults to nil" do
+    spam_test = SpamTest.create!(status: "pending")
+    assert_nil spam_test.email_type
+  end
+
+  # ═══ rates_from_summary ═══
+
+  test "rates_from_summary computes rates from INBOX/SPAM counts" do
+    rates = SpamTest.rates_from_summary({ "INBOX" => 16, "SPAM" => 13 })
+    assert_in_delta 55.2, rates[:inbox_rate], 0.1
+    assert_in_delta 44.8, rates[:spam_rate], 0.1
+    assert_equal 0.0, rates[:missing_rate]
+  end
+
+  test "rates_from_summary returns nil for blank summary" do
+    assert_nil SpamTest.rates_from_summary(nil)
+    assert_nil SpamTest.rates_from_summary({})
+  end
+
+  test "rates_from_summary returns nil when counts are zero" do
+    assert_nil SpamTest.rates_from_summary({ "INBOX" => 0, "SPAM" => 0 })
+  end
 end

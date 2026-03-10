@@ -77,6 +77,25 @@ class CreateSpamTestJobTest < ActiveSupport::TestCase
     assert_nil spam_test.mailreach_test_id
   end
 
+  test "passes email_type through to SendSeedEmailsJob" do
+    spam_test = SpamTest.create!(status: "pending", email_type: "event_initial_invite")
+
+    mailreach_response = {
+      "public_id" => "test456",
+      "public_full_id" => "MR-456",
+      "results" => [{ "email" => "seed@test.com" }]
+    }
+
+    MailreachService.any_instance.stubs(:create_spam_test).returns(mailreach_response)
+
+    assert_enqueued_with(
+      job: SendSeedEmailsJob,
+      args: [spam_test.id, ["seed@test.com"], "MR-456", "event_initial_invite"]
+    ) do
+      CreateSpamTestJob.perform_now(spam_test.id)
+    end
+  end
+
   test "marks failed on API error" do
     spam_test = SpamTest.create!(status: "pending")
 

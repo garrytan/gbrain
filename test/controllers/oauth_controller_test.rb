@@ -189,4 +189,39 @@ class OauthControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to new_session_path
     assert_match "Google authentication failed", flash[:alert]
   end
+
+  # ─── Account creation channel ──────────────────────────────
+
+  test "google callback sets account_creation_channel to apply when accept_tos present" do
+    state = set_oauth_state!(accept_tos: true)
+    stub_google_oauth_for_callback(user_info: { "id" => "google_ch_apply", "email" => "channel-apply@google.com", "name" => "Apply User" })
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
+
+    user = User.find_by(email_address: "channel-apply@google.com")
+    assert_equal "apply", user.signup_metadata["account_creation_channel"]
+  end
+
+  test "google callback sets account_creation_channel to login when no accept_tos" do
+    state = set_oauth_state!(accept_tos: false)
+    stub_google_oauth_for_callback(user_info: { "id" => "google_ch_login", "email" => "channel-login@google.com", "name" => "Login User" })
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
+
+    user = User.find_by(email_address: "channel-login@google.com")
+    assert_equal "login", user.signup_metadata["account_creation_channel"]
+  end
+
+  test "google callback does not set signup_metadata for existing user" do
+    user = users(:regular_user)
+    user.create_membership!(status: "draft") unless user.membership
+    original_metadata = user.signup_metadata
+
+    state = set_oauth_state!
+    stub_google_oauth_for_callback(user_info: { "id" => "google_existing", "email" => user.email_address, "name" => user.name })
+
+    get oauth_google_callback_path, params: { code: "fake-auth-code", state: state }
+
+    assert_equal original_metadata, user.reload.signup_metadata
+  end
 end

@@ -30,6 +30,7 @@ class Admin::DeliverabilityController < Admin::BaseController
     @daily_breakdown = build_daily(cached[:daily_breakdown])
 
     # ── MailReach spam tests ──
+    @import_result = Rails.cache.read(ImportSpamTestsJob::CACHE_KEY)
     @spam_tests = SpamTest.recent.limit(20)
     @show_all = params[:all] == "1"
     @spam_tests = SpamTest.recent if @show_all
@@ -43,7 +44,8 @@ class Admin::DeliverabilityController < Admin::BaseController
       return
     end
 
-    spam_test = SpamTest.create!(status: "pending", triggered_by: current_user)
+    email_type = params[:email_type].presence || "digest"
+    spam_test = SpamTest.create!(status: "pending", triggered_by: current_user, email_type: email_type)
     CreateSpamTestJob.perform_later(spam_test.id)
 
     redirect_to admin_deliverability_path, notice: "Spam test started. Results will appear in a few minutes."
@@ -61,8 +63,28 @@ class Admin::DeliverabilityController < Admin::BaseController
   end
 
   def import_spam_tests
-    ImportSpamTestsJob.perform_later
-    redirect_to admin_deliverability_path, notice: "Import started. New tests will appear shortly."
+    Rails.cache.delete(ImportSpamTestsJob::CACHE_KEY)
+    respond_to do |format|
+      format.json do
+        # Run inline so the fetch response includes the result (import is fast, ~2-3s)
+        ImportSpamTestsJob.perform_now
+        result = Rails.cache.read(ImportSpamTestsJob::CACHE_KEY) || { status: "failed", imported: 0, skipped: 0, errors: 1, error_messages: ["Job completed but no result written"] }
+        render json: result
+      end
+      format.html do
+        ImportSpamTestsJob.perform_later
+        redirect_to admin_deliverability_path, notice: "Import started. Results will appear shortly."
+      end
+    end
+  end
+
+  def import_status
+    result = Rails.cache.read(ImportSpamTestsJob::CACHE_KEY)
+    if result
+      render json: result
+    else
+      render json: { status: "pending" }
+    end
   end
 
   def spam_test_detail
@@ -91,6 +113,18 @@ class Admin::DeliverabilityController < Admin::BaseController
     @sending_provider = results["sending_provider"]
     @reverse_dns = results["sending_reverse_dns_value"]
     @blacklists = results["blacklist_sending_ip"] || []
+  end
+
+  def spam_test_preview
+    spam_test = SpamTest.find(params[:id])
+
+    unless spam_test.rendered_html.present?
+      redirect_to admin_deliverability_path, alert: "No preview available for this test."
+      return
+    end
+
+    response.set_header("Content-Security-Policy", "script-src 'none'")
+    render html: spam_test.rendered_html.html_safe, layout: false
   end
 
   def spam_test_status

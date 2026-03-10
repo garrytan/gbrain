@@ -204,6 +204,30 @@ class MagicLinksControllerTest < ActionDispatch::IntegrationTest
 
   # blank email test covered by "check_email does not create user for blank email" above
 
+  # ─── Account creation channel ──────────────────────────────
+
+  test "create sets account_creation_channel to login for new user" do
+    post magic_link_path, params: { email_address: "login-channel@example.com" }
+
+    user = User.find_by(email_address: "login-channel@example.com")
+    assert_equal "login", user.signup_metadata["account_creation_channel"]
+    assert_equal "login", user.signup_metadata["signup_source"]
+  end
+
+  test "check_email sets account_creation_channel to login for new user" do
+    post check_email_path, params: { email_address: "checkemail-channel@example.com" }, as: :json
+
+    user = User.find_by(email_address: "checkemail-channel@example.com")
+    assert_equal "login", user.signup_metadata["account_creation_channel"]
+    assert_equal "login", user.signup_metadata["signup_source"]
+  end
+
+  test "create does not modify existing user signup_metadata" do
+    original_metadata = @user_with_password.signup_metadata
+    post magic_link_path, params: { email_address: @user_with_password.email_address }
+    assert_equal original_metadata, @user_with_password.reload.signup_metadata
+  end
+
   # ─── Mailer URL generation ───────────────────────────────────
 
   test "magic link email contains correct token URL" do

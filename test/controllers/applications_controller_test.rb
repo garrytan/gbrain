@@ -153,6 +153,27 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
     assert_nil user.signup_metadata["action_group_id"]
   end
 
+  test "create sets account_creation_channel to apply for new user" do
+    post apply_path, params: { name: "Channel Test", email_address: "channel-apply@example.com", accept_tos: "1" }
+    assert_redirected_to magic_link_sent_path
+
+    user = User.find_by(email_address: "channel-apply@example.com")
+    assert_equal "apply", user.signup_metadata["account_creation_channel"]
+  end
+
+  test "create does not modify signup_metadata for existing user" do
+    original_metadata = @user_with_password.signup_metadata
+    post apply_path, params: { name: "Whatever", email_address: @user_with_password.email_address, accept_tos: "1" }
+    assert_equal original_metadata, @user_with_password.reload.signup_metadata
+  end
+
+  test "quick_start sets account_creation_channel to email_grabber for new user" do
+    post article_join_path, params: { email: "grabber@example.com", source_url: "https://garryslist.org/posts/test" }
+
+    user = User.find_by(email_address: "grabber@example.com")
+    assert_equal "email_grabber", user.signup_metadata["account_creation_channel"]
+  end
+
   # ─── Quick Start Race Condition ────────────────────────────
 
   test "quick_start handles RecordNotUnique race when two requests create same user" do

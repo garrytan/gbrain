@@ -6,10 +6,11 @@
 <% compact ||= false %>
 <% wide ||= @wide_layout %>
 <% show_flash_bubble = local_assigns.fetch(:show_flash_bubble, !compact) %>
+<% dev_toolbar = local_assigns.fetch(:dev_toolbar, false) %>
 
 <%= render "shared/impersonation_banner" %>
 
-<nav class="bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'sticky top-0 z-50 border-b border-fog-dark' %>" data-controller="mobile-menu">
+<nav class="bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : "fixed inset-x-0 z-50 border-b border-fog-dark #{dev_toolbar ? 'top-[28px]' : 'top-0'}" %>" data-controller="mobile-menu">
   <div class="<%= compact ? 'px-3 py-1' : "#{wide ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 sm:px-6" %>">
     <div class="flex justify-between items-center <%= 'py-1 sm:py-2' unless compact %>">
       <div class="flex items-center <%= compact ? 'gap-4' : 'gap-4 sm:gap-8' %>">
@@ -143,6 +144,11 @@
       </div>
     </div>
 </nav>
+
+<%# Spacer to offset fixed navbar — not needed for compact (non-fixed) navbar %>
+<% unless compact %>
+  <div class="<%= dev_toolbar ? 'h-[77px] sm:h-[125px]' : 'h-[49px] sm:h-[97px]' %>"></div>
+<% end %>
 
 <% if compact && !show_flash_bubble %>
   <% flash_message = flash[:alert] || flash[:notice] %>

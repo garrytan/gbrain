@@ -69,7 +69,11 @@ class MailreachService
     request["X-Api-Key"] = "Bearer #{@api_key}"
     request["Content-Type"] = "application/json"
 
-    response = http.request(request)
+    response = begin
+      http.request(request)
+    rescue Net::OpenTimeout, Net::ReadTimeout, SocketError, Errno::ECONNREFUSED, Errno::ECONNRESET => e
+      raise ApiError.new("MailReach network error: #{e.message}")
+    end
 
     case response
     when Net::HTTPSuccess, Net::HTTPCreated

@@ -3,9 +3,9 @@ require "json"
 
 # Sends test emails to MailReach seed addresses via raw Resend API.
 #
-# Uses raw API calls (not ActionMailer) because:
-# - Seed addresses aren't real users — interceptors would block/redirect them
-# - We need to match the exact email format that production sends
+# Renders a real recently-sent email through ActionMailer (via SpamTestEmailRenderer)
+# then sends the HTML via raw Resend API. Uses raw API because seed addresses
+# aren't real users — ActionMailer interceptors would block/redirect them.
 #
 #   CreateSpamTestJob → [SendSeedEmailsJob] → PollSpamTestJob
 #
@@ -14,18 +14,24 @@ class SendSeedEmailsJob < ApplicationJob
 
   RESEND_API_URL = "https://api.resend.com/emails".freeze
   FROM_ADDRESS = "Garry Tan <garry@garryslist.org>".freeze
-  SUBJECT = "Test Email".freeze
   DELAY_BETWEEN_SENDS = 1 # seconds, to avoid Resend's 2 req/s rate limit
   MAX_RETRIES_PER_EMAIL = 3
 
-  def perform(spam_test_id, seed_emails, mailreach_code = nil)
+  def perform(spam_test_id, seed_emails, mailreach_code = nil, email_type = "digest")
     spam_test = SpamTest.find(spam_test_id)
     return if spam_test.terminal?
 
     resend_key = Rails.application.credentials.dig(:resend, :api_key)
     raise "Resend API key not configured" if resend_key.blank?
 
-    @mailreach_code = mailreach_code
+    # Render a real email of the chosen type — computed once, sent to all seeds
+    rendered = SpamTestEmailRenderer.render(email_type, mailreach_code: mailreach_code)
+    @html = rendered[:html]
+    @subject = rendered[:subject]
+
+    # Store the rendered HTML so admins can preview exactly what was sent
+    spam_test.update!(rendered_html: @html)
+
     sent = 0
     failed = 0
 
@@ -50,6 +56,12 @@ class SendSeedEmailsJob < ApplicationJob
       # Wait 30 seconds for MailReach to start processing, then poll
       PollSpamTestJob.set(wait: 30.seconds).perform_later(spam_test.id, 0)
     end
+  rescue ActiveRecord::RecordNotFound => e
+    spam_test&.mark_failed!("No recent '#{email_type}' email found to use as template. Send one first, then re-run the test.")
+    Rails.logger.error("[SendSeedEmailsJob] SpamTest ##{spam_test_id}: #{e.message}")
+  rescue ArgumentError => e
+    spam_test&.mark_failed!(e.message)
+    Rails.logger.error("[SendSeedEmailsJob] SpamTest ##{spam_test_id}: #{e.message}")
   end
 
   private
@@ -70,8 +82,8 @@ class SendSeedEmailsJob < ApplicationJob
       request.body = {
         from: FROM_ADDRESS,
         to: to_address,
-        subject: SUBJECT,
-        html: test_email_html
+        subject: @subject,
+        html: @html
       }.to_json
 
       response = http.request(request)
@@ -86,47 +98,5 @@ class SendSeedEmailsJob < ApplicationJob
         return false
       end
     end
-  end
-
-  def test_email_html
-    <<~HTML
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <style>
-          body { margin: 0; padding: 0; background-color: #F5F3F0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 16px; line-height: 1.5; color: #2F2C27; }
-          .email-wrapper { max-width: 560px; margin: 0 auto; padding: 40px 20px; }
-          .email-header { text-align: center; padding-bottom: 24px; border-bottom: 1px solid #E2DFDA; margin-bottom: 32px; }
-          .email-body p { margin: 0 0 16px; }
-          .email-body a { color: #B04A32; text-decoration: underline; }
-          .email-footer { margin-top: 40px; padding-top: 24px; border-top: 1px solid #E2DFDA; font-size: 13px; color: #7A7570; text-align: center; }
-        </style>
-      </head>
-      <body>
-        <div class="email-wrapper">
-          <div class="email-header">
-            <img src="https://garryslist.org/assets/logo.png" alt="Garry's List" height="40">
-          </div>
-          <div class="email-body">
-            <h1 style="font-size: 20px; font-weight: 600; margin-bottom: 24px;">You're invited</h1>
-            <p style="font-size: 15px; line-height: 1.6; margin-bottom: 16px;">Hey there &mdash; I'd love to see you at our upcoming event.</p>
-            <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;"><strong>Garry's List Spring Community Gathering</strong></p>
-            <p style="font-size: 15px; color: #64748b; margin-bottom: 16px;">Saturday, March 15, 2026 at 6:00 PM</p>
-            <p style="font-size: 15px; line-height: 1.6; margin-bottom: 24px;">Join us for an evening of conversation and community with fellow Bay Area members.</p>
-            <div style="margin-bottom: 32px;">
-              <a href="https://garryslist.org" style="display: inline-block; background-color: #b45309; color: white; padding: 12px 32px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 15px;">RSVP Now</a>
-            </div>
-            <p style="font-size: 13px; color: #64748b; line-height: 1.5;">Click the button above to see event details and confirm your attendance.</p>
-            #{@mailreach_code ? "<p style=\"font-size: 11px; color: #a0a0a0; margin-top: 24px;\">#{@mailreach_code}</p>" : ""}
-          </div>
-          <div class="email-footer">
-            <p>Garry's List &mdash; A 501(c)(4) civic engagement organization for the Bay Area and California.</p>
-          </div>
-        </div>
-      </body>
-      </html>
-    HTML
   end
 end

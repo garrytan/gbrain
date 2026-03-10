@@ -3,6 +3,8 @@ class OauthController < ApplicationController
 
   def google
     session[:accepted_tos] = true if params[:accept_tos] == "1"
+    # Track which page initiated OAuth: /apply passes accept_tos, /session/new doesn't
+    session[:account_creation_channel] = params[:accept_tos] == "1" ? "apply" : "login"
 
     state = SecureRandom.hex(32)
     session[:oauth_state] = state
@@ -50,7 +52,10 @@ class OauthController < ApplicationController
 
     user.update!(accepted_tos_at: Time.current) if session.delete(:accepted_tos) && user.accepted_tos_at.blank?
     user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
-    user.update!(signup_metadata: build_signup_metadata(source: "oauth")) if is_new_user && user.signup_metadata.blank?
+    channel = session.delete(:account_creation_channel) || "login"
+    if is_new_user && user.signup_metadata.blank?
+      user.update!(signup_metadata: build_signup_metadata(source: "oauth", channel: channel))
+    end
     start_new_session_for user
 
     # New users (no membership) go to apply flow; returning users go to their stored URL

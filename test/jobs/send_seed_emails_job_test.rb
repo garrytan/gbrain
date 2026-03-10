@@ -4,10 +4,16 @@ class SendSeedEmailsJobTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
 
   setup do
-    @spam_test = SpamTest.create!(status: "processing")
+    @spam_test = SpamTest.create!(status: "processing", email_type: "digest")
     @seed_emails = ["seed1@test.com", "seed2@test.com"]
 
     Rails.application.credentials.stubs(:dig).with(:resend, :api_key).returns("test_resend_key")
+
+    # Stub the renderer — job should use it to get HTML + subject
+    SpamTestEmailRenderer.stubs(:render).returns({
+      html: "<html><body>Test email</body></html>",
+      subject: "Test subject"
+    })
   end
 
   test "uses low queue" do
@@ -18,8 +24,28 @@ class SendSeedEmailsJobTest < ActiveSupport::TestCase
     stub_successful_send
 
     assert_enqueued_with(job: PollSpamTestJob) do
-      SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails)
+      SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "digest")
     end
+  end
+
+  test "calls renderer with email_type and mailreach_code" do
+    stub_successful_send
+
+    SpamTestEmailRenderer.expects(:render).with("event_initial_invite", mailreach_code: "MR-123").returns({
+      html: "<html><body>Event</body></html>",
+      subject: "Event subject"
+    })
+
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, "MR-123", "event_initial_invite")
+  end
+
+  test "stores rendered HTML on spam test" do
+    stub_successful_send
+
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "digest")
+
+    @spam_test.reload
+    assert_equal "<html><body>Test email</body></html>", @spam_test.rendered_html
   end
 
   test "skips if spam test already failed" do
@@ -70,6 +96,28 @@ class SendSeedEmailsJobTest < ActiveSupport::TestCase
     assert_enqueued_with(job: PollSpamTestJob) do
       SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails)
     end
+  end
+
+  test "marks failed when renderer raises RecordNotFound" do
+    SpamTestEmailRenderer.stubs(:render).raises(
+      ActiveRecord::RecordNotFound.new("Couldn't find UserEmail")
+    )
+
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "event_you_should_meet")
+
+    @spam_test.reload
+    assert_equal "failed", @spam_test.status
+    assert_includes @spam_test.error_message, "No recent"
+  end
+
+  test "marks failed when renderer raises ArgumentError" do
+    SpamTestEmailRenderer.stubs(:render).raises(ArgumentError.new("Unknown spam test email type: bogus"))
+
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "bogus")
+
+    @spam_test.reload
+    assert_equal "failed", @spam_test.status
+    assert_includes @spam_test.error_message, "Unknown"
   end
 
   private

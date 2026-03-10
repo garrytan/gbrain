@@ -14,6 +14,7 @@ class Admin::DashboardController < Admin::BaseController
     #    snapshot     ←────────── live cohort queries ──────────────→
     #
     @days = parse_days
+    @channel = parse_channel
     current = funnel_for_range((@days - 1).days.ago.beginning_of_day..Time.current.end_of_day)
 
     @visitors      = current[:visitors]
@@ -51,14 +52,26 @@ class Admin::DashboardController < Admin::BaseController
 
   def parse_days
     days = params[:days].to_i
-    [1, 7, 30, 90].include?(days) ? days : 30
+    [1, 7, 30, 90].include?(days) ? days : 7
+  end
+
+  def parse_channel
+    channel = params[:channel]
+    %w[email_grabber apply login].include?(channel) ? channel : nil
   end
 
   def funnel_for_range(range)
     visitors = FunnelSnapshot.visitors_for(range.begin.to_date..range.end.to_date)
 
-    signups = User.real.where(created_at: range).count
-    app_address, app_civic, app_essays, app_submitted = Membership.joins(:user).merge(User.real).where(created_at: range).pick(
+    users_scope = User.real.where(created_at: range)
+    users_scope = users_scope.where("signup_metadata->>'account_creation_channel' = ?", @channel) if @channel
+
+    signups = users_scope.count
+
+    memberships_scope = Membership.joins(:user).merge(User.real).where(created_at: range)
+    memberships_scope = memberships_scope.where("users.signup_metadata->>'account_creation_channel' = ?", @channel) if @channel
+
+    app_address, app_civic, app_essays, app_submitted = memberships_scope.pick(
       Arel.sql("COUNT(CASE WHEN location IS NOT NULL AND location != '' THEN 1 END)"),
       Arel.sql("COUNT(CASE WHEN current_step >= 2 OR applied_at IS NOT NULL THEN 1 END)"),
       Arel.sql("COUNT(CASE WHEN current_step >= 3 OR applied_at IS NOT NULL THEN 1 END)"),
@@ -70,7 +83,7 @@ class Admin::DashboardController < Admin::BaseController
       app_address: app_address, app_civic: app_civic,
       app_essays: app_essays, app_submitted: app_submitted,
       rates: {
-        visitor_to_signup: visitors && visitors > 0 ? smart_round(signups.to_f / visitors * 100) : nil,
+        visitor_to_signup: !@channel && visitors && visitors > 0 ? smart_round(signups.to_f / visitors * 100) : nil,
         signup_to_address: signups > 0 ? smart_round(app_address.to_f / signups * 100) : 0.0,
         address_to_civic: app_address > 0 ? smart_round(app_civic.to_f / app_address * 100) : 0.0,
         civic_to_essays: app_civic > 0 ? smart_round(app_essays.to_f / app_civic * 100) : 0.0,

@@ -72,7 +72,7 @@ class ApplicationsController < ApplicationController
         user.name_flagged_at = Time.current
       end
       if user.save
-        user.update!(signup_metadata: build_signup_metadata(source: "direct", extra: { action_group_id: params[:action_group] }.compact))
+        user.update!(signup_metadata: build_signup_metadata(source: "direct", channel: "apply", extra: { action_group_id: params[:action_group] }.compact))
         # Create draft membership
         user.create_membership!(status: "draft")
         token = user.generate_token_for(:magic_link)
@@ -104,7 +104,7 @@ class ApplicationsController < ApplicationController
   def handle_new_user_quick_start(email, source_url)
     user = User.new(email_address: email)
     if user.save
-      user.update!(signup_metadata: build_signup_metadata(source: "article", extra: { source_url: source_url }.compact))
+      user.update!(signup_metadata: build_signup_metadata(source: "article", channel: "email_grabber", extra: { source_url: source_url }.compact))
       user.create_membership!(status: "draft", referral_source: build_referral_source(source_url))
       token = user.generate_token_for(:magic_link)
       MagicLinkMailer.login_link(user, token, redirect_to: "/membership?src=article").deliver_later

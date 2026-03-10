@@ -19,13 +19,15 @@
 #
 class SpamTest < ApplicationRecord
   STATUSES = %w[pending processing completed failed cancelled].freeze
+  EMAIL_TYPES = %w[digest event_initial_invite event_follow_up event_you_should_meet].freeze
 
   belongs_to :triggered_by, class_name: "User", optional: true
 
   validates :status, inclusion: { in: STATUSES }
+  validates :email_type, inclusion: { in: EMAIL_TYPES }, allow_nil: true
   validates :mailreach_test_id, uniqueness: true, allow_nil: true
 
-  scope :recent, -> { order(created_at: :desc) }
+  scope :recent, -> { order(Arel.sql("COALESCE(tested_at, created_at) DESC")) }
   scope :processing, -> { where(status: "processing") }
 
   def completed?
@@ -63,6 +65,24 @@ class SpamTest < ApplicationRecord
       inbox_rate: (inbox_count / total * 100).round(1),
       spam_rate: (spam_count / total * 100).round(1),
       missing_rate: (missing_count / total * 100).round(1)
+    }
+  end
+
+  # Compute rates from the summary hash returned by the list endpoint.
+  # Format: {"INBOX" => 16, "SPAM" => 13}
+  # Returns nil if summary is blank or has no counts.
+  def self.rates_from_summary(summary)
+    return nil if summary.blank?
+
+    inbox_count = summary["INBOX"].to_i
+    spam_count = summary["SPAM"].to_i
+    total = inbox_count + spam_count
+    return nil if total == 0
+
+    {
+      inbox_rate: (inbox_count.to_f / total * 100).round(1),
+      spam_rate: (spam_count.to_f / total * 100).round(1),
+      missing_rate: 0.0
     }
   end
 

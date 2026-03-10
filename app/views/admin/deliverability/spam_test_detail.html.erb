@@ -25,6 +25,18 @@
     </div>
   </div>
 
+  <%# ═══ EMAIL PREVIEW ═══ %>
+  <% if @spam_test.rendered_html.present? %>
+    <div class="mb-6">
+      <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Email Preview</h2>
+      <div class="card" style="padding: 0; overflow: hidden;">
+        <iframe src="<%= spam_test_preview_admin_deliverability_path(id: @spam_test.id) %>"
+          style="width: 100%; height: 600px; border: none;"
+          sandbox="allow-same-origin"></iframe>
+      </div>
+    </div>
+  <% end %>
+
   <%# ═══ PER-PROVIDER BREAKDOWN ═══ %>
   <div class="mb-6">
     <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Inbox Placement by Provider</h2>

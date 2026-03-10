@@ -121,9 +121,9 @@
     <div class="flex items-center justify-between mb-3">
       <h2 class="text-base font-semibold" style="font-family: 'Fraunces', Georgia, serif;">MailReach Inbox Placement Tests</h2>
       <div class="flex items-center gap-3">
-        <%= link_to import_spam_tests_admin_deliverability_path, method: :post, class: "link text-xs", data: { turbo_method: :post } do %>
+        <a href="#" class="link text-xs" onclick="startMailreachImport(this); return false;" id="import-mailreach-btn">
           Import from MailReach
-        <% end %>
+        </a>
         <% unless @show_all %>
           <%= link_to "Show all", admin_deliverability_path(all: 1), class: "link text-xs" %>
         <% end %>
@@ -139,15 +139,30 @@
             Cancel
           <% end %>
         <% else %>
-          <%= link_to run_spam_test_admin_deliverability_path, method: :post, class: "btn btn-primary", data: { turbo_method: :post, turbo_confirm: "⚠️ Only run this 1–2 times per week!\n\n• Running too often hurts our domain reputation\n• Each run costs ~$1\n\nContinue?" } do %>
+          <button type="button" class="btn btn-primary" onclick="document.getElementById('spam-test-modal').showModal()">
             <svg style="width: 14px; height: 14px; margin-right: 6px;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
-            Run Spam Test
-          <% end %>
+            Configure and Run Spam Test
+          </button>
         <% end %>
       </div>
+    </div>
+
+    <div id="import-status-container">
+      <% if @import_result %>
+        <div class="mb-3 text-xs" style="padding: 8px 12px; border-radius: 6px; background: <%= @import_result[:errors].to_i > 0 ? 'var(--danger-bg, #fef2f2)' : 'var(--success-bg, #f0fdf4)' %>;">
+          <% if @import_result[:errors].to_i > 0 && @import_result[:imported].to_i == 0 %>
+            <span class="text-danger font-medium">Last import failed:</span>
+            <%= @import_result[:error_messages]&.first %>
+          <% else %>
+            <span class="font-medium">Last import:</span>
+            <%= @import_result[:imported] %> imported, <%= @import_result[:skipped] %> skipped<% if @import_result[:errors].to_i > 0 %>, <span class="text-danger"><%= @import_result[:errors] %> error(s)</span><% end %>
+          <% end %>
+          <span class="text-muted" style="margin-left: 8px;"><%= time_ago_in_words(@import_result[:completed_at]) %> ago</span>
+        </div>
+      <% end %>
     </div>
 
     <% if @spam_tests.any? %>
@@ -156,6 +171,7 @@
           <thead>
             <tr>
               <th>Date</th>
+              <th>Type</th>
               <th>Status</th>
               <th>Sent</th>
               <th>Inbox</th>
@@ -169,7 +185,8 @@
               <tr id="spam-test-<%= test.id %>"
                 <% if test.processing? || test.status == "pending" %>data-poll-url="<%= spam_test_status_admin_deliverability_path(id: test.id) %>"<% end %>
                 <% if test.completed? && test.results_json.present? %>style="cursor: pointer;" onclick="window.location='<%= spam_test_detail_admin_deliverability_path(id: test.id) %>'"<% end %>>
-                <td class="text-primary"><%= test.created_at.strftime("%b %-d, %Y %l:%M %p") %></td>
+                <td class="text-primary"><%= (test.tested_at || test.created_at).in_time_zone("Pacific Time (US & Canada)").strftime("%b %-d, %Y %l:%M %p %Z") %></td>
+                <td class="text-muted" style="font-size: 12px;"><%= test.email_type&.titleize || "—" %></td>
                 <td>
                   <% case test.status %>
                   <% when "completed" %>
@@ -228,7 +245,7 @@
               </tr>
               <% if test.failed? && test.error_message.present? %>
                 <tr>
-                  <td colspan="7" style="padding-top: 0; border-bottom: 1px solid var(--fog);">
+                  <td colspan="8" style="padding-top: 0; border-bottom: 1px solid var(--fog);">
                     <span class="text-danger" style="font-size: 11px;"><%= test.error_message %></span>
                   </td>
                 </tr>
@@ -239,11 +256,45 @@
       </div>
     <% else %>
       <div class="card p-8 text-center">
-        <p class="text-light">No spam tests yet. Click "Run Spam Test" to check inbox placement.</p>
+        <p class="text-light">No spam tests yet. Click "Configure and Run Spam Test" to check inbox placement.</p>
       </div>
     <% end %>
   </div>
 </div>
+
+<%# ═══ Configure Spam Test Modal ═══ %>
+<dialog id="spam-test-modal"
+  style="border: none; border-radius: 8px; padding: 0; max-width: 400px; width: 90vw; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0;">
+  <style>
+    dialog#spam-test-modal::backdrop { background: rgba(0,0,0,0.5); }
+  </style>
+  <div style="padding: 20px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+      <div style="font-size: 14px; font-weight: 600; color: var(--earth, #3C3836);">Configure Spam Test</div>
+      <button type="button" onclick="document.getElementById('spam-test-modal').close()"
+        style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
+        onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+    </div>
+
+    <%= form_with url: run_spam_test_admin_deliverability_path, method: :post, data: { turbo_confirm: "⚠️ Only run this 1–2 times per week!\n\n• Running too often hurts our domain reputation\n• Each run costs ~$1\n\nContinue?" } do |f| %>
+      <div style="margin-bottom: 16px;">
+        <label style="display: block; font-size: 13px; font-weight: 500; color: var(--earth, #3C3836); margin-bottom: 6px;">Email Type</label>
+        <select name="email_type" class="admin-select" style="width: 100%; font-size: 13px; padding: 8px 10px;">
+          <% SpamTest::EMAIL_TYPES.each do |type| %>
+            <option value="<%= type %>"><%= type.titleize %></option>
+          <% end %>
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width: 100%;">
+        Start Test
+      </button>
+    <% end %>
+
+    <p style="margin-top: 12px; font-size: 11px; color: var(--water, #9E9A94); text-align: center;">
+      Tests send a real recently-sent email to seed addresses to check inbox placement.
+    </p>
+  </div>
+</dialog>
 
 <%# ═══ JS: Poll processing tests for live updates ═══ %>
 <script>
@@ -298,5 +349,62 @@
       .catch(function() {
         setTimeout(function() { pollSpamTest(row, url, attempt + 1); }, pollInterval(attempt));
       });
+  }
+
+  function escapeHtml(str) {
+    var d = document.createElement('div');
+    d.appendChild(document.createTextNode(String(str)));
+    return d.innerHTML;
+  }
+
+  function startMailreachImport(btn) {
+    btn.style.pointerEvents = "none";
+    btn.style.opacity = "0.5";
+
+    var container = document.getElementById("import-status-container");
+    container.innerHTML = '<div class="mb-3 text-xs" style="padding: 8px 12px; border-radius: 6px; background: var(--fog, #E2DFDA);">' +
+      '<svg class="animate-spin" style="width: 12px; height: 12px; margin-right: 6px; display: inline-block; vertical-align: middle;" fill="none" viewBox="0 0 24 24">' +
+      '<circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" style="opacity: 0.25;"></circle>' +
+      '<path fill="currentColor" style="opacity: 0.75;" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>' +
+      'Importing from MailReach...</div>';
+
+    var csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+    fetch("<%= import_spam_tests_admin_deliverability_path %>", {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken, "Content-Type": "application/json", "Accept": "application/json" }
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      renderImportResult(container, data, btn);
+    })
+    .catch(function(err) {
+      container.innerHTML = '<div class="mb-3 text-xs" style="padding: 8px 12px; border-radius: 6px; background: var(--danger-bg, #fef2f2);"><span class="text-danger font-medium">Import request failed:</span> ' + escapeHtml(err.message) + '</div>';
+      btn.style.pointerEvents = "";
+      btn.style.opacity = "1";
+    });
+  }
+
+  function renderImportResult(container, data, btn) {
+    var hasErrors = data.errors > 0;
+    var bg = hasErrors && data.imported === 0 ? "var(--danger-bg, #fef2f2)" : "var(--success-bg, #f0fdf4)";
+    var html = '<div class="mb-3 text-xs" style="padding: 8px 12px; border-radius: 6px; background: ' + bg + ';">';
+    if (hasErrors && data.imported === 0) {
+      html += '<span class="text-danger font-medium">Import failed:</span> ' + escapeHtml(data.error_messages && data.error_messages[0] ? data.error_messages[0] : "Unknown error");
+    } else {
+      html += '<span class="font-medium">Import complete:</span> ' + data.imported + ' imported, ' + data.skipped + ' skipped';
+      if (hasErrors) html += ', <span class="text-danger">' + data.errors + ' error(s)</span>';
+    }
+    if (data.error_messages && data.error_messages.length > 0) {
+      html += '<div style="margin-top: 6px;">';
+      data.error_messages.forEach(function(msg) {
+        html += '<div class="text-danger" style="font-size: 11px; margin-top: 2px;">' + escapeHtml(msg) + '</div>';
+      });
+      html += '</div>';
+    }
+    html += '<span class="text-muted" style="margin-left: 8px;">just now</span></div>';
+    container.innerHTML = html;
+    btn.style.pointerEvents = "";
+    btn.style.opacity = "1";
+    if (data.imported > 0) setTimeout(function() { window.location.reload(); }, 1500);
   }
 </script>
