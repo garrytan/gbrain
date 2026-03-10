@@ -152,10 +152,12 @@ ActiveSupport::Notifications.subscribe("throttle.rack_attack") do |_name, _start
   Rails.logger.warn("[Rack::Attack] Throttled #{req.env['rack.attack.match_discriminator']} " \
                     "#{req.request_method} #{req.path} from #{ip}")
 
-  # Track throttle counts in Redis for block candidate detection (daily report)
+  # Track throttle counts in Redis for block candidate detection (daily report).
+  # Uses hourly keys (matching HitCounter pattern) for precise 24h windows.
   begin
     REDIS_POOL.with do |r|
-      key = "ip_block:throttle_counts:#{Date.current}"
+      hour_key = Time.current.strftime("%Y-%m-%d:%H")
+      key = "ip_block:throttle_counts:#{hour_key}"
       r.hincrby(key, ip, 1)
       r.expire(key, 172_800) # 48h TTL
     end

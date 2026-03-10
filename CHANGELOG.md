@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.17.2.0] - 2026-03-09
+
+### Fixed
+- **Race condition in DeviceFingerprint.record!** — Concurrent requests with the same fingerprint hash but different device IDs could hit unique index violation. Added `rescue RecordNotUnique; retry` with 2-attempt cap.
+- **Canvas fingerprint entropy** — Changed from truncated base64 tail (last 50 chars) to full SHA-256 hash of canvas data URL. Extracted shared `sha256()` helper used by both `canvasHash()` and `hashComponents()`.
+- **Hash type coercion** — `compute_hash` now normalizes values with `.to_s` before hashing so numeric vs string component values (e.g., `cores: 8` vs `cores: "8"`) produce identical hashes.
+- **Throttle time window mismatch** — Changed throttle count tracking from daily Redis keys (~32h window) to hourly keys (precise 24h window), matching the existing HitCounter pattern.
+
+### Added
+- **Rack::Attack integration tests** — Blocklist (stealth 200), allowlist bypass, and throttle (429 + Retry-After) integration tests.
+- **Review checklist hardening** — Added Race Conditions & Concurrency (critical), Crypto & Entropy, Time Window Safety, and Type Coercion at Boundaries categories to prevent similar misses.
+
 ## [1.17.1.0] - 2026-03-09
 
 ### Added

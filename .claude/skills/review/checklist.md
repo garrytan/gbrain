@@ -38,6 +38,12 @@ Be terse. For each issue: one line describing the problem, one line with the fix
 - `update_column`/`update_columns` bypassing validations on fields that have or should have constraints
 - N+1 queries: `.includes()` missing for associations used in loops/views (especially avatar, attachments)
 
+#### Race Conditions & Concurrency
+- Read-check-write without uniqueness constraint or `rescue RecordNotUnique; retry` (e.g., `where(hash:).first` then `save!` without handling concurrent insert)
+- `find_or_create_by` on columns without unique DB index — concurrent calls can create duplicates
+- Status transitions that don't use atomic `WHERE old_status = ? UPDATE SET new_status` — concurrent updates can skip or double-apply transitions
+- `html_safe` on user-controlled data (XSS) — check any `.html_safe`, `raw()`, or string interpolation into `html_safe` output
+
 #### LLM Output Trust Boundary
 - LLM-generated values (emails, URLs, names) written to DB or passed to mailers without format validation. Add lightweight guards (`EMAIL_REGEXP`, `URI.parse`, `.strip`) before persisting.
 - Structured tool output (arrays, hashes) accepted without type/shape checks before database writes.
@@ -67,6 +73,20 @@ Be terse. For each issue: one line describing the problem, one line with the fix
 - Negative-path tests that assert type/status but not the side effects (URL attached? field populated? callback fired?)
 - Assertions on string content without checking format (e.g., asserting title present but not URL format)
 - `.expects(:something).never` missing when a code path should explicitly NOT call an external service
+- Security enforcement features (blocking, rate limiting, auth) without integration tests verifying the enforcement path works end-to-end
+
+#### Crypto & Entropy
+- Truncation of data instead of hashing (last N chars instead of SHA-256) — less entropy, easier collisions
+- `rand()` / `Random.rand` for security-sensitive values — use `SecureRandom` instead
+- Non-constant-time comparisons (`==`) on secrets or tokens — vulnerable to timing attacks
+
+#### Time Window Safety
+- Date-key lookups that assume "today" covers 24h — report at 8am PT only sees midnight→8am under today's key
+- Mismatched time windows between related features — one uses hourly buckets, another uses daily keys for the same data
+
+#### Type Coercion at Boundaries
+- Values crossing Ruby→JSON→JS boundaries where type could change (numeric vs string) — hash/digest inputs must normalize types
+- Hash/digest inputs that don't call `.to_s` or equivalent before serialization — `{ cores: 8 }` vs `{ cores: "8" }` produce different hashes
 
 #### View/Frontend
 - Inline `<style>` blocks in partials (re-parsed every render)
@@ -80,10 +100,13 @@ Be terse. For each issue: one line describing the problem, one line with the fix
 ```
 CRITICAL (blocks /ship):          INFORMATIONAL (in PR body):
 ├─ SQL & Data Safety              ├─ Conditional Side Effects
-└─ LLM Output Trust Boundary      ├─ Magic Numbers & String Coupling
-                                   ├─ Dead Code & Consistency
+├─ Race Conditions & Concurrency  ├─ Magic Numbers & String Coupling
+└─ LLM Output Trust Boundary      ├─ Dead Code & Consistency
                                    ├─ LLM Prompt Issues
                                    ├─ Test Gaps
+                                   ├─ Crypto & Entropy
+                                   ├─ Time Window Safety
+                                   ├─ Type Coercion at Boundaries
                                    └─ View/Frontend
 ```
 

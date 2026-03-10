@@ -70,9 +70,9 @@ class IpBlockReportService
     candidates = []
     begin
       REDIS_POOL.with do |r|
-        # Merge today's and yesterday's keys to cover a full 24h window.
-        # The report runs at 8am PT, so today's key alone only has ~8 hours of data.
-        keys = [Date.current, Date.yesterday].map { |d| "ip_block:throttle_counts:#{d}" }
+        # Read 24 hourly keys for a precise 24h window (matching HitCounter pattern).
+        now = Time.current
+        keys = 24.times.map { |i| "ip_block:throttle_counts:#{(now - i.hours).strftime('%Y-%m-%d:%H')}" }
         counts = keys.each_with_object(Hash.new(0)) do |key, acc|
           r.hgetall(key).each { |ip, n| acc[ip] += n.to_i }
         end

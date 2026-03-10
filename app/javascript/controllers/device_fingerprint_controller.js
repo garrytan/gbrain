@@ -7,7 +7,7 @@ import { Controller } from "@hotwired/stimulus"
 //
 // Components collected:
 //   - Screen resolution, depth, pixel ratio
-//   - Canvas hash (unique per GPU/font rendering)
+//   - Canvas hash (SHA-256 of canvas data URL, unique per GPU/font rendering)
 //   - WebGL renderer/vendor
 //   - Timezone, language, platform
 //   - Hardware concurrency, max touch points
@@ -22,7 +22,7 @@ export default class extends Controller {
     }
 
     // Collect fingerprint components
-    const components = this.collectComponents()
+    const components = await this.collectComponents()
     const hash = await this.hashComponents(components)
 
     // Only POST if fingerprint changed
@@ -53,7 +53,7 @@ export default class extends Controller {
     }
   }
 
-  collectComponents() {
+  async collectComponents() {
     const components = {}
 
     // Screen
@@ -68,8 +68,8 @@ export default class extends Controller {
     components.language = navigator.language
     components.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
-    // Canvas fingerprint
-    components.canvas = this.canvasHash()
+    // Canvas fingerprint (SHA-256 of canvas data URL for high entropy)
+    components.canvas = await this.canvasHash()
 
     // WebGL
     const gl = this.getWebGLContext()
@@ -84,7 +84,7 @@ export default class extends Controller {
     return components
   }
 
-  canvasHash() {
+  async canvasHash() {
     try {
       const canvas = document.createElement("canvas")
       canvas.width = 200
@@ -98,7 +98,7 @@ export default class extends Controller {
       ctx.fillText("fingerprint", 2, 15)
       ctx.fillStyle = "rgba(102, 204, 0, 0.7)"
       ctx.fillText("fingerprint", 4, 17)
-      return canvas.toDataURL().slice(-50) // last 50 chars are enough
+      return await this.sha256(canvas.toDataURL())
     } catch {
       return null
     }
@@ -113,12 +113,16 @@ export default class extends Controller {
     }
   }
 
+  async sha256(str) {
+    const data = new TextEncoder().encode(str)
+    const hashBuffer = await crypto.subtle.digest("SHA-256", data)
+    return Array.from(new Uint8Array(hashBuffer))
+      .map(b => b.toString(16).padStart(2, "0"))
+      .join("")
+  }
+
   async hashComponents(components) {
     const str = JSON.stringify(Object.entries(components).sort())
-    const encoder = new TextEncoder()
-    const data = encoder.encode(str)
-    const hashBuffer = await crypto.subtle.digest("SHA-256", data)
-    const hashArray = Array.from(new Uint8Array(hashBuffer))
-    return hashArray.map(b => b.toString(16).padStart(2, "0")).join("")
+    return this.sha256(str)
   }
 }

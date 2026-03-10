@@ -75,6 +75,18 @@ class DeviceFingerprintsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "2560x1440", fp.reload.components["screen"]
   end
 
+  test "canvas component stored as SHA-256 hash" do
+    get root_path
+    # Canvas hash is now a SHA-256 hex string (64 chars), not a truncated base64 tail
+    components = @components.merge(canvas: "a" * 64)
+    post device_fingerprints_path, params: { components: components }, as: :json
+    assert_response :no_content
+
+    fp = DeviceFingerprint.order(created_at: :desc).first
+    assert_equal "a" * 64, fp.components["canvas"]
+    assert fp.fingerprint_hash.present?
+  end
+
   # ─── ensure_device_id ───────────────────────────────────
 
   test "device_id cookie is set on first page visit" do

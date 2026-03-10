@@ -215,6 +215,62 @@ class DeviceFingerprintTest < ActiveSupport::TestCase
     assert_nil result
   end
 
+  # ─── Race condition retry ──────────────────────────────────
+
+  test "record! retries on RecordNotUnique and succeeds" do
+    uuid = SecureRandom.uuid
+    components = { screen: "1920x1080", platform: "MacIntel" }
+
+    call_count = 0
+    original_save = DeviceFingerprint.instance_method(:save!)
+
+    DeviceFingerprint.define_method(:save!) do |**args|
+      call_count += 1
+      if call_count == 1
+        raise ActiveRecord::RecordNotUnique.new("duplicate key")
+      end
+      original_save.bind(self).call(**args)
+    end
+
+    fp = DeviceFingerprint.record!(device_id: uuid, components: components)
+    assert fp.persisted?
+    assert_equal 2, call_count
+  ensure
+    # Restore original save! method
+    DeviceFingerprint.define_method(:save!) { |**args| super(**args) }
+  end
+
+  test "record! raises after retries exhausted" do
+    uuid = SecureRandom.uuid
+    components = { screen: "1920x1080", platform: "MacIntel" }
+
+    DeviceFingerprint.define_method(:save!) do |**args|
+      raise ActiveRecord::RecordNotUnique.new("duplicate key")
+    end
+
+    assert_raises(ActiveRecord::RecordNotUnique) do
+      DeviceFingerprint.record!(device_id: uuid, components: components)
+    end
+  ensure
+    DeviceFingerprint.define_method(:save!) { |**args| super(**args) }
+  end
+
+  # ─── Hash stability ──────────────────────────────────────
+
+  test "compute_hash produces same result for numeric vs string values" do
+    hash_numeric = DeviceFingerprint.compute_hash({ cores: 8, screen: "1920x1080" })
+    hash_string = DeviceFingerprint.compute_hash({ cores: "8", screen: "1920x1080" })
+
+    assert_equal hash_numeric, hash_string, "Numeric and string component values should produce the same hash"
+  end
+
+  test "compute_hash excludes language from hash" do
+    hash_with = DeviceFingerprint.compute_hash({ screen: "1920x1080", language: "en-US" })
+    hash_without = DeviceFingerprint.compute_hash({ screen: "1920x1080", language: "fr" })
+
+    assert_equal hash_with, hash_without, "Language should be excluded from fingerprint hash"
+  end
+
   # ─── Associations ──────────────────────────────────────────
 
   test "users through device_sightings" do

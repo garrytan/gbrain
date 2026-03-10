@@ -28,36 +28,47 @@ class DeviceFingerprint < ApplicationRecord
   # Upsert a fingerprint — deduplicates by fingerprint_hash.
   # If the same browser fingerprint exists under a different device_id (e.g. cookie was cleared),
   # merges into the existing record and returns it so the caller can update the cookie.
+  # Concurrent requests with the same fingerprint_hash but different device_id
+  # can race past the where.not check. rescue/retry handles RecordNotUnique
+  # from the unique index on device_id — on retry, the committed record is
+  # visible and the merge or find_or_initialize_by path succeeds.
   def self.record!(device_id:, components: {})
-    now = Time.current
-    hash = components.present? ? compute_hash(components) : nil
+    retries = 0
+    begin
+      now = Time.current
+      hash = components.present? ? compute_hash(components) : nil
 
-    # If fingerprint hash matches an existing record (from a previous cookie), use that one
-    if hash.present?
-      existing = where(fingerprint_hash: hash).where.not(device_id: device_id).first
-      if existing
-        # Merge: absorb sightings from the new device_id record if it exists
-        orphan = find_by(device_id: device_id)
-        if orphan && orphan.id != existing.id
-          orphan.device_sightings.each do |s|
-            DeviceSighting.find_or_create_by!(device_fingerprint: existing, user_id: s.user_id) do |ns|
-              ns.ip_address = s.ip_address
+      # If fingerprint hash matches an existing record (from a previous cookie), use that one
+      if hash.present?
+        existing = where(fingerprint_hash: hash).where.not(device_id: device_id).first
+        if existing
+          # Merge: absorb sightings from the new device_id record if it exists
+          orphan = find_by(device_id: device_id)
+          if orphan && orphan.id != existing.id
+            orphan.device_sightings.each do |s|
+              DeviceSighting.find_or_create_by!(device_fingerprint: existing, user_id: s.user_id) do |ns|
+                ns.ip_address = s.ip_address
+              end
             end
+            orphan.destroy!
           end
-          orphan.destroy!
+          existing.update!(components: components, last_seen_at: now)
+          return existing
         end
-        existing.update!(components: components, last_seen_at: now)
-        return existing
       end
-    end
 
-    fp = find_or_initialize_by(device_id: device_id)
-    fp.components = components if components.present?
-    fp.fingerprint_hash = hash if hash
-    fp.first_seen_at ||= now
-    fp.last_seen_at = now
-    fp.save!
-    fp
+      fp = find_or_initialize_by(device_id: device_id)
+      fp.components = components if components.present?
+      fp.fingerprint_hash = hash if hash
+      fp.first_seen_at ||= now
+      fp.last_seen_at = now
+      fp.save!
+      fp
+    rescue ActiveRecord::RecordNotUnique
+      retries += 1
+      retry if retries < 2
+      raise
+    end
   end
 
   # Record that a device was seen with a specific user.
@@ -85,6 +96,6 @@ class DeviceFingerprint < ApplicationRecord
 
   def self.compute_hash(components)
     stable = components.reject { |k, _| HASH_EXCLUDE_KEYS.include?(k.to_s) }
-    Digest::SHA256.hexdigest(stable.sort.to_json)
+    Digest::SHA256.hexdigest(stable.transform_values(&:to_s).sort.to_json)
   end
 end
