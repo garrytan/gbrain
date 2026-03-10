@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.18.3.0] - 2026-03-10
+
+### Fixed
+- **Story Finder [+] button adds LLM brief + URLs** — The cluster card "+" button was silently failing when `article_urls` returned empty (articles deleted from DB). Switched URL source from DB query (`article_urls`) to `evidence_preview` JSONB (always available). Now also includes the `editorial_brief` text in the composer textarea alongside the headline and URLs.
+- **DRY prompt building** — Extracted `buildPromptBlock()` helper shared by `add()` and `generateTop3()`, replacing duplicated prompt formatting logic.
+
+### Removed
+- **`NewsScanCluster#article_urls` method** — No longer needed after switching to `evidence_preview` URLs. All callers (Story Finder, Stories show page) updated.
+
 ## [1.18.2.0] - 2026-03-10
 
 ### Added

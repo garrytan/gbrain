@@ -462,7 +462,8 @@
                 <button class="add-btn"
                         data-action="story-composer#add"
                         data-headline="<%= cluster.headline %>"
-                        data-urls="<%= cluster.article_urls.to_json %>"
+                        data-urls="<%= Array(cluster.evidence_preview).map { |e| e['url'] }.compact.to_json %>"
+                        data-brief="<%= cluster.editorial_brief %>"
                         title="Add all URLs to composer">+</button>
               </div>
 
@@ -524,7 +525,8 @@
                     <button class="add-btn"
                             data-action="story-composer#add"
                             data-headline="<%= cluster.headline %>"
-                            data-urls="<%= cluster.article_urls.to_json %>"
+                            data-urls="<%= Array(cluster.evidence_preview).map { |e| e['url'] }.compact.to_json %>"
+                            data-brief="<%= cluster.editorial_brief %>"
                             title="Add all URLs to composer">+</button>
                   </div>
                   <% if cluster.why_interesting.present? %>

@@ -68,16 +68,12 @@ export default class extends Controller {
     event.preventDefault()
     const btn = event.currentTarget
     const headline = btn.dataset.headline || ""
+    const brief = btn.dataset.brief || ""
     const urls = JSON.parse(btn.dataset.urls || "[]")
 
-    if (urls.length === 0) return
+    if (urls.length === 0 && !brief) return
 
-    let block = ""
-    if (headline) block += `# ${headline}\n`
-    urls.forEach(url => { block += `${url}\n` })
-    block += "\n"
-
-    this.appendToTextarea(block)
+    this.appendToTextarea(this.buildPromptBlock(headline, brief, urls))
     this.updateCount()
     this.flashButton(btn)
     this.pulseFab()
@@ -185,14 +181,11 @@ export default class extends Controller {
 
     for (const cluster of clusters) {
       const headline = cluster.dataset.clusterHeadline || ""
+      const brief = cluster.dataset.clusterBrief || ""
       const urls = JSON.parse(cluster.dataset.clusterUrls || "[]")
-      if (urls.length === 0) continue
+      if (urls.length === 0 && !brief) continue
 
-      let prompt = ""
-      if (headline) prompt += `# ${headline}\n`
-      urls.forEach(url => { prompt += `${url}\n` })
-
-      this.textareaTarget.value = prompt
+      this.textareaTarget.value = this.buildPromptBlock(headline, brief, urls)
       this.updateCount()
       this.autoResize()
 
@@ -298,6 +291,16 @@ export default class extends Controller {
   }
 
   // ─── Private ──────────────────────────────────────────
+
+  buildPromptBlock(headline, brief, urls) {
+    let block = ""
+    if (headline) block += `# ${headline}\n`
+    if (brief) block += `${brief}\n`
+    block += "\n"
+    urls.forEach(url => { block += `${url}\n` })
+    if (urls.length > 0) block += "\n"
+    return block
+  }
 
   appendToTextarea(text) {
     const ta = this.textareaTarget

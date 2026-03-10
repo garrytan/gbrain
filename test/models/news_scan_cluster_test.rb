@@ -29,13 +29,6 @@ class NewsScanClusterTest < ActiveSupport::TestCase
     assert_empty cluster.articles
   end
 
-  test "article_urls plucks urls from articles" do
-    article = NewsScanArticle.create!(news_scan: @scan, channel: @channel, url: "https://example.com/url-test")
-    cluster = NewsScanCluster.create!(news_scan: @scan, channel: @channel, headline: "URLs", article_ids: [article.id])
-
-    assert_equal ["https://example.com/url-test"], cluster.article_urls
-  end
-
   test "score_color returns green for 80-100" do
     cluster = NewsScanCluster.new(worthiness_score: 85)
     assert_equal "green", cluster.score_color

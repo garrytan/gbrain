@@ -24,11 +24,6 @@ class NewsScanCluster < ApplicationRecord
     NewsScanArticle.where(id: article_ids)
   end
 
-  # All article URLs for this cluster (used by composer [+] button)
-  def article_urls
-    articles.pluck(:url)
-  end
-
   # Score color for UI display
   def score_color
     case worthiness_score

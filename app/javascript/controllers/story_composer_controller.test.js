@@ -6,24 +6,30 @@ function buildHTML({ generateUrl = "", withQueue = true, withClusters = false } 
   const clusters = withClusters ? `
     <div data-story-composer-target="cluster"
          data-cluster-headline="BART Board Votes"
-         data-cluster-urls='["https://example.com/bart1","https://example.com/bart2"]'>
+         data-cluster-urls='["https://example.com/bart1","https://example.com/bart2"]'
+         data-cluster-brief="BART board voted on fare increase. Sources: SF Chronicle, Mercury News.">
       <button class="add-btn" data-action="story-composer#add"
               data-headline="BART Board Votes"
-              data-urls='["https://example.com/bart1","https://example.com/bart2"]'>+</button>
+              data-urls='["https://example.com/bart1","https://example.com/bart2"]'
+              data-brief="BART board voted on fare increase. Sources: SF Chronicle, Mercury News.">+</button>
     </div>
     <div data-story-composer-target="cluster"
          data-cluster-headline="Housing Pipeline"
-         data-cluster-urls='["https://example.com/housing1"]'>
+         data-cluster-urls='["https://example.com/housing1"]'
+         data-cluster-brief="New housing developments in pipeline.">
       <button class="add-btn" data-action="story-composer#add"
               data-headline="Housing Pipeline"
-              data-urls='["https://example.com/housing1"]'>+</button>
+              data-urls='["https://example.com/housing1"]'
+              data-brief="New housing developments in pipeline.">+</button>
     </div>
     <div data-story-composer-target="cluster"
          data-cluster-headline="Crime Stats"
-         data-cluster-urls='["https://example.com/crime1"]'>
+         data-cluster-urls='["https://example.com/crime1"]'
+         data-cluster-brief="Crime stats show decline in property theft.">
       <button class="add-btn" data-action="story-composer#add"
               data-headline="Crime Stats"
-              data-urls='["https://example.com/crime1"]'>+</button>
+              data-urls='["https://example.com/crime1"]'
+              data-brief="Crime stats show decline in property theft.">+</button>
     </div>
   ` : ""
 
@@ -343,7 +349,7 @@ describe("StoryComposerController", () => {
     expect(clusters[1].classList.contains("cluster-focused")).toBe(false)
   })
 
-  it("a adds focused cluster to composer", async () => {
+  it("a adds focused cluster to composer including brief", async () => {
     await mount({ withClusters: true })
 
     // Navigate to first cluster
@@ -355,6 +361,7 @@ describe("StoryComposerController", () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(textarea().value).toContain("BART Board Votes")
+    expect(textarea().value).toContain("BART board voted on fare increase")
     expect(textarea().value).toContain("https://example.com/bart1")
   })
 
@@ -397,5 +404,145 @@ describe("StoryComposerController", () => {
     expect(callCount).toBe(3)
     const stored = JSON.parse(sessionStorage.getItem("storyComposerQueue"))
     expect(stored).toHaveLength(3)
+  })
+
+  // ─── add() with brief ──────────────────────────────────
+
+  it("add includes brief text in textarea", async () => {
+    await mount()
+    const btn = document.createElement("button")
+    btn.dataset.headline = "Big Story"
+    btn.dataset.brief = "This is an important development in local politics."
+    btn.dataset.urls = '["https://a.com","https://b.com"]'
+
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+    ctrl.add({ preventDefault: vi.fn(), currentTarget: btn })
+
+    const value = textarea().value
+    expect(value).toContain("# Big Story")
+    expect(value).toContain("This is an important development in local politics.")
+    expect(value).toContain("https://a.com")
+    expect(value).toContain("https://b.com")
+    // Verify order: headline before brief before URLs
+    const headlineIdx = value.indexOf("# Big Story")
+    const briefIdx = value.indexOf("This is an important")
+    const urlIdx = value.indexOf("https://a.com")
+    expect(headlineIdx).toBeLessThan(briefIdx)
+    expect(briefIdx).toBeLessThan(urlIdx)
+  })
+
+  it("add works with brief only (no URLs)", async () => {
+    await mount()
+    const btn = document.createElement("button")
+    btn.dataset.headline = "Brief Only Story"
+    btn.dataset.brief = "Analysis of the situation shows clear trends."
+    btn.dataset.urls = '[]'
+
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+    ctrl.add({ preventDefault: vi.fn(), currentTarget: btn })
+
+    expect(textarea().value).toContain("# Brief Only Story")
+    expect(textarea().value).toContain("Analysis of the situation")
+  })
+
+  it("add still works without brief", async () => {
+    await mount()
+    const btn = document.createElement("button")
+    btn.dataset.headline = "No Brief Story"
+    btn.dataset.urls = '["https://c.com"]'
+
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+    ctrl.add({ preventDefault: vi.fn(), currentTarget: btn })
+
+    expect(textarea().value).toContain("# No Brief Story")
+    expect(textarea().value).toContain("https://c.com")
+  })
+
+  it("add does nothing when no brief and no URLs", async () => {
+    await mount()
+    const btn = document.createElement("button")
+    btn.dataset.headline = "Empty"
+    btn.dataset.urls = '[]'
+
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+    ctrl.add({ preventDefault: vi.fn(), currentTarget: btn })
+
+    expect(textarea().value).toBe("")
+  })
+
+  // ─── buildPromptBlock() ─────────────────────────────────
+
+  it("buildPromptBlock formats headline + brief + URLs", async () => {
+    await mount()
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+
+    const block = ctrl.buildPromptBlock("My Headline", "The brief text.", ["https://a.com", "https://b.com"])
+    expect(block).toBe("# My Headline\nThe brief text.\n\nhttps://a.com\nhttps://b.com\n\n")
+  })
+
+  it("buildPromptBlock omits brief when empty", async () => {
+    await mount()
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+
+    const block = ctrl.buildPromptBlock("Headline Only", "", ["https://x.com"])
+    expect(block).toBe("# Headline Only\n\nhttps://x.com\n\n")
+  })
+
+  it("buildPromptBlock omits trailing newline when no URLs", async () => {
+    await mount()
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+
+    const block = ctrl.buildPromptBlock("Brief Only", "Some analysis.", [])
+    expect(block).toBe("# Brief Only\nSome analysis.\n\n")
+  })
+
+  // ─── generateTop3 with brief ────────────────────────────
+
+  it("generateTop3 includes brief in submitted prompt", async () => {
+    await mount({ generateUrl: "/admin/posts/generate_from_urls", withClusters: true })
+
+    const prompts = []
+    global.fetch = vi.fn().mockImplementation((_url, opts) => {
+      prompts.push(decodeURIComponent(opts.body))
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          post_id: 1,
+          edit_url: "/admin/posts/1/edit",
+          title: "Post"
+        })
+      })
+    })
+
+    const ctrl = application.getControllerForElementAndIdentifier(
+      document.querySelector('[data-controller="story-composer"]'),
+      "story-composer"
+    )
+    await ctrl.generateTop3()
+
+    // First cluster prompt should include brief
+    expect(prompts[0]).toContain("BART board voted on fare increase")
+    expect(prompts[0]).toContain("https://example.com/bart1")
   })
 })
