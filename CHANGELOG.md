@@ -155,6 +155,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`x:backfill_entities` rake task** — Backfills entities data from XPost.raw_api_response into existing ContentSource records for URL/mention linkification on historical tweets.
 - **Batch media preloading** — EmbedRegistry now batch-loads ContentMedia and quoted tweet ContentSources to prevent N+1 queries during tweet card rendering.
 - **Tweet lightbox controller** — Stimulus controller for full-screen image overlay on tweet media (click to expand, ESC/click to close, scroll lock).
+- **Conversational membership onboarding** — New ultra-lightweight signup flow (email + name + social connect) replacing the 6-step essay form. Feature-flagged via `conversational_onboarding`.
+- **Outreach email system** — Step-aware outreach emails (step_1, step_2, step_2b, accept, reject, ping, reply) with Garry's voice. `OutreachEmailGenerator`, `OutreachPromptBuilder`, `OutreachStepService` manage the conversational flow.
+- **Always-available accept/reject** — Admin can accept or reject applicants at any stage, with or without email. `OutreachStepService.accept!` and `reject!` handle both paths.
+- **OutreachRescorer** — Enriches `profile_snapshot` with extracted reply data, rescores via `ApplicantAffinityScorer`, appends to `score_history`, chains `ConversationIntelligenceJob`.
+- **ConversationIntelligenceExtractor** — Extracts structured profile data (location, civic_issues, grew_up, etc.) from conversation threads into `extracted_profile_data` JSONB.
+- **Exa search integration** — `ApplicantAffinityScorer` preprocessing now includes Exa as complementary web search source alongside Google.
+- **UserMailer#outreach** — Outreach email delivery with In-Reply-To/References headers for Gmail conversation threading.
+- **apply@garryslist.org inbound routing** — Applicants can email in to add context. Auto-creates/appends to outreach conversation, auto-unskips skipped applicants.
+- **Reply processing hook** — `ProcessUserReplyJob` branches on outreach conversations: skips auto-response, queues `OutreachRescorerJob` instead.
+- **Admin outreach actions** — `generate_outreach`, `send_outreach`, `decide`, `send_ping` controller actions with audit logging.
+- **MembershipReviewer outreach UI** — DecisionBar, ConversationThread, OutreachEmailEditor, ScoreSparkline components integrated into the detail pane.
+- **Sidebar outreach badges** — Step indicators (S1/S2/S2b) and affinity score shown in MembershipReviewer sidebar.
+- **Admin dashboard outreach widget** — Pipeline funnel showing new, awaiting reply, and accepted today counts.
+- **Outreach email eval suite** — 7 YAML test cases covering all outreach steps with LLM-as-judge quality evaluation.
+
+### Changed
+- **Membership model** — Conditional essay validation skips for conversational onboarding. New outreach fields: `outreach_step`, `outreach_conversation_id`, `ping_sent_at`, `extracted_profile_data`.
+- **UserEmail model** — Added "outreach" to `EMAIL_TYPES`, `outreach_step` column for step tracking.
+- **ApplicantScreening model** — Added `score_history` JSONB for tracking score changes over time.
+- **InboundEmailHandler** — Routes `apply@garryslist.org` emails to outreach conversations.
+- **ItemList shared component** — Added optional `badge`, `badgeColor`, `trailingText`, `trailingColor` props.
 
 ## [1.18.4.0] - 2026-03-10
 
