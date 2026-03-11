@@ -138,6 +138,15 @@ function getDisplayStatus(m: MembershipData): string {
   return m.welcome_email.status;
 }
 
+function outreachBadge(step?: string | null): { text: string; color: string } | null {
+  switch (step) {
+    case 'step_1': return { text: 'S1', color: '#2563eb' };
+    case 'step_2': return { text: 'S2', color: '#7c3aed' };
+    case 'step_2b': return { text: 'S2b', color: '#7c3aed' };
+    default: return null;
+  }
+}
+
 // ─── Sub-Components ─────────────────────────────────────────────
 
 
@@ -1087,7 +1096,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
       </div>
       <ItemList
-        items={listItems.map(i => ({ id: i.id, label: i.label, subLabel: i.sub_label, status: i.status }))}
+        items={listItems.map(i => {
+          const badge = outreachBadge(i.outreach_step);
+          const scoreText = i.score != null ? String(i.score) : undefined;
+          const scoreClr = i.score != null ? (i.score >= 50 ? '#059669' : i.score >= 20 ? '#2563eb' : i.score >= 0 ? '#d97706' : '#dc2626') : undefined;
+          return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badge?.text, badgeColor: badge?.color, trailingText: scoreText, trailingColor: scoreClr };
+        })}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
       />

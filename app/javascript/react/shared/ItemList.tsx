@@ -7,6 +7,10 @@ export interface ListItem {
   label: string;
   subLabel: string;
   status: string;
+  badge?: string;
+  badgeColor?: string;
+  trailingText?: string;
+  trailingColor?: string;
 }
 
 export function FilterTabs({ active, onChange, tabs }: {
@@ -94,9 +98,25 @@ export function ItemList({ items, selectedId, onSelect, emptyMessage }: {
                 IDEA
               </span>
             )}
+            {item.badge && (
+              <span
+                className={`shrink-0 px-1 py-0.5 text-[9px] font-bold rounded ${isSelected ? 'bg-white/20 text-white' : ''}`}
+                style={!isSelected && item.badgeColor ? { background: item.badgeColor + '20', color: item.badgeColor } : undefined}
+              >
+                {item.badge}
+              </span>
+            )}
             <span className="font-medium truncate">
               {item.label}
             </span>
+            {item.trailingText && (
+              <span
+                className="shrink-0 ml-auto text-[10px] font-medium"
+                style={{ color: isSelected ? 'rgba(255,255,255,0.7)' : (item.trailingColor || '#9ca3af') }}
+              >
+                {item.trailingText}
+              </span>
+            )}
           </div>
         );
       })}
