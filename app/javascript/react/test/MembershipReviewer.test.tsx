@@ -1817,13 +1817,6 @@ describe('MembershipReviewer', () => {
 
   it('mobile: shows hamburger + info buttons, sidebar not inline', async () => {
     mockMatchMedia(true); // mobile viewport
-    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
-      this.setAttribute('open', '');
-    });
-    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
-      this.removeAttribute('open');
-      this.dispatchEvent(new Event('close'));
-    });
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
@@ -1842,9 +1835,36 @@ describe('MembershipReviewer', () => {
 
     // Clicking hamburger opens sidebar drawer
     fireEvent.click(screen.getByTestId('mobile-hamburger'));
-    const dialog = document.querySelector('dialog[open]');
+    const dialog = screen.getByRole('dialog', { name: 'Applications' });
     expect(dialog).not.toBeNull();
     expect(dialog!.textContent).toContain('Jane Chen');
+  });
+
+  it('mobile: approve still works after opening and closing preview overlay', async () => {
+    mockMatchMedia(true);
+
+    render(<MembershipReviewer {...defaultProps} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Preview' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Preview' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText('Close'));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Preview' })).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mobile-overlay-backdrop')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & Queue' }));
+
+    await waitFor(() => {
+      const approveCalls = fetchMock.mock.calls.filter((c: any[]) => c[0]?.includes('/1/approve'));
+      expect(approveCalls.length).toBe(1);
+    });
   });
 
   // ─── Item removal from sidebar ──────────────────────────────

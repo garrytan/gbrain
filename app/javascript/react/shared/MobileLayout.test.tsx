@@ -1,36 +1,35 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MobileOverlay, MobileHeaderBar } from './MobileLayout';
 
-// Mock HTMLDialogElement methods (jsdom doesn't implement them)
 beforeEach(() => {
-  HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
-    this.setAttribute('open', '');
-  });
-  HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
-    this.removeAttribute('open');
-    this.dispatchEvent(new Event('close'));
-  });
+  document.body.style.overflow = '';
+  (window as any).__scrollLock = { count: 0, overflow: '' };
+  (window as any).__overlayStack = [];
+});
+
+afterEach(() => {
+  document.body.style.overflow = '';
 });
 
 describe('MobileOverlay', () => {
-  it('calls showModal when open=true', () => {
+  it('renders a dialog when open=true', () => {
     render(
       <MobileOverlay open={true} onClose={vi.fn()} title="Test" mode="fullscreen">
         <div>Content</div>
       </MobileOverlay>
     );
-    expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Test' })).toBeInTheDocument();
   });
 
-  it('does not call showModal when open=false', () => {
+  it('does not render when open=false', () => {
     render(
       <MobileOverlay open={false} onClose={vi.fn()} title="Test" mode="fullscreen">
         <div>Content</div>
       </MobileOverlay>
     );
-    expect(HTMLDialogElement.prototype.showModal).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: 'Test' })).not.toBeInTheDocument();
   });
 
   it('renders title text', () => {
@@ -62,35 +61,68 @@ describe('MobileOverlay', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('calls onClose when dialog fires native close event', () => {
+  it('calls onClose when backdrop is clicked', () => {
     const onClose = vi.fn();
-    const { container } = render(
+    render(
       <MobileOverlay open={true} onClose={onClose} title="Test" mode="fullscreen">
         <div>Content</div>
       </MobileOverlay>
     );
-    const dialog = container.querySelector('dialog')!;
-    fireEvent(dialog, new Event('close'));
+    fireEvent.click(screen.getByTestId('mobile-overlay-backdrop'));
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('calls onClose when Escape is pressed', () => {
+    const onClose = vi.fn();
+    render(
+      <MobileOverlay open={true} onClose={onClose} title="Test" mode="fullscreen">
+        <div>Content</div>
+      </MobileOverlay>
+    );
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('locks body scroll while open', () => {
+    render(
+      <MobileOverlay open={true} onClose={vi.fn()} title="Test" mode="fullscreen">
+        <div>Content</div>
+      </MobileOverlay>
+    );
+    expect(document.body.style.overflow).toBe('hidden');
+  });
+
+  it('restores body scroll when closed', () => {
+    const { rerender } = render(
+      <MobileOverlay open={true} onClose={vi.fn()} title="Test" mode="fullscreen">
+        <div>Content</div>
+      </MobileOverlay>
+    );
+    rerender(
+      <MobileOverlay open={false} onClose={vi.fn()} title="Test" mode="fullscreen">
+        <div>Content</div>
+      </MobileOverlay>
+    );
+    expect(document.body.style.overflow).toBe('');
+  });
+
   it('drawer mode applies narrower width', () => {
-    const { container } = render(
+    render(
       <MobileOverlay open={true} onClose={vi.fn()} title="Sidebar" mode="drawer">
         <div>Content</div>
       </MobileOverlay>
     );
-    const dialog = container.querySelector('dialog') as HTMLElement;
+    const dialog = screen.getByRole('dialog', { name: 'Sidebar' }) as HTMLElement;
     expect(dialog.style.width).toBe('280px');
   });
 
   it('fullscreen mode fills viewport', () => {
-    const { container } = render(
+    render(
       <MobileOverlay open={true} onClose={vi.fn()} title="Preview" mode="fullscreen">
         <div>Content</div>
       </MobileOverlay>
     );
-    const dialog = container.querySelector('dialog') as HTMLElement;
+    const dialog = screen.getByRole('dialog', { name: 'Preview' }) as HTMLElement;
     expect(dialog.style.width).toBe('100%');
     expect(dialog.style.height).toBe('100%');
   });

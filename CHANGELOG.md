@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.18.3.1] - 2026-03-10
 
 ### Fixed
+- **Mobile overlay buttons stop responding on iOS Safari** — Replaced native `<dialog>` + `showModal()` with portal-based overlay to avoid Safari's `inert` attribute leak after repeated open/close cycles. Buttons (Approve, Send All Queued, etc.) no longer go dead after using drawers/previews.
+- **Copy Review Link fails on iOS Safari** — Clipboard write after async fetch loses user activation. Now creates ClipboardItem synchronously to preserve the activation token.
 - **Dev toolbar and navbar positioning** — Reverted Jamie's PR #425 `fixed` positioning on the dev toolbar and navbar back to normal document flow. The `fixed` positioning removed elements from document flow, causing the dev toolbar to overlap the navbar and hiding the AdminBar on post pages. The actual iOS Safari fix (removing `overflow-x: hidden` from body) was already applied in that PR's CSS changes.
 
 ### Added

@@ -1528,18 +1528,9 @@ describe('InboxQueue', () => {
   it('mobile: shows hamburger + info buttons, sidebar not inline', async () => {
     mockMatchMedia(true); // mobile viewport
 
-    // Also mock HTMLDialogElement methods for MobileOverlay
-    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
-      this.setAttribute('open', '');
-    });
-    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
-      this.removeAttribute('open');
-      this.dispatchEvent(new Event('close'));
-    });
-
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByTestId('mobile-hamburger')).toBeInTheDocument();
     });
 
     // MobileHeaderBar should be present with hamburger and info buttons
@@ -1554,7 +1545,7 @@ describe('InboxQueue', () => {
 
     // Clicking hamburger opens sidebar drawer
     fireEvent.click(screen.getByTestId('mobile-hamburger'));
-    const dialog = document.querySelector('dialog[open]');
+    const dialog = screen.getByRole('dialog', { name: 'Inbox' });
     expect(dialog).not.toBeNull();
     expect(dialog!.textContent).toContain('Sarah Martinez');
   });
@@ -1686,16 +1677,10 @@ describe('InboxQueue', () => {
 
   it('mobile: shows Preview button instead of inline preview pane', async () => {
     mockMatchMedia(true);
-    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
-      this.setAttribute('open', '');
-    });
-    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
-      this.removeAttribute('open');
-    });
 
     render(<InboxQueue {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getAllByText('Sarah Martinez').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByTestId('mobile-preview-btn')).toBeInTheDocument();
     });
 
     // "Editor" label should be hidden on mobile

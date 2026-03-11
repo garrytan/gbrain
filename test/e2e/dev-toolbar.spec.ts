@@ -125,8 +125,9 @@ test.describe('Dev toolbar layout', () => {
   test('admin bar visible on post page and not hidden behind navbar', async ({ page }) => {
     await page.goto('/');
     await selectAdmin(page, ADMIN_EMAIL);
+    await page.waitForLoadState('load');
 
-    await page.goto('/posts/published-test-post');
+    await page.goto('/posts/published-test-post', { waitUntil: 'load' });
 
     const adminBar = page.locator('[data-react-component="AdminBar"]');
     await expect(adminBar).toHaveAttribute('data-react-mounted', 'true', { timeout: 10000 });

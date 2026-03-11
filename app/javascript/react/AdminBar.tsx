@@ -1272,39 +1272,54 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   }, [post.fact_check_summary, performAction]);
 
   // Copy Review Link
+  // iOS Safari revokes user activation after any await, so
+  // navigator.clipboard.writeText() fails when called after fetch().
+  // Fix: create a ClipboardItem synchronously (preserves activation)
+  // with a Promise that resolves to the fetched URL.
   const [reviewLinkCopied, setReviewLinkCopied] = useState(false);
-  const handleCopyReviewLink = useCallback(async () => {
+  const handleCopyReviewLink = useCallback(() => {
     if (!post.review_link_url) return;
     setLoading('review_link');
-    try {
-      const response = await fetch(post.review_link_url, {
-        method: 'POST',
-        headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrfToken },
+
+    const urlPromise = fetch(post.review_link_url, {
+      method: 'POST',
+      headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrfToken },
+    })
+      .then(r => { if (!r.ok) throw new Error('Failed'); return r.json(); })
+      .then(data => {
+        if (!data.url) throw new Error('No URL');
+        return data.url;
       });
-      if (!response.ok) throw new Error('Failed to generate review link');
-      const data = await response.json();
-      if (data.url) {
-        try {
-          await navigator.clipboard.writeText(data.url);
-        } catch {
-          // Fallback for clipboard API denial
-          const textarea = document.createElement('textarea');
-          textarea.value = data.url;
-          textarea.style.position = 'fixed';
-          textarea.style.opacity = '0';
-          document.body.appendChild(textarea);
-          textarea.select();
-          document.execCommand('copy');
-          document.body.removeChild(textarea);
-        }
+
+    // ClipboardItem with a Promise blob — created synchronously in the
+    // user gesture so Safari keeps the activation token alive.
+    // Wrapped in try/catch because ClipboardItem with Promise blobs
+    // throws synchronously in browsers that don't support it.
+    let clipboardWrite: Promise<void>;
+    try {
+      clipboardWrite = navigator.clipboard.write([
+        new ClipboardItem({
+          'text/plain': urlPromise.then(url => new Blob([url], { type: 'text/plain' })),
+        }),
+      ]).then(() => urlPromise).then(() => {
         setReviewLinkCopied(true);
         setTimeout(() => setReviewLinkCopied(false), 3000);
-      }
+      });
     } catch {
-      setError('Failed to generate review link');
-    } finally {
-      setLoading(null);
+      // Browser doesn't support ClipboardItem with Promises — fall through
+      clipboardWrite = Promise.reject();
     }
+
+    clipboardWrite.catch(() => {
+      // Fallback: writeText after fetch resolves (works on Chrome/Firefox)
+      return urlPromise.then(url => navigator.clipboard.writeText(url)).then(() => {
+        setReviewLinkCopied(true);
+        setTimeout(() => setReviewLinkCopied(false), 3000);
+      });
+    }).catch((err) => {
+      const isFetchError = err?.message === 'No URL' || err?.message === 'Failed';
+      setError(isFetchError ? 'Failed to generate review link' : 'Failed to copy review link');
+    }).finally(() => setLoading(null));
   }, [post.review_link_url, csrfToken]);
 
   // Bookmark note editing state

@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useRef, useCallback, useId } from 'react';
+import { createPortal } from 'react-dom';
 
 // ─── MobileOverlay ──────────────────────────────────────────────
 //
-// Unified overlay component using native <dialog>.
+// Unified overlay component for mobile drawers/fullscreen panels.
 //
 //   mode="drawer"       mode="fullscreen"
 //   ┌──────┐            ┌─────────────────┐
@@ -11,7 +12,34 @@ import React, { useEffect, useRef, useCallback } from 'react';
 //   │ panel│            │                 │
 //   └──────┘            └─────────────────┘
 //
-// Both get: ::backdrop, escape key, focus trapping from <dialog>.
+// Safari's native <dialog> implementation has been unreliable on iOS,
+// occasionally leaving the page inert after repeated open/close cycles.
+// Render these overlays as plain portals instead of relying on the
+// browser's top-layer dialog behavior.
+
+// Attach scroll-lock state to window so it survives HMR module replacement.
+// Without this, a hot-reload while an overlay is open orphans the old counter
+// and the new module can never restore document.body.style.overflow.
+const _w = typeof window !== 'undefined' ? window as any : {} as any;
+if (_w.__scrollLock == null) _w.__scrollLock = { count: 0, overflow: '' };
+if (_w.__overlayStack == null) _w.__overlayStack = [] as string[];
+
+function lockBodyScroll() {
+  if (typeof document === 'undefined') return;
+  if (_w.__scrollLock.count === 0) {
+    _w.__scrollLock.overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+  }
+  _w.__scrollLock.count += 1;
+}
+
+function unlockBodyScroll() {
+  if (typeof document === 'undefined' || _w.__scrollLock.count === 0) return;
+  _w.__scrollLock.count -= 1;
+  if (_w.__scrollLock.count === 0) {
+    document.body.style.overflow = _w.__scrollLock.overflow;
+  }
+}
 
 interface MobileOverlayProps {
   open: boolean;
@@ -23,51 +51,95 @@ interface MobileOverlayProps {
   contentClassName?: string;
 }
 
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
 export function MobileOverlay({ open, onClose, title, mode, children, headerClassName, contentClassName }: MobileOverlayProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const lastFocusedRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const titleId = useId();
+
+  useEffect(() => { onCloseRef.current = onClose; });
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
+    if (!open) return;
 
-  // Native <dialog> fires 'close' on escape — sync our state
-  const handleClose = useCallback(() => {
-    onClose();
-  }, [onClose]);
+    const id = titleId;
+    _w.__overlayStack.push(id);
 
-  // Backdrop click: <dialog> click target is the dialog itself when clicking backdrop
-  const handleClick = useCallback((e: React.MouseEvent<HTMLDialogElement>) => {
-    if (e.target === dialogRef.current) {
-      onClose();
-    }
-  }, [onClose]);
+    lockBodyScroll();
+    lastFocusedRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus();
+
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // Only the topmost overlay handles Escape
+      const stack: string[] = _w.__overlayStack;
+      if (stack[stack.length - 1] === id) onCloseRef.current();
+    };
+
+    window.addEventListener('keydown', handleEscape);
+
+    return () => {
+      window.removeEventListener('keydown', handleEscape);
+      const stack: string[] = _w.__overlayStack;
+      const idx = stack.lastIndexOf(id);
+      if (idx !== -1) stack.splice(idx, 1);
+      unlockBodyScroll();
+      lastFocusedRef.current?.focus?.();
+    };
+  }, [open, titleId]);
+
+  const handleBackdropClick = useCallback(() => {
+    onCloseRef.current();
+  }, []);
 
   const isDrawer = mode === 'drawer';
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
-    <dialog
-      ref={dialogRef}
-      onClose={handleClose}
-      onClick={handleClick}
-      className="p-0 border-0 bg-transparent"
-      style={{
-        position: 'fixed',
-        ...(isDrawer
-          ? { left: 0, top: 0, bottom: 0, width: '280px', maxWidth: '85vw', height: '100%', maxHeight: '100%', margin: 0 }
-          : { inset: 0, width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%', margin: 0 }),
-      }}
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[1000] bg-black/35"
+      onClick={handleBackdropClick}
+      role="presentation"
+      data-testid="mobile-overlay-backdrop"
     >
-      <div className={`flex flex-col h-full ${contentClassName || 'bg-white'}`} style={isDrawer ? { boxShadow: '4px 0 12px rgba(0,0,0,0.15)' } : undefined}>
-        {/* Header */}
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onClick={e => e.stopPropagation()}
+        onKeyDown={e => {
+          if (e.key !== 'Tab' || !panelRef.current) return;
+          const els = panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE);
+          if (els.length === 0) { e.preventDefault(); return; }
+          const first = els[0], last = els[els.length - 1];
+          const active = document.activeElement;
+          // Panel div itself has tabIndex={-1} — treat it like "before first"
+          const atFirst = active === first || active === panelRef.current;
+          if (e.shiftKey && atFirst) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+        }}
+        className={`flex flex-col h-full ${contentClassName || 'bg-white'}`}
+        style={{
+          ...(isDrawer
+            ? {
+                width: '280px',
+                maxWidth: '85vw',
+                boxShadow: '4px 0 12px rgba(0,0,0,0.15)',
+              }
+            : {
+                width: '100%',
+                height: '100%',
+              }),
+        }}
+      >
         <div className={`flex items-center justify-between px-3 py-2.5 border-b shrink-0 ${headerClassName || 'border-gray-200 bg-[#fafafa]'}`}>
-          <span className={`text-[13px] font-semibold truncate ${headerClassName ? '' : 'text-gray-600'}`}>{title}</span>
+          <span id={titleId} className={`text-[13px] font-semibold truncate ${headerClassName ? '' : 'text-gray-600'}`}>{title}</span>
           <button
+            type="button"
             onClick={onClose}
             className={`text-xl leading-none bg-transparent border-0 cursor-pointer p-1 ml-2 ${headerClassName ? 'hover:opacity-70' : 'text-gray-400 hover:text-gray-600'}`}
             aria-label="Close"
@@ -75,12 +147,12 @@ export function MobileOverlay({ open, onClose, title, mode, children, headerClas
             &times;
           </button>
         </div>
-        {/* Content */}
         <div className="flex-1 overflow-y-auto">
           {children}
         </div>
       </div>
-    </dialog>
+    </div>,
+    document.body
   );
 }
 
