@@ -1209,33 +1209,58 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                       <div className="flex-1 flex overflow-hidden relative">
                         <div className={`flex-1 flex flex-col overflow-hidden min-w-0${!isMobile ? ' border-r border-gray-300' : ''}`}>
                           {!isMobile && (
-                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
+                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0 flex items-center gap-2">
                               {activeOutreachStep ? activeOutreachStep.replace('_', ' ') : 'Draft'}
+                              {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) && (
+                                <span className="text-[11px] bg-gray-200 text-gray-500 px-1.5 py-px rounded font-medium">Sent</span>
+                              )}
                             </div>
                           )}
-                          <WelcomeEmailEditor
-                            welcomeEmail={virtualWelcomeEmail}
-                            onRegenerate={handleGenerateOutreach}
-                            loadingAction={loadingAction}
-                            editSubject={editSubject}
-                            editBody={editBody}
-                            onEditSubject={setEditSubject}
-                            onEditBody={setEditBody}
-                            onResetEdits={() => {
-                              if (activeOutreachDraft) {
-                                setEditSubject(activeOutreachDraft.generated_subject || '');
-                                setEditBody(activeOutreachDraft.generated_body || '');
-                              }
-                            }}
-                            autosaveStatus={autosaveStatus}
-                          />
+                          {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) ? (
+                            <div className="p-3 overflow-y-auto flex-1 opacity-60">
+                              <div>
+                                <label className="text-xs text-gray-400 block mb-0.5">Subject</label>
+                                <div className="w-full px-2 py-1.5 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500">
+                                  {activeOutreachDraft.final_subject || activeOutreachDraft.generated_subject || '(no subject)'}
+                                </div>
+                              </div>
+                              <div className="mt-2">
+                                <label className="text-xs text-gray-400 block mb-0.5">Body</label>
+                                <div className="w-full p-2 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500 whitespace-pre-wrap leading-normal min-h-[200px]">
+                                  {activeOutreachDraft.final_body || activeOutreachDraft.generated_body || '(no body)'}
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <WelcomeEmailEditor
+                              welcomeEmail={virtualWelcomeEmail}
+                              onRegenerate={handleGenerateOutreach}
+                              loadingAction={loadingAction}
+                              editSubject={editSubject}
+                              editBody={editBody}
+                              onEditSubject={setEditSubject}
+                              onEditBody={setEditBody}
+                              onResetEdits={() => {
+                                if (activeOutreachDraft) {
+                                  setEditSubject(activeOutreachDraft.generated_subject || '');
+                                  setEditBody(activeOutreachDraft.generated_body || '');
+                                }
+                              }}
+                              autosaveStatus={autosaveStatus}
+                            />
+                          )}
                         </div>
                         {!isMobile && (
                           <div className="flex-1 flex flex-col overflow-hidden min-w-0">
                             <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
                               Preview
                             </div>
-                            {activeOutreachDraft && activeOutreachDraft.status === 'generated' ? (
+                            {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) ? (
+                              <WelcomeEmailPreview
+                                editSubject={activeOutreachDraft.final_subject || activeOutreachDraft.generated_subject || ''}
+                                editBody={activeOutreachDraft.final_body || activeOutreachDraft.generated_body || ''}
+                              />
+                            ) : activeOutreachDraft && activeOutreachDraft.status === 'generated' ? (
                               <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
                             ) : (
                               <div className="p-6 text-center text-gray-400 text-sm">
