@@ -238,8 +238,17 @@ namespace :seeds do
       data = JSON.parse(File.read(seeds_dir.join("content_sources.json")))
       existing_count = source_map.count
       created = 0
+      # Map legacy source_type values to current enum.
+      # TODO: Verify these mappings are correct — the Jan 2026 export had "news" (71)
+      # and "substack" (10) which don't exist in the current ContentSource enum.
+      # Both are mapped to "article" based on the enum comment: "All external crawled
+      # content (news, substack, etc.)" — but this needs confirmation from someone
+      # who understands the original source data model.
+      legacy_source_types = { "news" => "article", "substack" => "article" }
+
       data.each do |attrs|
         parent_url = attrs.delete("_parent_source_url")
+        attrs["source_type"] = legacy_source_types.fetch(attrs["source_type"], attrs["source_type"])
         if source_map[attrs["source_url"]]
           # Already exists, still track parent for linking
           parent_links << { url: attrs["source_url"], parent_url: parent_url } if parent_url
@@ -287,11 +296,17 @@ namespace :seeds do
           next
         end
 
-        media = ContentMedia.create!(attrs.except("duplicate_of_id", "thumbnail_id").merge(
-          content_source_id: content_source_id
-        ))
-        media_map[attrs["source_id"]] = media.id
-        created += 1
+        begin
+          media = ContentMedia.create!(attrs.except("duplicate_of_id", "thumbnail_id").merge(
+            content_source_id: content_source_id
+          ))
+          media_map[attrs["source_id"]] = media.id
+          created += 1
+        rescue ActiveRecord::RecordNotUnique
+          # Already exists via unique constraint (content_source_id, original_url) — skip
+          existing = ContentMedia.find_by(content_source_id: content_source_id, original_url: attrs["original_url"])
+          media_map[attrs["source_id"]] = existing.id if existing
+        end
 
         if dup_source_id || thumb_source_id
           media_links << { source_id: attrs["source_id"], duplicate_of_source_id: dup_source_id, thumbnail_source_id: thumb_source_id }
@@ -419,15 +434,39 @@ namespace :seeds do
           attrs["structured_content"] = structured
         end
 
+        # Publish posts that have published_at set (export may have saved them as draft)
+        if attrs["published_at"].present? && attrs["status"] == "draft"
+          attrs["status"] = "published"
+        end
+
         author = User.find_by!(email_address: author_email)  # Must exist from db:seed
-        post = Post.create!(attrs.except("content_bundle_id", "author_id", "approved_by_id").merge(
-          content_bundle_id: bundle_id,
-          author: author
-        ))
-        post_map[[attrs["title"], bundle_id]] = post.id
-        created += 1
+        begin
+          post = Post.create!(attrs.except("content_bundle_id", "author_id", "approved_by_id").merge(
+            content_bundle_id: bundle_id,
+            author: author
+          ))
+          post_map[[attrs["title"], bundle_id]] = post.id
+          created += 1
+        rescue ActiveRecord::RecordNotUnique
+          # Duplicate content_bundle_id — skip
+          existing = Post.find_by(content_bundle_id: bundle_id)
+          post_map[[attrs["title"], bundle_id]] = existing.id if existing
+        end
       end
       puts "Posts: #{created} new, #{existing_count} existing"
+
+      # Link featured_content_media_id from structured_content.featured_media_id
+      linked = 0
+      Post.where(featured_content_media_id: nil).find_each do |post|
+        media_id = post.structured_content&.dig("featured_media_id")
+        next unless media_id.present?
+        media = ContentMedia.find_by(id: media_id)
+        if media
+          post.update_column(:featured_content_media_id, media.id)
+          linked += 1
+        end
+      end
+      puts "Posts: #{linked} featured images linked" if linked > 0
     end
 
     # Import PostClassifications (skip existing)
@@ -447,11 +486,15 @@ namespace :seeds do
         next unless post_id && channel_id
         next if existing_pc.include?([post_id, channel_id])
 
-        PostClassification.create!(attrs.except("post_id", "channel_id").merge(
-          post_id: post_id,
-          channel_id: channel_id
-        ))
-        created += 1
+        begin
+          PostClassification.create!(attrs.except("post_id", "channel_id").merge(
+            post_id: post_id,
+            channel_id: channel_id
+          ))
+          created += 1
+        rescue ActiveRecord::RecordNotUnique
+          # Duplicate post/channel pair — skip
+        end
       end
       puts "PostClassifications: #{created} new, #{existing_count} existing"
     end

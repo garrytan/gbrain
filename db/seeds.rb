@@ -24,6 +24,10 @@ if TeamMember.count == 0
   puts "Sample team member created"
 end
 
+# Load jurisdictions (required by districts:import_all)
+puts "\n=== Loading Jurisdictions ==="
+load Rails.root.join("db/seeds/jurisdictions.rb")
+
 # Load channels
 puts "\n=== Loading Channels ==="
 load Rails.root.join("db/seeds/channels.rb")
