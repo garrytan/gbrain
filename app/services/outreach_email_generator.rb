@@ -48,8 +48,10 @@ class OutreachEmailGenerator
       return email
     end
 
+    # Follow-up steps: default subject to "Re: [original subject]" if LLM omitted it
+    subject = result["subject"].presence || default_reply_subject
     email.mark_generated!(
-      generated_subject: result["subject"],
+      generated_subject: subject,
       generated_body: result["body"],
       llm_model: result["llm_model"],
       input_tokens: result["input_tokens"],
@@ -102,5 +104,17 @@ class OutreachEmailGenerator
     else
       [:subject, :body]
     end
+  end
+
+  # For follow-up steps, use "Re: [step_1 subject]" when LLM doesn't provide one
+  def default_reply_subject
+    return nil if @step == "step_1"
+    first_email = @user.user_emails.outreach
+      .where(outreach_step: "step_1", status: %w[generated approved sent])
+      .order(:created_at).first
+    return nil unless first_email
+    original = first_email.final_subject || first_email.generated_subject || first_email.subject
+    return nil unless original.present?
+    original.start_with?("Re: ") ? original : "Re: #{original}"
   end
 end
