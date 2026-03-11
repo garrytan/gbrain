@@ -27,6 +27,19 @@ export interface ScoreHistoryEntry {
   trigger: string;
 }
 
+export interface OutreachDraftByStep {
+  id: number;
+  step: string | null;
+  status: string;
+  subject: string | null;
+  body: string | null;
+  generated_subject: string | null;
+  generated_body: string | null;
+  final_subject: string | null;
+  final_body: string | null;
+  sent_at: string | null;
+}
+
 export interface OutreachData {
   step: string | null;
   conversation_id: number | null;
@@ -35,4 +48,5 @@ export interface OutreachData {
   score_history: ScoreHistoryEntry[] | null;
   conversation_thread: OutreachThreadMessage[];
   current_draft: OutreachDraft | null;
+  drafts: OutreachDraftByStep[];
 }
