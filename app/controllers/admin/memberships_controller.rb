@@ -568,10 +568,11 @@ class Admin::MembershipsController < Admin::BaseController
     email = OutreachStepService.ping!(membership)
 
     if email
+      OutreachMailJob.perform_later(email.id)
       AdminAuditEvent.log!(action: "send_ping", target: membership)
-      render json: { status: "generated", email_id: email.id }
+      render json: { status: "sending", email_id: email.id }
     else
-      render json: { status: "skipped", reason: "Ping already sent within 24h" }
+      render json: { status: "skipped", reason: "Ping already sent or no outreach sent yet" }
     end
   end
 

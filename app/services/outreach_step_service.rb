@@ -59,9 +59,15 @@ class OutreachStepService
     end
 
     # Send a ping (check-in) email. Max 1 per outreach step.
+    # Requires at least one sent outreach email to exist.
     def ping!(membership)
       if membership.ping_sent_at.present? && membership.ping_sent_at > 1.day.ago
         Rails.logger.info "[OutreachStepService] Ping already sent for membership #{membership.id} within 24h, skipping"
+        return nil
+      end
+
+      unless membership.user.user_emails.outreach.where(status: "sent").exists?
+        Rails.logger.info "[OutreachStepService] No sent outreach for membership #{membership.id}, skipping ping"
         return nil
       end
 
