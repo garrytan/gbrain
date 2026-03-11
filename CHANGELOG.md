@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.19.0.0] - 2026-03-10
+
+### Added
+- **Full-fidelity X tweet embed cards** — Near-native X embed experience: t.co URL expansion to real clickable links, @mention linkification, recursive quote tweet nesting (up to 3 levels), photo grids (1/2/3/4 image layouts matching X), video embeds with poster thumbnails, verified badge, full engagement bar (reply/retweet/like/views), image lightbox overlay, and CDN avatar rendering throughout.
+- **Tweet entities pipeline** — Stores `entities_urls` and `entities_mentions` from X API in ContentSource.metadata during ingestion, enabling URL expansion and @mention linkification.
+- **`x:backfill_entities` rake task** — Backfills entities data from XPost.raw_api_response into existing ContentSource records for URL/mention linkification on historical tweets.
+- **Batch media preloading** — EmbedRegistry now batch-loads ContentMedia and quoted tweet ContentSources to prevent N+1 queries during tweet card rendering.
+- **Tweet lightbox controller** — Stimulus controller for full-screen image overlay on tweet media (click to expand, ESC/click to close, scroll lock).
+
 ## [1.18.4.0] - 2026-03-10
 
 ### Added

@@ -266,7 +266,7 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     result = TweetEmbedRenderer.render("https://x.com/testuser/status/444")
 
     assert_includes result, "tweet-card"
-    assert_includes result, 'data-controller="text-clamp"'
+    assert_includes result, 'data-controller="text-clamp tweet-lightbox"'
     assert_includes result, "Show more"
   end
 
@@ -293,10 +293,10 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Engagement stats
+  # Engagement bar (full 4-icon)
   # ─────────────────────────────────────────────────────────
 
-  test "engagement stats shown when likes > 0" do
+  test "engagement bar shows reply/retweet/like/views when all non-zero" do
     text = "A" * 300
     cs = ContentSource.create!(
       source_type: "tweet",
@@ -305,16 +305,26 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
       metadata: {
         "tweet_id" => "666",
         "author_username" => "testuser",
-        "public_metrics" => { "like_count" => 12500 }
+        "public_metrics" => {
+          "reply_count" => 12,
+          "retweet_count" => 45,
+          "like_count" => 12500,
+          "impression_count" => 50000
+        }
       }
     )
 
     result = TweetEmbedRenderer.render("https://x.com/testuser/status/666")
 
-    assert_includes result, "12.5K likes"
+    assert_includes result, "12.5K"  # likes
+    assert_includes result, "50K"    # views
+    assert_includes result, "45"     # retweets
+    assert_includes result, "12"     # replies
+    # Should have SVG icons
+    assert_includes result, "<svg"
   end
 
-  test "engagement stats hidden when likes is 0" do
+  test "engagement bar hidden when all counts are 0" do
     text = "A" * 300
     cs = ContentSource.create!(
       source_type: "tweet",
@@ -323,16 +333,17 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
       metadata: {
         "tweet_id" => "777",
         "author_username" => "testuser",
-        "public_metrics" => { "like_count" => 0 }
+        "public_metrics" => { "like_count" => 0, "reply_count" => 0, "retweet_count" => 0, "impression_count" => 0 }
       }
     )
 
     result = TweetEmbedRenderer.render("https://x.com/testuser/status/777")
 
-    refute_includes result, "likes"
+    # No engagement bar icons when all zero
+    refute_includes result, "viewBox=\"0 0 24 24\" width=\"16\""
   end
 
-  test "engagement stats hidden when likes is nil" do
+  test "engagement bar hidden when public_metrics is nil" do
     text = "A" * 300
     cs = ContentSource.create!(
       source_type: "tweet",
@@ -343,7 +354,7 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
 
     result = TweetEmbedRenderer.render("https://x.com/testuser/status/888")
 
-    refute_includes result, "likes"
+    refute_includes result, "viewBox=\"0 0 24 24\" width=\"16\""
   end
 
   test "find_cached_tweet returns likes from ContentSource metadata" do
@@ -361,6 +372,30 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     result = TweetEmbedRenderer.find_cached_tweet("999")
 
     assert_equal 42, result[:likes]
+  end
+
+  test "find_cached_tweet returns new fields (verified, public_metrics, entities)" do
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/testuser/status/9990",
+      raw_content: "A tweet",
+      metadata: {
+        "tweet_id" => "9990",
+        "author_username" => "testuser",
+        "author_verified" => true,
+        "public_metrics" => { "like_count" => 100 },
+        "entities_urls" => [{ "url" => "https://t.co/abc", "expanded_url" => "https://example.com" }],
+        "entities_mentions" => [{ "username" => "bob" }]
+      }
+    )
+
+    result = TweetEmbedRenderer.find_cached_tweet("9990")
+
+    assert_equal true, result[:author_verified]
+    assert_equal({ "like_count" => 100 }, result[:public_metrics])
+    assert_equal 1, result[:entities_urls].length
+    assert_equal 1, result[:entities_mentions].length
+    assert_equal cs.id, result[:content_source_id]
   end
 
   # ─────────────────────────────────────────────────────────
@@ -415,7 +450,7 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
 
     result = TweetEmbedRenderer.render_tweet_aside("Long text", tweet_data, "https://x.com/user/status/1", truncated: true)
 
-    assert_includes result, 'data-controller="text-clamp"'
+    assert_includes result, 'data-controller="text-clamp tweet-lightbox"'
     assert_includes result, "data-text-clamp-target=\"text\""
     assert_includes result, "data-text-clamp-target=\"toggle\""
   end
@@ -429,63 +464,52 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Avatar rendering
+  # Avatar rendering (render_avatar)
   # ─────────────────────────────────────────────────────────
 
-  test "avatar_html renders img with CDN URL and onerror fallback" do
-    tweet_data = {
-      author_username: "garrytan",
-      author_name: "Garry Tan",
-      author_avatar_cdn_url: "https://cdn.example.com/author_avatars/garrytan.jpg"
-    }
-
-    result = TweetEmbedRenderer.send(:avatar_html, tweet_data)
+  test "render_avatar renders 40px img with CDN URL and onerror fallback" do
+    result = TweetEmbedRenderer.send(:render_avatar,
+      size: 40, cdn_url: "https://cdn.example.com/author_avatars/garrytan.jpg",
+      username: "garrytan", name: "Garry Tan")
 
     assert_includes result, 'src="https://cdn.example.com/author_avatars/garrytan.jpg"'
     assert_includes result, "onerror"
+    assert_includes result, "width: 40px"
     assert_includes result, "border-radius: 50%"
     # Fallback div should be hidden when CDN URL present
     assert_includes result, "display:none"
     assert_includes result, ">G</div>"
   end
 
-  test "avatar_html renders initial-letter fallback when no CDN URL" do
-    tweet_data = {
-      author_username: "garrytan",
-      author_name: "Garry Tan",
-      author_avatar_cdn_url: nil
-    }
+  test "render_avatar renders 20px quote avatar" do
+    result = TweetEmbedRenderer.send(:render_avatar,
+      size: 20, cdn_url: "https://cdn.example.com/author_avatars/bob.jpg",
+      username: "bob", name: "Bob")
 
-    result = TweetEmbedRenderer.send(:avatar_html, tweet_data)
+    assert_includes result, "width: 20px"
+    assert_includes result, "font-size: 11px"
+  end
 
-    # No <img> tag when no CDN URL
+  test "render_avatar renders initial-letter fallback when no CDN URL" do
+    result = TweetEmbedRenderer.send(:render_avatar,
+      size: 40, cdn_url: nil, username: "garrytan", name: "Garry Tan")
+
     refute_includes result, "<img"
-    # Black circle with initial letter
     assert_includes result, "background-color: #000"
     assert_includes result, "display:flex"
     assert_includes result, ">G</div>"
   end
 
-  test "avatar_html uses username initial when author_name is blank" do
-    tweet_data = {
-      author_username: "someone",
-      author_name: nil,
-      author_avatar_cdn_url: nil
-    }
-
-    result = TweetEmbedRenderer.send(:avatar_html, tweet_data)
+  test "render_avatar uses username initial when name is blank" do
+    result = TweetEmbedRenderer.send(:render_avatar,
+      size: 40, cdn_url: nil, username: "someone", name: "")
 
     assert_includes result, ">S</div>"
   end
 
-  test "avatar_html defaults to X when both name and username blank" do
-    tweet_data = {
-      author_username: "",
-      author_name: nil,
-      author_avatar_cdn_url: nil
-    }
-
-    result = TweetEmbedRenderer.send(:avatar_html, tweet_data)
+  test "render_avatar defaults to X when both name and username blank" do
+    result = TweetEmbedRenderer.send(:render_avatar,
+      size: 40, cdn_url: nil, username: "", name: "")
 
     assert_includes result, ">X</div>"
   end
@@ -698,10 +722,256 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     assert_includes result, "#cfd9de"
   end
 
-  test "format_likes formats thousands" do
+  test "format_count formats thousands" do
+    assert_equal "1.2K", TweetEmbedRenderer.send(:format_count, 1234)
+    assert_equal "12.5K", TweetEmbedRenderer.send(:format_count, 12500)
+    assert_equal "1.2M", TweetEmbedRenderer.send(:format_count, 1_234_567)
+    assert_equal "500", TweetEmbedRenderer.send(:format_count, 500)
+  end
+
+  test "format_likes still works (backward compat alias)" do
     assert_equal "1.2K", TweetEmbedRenderer.send(:format_likes, 1234)
-    assert_equal "12.5K", TweetEmbedRenderer.send(:format_likes, 12500)
-    assert_equal "1.2M", TweetEmbedRenderer.send(:format_likes, 1_234_567)
-    assert_equal "500", TweetEmbedRenderer.send(:format_likes, 500)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # t.co URL expansion / linkification
+  # ─────────────────────────────────────────────────────────
+
+  test "linkify_tweet_text expands t.co URLs to clickable links" do
+    text = "Check this out https://t.co/abc123"
+    entities_urls = [{ "url" => "https://t.co/abc123", "expanded_url" => "https://example.com/article", "display_url" => "example.com/article" }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    assert_includes result, 'href="https://example.com/article"'
+    assert_includes result, "example.com/article"
+    refute_includes result, "t.co/abc123"
+  end
+
+  test "linkify_tweet_text hides quote tweet t.co URL" do
+    text = "My thoughts https://t.co/quotetco"
+    entities_urls = [{ "url" => "https://t.co/quotetco", "expanded_url" => "https://x.com/other/status/777" }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text,
+      entities_urls: entities_urls, hide_quote_url: "https://t.co/quotetco")
+
+    refute_includes result, "t.co"
+    refute_includes result, "other/status/777"
+    assert_includes result, "My thoughts"
+  end
+
+  test "linkify_tweet_text expands non-quote t.co but hides quote t.co" do
+    text = "Read this https://t.co/article and https://t.co/quotetco"
+    entities_urls = [
+      { "url" => "https://t.co/article", "expanded_url" => "https://example.com/news", "display_url" => "example.com/news" },
+      { "url" => "https://t.co/quotetco", "expanded_url" => "https://x.com/other/status/777" }
+    ]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text,
+      entities_urls: entities_urls, hide_quote_url: "https://t.co/quotetco")
+
+    # Article link should be expanded and clickable
+    assert_includes result, 'href="https://example.com/news"'
+    assert_includes result, "example.com/news"
+    # Quote URL should be stripped entirely
+    refute_includes result, "quotetco"
+  end
+
+  test "linkify_tweet_text linkifies @mentions" do
+    text = "Great thread by @RoKhanna on California taxes"
+    entities_mentions = [{ "username" => "RoKhanna" }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_mentions: entities_mentions)
+
+    assert_includes result, 'href="https://x.com/RoKhanna"'
+    assert_includes result, "@RoKhanna</a>"
+    # Should be inside a link, not standalone plain text
+    assert_match(%r{<a href="https://x\.com/RoKhanna"[^>]*>@RoKhanna</a>}, result)
+  end
+
+  test "linkify_tweet_text falls back to plain escaped text when no entities" do
+    text = "Just a tweet with <script>alert('xss')</script>"
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text)
+
+    assert_includes result, "&lt;script&gt;"
+    refute_includes result, "<script>"
+  end
+
+  test "linkify_tweet_text HTML-escapes text segments between entities" do
+    text = "Hello <b>world</b> https://t.co/abc"
+    entities_urls = [{ "url" => "https://t.co/abc", "expanded_url" => "https://example.com", "display_url" => "example.com" }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    assert_includes result, "&lt;b&gt;"
+    assert_includes result, "example.com"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Verified badge
+  # ─────────────────────────────────────────────────────────
+
+  test "verified badge shown when author_verified is true" do
+    text = "A" * 300
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/testuser/status/5550",
+      raw_content: text,
+      metadata: {
+        "tweet_id" => "5550",
+        "author_username" => "testuser",
+        "author_name" => "Test User",
+        "author_verified" => true
+      }
+    )
+
+    result = TweetEmbedRenderer.render("https://x.com/testuser/status/5550")
+
+    # Should contain the verified badge SVG
+    assert_includes result, "vb" # gradient ID in verified badge SVG
+  end
+
+  test "verified badge not shown when author_verified is nil" do
+    text = "A" * 300
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/testuser/status/5551",
+      raw_content: text,
+      metadata: {
+        "tweet_id" => "5551",
+        "author_username" => "testuser"
+      }
+    )
+
+    result = TweetEmbedRenderer.render("https://x.com/testuser/status/5551")
+
+    refute_includes result, "vb" # gradient ID in verified badge
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Recursive quote tweets
+  # ─────────────────────────────────────────────────────────
+
+  test "recursive 2-level quote tweet renders 2 nested cards" do
+    text = "Parent tweet\n\n[Quoting @level1]:\nFirst level quote\n\n[Quoting @level2]:\nSecond level quote"
+
+    main, quote = TweetEmbedRenderer.send(:extract_quote_tweet, text, tweet_data: {}, depth: 0)
+
+    assert_equal "Parent tweet", main.strip
+    assert_includes quote, "@level1"
+    assert_includes quote, "First level quote"
+    assert_includes quote, "@level2"
+    assert_includes quote, "Second level quote"
+  end
+
+  test "recursive quotes capped at depth 3 (MAX_QUOTE_DEPTH=2)" do
+    text = "Level 0\n\n[Quoting @l1]:\nLevel 1\n\n[Quoting @l2]:\nLevel 2\n\n[Quoting @l3]:\nLevel 3 should be dropped"
+
+    main, quote = TweetEmbedRenderer.send(:extract_quote_tweet, text, tweet_data: {}, depth: 0)
+
+    assert_includes quote, "@l1"
+    assert_includes quote, "@l2"
+    # Level 3 (depth 2's inner quote at depth 3) should not have its own card
+    refute_includes quote, "@l3"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Lightbox data attribute
+  # ─────────────────────────────────────────────────────────
+
+  test "card includes tweet-lightbox controller data attribute" do
+    tweet_data = { author_username: "user", likes: nil }
+    result = TweetEmbedRenderer.render_tweet_aside("Text", tweet_data, "https://x.com/user/status/1")
+
+    assert_includes result, 'data-controller="tweet-lightbox"'
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Card spacing (not-prose class)
+  # ─────────────────────────────────────────────────────────
+
+  test "card has not-prose class for CSS spacing" do
+    tweet_data = { author_username: "user", likes: nil }
+    result = TweetEmbedRenderer.render_tweet_aside("Text", tweet_data, "https://x.com/user/status/1")
+
+    assert_includes result, "not-prose"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Media rendering
+  # ─────────────────────────────────────────────────────────
+
+  test "render_tweet_media returns empty string for nil media" do
+    result = TweetEmbedRenderer.send(:render_tweet_media, nil)
+    assert_equal "", result
+  end
+
+  test "render_tweet_media returns empty string for empty array" do
+    result = TweetEmbedRenderer.send(:render_tweet_media, [])
+    assert_equal "", result
+  end
+
+  test "render_photo_grid renders single image" do
+    photo = stub(
+      photo?: true,
+      media_type: "photo",
+      metadata: {},
+      display_image_url: "https://cdn.example.com/photo1.jpg",
+      public_url: "https://cdn.example.com/photo1_full.jpg"
+    )
+
+    result = TweetEmbedRenderer.send(:render_photo_grid, [photo])
+
+    assert_includes result, 'src="https://cdn.example.com/photo1.jpg"'
+    assert_includes result, "tweet-lightbox-src-param"
+    assert_includes result, "photo1_full.jpg"
+    assert_includes result, "onerror"
+  end
+
+  test "render_photo_grid renders 2 images side by side" do
+    photos = 2.times.map { |i|
+      stub(
+        photo?: true,
+        media_type: "photo",
+        metadata: {},
+        display_image_url: "https://cdn.example.com/photo#{i}.jpg",
+        public_url: "https://cdn.example.com/photo#{i}_full.jpg"
+      )
+    }
+
+    result = TweetEmbedRenderer.send(:render_photo_grid, photos)
+
+    assert_includes result, "display: flex"
+    assert_includes result, "photo0.jpg"
+    assert_includes result, "photo1.jpg"
+  end
+
+  test "render_tweet_video renders video element with poster" do
+    video = stub(
+      media_type: "video",
+      public_url: "https://cdn.example.com/video.mp4",
+      thumbnail: stub(display_image_url: "https://cdn.example.com/thumb.jpg"),
+      metadata: { "width" => 1920, "height" => 1080 }
+    )
+
+    result = TweetEmbedRenderer.send(:render_tweet_video, video)
+
+    assert_includes result, "<video"
+    assert_includes result, "controls"
+    assert_includes result, "playsinline"
+    assert_includes result, 'poster="https://cdn.example.com/thumb.jpg"'
+    assert_includes result, "video.mp4"
+    assert_includes result, "aspect-ratio: 1920/1080"
+  end
+
+  test "render_tweet_media rescues errors and returns empty string" do
+    # Pass something that will cause an error
+    bad_media = [stub(photo?: true, media_type: "photo", metadata: nil)]
+    bad_media[0].stubs(:display_image_url).raises(StandardError.new("boom"))
+
+    result = TweetEmbedRenderer.send(:render_tweet_media, bad_media)
+
+    assert_equal "", result
   end
 end

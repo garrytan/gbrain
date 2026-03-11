@@ -75,9 +75,9 @@ module ChatTools
       output << "- **Admin:** #{u.admin? ? 'Yes' : 'No'}\n"
       output << "- **Created:** #{u.created_at&.strftime('%Y-%m-%d')}\n"
 
-      if u.applicant_screening
-        output << "- **Screening score:** #{u.applicant_screening.affinity_score}\n"
-        output << "- **Screening status:** #{u.applicant_screening.screening_status}\n"
+      if (screening = u.applicant_screening)
+        output << "- **Screening score:** #{screening.affinity_score}\n"
+        output << "- **Screening status:** #{screening.screening_status}\n"
       end
 
       output << "- **City:** #{u.city}\n" if u.city.present?

@@ -123,31 +123,53 @@ class EmbedRegistry
           preloaded = ContentSource.where("metadata->>'tweet_id' IN (?)", tweet_ids)
                                     .index_by { |cs| cs.metadata&.dig("tweet_id") }
 
-          # Batch-preload quoted tweet dates to avoid N+1 in find_quoted_tweet_info.
-          # Collect referenced_tweets IDs from all preloaded sources, fetch their
-          # published_at in one query, and store as a lookup hash on each entry.
+          # Batch-preload quoted tweet data to avoid N+1 in find_quoted_tweet_info.
+          # Fetch full ContentSource objects for quoted tweets (for date, avatar, verified, media).
           quoted_ids = preloaded.values.flat_map { |cs|
             (cs.metadata&.dig("referenced_tweets") || []).filter_map { |r| r["id"] if r["type"] == "quoted" }
           }.uniq - tweet_ids # skip IDs we already have
-          quoted_dates = if quoted_ids.any?
+          quoted_sources = if quoted_ids.any?
             ContentSource.where("metadata->>'tweet_id' IN (?)", quoted_ids)
-                         .pluck(Arel.sql("metadata->>'tweet_id'"), :published_at)
-                         .to_h
+                         .index_by { |cs| cs.metadata&.dig("tweet_id") }
+          else
+            {}
+          end
+          # Build dates hash for backward compat with quoted_tweet_dates interface
+          quoted_dates = quoted_sources.transform_values(&:published_at)
+
+          # Batch-preload ContentMedia for all tweet + quoted ContentSources (avoids N+1)
+          # default_scope on ContentMedia already excludes deleted/taken_down records
+          all_source_ids = preloaded.values.map(&:id) + quoted_sources.values.map(&:id)
+          media_by_source = if all_source_ids.any?
+            ContentMedia.where(content_source_id: all_source_ids)
+                        .includes(:thumbnail)
+                        .group_by(&:content_source_id)
           else
             {}
           end
 
+          quoted_id_set = quoted_ids.to_set
+
           entries.each do |ext|
             tweet_id = ext[:entry][:url][/status\/(\d+)/, 1]
-            ext[:entry][:preloaded_source] = preloaded[tweet_id]
+            cs = preloaded[tweet_id]
+            ext[:entry][:preloaded_source] = cs || :not_found
             ext[:entry][:quoted_tweet_dates] = quoted_dates
+            ext[:entry][:preloaded_media] = cs ? (media_by_source[cs.id] || []) : []
+            ext[:entry][:preloaded_quoted_sources] = quoted_sources
+            ext[:entry][:preloaded_media_by_source] = media_by_source
+            ext[:entry][:preloaded_quoted_ids] = quoted_id_set
           end
         },
         render: ->(entry, bundle:, post:, context:) {
           TweetEmbedRenderer.render(
             entry[:url], bundle: bundle, compact: entry[:mode] == "compact",
             preloaded_source: entry[:preloaded_source],
-            quoted_tweet_dates: entry[:quoted_tweet_dates]
+            quoted_tweet_dates: entry[:quoted_tweet_dates],
+            preloaded_media: entry[:preloaded_media],
+            preloaded_quoted_sources: entry[:preloaded_quoted_sources],
+            preloaded_media_by_source: entry[:preloaded_media_by_source],
+            preloaded_quoted_ids: entry[:preloaded_quoted_ids]
           )
         },
         needs_twitter_widgets: true

@@ -745,7 +745,9 @@ class ThreadIngestionService
         tweet_type: tweet_type,
         public_metrics: tweet_data["public_metrics"],
         in_reply_to_user_id: tweet_data["in_reply_to_user_id"],
-        referenced_tweets: tweet_data["referenced_tweets"]&.map { |r| { type: r["type"], id: r["id"] } }
+        referenced_tweets: tweet_data["referenced_tweets"]&.map { |r| { type: r["type"], id: r["id"] } },
+        entities_urls: tweet_data.dig("note_tweet", "entities", "urls") || tweet_data.dig("entities", "urls"),
+        entities_mentions: tweet_data.dig("note_tweet", "entities", "mentions") || tweet_data.dig("entities", "mentions")
       }
     )
 

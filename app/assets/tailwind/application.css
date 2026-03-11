@@ -228,6 +228,50 @@
   border-radius: 16px !important;
   overflow: hidden !important;
 }
+/* Spacing between tweet cards and surrounding prose */
+.prose > .tweet-card {
+  margin-top: 2rem !important;
+  margin-bottom: 2rem !important;
+}
+/* Linkified URLs and @mentions inside tweet cards */
+.prose .tweet-card a[href*="x.com"],
+.prose .tweet-card a[href*="twitter.com"] {
+  color: #1d9bf0 !important;
+  text-decoration: none !important;
+}
+/* Image lightbox overlay */
+.tweet-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-out;
+}
+.tweet-lightbox-overlay img {
+  max-width: 90vw;
+  max-height: 90vh;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.tweet-lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  border: none;
+  font-size: 20px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 
 @layer components {
   /* ═══════════════════════════════════════════════════════════════

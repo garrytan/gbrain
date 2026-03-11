@@ -11,6 +11,7 @@ npm install --silent
 npm run build
 bin/rails tailwindcss:build 1>/dev/null
 bin/rails db:migrate
+bin/rails cache:clear_pages 2>/dev/null
 
 # Load instance-specific config if present
 if [ -f .env.local ]; then

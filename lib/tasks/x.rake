@@ -275,4 +275,188 @@ namespace :x do
     user = XApiService.new.lookup_user("garrytan")
     puts "API works: #{user['name']} (@#{user['username']})"
   end
+
+  # ============================================================
+  # x:backfill_tweet_cards - Run ALL tweet card backfills at once
+  #
+  # Runs in order:
+  #   1. x:backfill_entities   (entities.urls + mentions + author metadata)
+  #   2. avatars:backfill_tweet_authors (download new avatars to S3/CDN)
+  #   3. Propagate known CDN avatar URLs to all sources with same username
+  #
+  # Usage:
+  #   bin/rails x:backfill_tweet_cards
+  # ============================================================
+  desc "Run all tweet card backfills (entities + avatars + propagate)"
+  task backfill_tweet_cards: :environment do
+    puts "=" * 60
+    puts "▶ TWEET CARD BACKFILL (all-in-one)"
+    puts "=" * 60
+    puts ""
+
+    start = Time.current
+
+    puts "━━━ Step 1/3: Backfill entities + author metadata ━━━"
+    Rake::Task["x:backfill_entities"].invoke
+
+    puts ""
+    puts "━━━ Step 2/3: Download new avatars to S3/CDN ━━━"
+    Rake::Task["avatars:backfill_tweet_authors"].invoke
+
+    puts ""
+    puts "━━━ Step 3/3: Propagate CDN avatar URLs by username ━━━"
+    # Most old tweets lack author_profile_image_url in XPost raw data,
+    # but we already have the CDN avatar from at least one source per author.
+    # Copy it to all other sources with the same username.
+    known_avatars = ContentSource.where(source_type: "tweet")
+      .where("metadata->>'author_avatar_cdn_url' IS NOT NULL")
+      .where("metadata->>'author_avatar_cdn_url' != ''")
+      .where("metadata->>'author_username' IS NOT NULL")
+      .select("DISTINCT ON (metadata->>'author_username') metadata->>'author_username' AS username, metadata->>'author_avatar_cdn_url' AS cdn_url")
+
+    propagated = 0
+    known_avatars.each do |row|
+      missing = ContentSource.where(source_type: "tweet")
+        .where("metadata->>'author_username' = ?", row.username)
+        .where("metadata->>'author_avatar_cdn_url' IS NULL OR metadata->>'author_avatar_cdn_url' = ''")
+
+      count = missing.count
+      next if count == 0
+
+      missing.update_all(
+        Arel.sql("metadata = metadata || jsonb_build_object('author_avatar_cdn_url', #{ActiveRecord::Base.connection.quote(row.cdn_url)})")
+      )
+      propagated += count
+      puts "  @#{row.username}: #{count} sources"
+    end
+    puts "  Propagated: #{propagated} total"
+
+    puts ""
+    puts "━━━ Clearing page caches ━━━"
+    Post.clear_all_page_caches
+    puts "  Done — cached pages will re-render with updated tweet cards"
+
+    duration = (Time.current - start).round(1)
+    puts ""
+    puts "=" * 60
+    puts "✓ ALL TWEET CARD BACKFILLS COMPLETE (#{duration}s)"
+    puts "=" * 60
+  end
+
+  # ============================================================
+  # x:backfill_entities - Copy entities.urls + entities.mentions
+  # from XPost.raw_api_response into ContentSource.metadata
+  #
+  # Required for URL expansion and @mention linkification in
+  # tweet embed cards. Idempotent — skips sources that already
+  # have entities_urls populated.
+  #
+  # Usage:
+  #   bin/rails x:backfill_entities
+  # ============================================================
+  desc "Backfill entities.urls + entities.mentions from XPost into ContentSource metadata"
+  task backfill_entities: :environment do
+    log_path = Rails.root.join("log/x_backfill_entities.log")
+    log_file = File.open(log_path, "w")
+    log_file.sync = true
+    log = ->(msg) {
+      line = "[#{Time.current.strftime('%H:%M:%S.%L')}] #{msg}"
+      puts line
+      log_file.puts(line)
+    }
+
+    begin
+      task_start = Time.current
+      log.call "═" * 60
+      log.call "▶ BACKFILL TWEET ENTITIES"
+      log.call "  Log file: #{log_path}"
+      log.call "═" * 60
+
+      sources = ContentSource.where(source_type: "tweet")
+        .where("metadata->>'tweet_id' IS NOT NULL")
+        .where("metadata->>'entities_urls' IS NULL OR metadata->>'author_profile_image_url' IS NULL")
+      total = sources.count
+      log.call "  #{total} tweet sources missing entities or author metadata"
+
+      if total == 0
+        log.call "  Nothing to do."
+        next
+      end
+
+      log.call ""
+      log.call "▶ Copying entities from XPost.raw_api_response"
+      log.call "─" * 60
+
+      processed = 0
+      updated = 0
+      no_xpost = 0
+      failed = 0
+
+      sources.find_each do |cs|
+        processed += 1
+        tweet_id = cs.metadata["tweet_id"]
+
+        begin
+          xpost = XPost.find_by(tweet_id: tweet_id)
+          unless xpost&.raw_api_response
+            no_xpost += 1
+            status = "- no XPost"
+          else
+            raw = xpost.raw_api_response
+            # Only backfill entities if not already set (avoid overwriting valid data with nil)
+            entity_fields = {}
+            if cs.metadata["entities_urls"].nil?
+              entity_fields["entities_urls"] = raw.dig("note_tweet", "entities", "urls") || raw.dig("entities", "urls")
+              entity_fields["entities_mentions"] = raw.dig("note_tweet", "entities", "mentions") || raw.dig("entities", "mentions")
+            end
+
+            # Also backfill author metadata needed for avatar + verified badge + engagement
+            author_fields = {}
+            if raw.dig("author", "profile_image_url").present? && cs.metadata["author_profile_image_url"].blank?
+              author_fields["author_profile_image_url"] = raw.dig("author", "profile_image_url")
+            end
+            if raw.dig("author", "verified") && cs.metadata["author_verified"].nil?
+              author_fields["author_verified"] = raw.dig("author", "verified")
+            end
+            if raw.dig("author", "name").present? && cs.metadata["author_name"].blank?
+              author_fields["author_name"] = raw.dig("author", "name")
+            end
+            if raw["public_metrics"].present? && cs.metadata["public_metrics"].blank?
+              author_fields["public_metrics"] = raw["public_metrics"]
+            end
+
+            cs.update!(metadata: cs.metadata.merge(entity_fields).merge(author_fields))
+            updated += 1
+            status = "✓ updated"
+          end
+        rescue => e
+          failed += 1
+          status = "✗ #{e.class}: #{e.message}"
+          log.call "    #{e.backtrace.first(3).join("\n    ")}"
+        end
+
+        if processed <= 10 || processed % 100 == 0 || processed == total
+          elapsed = Time.current - task_start
+          rate = processed > 0 ? (elapsed / processed) : 0
+          remaining = (total - processed) * rate
+          eta = remaining > 1 ? " ETA: #{(remaining / 60).to_i}m #{(remaining % 60).to_i}s" : ""
+          pct = ((processed.to_f / total) * 100).round(1)
+          log.call "  → [#{processed}/#{total}] (#{pct}%)#{eta} tweet:#{tweet_id} #{status}"
+        end
+      end
+
+      duration = (Time.current - task_start).round(1)
+      log.call ""
+      log.call "═" * 60
+      log.call "✓ BACKFILL ENTITIES COMPLETE (#{duration}s)"
+      log.call "  Processed: #{processed}, Updated: #{updated}, No XPost: #{no_xpost}, Failed: #{failed}"
+      log.call "═" * 60
+    rescue => e
+      log.call "✗ FATAL: #{e.class}: #{e.message}"
+      log.call e.backtrace.first(5).join("\n")
+      raise
+    ensure
+      log_file.close
+    end
+  end
 end
