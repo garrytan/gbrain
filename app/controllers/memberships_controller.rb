@@ -21,6 +21,11 @@ class MembershipsController < ApplicationController
       # Show application form (new or resume draft)
       @membership ||= Membership.new
     end
+
+    # Load conversation thread for conversational onboarding confirmation page
+    if @membership&.applied? && @membership.outreach_conversation_id.present?
+      @outreach_thread = load_outreach_thread(@membership.outreach_conversation_id)
+    end
     # Other states (applied, active, lifetime, rejected, expired) render directly
   end
 
@@ -35,6 +40,11 @@ class MembershipsController < ApplicationController
         render :show, status: :unprocessable_entity
         return
       end
+    end
+
+    # Conversational onboarding: lightweight signup (social connect only, no essays)
+    if params[:conversational_onboarding] == "1"
+      return create_conversational
     end
 
     merged = merge_civic_params(membership_params.to_h)
@@ -177,6 +187,36 @@ class MembershipsController < ApplicationController
 
   def load_google_maps_key
     @google_maps_api_key = Rails.application.credentials.dig(:google, :maps_api_key)
+  end
+
+  # Conversational onboarding: social connect only, no essays/evaluation/geocoding.
+  # Screening runs on social profile data alone.
+  def create_conversational
+    # Update user name if provided
+    if params.dig(:user, :name).present?
+      current_user.update!(name: params[:user][:name])
+    end
+
+    @membership = current_user.membership || current_user.build_membership
+    @membership.status = "applied"
+    @membership.applied_at = Time.current
+
+    if @membership.save
+      ApplicantScreeningJob.perform_later(current_user.id)
+      redirect_to membership_path, notice: "You're on the waitlist! Garry will be in touch soon."
+    else
+      @membership.status = @membership.status_was || "draft"
+      render :show, status: :unprocessable_entity
+    end
+  end
+
+  def load_outreach_thread(conversation_id)
+    emails = UserEmail.where(conversation_id: conversation_id).order(:created_at)
+    replies = UserReply.where(conversation_id: conversation_id).order(:created_at)
+
+    (emails.map { |e| { type: :outbound, at: e.created_at, subject: e.subject, body: e.final_body || e.body, step: e.outreach_step } } +
+     replies.map { |r| { type: :inbound, at: r.created_at, body: r.body } })
+      .sort_by { |m| m[:at] }
   end
 
   def membership_params
