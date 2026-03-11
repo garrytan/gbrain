@@ -11,6 +11,8 @@ import { UserContextPanel } from './shared/UserContextPanel';
 import { useInFlightActions } from './shared/useInFlightActions';
 import DeliveryTimeline from './shared/DeliveryTimeline';
 import type { SocialConnection, ScreeningFlag, Memory } from './shared/types';
+import { ConversationThread, DecisionBar, OutreachEmailEditor, ScoreSparkline } from './membership_reviewer';
+import type { OutreachData } from './membership_reviewer';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -73,6 +75,7 @@ interface MembershipData {
   screening: Screening | null;
   social_connections: SocialConnection[];
   welcome_email: WelcomeEmail | null;
+  outreach?: OutreachData;
 }
 
 // Lightweight sidebar item from server (list endpoint)
@@ -82,6 +85,7 @@ interface ListItem {
   sub_label: string;
   status: string;
   score: number | null;
+  outreach_step?: string | null;
 }
 
 // Server list response shape
@@ -1201,6 +1205,59 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                   )}
                 </div>
               </div>
+
+              {/* Decision bar (visible for outreach applicants) */}
+              {current.status === 'applied' && current.outreach?.conversation_id && (
+                <DecisionBar
+                  csrfToken={csrfToken}
+                  membershipId={current.id}
+                  decideUrl={detailUrl.replace('/review_detail', '/decide')}
+                  onDecided={(status) => {
+                    setDetail(prev => prev ? { ...prev, status } : prev);
+                    setRefreshKey(k => k + 1);
+                  }}
+                />
+              )}
+
+              {/* Outreach section */}
+              {current.outreach && (
+                <div className="px-3 py-2 space-y-3 border-b border-gray-200">
+                  {/* Score sparkline */}
+                  {current.screening && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-gray-500 font-medium">Score:</span>
+                      <ScoreSparkline
+                        scoreHistory={current.outreach.score_history || []}
+                        currentScore={current.screening.affinity_score}
+                      />
+                    </div>
+                  )}
+
+                  {/* Conversation thread */}
+                  <ConversationThread messages={current.outreach.conversation_thread || []} />
+
+                  {/* Outreach email editor */}
+                  <OutreachEmailEditor
+                    draft={current.outreach.current_draft}
+                    membershipId={current.id}
+                    csrfToken={csrfToken}
+                    generateUrl={detailUrl.replace('/review_detail', '/generate_outreach')}
+                    sendUrl={detailUrl.replace('/review_detail', '/send_outreach')}
+                    pingUrl={detailUrl.replace('/review_detail', '/send_ping')}
+                    currentStep={current.outreach.step}
+                    pingAllowed={!current.outreach.ping_sent_at}
+                    onGenerated={() => setTimeout(() => {
+                      const detUrl = detailUrl.replace(':id', String(current.id));
+                      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+                    }, 2000)}
+                    onSent={() => {
+                      const detUrl = detailUrl.replace(':id', String(current.id));
+                      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+                      setRefreshKey(k => k + 1);
+                    }}
+                  />
+                </div>
+              )}
 
               {/* Status pane */}
               <StatusPane welcomeEmail={current.welcome_email} membership={current} />
