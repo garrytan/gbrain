@@ -368,6 +368,66 @@ class BlocklistServiceTest < ActiveSupport::TestCase
     assert BlockedAccount.exists?(x_user_id: "surprise")
   end
 
+  # ── sync mute ──────────────────────────────────────────────
+
+  test "sync with list_type :mute sets muted_by_garrytan" do
+    conn = mock("connection")
+    conn.stubs(:fresh_access_token!).returns("token123")
+    conn.stubs(:username).returns("garrytan")
+    conn.stubs(:uid).returns("12345")
+
+    api = mock("api")
+    api.expects(:fetch_muted_users).with(has_entry(user_id: "12345")).yields([
+      { "id" => "muted_1", "username" => "muteduser1", "name" => "Muted One", "description" => "bio", "profile_image_url" => nil, "public_metrics" => { "followers_count" => 50 } }
+    ])
+
+    result = @service.sync(connection: conn, api: api, staleness: nil, list_type: :mute)
+
+    assert_equal 1, result.created
+    ba = BlockedAccount.find_by(x_user_id: "muted_1")
+    assert ba.muted_by_garrytan
+    assert_not ba.blocked_by_garrytan
+    assert_equal "hydrated", ba.hydration_status
+  end
+
+  test "sync with list_type :mute does not clear blocked_by_garrytan" do
+    existing = BlockedAccount.create!(x_user_id: "both_1", username: "both1", blocked_by_garrytan: true, muted_by_garrytan: false, hydration_status: "hydrated", hydrated_at: 2.days.ago)
+
+    conn = mock("connection")
+    conn.stubs(:fresh_access_token!).returns("token123")
+    conn.stubs(:username).returns("garrytan")
+    conn.stubs(:uid).returns("12345")
+
+    api = mock("api")
+    api.expects(:fetch_muted_users).with(has_entry(user_id: "12345")).yields([
+      { "id" => "both_1", "username" => "both1", "name" => "Both", "description" => "", "profile_image_url" => nil, "public_metrics" => {} }
+    ])
+
+    @service.sync(connection: conn, api: api, staleness: nil, list_type: :mute)
+
+    existing.reload
+    assert existing.blocked_by_garrytan, "blocked_by_garrytan should still be true"
+    assert existing.muted_by_garrytan, "muted_by_garrytan should now be true"
+  end
+
+  test "sync defaults to list_type :block and sets blocked_by_garrytan" do
+    conn = mock("connection")
+    conn.stubs(:fresh_access_token!).returns("token123")
+    conn.stubs(:username).returns("garrytan")
+    conn.stubs(:uid).returns("12345")
+
+    api = mock("api")
+    api.expects(:fetch_blocked_users).with(has_entry(user_id: "12345")).yields([
+      { "id" => "default_1", "username" => "defaultuser", "name" => "Default", "description" => "", "profile_image_url" => nil, "public_metrics" => {} }
+    ])
+
+    @service.sync(connection: conn, api: api, staleness: nil)
+
+    ba = BlockedAccount.find_by(x_user_id: "default_1")
+    assert ba.blocked_by_garrytan
+    assert_not ba.muted_by_garrytan
+  end
+
   test "sync re-syncs all when staleness is nil (FORCE)" do
     existing = blocked_accounts(:hydrated_account)
     existing.update!(hydrated_at: 1.minute.ago) # very recent

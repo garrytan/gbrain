@@ -73,6 +73,7 @@ class SocialAuthControllerTest < ActionDispatch::IntegrationTest
     assert_includes location, "users.read"
     assert_includes location, "offline.access"
     assert_includes location, "block.read"
+    assert_includes location, "mute.read"
   end
 
   test "X callback with valid state creates social connection and enqueues job" do

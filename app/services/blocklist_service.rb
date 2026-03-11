@@ -107,18 +107,19 @@ class BlocklistService
     Result.new(hydrated: hydrated, not_found: not_found_count)
   end
 
-  # Sync block list from X API using an admin's OAuth token.
+  # Sync block or mute list from X API using an admin's OAuth token.
+  # list_type: :block or :mute — determines which API endpoint and which flag to set.
   # staleness: accounts synced more recently than this are skipped. nil = re-sync all (FORCE mode).
   # discover: only create new accounts, skip all existing (never early-terminate). For finding
   #           accounts the data export missed.
   # Returns a Result with :created, :updated, :sync_skipped, :errors, :total_fetched counts.
-  def sync(connection:, api: nil, staleness: 24.hours, discover: false)
+  def sync(connection:, api: nil, staleness: 24.hours, discover: false, list_type: :block)
     token = connection.fresh_access_token!
     unless token
       raise "Could not get valid token. Reconnect X at /auth/x to get fresh OAuth tokens."
     end
 
-    log "[BlocklistService].sync - using @#{connection.username} (uid: #{connection.uid})"
+    log "[BlocklistService].sync(#{list_type}) - using @#{connection.username} (uid: #{connection.uid})"
 
     api ||= XApiService.new(bearer_token: token)
     created = 0
@@ -136,9 +137,11 @@ class BlocklistService
       connection.fresh_access_token!
     }
 
-    # throw/catch for early termination (clean exit from nested block yielded by fetch_blocked_users)
+    fetch_method = list_type == :mute ? :fetch_muted_users : :fetch_blocked_users
+
+    # throw/catch for early termination (clean exit from nested block yielded by fetch method)
     catch(:caught_up) do
-      api.fetch_blocked_users(user_id: connection.uid, on_token_refresh: token_refresh) do |page_users|
+      api.send(fetch_method, user_id: connection.uid, on_token_refresh: token_refresh) do |page_users|
         if should_stop?
           log "[BlocklistService].sync - shutdown requested"
           cleanup_kill_file
@@ -173,7 +176,12 @@ class BlocklistService
           ba.bio = user_data["description"]
           ba.profile_image_url = user_data["profile_image_url"]
           ba.public_metrics = user_data["public_metrics"] || {}
-          ba.blocked_by_garrytan = true
+          if list_type == :mute
+            ba.muted_by_garrytan = true
+            ba.blocked_by_garrytan = false if was_new # override DB default for mute-only accounts
+          else
+            ba.blocked_by_garrytan = true
+          end
           ba.hydration_status = "hydrated"
           ba.hydrated_at = Time.current
           ba.save!

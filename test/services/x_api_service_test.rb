@@ -419,6 +419,52 @@ class XApiServiceRateLimitTest < ActiveSupport::TestCase
     assert_equal 3, XApiService::MAX_RATE_LIMIT_RETRIES
   end
 
+  test "fetch_muted_users hits /muting endpoint" do
+    response = FakeHTTPSuccess.new({
+      "data" => [
+        { "id" => "1", "username" => "muted1", "name" => "Muted One" }
+      ],
+      "meta" => {}
+    }.to_json)
+
+    mock_http = stub_http_to_return(response)
+    requested_uris = []
+    mock_http.define_singleton_method(:request) do |req|
+      requested_uris << req.path
+      response
+    end
+
+    @service.stubs(:sleep)
+
+    result = @service.fetch_muted_users(user_id: "99999")
+    assert_equal 1, result.length
+    assert_equal "muted1", result[0]["username"]
+    assert requested_uris.any? { |uri| uri.include?("/muting") }, "Expected /muting in request path, got: #{requested_uris}"
+    assert requested_uris.none? { |uri| uri.include?("/blocking") }, "Should not hit /blocking endpoint"
+  end
+
+  test "fetch_blocked_users hits /blocking endpoint not /muting" do
+    response = FakeHTTPSuccess.new({
+      "data" => [
+        { "id" => "1", "username" => "blocked1", "name" => "Blocked One" }
+      ],
+      "meta" => {}
+    }.to_json)
+
+    mock_http = stub_http_to_return(response)
+    requested_uris = []
+    mock_http.define_singleton_method(:request) do |req|
+      requested_uris << req.path
+      response
+    end
+
+    @service.stubs(:sleep)
+
+    @service.fetch_blocked_users(user_id: "99999")
+    assert requested_uris.any? { |uri| uri.include?("/blocking") }, "Expected /blocking in request path"
+    assert requested_uris.none? { |uri| uri.include?("/muting") }, "Should not hit /muting endpoint"
+  end
+
   test "fetch_blocked_users paginates through multiple pages" do
     page1_response = FakeHTTPSuccess.new({
       "data" => [

@@ -385,7 +385,9 @@ class ApplicantScreeningService
             confidence: m.confidence,
             blocked_account_id: m.blocked_account.id,
             username: m.blocked_account.username,
-            display_name: m.blocked_account.display_name
+            display_name: m.blocked_account.display_name,
+            blocked: m.blocked_account.blocked_by_garrytan,
+            muted: m.blocked_account.muted_by_garrytan
           }
         }
       )

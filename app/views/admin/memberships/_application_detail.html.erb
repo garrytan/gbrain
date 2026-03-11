@@ -10,13 +10,13 @@
     user:                User record
 %>
 
-<%# Block list warning %>
+<%# Block/mute list warning %>
 <% if block_list_matches.present? %>
   <div class="card mb-4" style="padding: 16px; background: #fef2f2; border-color: #fca5a5;">
     <div class="flex items-start gap-3">
       <span style="font-size: 1.5rem; line-height: 1;">&#9888;</span>
       <div>
-        <h3 class="text-sm font-bold mb-2" style="color: #991b1b;">BLOCK LIST MATCH</h3>
+        <h3 class="text-sm font-bold mb-2" style="color: #991b1b;">BLOCK / MUTE LIST MATCH</h3>
         <% block_list_matches.each do |match| %>
           <div class="mb-2 text-sm">
             <span class="inline-block px-2 py-0.5 rounded text-xs font-semibold mr-2" style="<%= match.confidence == 'high' ? 'background: #991b1b; color: white;' : 'background: #f59e0b; color: white;' %>">
@@ -29,6 +29,12 @@
             <% end %>
             <% if ba.display_name.present? %>
               (<%= ba.display_name %>)
+            <% end %>
+            <% flags = [] %>
+            <% flags << "Blocked" if ba.blocked_by_garrytan %>
+            <% flags << "Muted" if ba.muted_by_garrytan %>
+            <% if flags.any? %>
+              <span class="inline-block px-1.5 py-0.5 rounded text-xs font-semibold ml-1" style="background: <%= ba.blocked_by_garrytan ? '#991b1b' : '#d97706' %>; color: white;"><%= flags.join(" + ") %></span>
             <% end %>
             <% if ba.public_metrics.present? && ba.public_metrics["followers_count"] %>
               &mdash; <%= number_with_delimiter(ba.public_metrics["followers_count"]) %> followers
@@ -154,15 +160,21 @@
         </div>
       <% end %>
 
-      <%# Block list matches from screening %>
+      <%# Block/mute list matches from screening %>
       <% if screening.block_list_matches.present? && screening.block_list_matches.any? %>
         <div class="mb-3 p-3 rounded" style="background: #fef2f2; border: 1px solid #fca5a5;">
-          <h3 class="text-sm font-bold mb-1" style="color: #991b1b;">Block List Matches (Auto-correlated)</h3>
+          <h3 class="text-sm font-bold mb-1" style="color: #991b1b;">Block / Mute List Matches (Auto-correlated)</h3>
           <% screening.block_list_matches.each do |match| %>
             <% match = match.is_a?(Hash) ? match : {} %>
             <p class="text-sm">
               <strong><%= match["match_type"]&.humanize %>:</strong>
               @<%= match["username"] %> (<%= match["display_name"] %>)
+              <% list_flags = [] %>
+              <% list_flags << "Blocked" if match["blocked"] %>
+              <% list_flags << "Muted" if match["muted"] %>
+              <% if list_flags.any? %>
+                <span class="inline-block px-1.5 py-0.5 rounded text-xs font-semibold" style="background: <%= match["blocked"] ? '#991b1b' : '#d97706' %>; color: white;"><%= list_flags.join(" + ") %></span>
+              <% end %>
               <span class="text-xs" style="color: #6b7280;">[<%= match["confidence"] %>]</span>
             </p>
           <% end %>

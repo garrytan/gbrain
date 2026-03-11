@@ -294,7 +294,7 @@
           <%
             # ═══ Nav group active-page detection ═══
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources content_media news_bias news_bias_figures news_bias_entities publications])
-            social_active = controller_name.in?(%w[x_accounts x_posts x_threads])
+            social_active = controller_name.in?(%w[x_accounts x_posts x_threads blocked_accounts])
             community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments user_map])
             system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns ip_blocks audit_events captain deliverability email_stats])
           %>
@@ -482,6 +482,12 @@
                   <% if @scheduled_threads_count&.positive? %>
                     <span class="ml-auto bg-amber-100 text-amber-800 text-xs font-medium px-2 py-0.5 rounded-full"><%= @scheduled_threads_count %></span>
                   <% end %>
+                <% end %>
+                <%= link_to admin_blocked_accounts_path, class: "nav-item #{controller_name == 'blocked_accounts' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
+                  </svg>
+                  Block &amp; Mute List
                 <% end %>
               </div>
             </div>

@@ -1,0 +1,6 @@
+match_one:
+  user: regular_user
+  blocked_account: hydrated_account
+  confidence: "high"
+  match_type: "x_handle"
+  scanned_at: "2026-03-09 12:00:00"

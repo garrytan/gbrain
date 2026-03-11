@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.18.4.0] - 2026-03-10
+
+### Added
+- **Admin block list intelligence dashboard** — Full admin UI at `/admin/blocked_accounts` for browsing, searching, and filtering @garrytan's 43K+ X block list. Stats card with sync health, enrichment/classification progress, and tag breakdown. Desktop table + mobile cards with pagination.
+- **LLM auto-classification** — Haiku + tool_choice batch classifier categorizes blocked accounts into 6 tags: political_opposition, troll, spam_bot, hostile_media, personal_harassment, uncategorized. Admin can override tags per-account.
+- **Tweet enrichment pipeline** — Fetches 5 recent tweets per blocked account via X API, then diarizes with Haiku to generate 2-3 sentence profile summaries. Rate limit aware (850/900 per 15min).
+- **Member cross-reference scan** — Background job matches GL members against block list by X handle (high confidence) and name (medium confidence). Results cached in `block_list_matches` table.
+- **Daily sync pipeline** — BlocklistSyncJob now enqueues enrich → classify → scan after daily block list sync.
+- **Per-account detail page** — Profile card, diarized summary, classification with override, notes, and member matches.
+
 ## [1.18.3.1] - 2026-03-10
 
 ### Fixed

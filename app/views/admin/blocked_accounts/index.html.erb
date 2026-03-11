@@ -1,0 +1,292 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Block &amp; Mute List</h1>
+    <span class="text-xs admin-text-light"><%= number_with_delimiter(@total) %> accounts (<%= number_with_delimiter(@blocked_count) %> blocked, <%= number_with_delimiter(@muted_count) %> muted)</span>
+  </div>
+
+  <%# Stats + Actions card %>
+  <div class="admin-card mb-4">
+    <div class="admin-card-body">
+      <div class="flex flex-wrap gap-4 items-start">
+        <%# Sync health %>
+        <div class="text-xs">
+          <span class="admin-text-muted">Last sync:</span>
+          <% if @last_sync %>
+            <span class="font-medium"><%= time_ago_in_words(@last_sync.completed_at || @last_sync.started_at) %> ago</span>
+            <% if @last_sync.status == "error" %>
+              <span class="admin-badge admin-badge--danger ml-1">failed</span>
+            <% else %>
+              <span class="admin-badge admin-badge--success ml-1">ok</span>
+            <% end %>
+          <% else %>
+            <span class="admin-text-light">never</span>
+          <% end %>
+        </div>
+
+        <%# Enrichment %>
+        <div class="text-xs">
+          <span class="admin-text-muted">Enriched:</span>
+          <span class="font-medium"><%= number_with_delimiter(@enriched_count) %></span>
+          <span class="admin-text-light">/ <%= number_with_delimiter(@total) %></span>
+        </div>
+
+        <%# Classification %>
+        <div class="text-xs">
+          <span class="admin-text-muted">Classified:</span>
+          <span class="font-medium"><%= number_with_delimiter(@classified_count) %></span>
+          <% if @unclassified_count > 0 %>
+            <span class="admin-text-light">(<%= number_with_delimiter(@unclassified_count) %> remaining)</span>
+          <% end %>
+        </div>
+
+        <%# Member matches %>
+        <div class="text-xs">
+          <span class="admin-text-muted">Member matches:</span>
+          <span class="font-medium"><%= @member_match_count %> members</span>
+          <span class="admin-text-light">match <%= @match_count %> blocked accounts</span>
+        </div>
+
+        <%# Pipeline: Sync & Process %>
+        <div class="ml-auto"
+             data-controller="poll-pipeline"
+             data-poll-pipeline-url-value="<%= pipeline_status_admin_blocked_accounts_path %>"
+             data-poll-pipeline-initial-value="<%= ERB::Util.html_escape(@pipeline_status_json) %>">
+
+          <%# Idle: prominent red button %>
+          <div data-poll-pipeline-target="button">
+            <%= button_to "Sync & Process", sync_and_process_admin_blocked_accounts_path,
+                method: :post,
+                class: "inline-flex items-center px-4 py-2 text-sm font-semibold text-white rounded-md shadow-sm hover:opacity-90",
+                style: "background: #dc2626;",
+                data: { turbo_confirm: "Sync block/mute lists, enrich, classify, and scan members?" } %>
+          </div>
+
+          <%# Running: progress panel %>
+          <div data-poll-pipeline-target="progressPanel" style="display: none;" class="text-xs">
+            <div class="flex items-center gap-2 mb-1">
+              <svg class="animate-spin" style="width: 14px; height: 14px;" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+              </svg>
+              <span data-poll-pipeline-target="stageLabel" class="font-medium">Starting...</span>
+              <span data-poll-pipeline-target="elapsed" class="admin-text-light"></span>
+            </div>
+            <div data-poll-pipeline-target="counts" class="admin-text-muted mb-1"></div>
+            <div data-poll-pipeline-target="progressBar" style="display: none;">
+              <div class="w-full bg-gray-200 rounded-full h-1.5">
+                <div data-poll-pipeline-target="progressFill" class="h-1.5 rounded-full transition-all" style="width: 0%; background: var(--color-bridge);"></div>
+              </div>
+              <div class="flex justify-between mt-1">
+                <span data-poll-pipeline-target="progressText" class="admin-text-light"></span>
+                <span data-poll-pipeline-target="eta" class="admin-text-light"></span>
+              </div>
+            </div>
+          </div>
+
+          <%# Complete: success banner %>
+          <div data-poll-pipeline-target="successBanner" style="display: none;" class="text-xs flex items-center gap-2">
+            <span class="admin-badge admin-badge--success">Complete</span>
+            <span data-poll-pipeline-target="summary" class="admin-text-muted"></span>
+          </div>
+
+          <%# Failed: error banner %>
+          <div data-poll-pipeline-target="failedBanner" style="display: none;" class="text-xs flex items-center gap-2">
+            <span class="admin-badge admin-badge--danger">Failed</span>
+            <span data-poll-pipeline-target="errorMessage" class="admin-text-muted"></span>
+          </div>
+        </div>
+      </div>
+
+      <%# Tag breakdown %>
+      <% if @tag_counts.any? %>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <% BlockedAccount::TAGS.each do |tag| %>
+            <% count = @tag_counts[tag] || 0 %>
+            <% next if count == 0 %>
+            <%
+              badge_class = case tag
+              when "political_opposition" then "admin-badge--info"
+              when "troll" then "admin-badge--warning"
+              when "spam_bot" then "admin-badge--neutral"
+              when "hostile_media" then "admin-badge--purple"
+              when "personal_harassment" then "admin-badge--danger"
+              else "admin-badge--neutral"
+              end
+            %>
+            <%= link_to admin_blocked_accounts_path(tag: tag), class: "admin-badge #{badge_class}", style: "text-decoration: none;" do %>
+              <%= tag.humanize %>: <%= number_with_delimiter(count) %>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Filters %>
+  <div class="admin-card mb-4">
+    <div class="admin-card-body">
+      <%= form_with url: admin_blocked_accounts_path, method: :get, class: "flex flex-wrap gap-3 items-end" do %>
+        <div>
+          <label class="text-xs admin-text-muted block mb-1">Search</label>
+          <input type="text" name="q" value="<%= params[:q] %>" placeholder="Username or display name" class="text-xs" style="padding: 6px 10px; border: 1px solid var(--color-fog-dark); border-radius: 4px; background: white; min-width: 200px;">
+        </div>
+        <div>
+          <label class="text-xs admin-text-muted block mb-1">Status</label>
+          <select name="status" class="text-xs">
+            <option value="">All</option>
+            <% BlockedAccount::HYDRATION_STATUSES.each do |s| %>
+              <option value="<%= s %>" <%= "selected" if params[:status] == s %>><%= s.humanize %></option>
+            <% end %>
+          </select>
+        </div>
+        <div>
+          <label class="text-xs admin-text-muted block mb-1">Tag</label>
+          <select name="tag" class="text-xs">
+            <option value="">All tags</option>
+            <% BlockedAccount::TAGS.each do |t| %>
+              <option value="<%= t %>" <%= "selected" if params[:tag] == t %>><%= t.humanize %></option>
+            <% end %>
+          </select>
+        </div>
+        <div>
+          <label class="text-xs admin-text-muted block mb-1">Source</label>
+          <select name="source" class="text-xs">
+            <option value="">All</option>
+            <option value="blocked" <%= "selected" if params[:source] == "blocked" %>>Blocked</option>
+            <option value="muted" <%= "selected" if params[:source] == "muted" %>>Muted</option>
+            <option value="both" <%= "selected" if params[:source] == "both" %>>Both</option>
+          </select>
+        </div>
+        <button type="submit" class="admin-btn admin-btn--secondary">Filter</button>
+        <% if params[:q].present? || params[:status].present? || params[:tag].present? || params[:source].present? %>
+          <%= link_to "Clear", admin_blocked_accounts_path, class: "admin-link text-xs" %>
+        <% end %>
+      <% end %>
+    </div>
+  </div>
+
+  <% if @blocked_accounts.empty? %>
+    <div class="admin-card">
+      <div class="admin-card-body text-center py-8">
+        <p class="admin-text-muted">No blocked accounts found.</p>
+      </div>
+    </div>
+  <% else %>
+    <%# Desktop table %>
+    <div class="hidden md:block admin-card">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th></th>
+            <th>Username</th>
+            <th>Display Name</th>
+            <th>Followers</th>
+            <th>Tag</th>
+            <th>Status</th>
+            <th>Summary</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @blocked_accounts.each do |ba| %>
+            <tr>
+              <td style="width: 36px; padding: 6px 8px;">
+                <% if ba.profile_image_url.present? %>
+                  <img src="<%= ba.profile_image_url %>" alt="" style="width: 24px; height: 24px; border-radius: 50%; object-fit: cover;">
+                <% else %>
+                  <div style="width: 24px; height: 24px; border-radius: 50%; background: var(--color-fog-dark);"></div>
+                <% end %>
+              </td>
+              <td>
+                <%= link_to admin_blocked_account_path(ba), class: "admin-link font-medium" do %>
+                  @<%= ba.username || ba.x_user_id %>
+                <% end %>
+                <% if ba.username.present? %>
+                  <a href="https://x.com/<%= ba.username %>" target="_blank" class="admin-text-light text-xs ml-1" title="View on X">↗</a>
+                <% end %>
+                <% if ba.blocked_by_garrytan %><span class="admin-badge admin-badge--danger" style="font-size: 10px; padding: 1px 4px; margin-left: 4px;" title="Blocked">B</span><% end %>
+                <% if ba.muted_by_garrytan %><span class="admin-badge admin-badge--warning" style="font-size: 10px; padding: 1px 4px; margin-left: 2px;" title="Muted">M</span><% end %>
+              </td>
+              <td class="text-xs"><%= ba.display_name %></td>
+              <td class="text-xs"><%= number_with_delimiter(ba.followers_count) %></td>
+              <td>
+                <% if ba.tags.present? %>
+                  <% ba.tags.each do |tag| %>
+                    <%
+                      badge_class = case tag
+                      when "political_opposition" then "admin-badge--info"
+                      when "troll" then "admin-badge--warning"
+                      when "spam_bot" then "admin-badge--neutral"
+                      when "hostile_media" then "admin-badge--purple"
+                      when "personal_harassment" then "admin-badge--danger"
+                      else "admin-badge--neutral"
+                      end
+                    %>
+                    <span class="admin-badge <%= badge_class %>"><%= tag.humanize %></span>
+                  <% end %>
+                <% end %>
+              </td>
+              <td>
+                <%
+                  status_class = case ba.hydration_status
+                  when "hydrated" then "admin-badge--success"
+                  when "pending" then "admin-badge--neutral"
+                  when "suspended" then "admin-badge--danger"
+                  when "not_found" then "admin-badge--neutral"
+                  end
+                %>
+                <span class="admin-badge <%= status_class %>"><%= ba.hydration_status %></span>
+              </td>
+              <td class="text-xs admin-text-muted" style="max-width: 300px;"><%= ba.diarized_summary&.truncate(120) %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile cards %>
+    <div class="md:hidden space-y-2">
+      <% @blocked_accounts.each do |ba| %>
+        <div class="admin-card" style="padding: 10px 12px;">
+          <div class="flex items-center gap-2 mb-1">
+            <% if ba.profile_image_url.present? %>
+              <img src="<%= ba.profile_image_url %>" alt="" style="width: 20px; height: 20px; border-radius: 50%; object-fit: cover;">
+            <% end %>
+            <%= link_to admin_blocked_account_path(ba), class: "admin-link text-sm font-medium" do %>
+              @<%= ba.username || ba.x_user_id %>
+            <% end %>
+            <% if ba.blocked_by_garrytan %><span class="admin-badge admin-badge--danger" style="font-size: 10px; padding: 1px 4px;" title="Blocked">B</span><% end %>
+            <% if ba.muted_by_garrytan %><span class="admin-badge admin-badge--warning" style="font-size: 10px; padding: 1px 4px;" title="Muted">M</span><% end %>
+            <span class="text-xs admin-text-light ml-auto"><%= number_with_delimiter(ba.followers_count) %> followers</span>
+          </div>
+          <% if ba.display_name.present? %>
+            <div class="text-xs admin-text-muted"><%= ba.display_name %></div>
+          <% end %>
+          <div class="flex items-center gap-2 mt-1">
+            <% ba.tags.each do |tag| %>
+              <%
+                badge_class = case tag
+                when "political_opposition" then "admin-badge--info"
+                when "troll" then "admin-badge--warning"
+                when "spam_bot" then "admin-badge--neutral"
+                when "hostile_media" then "admin-badge--purple"
+                when "personal_harassment" then "admin-badge--danger"
+                else "admin-badge--neutral"
+                end
+              %>
+              <span class="admin-badge <%= badge_class %>"><%= tag.humanize %></span>
+            <% end %>
+          </div>
+          <% if ba.diarized_summary.present? %>
+            <div class="text-xs admin-text-muted mt-1"><%= ba.diarized_summary.truncate(100) %></div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Pagination %>
+    <% if @pagy.last > 1 %>
+      <%== @pagy.series_nav %>
+    <% end %>
+  <% end %>
+</div>

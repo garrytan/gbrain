@@ -191,6 +191,12 @@ Rails.application.routes.draw do
     end
     resources :audit_events, only: [:index]
     resources :ip_blocks, only: [:index, :create, :destroy]
+    resources :blocked_accounts, only: [:index, :show, :update] do
+      collection do
+        post :sync_and_process
+        get :pipeline_status
+      end
+    end
     resources :organizations do
       delete :disconnect_x, on: :member
     end

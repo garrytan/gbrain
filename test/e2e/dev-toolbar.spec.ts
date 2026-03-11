@@ -127,7 +127,7 @@ test.describe('Dev toolbar layout', () => {
     await selectAdmin(page, ADMIN_EMAIL);
     await page.waitForLoadState('load');
 
-    await page.goto('/posts/published-test-post', { waitUntil: 'load' });
+    await page.goto('/posts/published-test-post', { waitUntil: 'networkidle' });
 
     const adminBar = page.locator('[data-react-component="AdminBar"]');
     await expect(adminBar).toHaveAttribute('data-react-mounted', 'true', { timeout: 10000 });

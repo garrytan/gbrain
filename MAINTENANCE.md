@@ -783,31 +783,32 @@ bin/rails content_sources:find_duplicates    # Find potential duplicates
 ### Block List
 
 ```bash
-# Stats
-bin/rails blocklist:stats                  # Account counts, top 10 by followers
+# Full pipeline: sync blocks + mutes, hydrate, enrich, classify, scan members
+bin/rails blocklist:process
 
-# Import from Twitter data export
+# Force re-sync all (ignore staleness, re-fetch everything from X API)
+FORCE=1 bin/rails blocklist:process
+
+# Stats (read-only, no API calls)
+bin/rails blocklist:stats
+
+# Import from Twitter data export (one-time, then run blocklist:process)
 bin/rails "blocklist:import[path/to/block.js]"
-
-# Hydrate pending accounts with profile data (batch X API lookup)
-bin/rails blocklist:hydrate
-
-# Sync from X API (incremental — stops when caught up)
-bin/rails blocklist:sync
-
-# Force re-sync all accounts (re-fetches profile data for every account)
-FORCE=1 bin/rails blocklist:sync
-
-# Discover new accounts (pages through ALL, skips known, finds gaps)
-DISCOVER=1 bin/rails blocklist:sync
 ```
 
-**Modes explained:**
-| Mode | Env var | Behavior |
-|------|---------|----------|
-| Incremental (default) | — | Stops when a full page is already synced. Fast for catching new blocks. |
-| Force | `FORCE=1` | Re-syncs every account (updates profile data). Slow. |
-| Discover | `DISCOVER=1` | Skips known accounts (no update), pages through ALL to find ones the data export missed. |
+**Pipeline stages:**
+| Stage | What it does | X API calls? |
+|-------|-------------|--------------|
+| 1. Sync blocks | Fetch blocked accounts from X API | Yes (skips recently synced unless FORCE) |
+| 2. Sync mutes | Fetch muted accounts from X API | Yes (skips recently synced unless FORCE) |
+| 3. Hydrate | Look up profile data for file-imported accounts | Yes (only if pending accounts exist) |
+| 4. Enrich | Fetch tweets + AI summary for unenriched accounts | Yes (X API for tweets, Haiku for summary) |
+| 5. Classify | AI-tag accounts into categories | No (Haiku only) |
+| 6. Scan | Match members against blocked/muted accounts | No (DB only) |
+
+**Idempotent:** Safe to run multiple times. Skips recently synced (24h), already enriched, already classified. Re-running within 24h is nearly free (sync terminates after 1 page of already-synced accounts).
+
+**Web UI:** Also updates pipeline cache, so the admin Block & Mute List page shows live progress when run from CLI.
 
 **Rate limits:** X API returns 1000 users/page, 15 requests per 15-min window. A full 43K+ scan takes several rate limit windows. The task auto-waits on rate limits.
 

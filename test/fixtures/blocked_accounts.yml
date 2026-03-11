@@ -37,3 +37,15 @@ name_match_account:
   blocked_by_garrytan: true
   hydration_status: "hydrated"
   hydrated_at: "2026-01-15 12:00:00"
+
+muted_account:
+  x_user_id: "555666777"
+  username: "mutedperson"
+  display_name: "Muted Person"
+  bio: "Annoying but not blocked"
+  public_metrics:
+    followers_count: 200
+  blocked_by_garrytan: false
+  muted_by_garrytan: true
+  hydration_status: "hydrated"
+  hydrated_at: "2026-01-20 12:00:00"

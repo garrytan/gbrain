@@ -872,6 +872,41 @@ ALTER SEQUENCE public.ballotpedia_imports_id_seq OWNED BY public.ballotpedia_imp
 
 
 --
+-- Name: block_list_matches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.block_list_matches (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    blocked_account_id bigint NOT NULL,
+    confidence character varying NOT NULL,
+    match_type character varying NOT NULL,
+    scanned_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: block_list_matches_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.block_list_matches_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: block_list_matches_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.block_list_matches_id_seq OWNED BY public.block_list_matches.id;
+
+
+--
 -- Name: blocked_accounts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -888,7 +923,16 @@ CREATE TABLE public.blocked_accounts (
     hydrated_at timestamp(6) without time zone,
     metadata jsonb DEFAULT '{}'::jsonb,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    notes text,
+    tags jsonb DEFAULT '[]'::jsonb NOT NULL,
+    tag_source character varying,
+    classified_at timestamp(6) without time zone,
+    recent_tweets jsonb,
+    diarized_summary text,
+    enriched_at timestamp(6) without time zone,
+    classification_reasoning text,
+    muted_by_garrytan boolean DEFAULT false NOT NULL
 );
 
 
@@ -4552,6 +4596,13 @@ ALTER TABLE ONLY public.ballotpedia_imports ALTER COLUMN id SET DEFAULT nextval(
 
 
 --
+-- Name: block_list_matches id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.block_list_matches ALTER COLUMN id SET DEFAULT nextval('public.block_list_matches_id_seq'::regclass);
+
+
+--
 -- Name: blocked_accounts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5308,6 +5359,14 @@ ALTER TABLE ONLY public.ballot_measures
 
 ALTER TABLE ONLY public.ballotpedia_imports
     ADD CONSTRAINT ballotpedia_imports_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: block_list_matches block_list_matches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.block_list_matches
+    ADD CONSTRAINT block_list_matches_pkey PRIMARY KEY (id);
 
 
 --
@@ -6472,10 +6531,52 @@ CREATE INDEX index_ballotpedia_imports_on_user_id ON public.ballotpedia_imports 
 
 
 --
+-- Name: index_block_list_matches_on_blocked_account_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_block_list_matches_on_blocked_account_id ON public.block_list_matches USING btree (blocked_account_id);
+
+
+--
+-- Name: index_block_list_matches_on_scanned_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_block_list_matches_on_scanned_at ON public.block_list_matches USING btree (scanned_at);
+
+
+--
+-- Name: index_block_list_matches_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_block_list_matches_on_user_id ON public.block_list_matches USING btree (user_id);
+
+
+--
+-- Name: index_block_list_matches_on_user_id_and_blocked_account_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_block_list_matches_on_user_id_and_blocked_account_id ON public.block_list_matches USING btree (user_id, blocked_account_id);
+
+
+--
+-- Name: index_blocked_accounts_on_classified_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_blocked_accounts_on_classified_at ON public.blocked_accounts USING btree (classified_at);
+
+
+--
 -- Name: index_blocked_accounts_on_display_name; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX index_blocked_accounts_on_display_name ON public.blocked_accounts USING btree (display_name);
+
+
+--
+-- Name: index_blocked_accounts_on_enriched_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_blocked_accounts_on_enriched_at ON public.blocked_accounts USING btree (enriched_at);
 
 
 --
@@ -6497,6 +6598,13 @@ CREATE INDEX index_blocked_accounts_on_lower_display_name ON public.blocked_acco
 --
 
 CREATE INDEX index_blocked_accounts_on_lower_username ON public.blocked_accounts USING btree (lower((username)::text));
+
+
+--
+-- Name: index_blocked_accounts_on_tags; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_blocked_accounts_on_tags ON public.blocked_accounts USING gin (tags);
 
 
 --
@@ -9370,6 +9478,14 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
+-- Name: block_list_matches fk_rails_40e4fa7b0a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.block_list_matches
+    ADD CONSTRAINT fk_rails_40e4fa7b0a FOREIGN KEY (blocked_account_id) REFERENCES public.blocked_accounts(id);
+
+
+--
 -- Name: article_views fk_rails_40ea717882; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10026,6 +10142,14 @@ ALTER TABLE ONLY public.post_classifications
 
 
 --
+-- Name: block_list_matches fk_rails_cdb799a992; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.block_list_matches
+    ADD CONSTRAINT fk_rails_cdb799a992 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: follow_ups fk_rails_cee94259f6; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10392,8 +10516,11 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260311011449'),
+('20260310160000'),
 ('20260310100000'),
 ('20260310055208'),
+('20260310023200'),
 ('20260310000000'),
 ('20260309220000'),
 ('20260309210558'),

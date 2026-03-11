@@ -1,0 +1,211 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Back link %>
+  <div class="mb-4">
+    <%= link_to "← Block & Mute List", admin_blocked_accounts_path, class: "admin-link text-sm" %>
+  </div>
+
+  <%# Profile card %>
+  <div class="admin-card mb-4">
+    <div class="admin-card-body">
+      <div class="flex items-start gap-4">
+        <% if @blocked_account.profile_image_url.present? %>
+          <img src="<%= @blocked_account.profile_image_url %>" alt="" style="width: 48px; height: 48px; border-radius: 50%; object-fit: cover;">
+        <% else %>
+          <div style="width: 48px; height: 48px; border-radius: 50%; background: var(--color-fog-dark);"></div>
+        <% end %>
+
+        <div class="flex-1">
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg font-semibold">@<%= @blocked_account.username || @blocked_account.x_user_id %></h1>
+            <% if @blocked_account.username.present? %>
+              <a href="https://x.com/<%= @blocked_account.username %>" target="_blank" class="admin-text-light text-xs" title="View on X">↗ X profile</a>
+            <% end %>
+          </div>
+          <% if @blocked_account.display_name.present? %>
+            <div class="text-sm admin-text-muted"><%= @blocked_account.display_name %></div>
+          <% end %>
+          <% if @blocked_account.bio.present? %>
+            <div class="text-sm mt-1"><%= @blocked_account.bio %></div>
+          <% end %>
+
+          <%# Public metrics %>
+          <% if @blocked_account.public_metrics.present? %>
+            <div class="flex gap-4 mt-2 text-xs admin-text-muted">
+              <span><strong><%= number_with_delimiter(@blocked_account.followers_count) %></strong> followers</span>
+              <span><strong><%= number_with_delimiter(@blocked_account.public_metrics["following_count"].to_i) %></strong> following</span>
+              <span><strong><%= number_with_delimiter(@blocked_account.public_metrics["tweet_count"].to_i) %></strong> tweets</span>
+            </div>
+          <% end %>
+
+          <%# Status %>
+          <div class="mt-2">
+            <%
+              status_class = case @blocked_account.hydration_status
+              when "hydrated" then "admin-badge--success"
+              when "pending" then "admin-badge--neutral"
+              when "suspended" then "admin-badge--danger"
+              when "not_found" then "admin-badge--neutral"
+              end
+            %>
+            <span class="admin-badge <%= status_class %>"><%= @blocked_account.hydration_status %></span>
+            <% if @blocked_account.blocked_by_garrytan %><span class="admin-badge admin-badge--danger ml-1">Blocked</span><% end %>
+            <% if @blocked_account.muted_by_garrytan %><span class="admin-badge admin-badge--warning ml-1">Muted</span><% end %>
+            <span class="text-xs admin-text-light ml-2">ID: <%= @blocked_account.x_user_id %></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <%# Enrichment card — summary + tweets %>
+  <% if @blocked_account.diarized_summary.present? || @blocked_account.recent_tweets.present? %>
+    <div class="admin-card mb-4">
+      <div class="admin-card-body">
+        <h2 class="text-sm font-semibold mb-2">Profile Summary</h2>
+
+        <% if @blocked_account.diarized_summary.present? %>
+          <p class="text-sm"><%= @blocked_account.diarized_summary %></p>
+        <% else %>
+          <p class="text-xs admin-text-muted">Not yet summarized (run enrichment)</p>
+        <% end %>
+
+        <% if @blocked_account.recent_tweets.present? %>
+          <div class="mt-3">
+            <h3 class="text-xs font-semibold mb-2">Recent Tweets (<%= @blocked_account.recent_tweets.length %>)</h3>
+            <div class="space-y-2">
+              <% @blocked_account.recent_tweets.each do |tweet| %>
+                <div class="text-xs p-2" style="border: 1px solid var(--color-fog); border-radius: 4px;">
+                  <p><%= tweet["text"] %></p>
+                  <div class="admin-text-light mt-1">
+                    <% if tweet["created_at"].present? %>
+                      <%= Time.parse(tweet["created_at"]).strftime("%b %d, %Y") %> •
+                    <% end %>
+                    <% if tweet["like_count"].present? %>
+                      <%= tweet["like_count"] %> likes •
+                    <% end %>
+                    <% if tweet["retweet_count"].present? %>
+                      <%= tweet["retweet_count"] %> retweets
+                    <% end %>
+                  </div>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <% if @blocked_account.enriched_at.present? %>
+          <div class="text-xs admin-text-light mt-2">Enriched <%= time_ago_in_words(@blocked_account.enriched_at) %> ago</div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Classification card %>
+  <div class="admin-card mb-4">
+    <div class="admin-card-body">
+      <h2 class="text-sm font-semibold mb-2">Classification</h2>
+
+      <%# Current tags %>
+      <div class="flex items-center gap-2 mb-3">
+        <% if @blocked_account.tags.present? %>
+          <% @blocked_account.tags.each do |tag| %>
+            <%
+              badge_class = case tag
+              when "political_opposition" then "admin-badge--info"
+              when "troll" then "admin-badge--warning"
+              when "spam_bot" then "admin-badge--neutral"
+              when "hostile_media" then "admin-badge--purple"
+              when "personal_harassment" then "admin-badge--danger"
+              else "admin-badge--neutral"
+              end
+            %>
+            <span class="admin-badge <%= badge_class %>"><%= tag.humanize %></span>
+          <% end %>
+          <span class="text-xs admin-text-light">
+            Source: <%= @blocked_account.tag_source || "none" %>
+            <% if @blocked_account.classified_at.present? %>
+              • Classified <%= time_ago_in_words(@blocked_account.classified_at) %> ago
+            <% end %>
+          </span>
+        <% else %>
+          <span class="text-xs admin-text-muted">Not yet classified</span>
+        <% end %>
+      </div>
+
+      <% if @blocked_account.classification_reasoning.present? %>
+        <div class="text-xs admin-text-muted mb-3">
+          <strong>Reasoning:</strong> <%= @blocked_account.classification_reasoning %>
+        </div>
+      <% end %>
+
+      <%# Tag override form %>
+      <%= form_with url: admin_blocked_account_path(@blocked_account), method: :patch, class: "flex flex-wrap items-end gap-2" do %>
+        <div>
+          <label class="text-xs admin-text-muted block mb-1">Override tag</label>
+          <select name="blocked_account[tags][]" class="text-xs">
+            <option value="">— Select —</option>
+            <% BlockedAccount::TAGS.each do |t| %>
+              <option value="<%= t %>" <%= "selected" if @blocked_account.tags.include?(t) %>><%= t.humanize %></option>
+            <% end %>
+          </select>
+        </div>
+        <button type="submit" class="admin-btn admin-btn--secondary">Save Tag</button>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Notes card %>
+  <div class="admin-card mb-4">
+    <div class="admin-card-body">
+      <h2 class="text-sm font-semibold mb-2">Notes</h2>
+      <%= form_with url: admin_blocked_account_path(@blocked_account), method: :patch do %>
+        <textarea name="blocked_account[notes]" rows="4" class="w-full text-sm bg-white" style="padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;" placeholder="Add notes about this account..."><%= @blocked_account.notes %></textarea>
+        <div class="mt-2">
+          <button type="submit" class="admin-btn admin-btn--secondary">Save Notes</button>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Member matches card %>
+  <div class="admin-card">
+    <div class="admin-card-body">
+      <h2 class="text-sm font-semibold mb-2">Member Matches</h2>
+
+      <% if @member_matches.any? %>
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Member</th>
+              <th>Confidence</th>
+              <th>Match Type</th>
+              <th>Scanned</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @member_matches.each do |match| %>
+              <tr>
+                <td>
+                  <% if match.user.membership %>
+                    <%= link_to match.user.name || match.user.email_address, admin_membership_path(match.user.membership), class: "admin-link" %>
+                  <% else %>
+                    <span class="admin-text-muted"><%= match.user.name || match.user.email_address %></span>
+                  <% end %>
+                </td>
+                <td>
+                  <span class="admin-badge <%= match.confidence == 'high' ? 'admin-badge--danger' : 'admin-badge--warning' %>">
+                    <%= match.confidence %>
+                  </span>
+                </td>
+                <td class="text-xs"><%= match.match_type.humanize %></td>
+                <td class="text-xs admin-text-muted"><%= time_ago_in_words(match.scanned_at) %> ago</td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      <% else %>
+        <p class="text-xs admin-text-muted">No GL members match this blocked account.</p>
+      <% end %>
+    </div>
+  </div>
+</div>
