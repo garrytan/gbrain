@@ -558,8 +558,14 @@ Rails.application.routes.draw do
         post :generate_all_bios
         post :generate_all_summaries
         get :enrichment_status
+        post :approve_all_pending
       end
-      resources :races, only: [:create, :destroy]
+      resources :races, only: [:create, :destroy] do
+        member do
+          post :approve
+          post :reject
+        end
+      end
       resources :candidacies, only: [:create, :update, :destroy] do
         member do
           post :generate_bio
@@ -567,10 +573,13 @@ Rails.application.routes.draw do
       end
       resources :ballot_measures, only: [:create, :update, :destroy] do
         member do
+          post :approve
+          post :reject
           post :generate_summary
         end
       end
     end
+    resource :election_discovery, only: [:show], controller: "election_discovery"
     resources :ballotpedia_imports, only: [:index, :show, :create] do
       member { get :import_status }
     end

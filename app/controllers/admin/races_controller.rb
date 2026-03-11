@@ -27,6 +27,34 @@ class Admin::RacesController < Admin::BaseController
     redirect_to admin_election_path(@election), alert: "Office not found."
   end
 
+  def approve
+    @election = Election.find(params[:election_id])
+    @race = @election.races.find(params[:id])
+    @race.update!(verified: true)
+
+    respond_to do |format|
+      format.turbo_stream { render turbo_stream: turbo_stream.remove("pending_race_#{@race.id}") }
+      format.html { redirect_to admin_election_path(@election), notice: "Approved race: #{@race}." }
+    end
+  end
+
+  def reject
+    @election = Election.find(params[:election_id])
+    @race = @election.races.find(params[:id])
+    name = @race.to_s
+
+    respond_to do |format|
+      format.turbo_stream do
+        @race.destroy!
+        render turbo_stream: turbo_stream.remove("pending_race_#{@race.id}")
+      end
+      format.html do
+        @race.destroy!
+        redirect_to admin_election_path(@election), notice: "Rejected race: #{name}."
+      end
+    end
+  end
+
   def destroy
     @election = Election.find(params[:election_id])
     @race = @election.races.find(params[:id])

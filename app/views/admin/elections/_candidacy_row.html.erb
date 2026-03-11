@@ -2,6 +2,9 @@
 <tr>
   <td>
     <span class="font-medium text-primary"><%= candidacy.person.name %></span>
+    <% if candidacy.person.ballotpedia_url.present? %>
+      <a href="<%= candidacy.person.ballotpedia_url %>" target="_blank" style="font-size: 10px; color: #9ca3af; text-decoration: none; margin-left: 2px;" title="Ballotpedia">&#8599;</a>
+    <% end %>
     <% if candidacy.person.party.present? %>
       <span class="text-light text-xs ml-1">(<%= candidacy.person.party.titleize %>)</span>
     <% end %>

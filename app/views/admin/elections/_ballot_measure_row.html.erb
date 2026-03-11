@@ -9,6 +9,9 @@
   </td>
   <td>
     <span class="text-primary"><%= ballot_measure.title %></span>
+    <% if ballot_measure.ballotpedia_url.present? %>
+      <a href="<%= ballot_measure.ballotpedia_url %>" target="_blank" style="font-size: 10px; color: #9ca3af; text-decoration: none; margin-left: 2px;" title="Ballotpedia">&#8599;</a>
+    <% end %>
     <% if ballot_measure.status.present? %>
       <span class="badge badge-neutral ml-1"><%= ballot_measure.status.humanize %></span>
     <% end %>

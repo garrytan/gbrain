@@ -1,0 +1,158 @@
+<div class="admin-panel min-h-screen p-6">
+  <h1 class="text-xl font-semibold mb-6">Election Discovery</h1>
+
+  <%# ── Summary Cards ── %>
+  <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px;">
+    <div class="card" style="padding: 16px; text-align: center;">
+      <div style="font-size: 28px; font-weight: 700; color: #d97706;"><%= @pending_counts[:races] %></div>
+      <div style="font-size: 12px; color: var(--hills);">Pending Races</div>
+    </div>
+    <div class="card" style="padding: 16px; text-align: center;">
+      <div style="font-size: 28px; font-weight: 700; color: #d97706;"><%= @pending_counts[:measures] %></div>
+      <div style="font-size: 12px; color: var(--hills);">Pending Measures</div>
+    </div>
+    <div class="card" style="padding: 16px; text-align: center;">
+      <div style="font-size: 28px; font-weight: 700; color: #dc2626;"><%= @pending_counts[:offices_needing_classification] %></div>
+      <div style="font-size: 12px; color: var(--hills);">Offices Need Classification</div>
+    </div>
+    <div class="card" style="padding: 16px; text-align: center;">
+      <% last_run = @recent_runs.first %>
+      <div style="font-size: 14px; font-weight: 500; color: var(--earth-dark);">
+        <%= last_run ? time_ago_in_words(last_run.started_at) + " ago" : "Never" %>
+      </div>
+      <div style="font-size: 12px; color: var(--hills);">Last Run</div>
+    </div>
+  </div>
+
+  <%# ── Elections with Pending Items ── %>
+  <% if @elections_with_pending.any? %>
+    <h2 class="text-lg font-semibold mb-3">Elections with Pending Items</h2>
+    <div class="card mb-6">
+      <table>
+        <thead>
+          <tr>
+            <th>Election</th>
+            <th>Date</th>
+            <th>Pending Races</th>
+            <th>Pending Measures</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @elections_with_pending.each do |election| %>
+            <tr>
+              <td><%= election.name %></td>
+              <td><%= election.date.strftime("%b %-d, %Y") %></td>
+              <td><%= election.races.pending_review.count %></td>
+              <td><%= election.ballot_measures.pending_review.count %></td>
+              <td><%= link_to "Review", admin_election_path(election), style: "color: var(--bridge); font-size: 13px;" %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <%# ── Offices Needing Classification ── %>
+  <% if @offices_needing_classification.any? %>
+    <h2 class="text-lg font-semibold mb-3">Offices Needing Classification</h2>
+    <div class="card mb-6">
+      <table>
+        <thead>
+          <tr>
+            <th>Office</th>
+            <th>Jurisdiction</th>
+            <th>Current Type</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @offices_needing_classification.each do |office| %>
+            <tr>
+              <td><%= office.title %></td>
+              <td><%= office.jurisdiction.name %></td>
+              <td><span class="badge badge-neutral"><%= office.district_type || "unset" %></span></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+
+  <%# ── Recent Runs ── %>
+  <h2 class="text-lg font-semibold mb-3">Recent Runs</h2>
+  <% if @recent_runs.any? %>
+    <div class="card mb-6">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Status</th>
+            <th>Duration</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @recent_runs.each do |run| %>
+            <tr>
+              <td><%= run.started_at.strftime("%b %-d, %Y %l:%M %p") %></td>
+              <td>
+                <% if run.status == "success" %>
+                  <span class="badge badge-success">success</span>
+                <% elsif run.status == "error" %>
+                  <span class="badge badge-error">error</span>
+                <% else %>
+                  <span class="badge badge-neutral"><%= run.status %></span>
+                <% end %>
+              </td>
+              <td><%= run.duration_ms ? "#{(run.duration_ms / 1000.0).round(1)}s" : "—" %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% else %>
+    <div class="card p-6 text-center mb-6">
+      <p class="text-light">No discovery runs yet.</p>
+    </div>
+  <% end %>
+
+  <%# ── Discovery Sources ── %>
+  <h2 class="text-lg font-semibold mb-3">Discovery Sources</h2>
+  <% if @discovery_sources.any? %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>URL</th>
+            <th>Type</th>
+            <th>State</th>
+            <th>Status</th>
+            <th>Last Checked</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @discovery_sources.each do |source| %>
+            <tr>
+              <td style="max-width: 400px; word-break: break-all;"><%= link_to source.url.truncate(80), source.url, target: "_blank", style: "color: var(--bridge); font-size: 12px;" %></td>
+              <td><span class="badge badge-neutral"><%= source.source_type %></span></td>
+              <td><%= source.state %></td>
+              <td>
+                <% if source.status == "active" %>
+                  <span class="badge badge-success">active</span>
+                <% elsif source.status == "error" %>
+                  <span class="badge badge-error">error</span>
+                <% else %>
+                  <span class="badge badge-neutral"><%= source.status %></span>
+                <% end %>
+              </td>
+              <td><%= source.last_checked_at ? time_ago_in_words(source.last_checked_at) + " ago" : "Never" %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% else %>
+    <div class="card p-6 text-center">
+      <p class="text-light">No discovery sources tracked yet. Run a discovery scan to populate this list.</p>
+    </div>
+  <% end %>
+</div>

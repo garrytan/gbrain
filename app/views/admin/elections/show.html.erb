@@ -26,6 +26,15 @@
     color: var(--water, #9E9A94);
     margin-top: 4px;
   }
+  details.pending-race summary::-webkit-details-marker,
+  details.pending-race summary::marker {
+    display: none;
+    content: "";
+  }
+  details.pending-race[open] summary .pending-arrow {
+    transform: rotate(90deg);
+    display: inline-block;
+  }
 </style>
 
 <div class="admin-panel min-h-screen p-6">
@@ -77,6 +86,102 @@
         retry_method: :post %>
   <% end %>
 
+  <%# ── Pending Review ── %>
+  <% if @pending_races.any? || @pending_measures.any? %>
+    <div class="card mb-6" style="border: 2px solid #d97706; background: #fffbeb;">
+      <div style="padding: 12px 16px; display: flex; align-items: center; justify-content: space-between;">
+        <div>
+          <span style="font-weight: 600; color: #92400e;">Pending Review</span>
+          <span style="font-size: 13px; color: #92400e; margin-left: 8px;">
+            <%= @pending_races.size %> races, <%= @pending_measures.size %> measures discovered
+          </span>
+        </div>
+        <%= button_to "Approve All",
+              approve_all_pending_admin_election_path(@election),
+              method: :post,
+              class: "btn btn-primary",
+              style: "font-size: 12px; padding: 4px 12px;",
+              data: { turbo_submits_with: "Approving...", turbo_confirm: "Approve all #{@pending_races.size + @pending_measures.size} pending items? This will trigger AI enrichment." } %>
+      </div>
+
+      <% if @pending_races.any? %>
+        <div style="padding: 8px 16px;">
+          <p style="font-size: 12px; font-weight: 600; color: #92400e; margin-bottom: 6px;">Races</p>
+          <% @pending_races.each do |race| %>
+            <details id="pending_race_<%= race.id %>" class="pending-race" style="border-bottom: 1px solid #fde68a;">
+              <summary style="display: flex; align-items: center; justify-content: space-between; padding: 6px 0; cursor: pointer; list-style: none;">
+                <div>
+                  <span class="pending-arrow" style="font-size: 9px; color: #78716c; margin-right: 4px; transition: transform 0.15s;">&#9654;</span>
+                  <span style="font-size: 13px; font-weight: 500;"><%= race.to_s %></span>
+                  <span style="font-size: 11px; color: #78716c; margin-left: 6px;"><%= race.candidacies.size %> candidates</span>
+                  <% race.data_sources.each do |source, meta| %>
+                    <% source_url = meta.is_a?(Hash) ? meta["source_url"] : nil %>
+                    <% source_url ||= race.ballotpedia_url if source == "ballotpedia" %>
+                    <% if source_url.present? %>
+                      <a href="<%= source_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px; text-decoration: none; color: inherit;"><%= source %> &#8599;</a>
+                    <% else %>
+                      <span style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px;"><%= source %></span>
+                    <% end %>
+                  <% end %>
+                </div>
+                <div style="display: flex; gap: 4px;" onclick="event.stopPropagation();">
+                  <%= button_to "Approve", approve_admin_election_race_path(@election, race), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "..." } %>
+                  <%= button_to "Reject", reject_admin_election_race_path(@election, race), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #dc2626; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "...", turbo_confirm: "Reject and delete this race?" } %>
+                </div>
+              </summary>
+              <div style="padding: 4px 0 8px 20px;">
+                <% race.candidacies.sort_by { |c| c.person.name }.each do |candidacy| %>
+                  <div style="font-size: 12px; padding: 2px 0; color: #44403c;">
+                    <% if candidacy.person.ballotpedia_url.present? %>
+                      <a href="<%= candidacy.person.ballotpedia_url %>" target="_blank" style="color: #44403c; text-decoration: none;"><%= candidacy.person.name %> <span style="font-size: 10px; color: #9ca3af;">&#8599;</span></a>
+                    <% else %>
+                      <span><%= candidacy.person.name %></span>
+                    <% end %>
+                    <% if candidacy.person.party.present? %>
+                      <span style="color: #78716c; margin-left: 4px;">(<%= candidacy.person.party %>)</span>
+                    <% end %>
+                    <% if candidacy.is_incumbent? %>
+                      <span style="font-size: 10px; background: #dbeafe; color: #1e40af; padding: 1px 5px; border-radius: 3px; margin-left: 4px;">Incumbent</span>
+                    <% end %>
+                  </div>
+                <% end %>
+                <% if race.candidacies.empty? %>
+                  <span style="font-size: 12px; color: #9ca3af; font-style: italic;">No candidates yet</span>
+                <% end %>
+              </div>
+            </details>
+          <% end %>
+        </div>
+      <% end %>
+
+      <% if @pending_measures.any? %>
+        <div style="padding: 8px 16px;">
+          <p style="font-size: 12px; font-weight: 600; color: #92400e; margin-bottom: 6px;">Ballot Measures</p>
+          <% @pending_measures.each do |measure| %>
+            <div id="pending_measure_<%= measure.id %>" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #fde68a;">
+              <div>
+                <span style="font-size: 13px; font-weight: 500;"><%= measure.identifier %>: <%= measure.title %></span>
+                <% measure.data_sources.each do |source, meta| %>
+                  <% source_url = meta.is_a?(Hash) ? meta["source_url"] : nil %>
+                  <% source_url ||= measure.ballotpedia_url if source == "ballotpedia" %>
+                  <% if source_url.present? %>
+                    <a href="<%= source_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px; text-decoration: none; color: inherit;"><%= source %> &#8599;</a>
+                  <% else %>
+                    <span style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px;"><%= source %></span>
+                  <% end %>
+                <% end %>
+              </div>
+              <div style="display: flex; gap: 4px;">
+                <%= button_to "Approve", approve_admin_election_ballot_measure_path(@election, measure), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "..." } %>
+                <%= button_to "Reject", reject_admin_election_ballot_measure_path(@election, measure), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #dc2626; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "...", turbo_confirm: "Reject and delete this measure?" } %>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
   <%# ── Races & Candidacy Endorsements ── %>
   <div style="margin-bottom: 12px;">
     <h2 class="text-lg font-semibold">Races</h2>
@@ -126,6 +231,14 @@
         <div style="padding: 10px 12px; background: var(--fog); border-bottom: 1px solid var(--fog-dark); display: flex; align-items: center; justify-content: space-between;">
           <div>
             <span class="font-medium text-primary"><%= race.to_s %></span>
+            <% if race.ballotpedia_url.present? %>
+              <a href="<%= race.ballotpedia_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
+            <% end %>
+            <% if race.verified? %>
+              <span style="color: #059669; font-size: 11px; margin-left: 4px;" title="Verified">&#10003;</span>
+            <% else %>
+              <span style="color: #d97706; font-size: 11px; margin-left: 4px;" title="Pending review">&#9679;</span>
+            <% end %>
             <% if race.status.present? %>
               <span class="badge badge-neutral ml-2"><%= race.status %></span>
             <% end %>
@@ -282,7 +395,7 @@
     </div>
   <% end %>
 
-  <% if @races.empty? && @ballot_measures.empty? %>
+  <% if @races.empty? && @ballot_measures.empty? && @pending_races.empty? && @pending_measures.empty? %>
     <div class="card p-8 text-center" style="margin-top: 16px;">
       <p class="text-light">No races or ballot measures for this election yet. Use the forms above to add them.</p>
     </div>

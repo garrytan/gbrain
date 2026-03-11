@@ -27,7 +27,7 @@
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
     <h1 class="text-xl font-semibold">Elections</h1>
     <%= link_to admin_ballotpedia_imports_path, class: "btn btn-primary", style: "font-size: 13px;" do %>
-      Import from Ballotpedia
+      Manually Import with Ballotpedia URLs
     <% end %>
   </div>
 
@@ -63,6 +63,7 @@
             <th>Races</th>
             <th>Measures</th>
             <th>Endorsed</th>
+            <th>Pending</th>
             <th></th>
           </tr>
         </thead>
@@ -78,6 +79,12 @@
                   <span class="badge badge-success"><%= count %> endorsed</span>
                 <% else %>
                   <span class="text-light">—</span>
+                <% end %>
+              </td>
+              <td>
+                <% pending = (@pending_race_counts[election.id] || 0) + (@pending_measure_counts[election.id] || 0) %>
+                <% if pending > 0 %>
+                  <span style="font-size: 11px; color: #d97706; font-weight: 500;"><%= pending %> pending</span>
                 <% end %>
               </td>
               <td style="text-align: right; color: var(--earth-mid);">›</td>

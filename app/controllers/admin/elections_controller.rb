@@ -6,14 +6,18 @@ class Admin::ElectionsController < Admin::BaseController
     @race_counts = Race.group(:election_id).count
     @measure_counts = BallotMeasure.group(:election_id).count
     @endorsement_counts = Candidacy.where(gl_endorsement: :endorsed).joins(:race).group("races.election_id").count
+    @pending_race_counts = Race.pending_review.group(:election_id).count
+    @pending_measure_counts = BallotMeasure.pending_review.group(:election_id).count
   end
 
   def show
     @election = Election.find(params[:id])
-    @races = @election.races.includes(candidacies: :person).order(:name)
-    @ballot_measures = @election.ballot_measures.by_identifier
+    @races = @election.races.verified.includes(candidacies: :person).order(:name)
+    @ballot_measures = @election.ballot_measures.verified.by_identifier
     @offices = Office.includes(:jurisdiction).order("jurisdictions.name, offices.title")
     @jurisdictions = Jurisdiction.order(:name)
+    @pending_races = @election.races.pending_review.includes(candidacies: :person).order(:name)
+    @pending_measures = @election.ballot_measures.pending_review.by_identifier
   end
 
   def generate_all_bios
@@ -75,6 +79,24 @@ class Admin::ElectionsController < Admin::BaseController
       status: @election.enrichment_status,
       message: @election.enrichment_progress
     }
+  end
+
+  def approve_all_pending
+    @election = Election.find(params[:id])
+    race_count = @election.races.pending_review.update_all(verified: true)
+    measure_count = @election.ballot_measures.pending_review.update_all(verified: true)
+
+    if race_count > 0
+      @election.update_columns(
+        enrichment_status: "generating",
+        enrichment_started_at: Time.current,
+        enrichment_progress: "Generating content for #{race_count} approved races..."
+      )
+      ElectionEnrichmentJob.perform_later(@election.id, "all")
+    end
+
+    flash[:notice] = "Approved #{race_count} races and #{measure_count} measures."
+    redirect_to admin_election_path(@election)
   end
 
   def create
