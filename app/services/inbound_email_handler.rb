@@ -25,6 +25,13 @@ class InboundEmailHandler
       @reply.update!(inbox_status: "skipped")
       return :skipped
     end
+
+    # For apply@ inbound: link to outreach conversation, auto-unskip
+    if apply_inbound?
+      handle_apply_inbound!
+      return :apply_inbound
+    end
+
     return :dropped if @user&.membership&.rejected?
 
     if should_ai_generate?
@@ -42,6 +49,40 @@ class InboundEmailHandler
   end
 
   private
+
+  def apply_inbound?
+    Array(@reply.to_addresses).any? { |addr| addr.to_s.match?(/\bapply@garryslist\.org\b/i) }
+  end
+
+  def handle_apply_inbound!
+    membership = @user&.membership
+
+    if membership
+      # Link to existing outreach conversation or create one
+      if membership.outreach_conversation_id.present?
+        @reply.update!(conversation_id: membership.outreach_conversation_id)
+      else
+        # First apply@ inbound — reply becomes the conversation root
+        @reply.update!(conversation_id: @reply.id) if @reply.conversation_id.blank?
+        membership.update!(outreach_conversation_id: @reply.conversation_id || @reply.id)
+        @reply.reload # pick up conversation_id if set via callback
+      end
+
+      # Auto-unskip: applicant proactively emailing in is a strong signal
+      membership.update!(skipped_at: nil) if membership.skipped_at.present?
+
+      # Queue processing (routes through outreach branch in ProcessUserReplyJob)
+      ProcessUserReplyJob.perform_later(@reply.id)
+    elsif @user
+      # User exists but no membership — standard processing
+      ProcessUserReplyJob.perform_later(@reply.id)
+    else
+      # Unknown sender to apply@ — create cold reply draft
+      create_cold_reply_draft
+    end
+
+    Rails.logger.info("[InboundEmailHandler] apply@ inbound from #{@reply.from_email}: user=#{@user&.id}, membership=#{membership&.id}")
+  end
 
   def should_ai_generate?
     @user.present?

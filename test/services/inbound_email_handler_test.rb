@@ -164,9 +164,74 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
     assert_equal reply.conversation_id, draft.conversation_id
   end
 
+  # ============================================
+  # apply@ inbound routing
+  # ============================================
+
+  test "apply@ inbound links to existing outreach conversation and auto-unskips" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+    user = users(:regular_user)
+    user.membership&.destroy
+    user.reload
+    membership = user.create_membership!(status: "applied", applied_at: Time.current, outreach_conversation_id: 42, skipped_at: 1.day.ago)
+
+    reply = create_reply(user: user, to_addresses: ["apply@garryslist.org"])
+
+    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
+    result = InboundEmailHandler.new(reply).handle!
+
+    assert_equal :apply_inbound, result
+    reply.reload
+    assert_equal 42, reply.conversation_id
+    membership.reload
+    assert_nil membership.skipped_at
+  end
+
+  test "apply@ inbound creates conversation for user with no outreach yet" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+    user = users(:regular_user)
+    user.membership&.destroy
+    user.reload
+    membership = user.create_membership!(status: "applied", applied_at: Time.current)
+
+    reply = create_reply(user: user, to_addresses: ["apply@garryslist.org"])
+
+    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
+    result = InboundEmailHandler.new(reply).handle!
+
+    assert_equal :apply_inbound, result
+    membership.reload
+    assert_not_nil membership.outreach_conversation_id
+  end
+
+  test "apply@ from rejected user still surfaces email (does not auto-unreject)" do
+    user = users(:regular_user)
+    user.membership&.destroy
+    user.reload
+    membership = user.create_membership!(status: "rejected", activation_source: "admin", outreach_conversation_id: 42)
+
+    reply = create_reply(user: user, to_addresses: ["apply@garryslist.org"])
+
+    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
+    result = InboundEmailHandler.new(reply).handle!
+
+    assert_equal :apply_inbound, result
+    membership.reload
+    assert membership.rejected? # NOT auto-unrejected
+  end
+
+  test "apply@ from unknown sender creates cold reply" do
+    reply = create_reply(user: nil, from_email: "stranger@example.com", to_addresses: ["apply@garryslist.org"])
+
+    assert_difference "UserEmail.count", 1 do
+      result = InboundEmailHandler.new(reply).handle!
+      assert_equal :apply_inbound, result
+    end
+  end
+
   private
 
-  def create_reply(user:, user_email: nil, from_email: nil)
+  def create_reply(user:, user_email: nil, from_email: nil, to_addresses: nil)
     from = from_email || user&.email_address || "unknown@example.com"
     reply = UserReply.create!(
       user_email: user_email,
@@ -176,6 +241,7 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
       from_email: from,
       subject: "Test subject",
       message_id: "<test-#{SecureRandom.hex(4)}@mail.example.com>",
+      to_addresses: to_addresses,
       processing_status: "pending",
       inbox_status: "needs_review",
       received_at: Time.current
