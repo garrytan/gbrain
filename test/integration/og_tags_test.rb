@@ -129,6 +129,34 @@ class OgTagsTest < ActionDispatch::IntegrationTest
   end
 
   # ============================================
+  # Social crawler access (must not be blocked)
+  # ============================================
+
+  test "Twitterbot user agent gets 200 and OG tags on post page" do
+    post = posts(:published_post)
+    get post_path(post), headers: { "User-Agent" => "Mozilla/5.0 (compatible; Twitterbot/1.0)" }
+
+    assert_response :success
+    assert_select 'meta[property="og:title"]'
+  end
+
+  test "facebookexternalhit user agent gets 200 and OG tags on post page" do
+    post = posts(:published_post)
+    get post_path(post), headers: { "User-Agent" => "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)" }
+
+    assert_response :success
+    assert_select 'meta[property="og:title"]'
+  end
+
+  test "LinkedInBot user agent gets 200 and OG tags on post page" do
+    post = posts(:published_post)
+    get post_path(post), headers: { "User-Agent" => "LinkedInBot/1.0 (compatible; Mozilla/5.0)" }
+
+    assert_response :success
+    assert_select 'meta[property="og:title"]'
+  end
+
+  # ============================================
   # OG image constants
   # ============================================
 
