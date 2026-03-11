@@ -139,7 +139,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 - [ ] **Thread-aware tweet rendering** — Show "1/N" badge for tweets that are part of threads. Uses `ContentSource.conversation_id` and `parent_content_source_id` to detect thread membership. **Files:** `app/services/tweet_embed_renderer.rb` (`render_tweet_aside`). **Depends on:** Three-tier rendering shipped (v1.18.0.0).
 
 ### React Infrastructure
-- [ ] **Wire ReactMountErrorBoundary to error reporting service** — When Sentry/Honeybadger is added, update `componentDidCatch` in `app/javascript/react/shared/reactMount.tsx` to forward errors. Currently only logs to console.error which is invisible in prod without DevTools open.
+- [ ] **Wire ReactMountErrorBoundary to Sentry** — Update `componentDidCatch` in `app/javascript/react/shared/reactMount.tsx` to forward errors to Sentry (already configured server-side via `sentry-ruby`/`sentry-rails`). Currently only logs to console.error which is invisible in prod without DevTools open.
 - [ ] **Consider migrating modal React components to shared mount utility** — VideoThumbnailSelector, HighlighterModal, and UserNotesWidget use a create-container/destroy-on-close pattern that differs from the page-mount lifecycle in `mountReactComponent`. Evaluate whether the utility can be extended with a `mountReactModal` helper or if their existing cleanup-on-close pattern is sufficient. **Files:** `app/javascript/react/VideoThumbnailSelector.tsx`, `app/javascript/react/HighlighterModal.tsx`, `app/javascript/react/shared/UserNotesWidget.tsx`.
 
 ### Pipeline Resilience
