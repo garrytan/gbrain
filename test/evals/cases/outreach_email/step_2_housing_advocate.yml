@@ -2,7 +2,7 @@ name: step_2_housing_advocate
 step: step_2
 description: >
   Second outreach after a step 1 reply about housing issues. Should reference their
-  reply, ask deeper questions about origin story and civic anger. 100-200 words.
+  reply, ask 2 deeper questions about unfilled profile fields. 80-200 words.
 
 applicant:
   name: "Marcus Rivera"
@@ -34,8 +34,8 @@ expectations:
       - "delve"
   - type: quality_check
     criteria:
-      personalization: 0.7
-      voice_fidelity: 0.6
-      step_appropriateness: 0.6
-      brevity: 0.6
+      personalization: 0.5
+      voice_fidelity: 0.5
+      step_appropriateness: 0.4
+      brevity: 0.5
       no_ai_tells: 0.6

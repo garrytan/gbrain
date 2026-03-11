@@ -18,11 +18,11 @@ class OutreachEmailJudge
       weight: 0.20
     },
     step_appropriateness: {
-      description: "Tone and content match the outreach step (step_1=warm+casual, step_2=deeper probing, step_2b=gentle nudge, accept=warm welcome, reject=brief+respectful, ping=ultra brief).",
+      description: "Tone and content match the outreach step (step_1=warm+casual, step_2+=deeper probing with reply acknowledgment, accept=warm welcome, reject=brief+respectful, reply=conversational answer).",
       weight: 0.20
     },
     brevity: {
-      description: "Right length for the step. step_1: 100-150w, step_2: 100-200w, step_2b: 50-100w, accept: 150-300w, reject: <50w, ping: <30w.",
+      description: "Right length for the step. step_1: 100-150w, step_2+: 80-150w, accept: 150-300w, reject: <50w, reply: 50-150w.",
       weight: 0.15
     },
     no_ai_tells: {
@@ -92,12 +92,10 @@ class OutreachEmailJudge
 
       ## OUTREACH STEP: #{step}
       Step guidelines:
-      - step_1: Warm, casual, "hey I just saw you signed up". 100-150 words. Ask "What issues do you care about?"
-      - step_2: More probing, reference step 1 reply. 100-200 words. Ask for stories (origin, civic anger, what's broken).
-      - step_2b: Gentle nudge for more detail. 50-100 words. "Can you tell me more about X?"
+      - step_1: Warm, casual, "hey I just saw you signed up". 100-150 words. Ask 2-3 questions from unfilled profile fields.
+      - step_2+: Follow-up exchange. 80-150 words. Acknowledge their reply, ask 2 more questions about unfilled fields.
       - accept: Welcome, personalized. 150-300 words.
       - reject: Brief, respectful. <50 words.
-      - ping: Ultra brief check-in. <30 words.
       - reply: Response to applicant-initiated email. 50-150 words.
 
       ## TEST CASE

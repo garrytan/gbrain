@@ -10,7 +10,7 @@ require_relative "support/eval_cache"
 require_relative "support/file_tracer"
 
 # OutreachEmailEvalRunner tests the OutreachEmailGenerator's output quality
-# for each outreach step (step_1, step_2, step_2b, accept, reject, ping, reply).
+# for each outreach step (step_1, step_2, step_3, ..., accept, reject, reply).
 class OutreachEmailEvalRunner
   SUITE_NAME = "outreach_email"
 

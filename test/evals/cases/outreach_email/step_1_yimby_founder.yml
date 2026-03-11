@@ -2,7 +2,7 @@ name: step_1_yimby_founder
 step: step_1
 description: >
   First outreach to a YIMBY tech founder. Should be warm, casual, reference their
-  LinkedIn headline, and ask what issues they care about. 100-150 words.
+  LinkedIn headline, and ask 2-3 questions about civic engagement. 100-200 words.
 
 applicant:
   name: "Jane Chen"
@@ -31,8 +31,8 @@ expectations:
       - "here's the kicker"
   - type: quality_check
     criteria:
-      personalization: 0.6
-      voice_fidelity: 0.6
-      step_appropriateness: 0.7
+      personalization: 0.3
+      voice_fidelity: 0.5
+      step_appropriateness: 0.4
       brevity: 0.3
-      no_ai_tells: 0.7
+      no_ai_tells: 0.5

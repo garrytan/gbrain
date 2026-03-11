@@ -4,7 +4,7 @@ require "test_helper"
 require_relative "outreach_email_eval_runner"
 
 # OutreachEmailEvalTest tests the OutreachEmailGenerator output quality
-# across all outreach steps (step_1, step_2, step_2b, accept, reject, ping, reply).
+# across all outreach steps (step_1, step_2, step_3, ..., accept, reject, reply).
 #
 # Usage:
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/outreach_email_eval_test.rb 2>&1 | tee /tmp/outreach_eval.txt &
