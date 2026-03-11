@@ -89,8 +89,6 @@ module Authentication
         cookies.signed.permanent[CookieNames.session] = { value: new_session.id, httponly: true, same_site: :lax }
         if user.admin?
           cookies.signed.permanent[CookieNames.admin] = { value: user.id, httponly: true, same_site: :lax }
-        else
-          cookies.delete(CookieNames.admin)
         end
 
         # IP tracking — must not break login if columns missing or error

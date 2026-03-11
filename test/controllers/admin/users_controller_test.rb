@@ -447,7 +447,7 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   test "search requires admin" do
     delete session_path
     get search_admin_users_path(format: :json), params: { q: "admin" }
-    assert_response :not_found
+    assert_response :redirect
   end
 
   # ─────────────────────────────────────────────────
@@ -572,13 +572,6 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
       cookie_jar.signed[CookieNames.session] = Current.session.id
       cookies[CookieNames.session.to_s] = cookie_jar[CookieNames.session]
-
-      if user.admin?
-        cookie_jar.signed[CookieNames.admin] = user.id
-        cookies[CookieNames.admin.to_s] = cookie_jar[CookieNames.admin]
-      else
-        cookies.delete(CookieNames.admin.to_s)
-      end
     end
   end
 end

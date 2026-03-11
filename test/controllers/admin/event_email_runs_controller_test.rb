@@ -310,7 +310,7 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as users(:verified_user)
 
     get admin_event_email_runs_path(@event)
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   test "non-admin is blocked from create" do
@@ -318,6 +318,6 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as users(:verified_user)
 
     post admin_event_email_runs_path(@event), params: { email_type: "initial_invite" }
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 end

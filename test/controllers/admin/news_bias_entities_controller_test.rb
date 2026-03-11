@@ -17,7 +17,7 @@ class Admin::NewsBiasEntitiesControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:regular_user)
     get admin_news_bias_entities_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   # ─────────────────────────────────────────────────────────

@@ -28,17 +28,15 @@ function reviewer(page: import('@playwright/test').Page) {
 // ─── Authorization ─────────────────────────────────────────────
 
 test.describe('Digest Admin - Authorization', () => {
-  test('non-admin gets 404 for /admin/digests', async ({ page }) => {
+  test('non-admin is redirected from /admin/digests', async ({ page }) => {
     await signIn(page, VERIFIED_EMAIL);
-    const response = await page.goto('/admin/digests');
-    // Admin routes are behind cookie constraint — returns 404 to prevent enumeration
-    expect(response?.status()).toBe(404);
+    await page.goto('/admin/digests');
+    await page.waitForURL((url) => url.pathname === '/', { timeout: 5000 });
   });
 
-  test('unauthenticated user gets 404 for /admin/digests', async ({ page }) => {
-    const response = await page.goto('/admin/digests');
-    // Admin routes are behind cookie constraint — returns 404 to prevent enumeration
-    expect(response?.status()).toBe(404);
+  test('unauthenticated user is redirected to login', async ({ page }) => {
+    await page.goto('/admin/digests');
+    await page.waitForURL((url) => url.pathname.includes('/session'), { timeout: 5000 });
   });
 });
 

@@ -212,6 +212,6 @@ class Admin::UserMapControllerTest < ActionDispatch::IntegrationTest
   test "non-admin cannot access user map" do
     sign_in_as(users(:regular_user))
     get admin_user_map_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 end

@@ -167,454 +167,6 @@ Rails.application.routes.draw do
   } do
     mount MissionControl::Jobs::Engine, at: "/jobs"
     get "health" => "health#show", as: :health_check
-
-    # Admin panel
-    namespace :admin do
-      root "dashboard#index"
-      resources :stuck_jobs, only: [:index] do
-        post :clear, on: :member
-      end
-      resources :audit_events, only: [:index]
-      resources :ip_blocks, only: [:index, :create, :destroy]
-      resources :blocked_accounts, only: [:index, :show, :update] do
-        collection do
-          post :sync_and_process
-          get :pipeline_status
-        end
-      end
-      resources :organizations do
-        delete :disconnect_x, on: :member
-      end
-      resources :users, only: %i[index show edit update] do
-        resources :user_notes, only: %i[index create destroy]
-        collection do
-          get :search
-          get :export
-        end
-        member do
-          post :impersonate
-          post :block
-          post :unblock
-          get :summary
-          post :clear_bounce
-          post :mark_replies_read
-          post :toggle_reply_read
-          post :toggle_comment_approval
-        end
-      end
-      post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
-      resources :comments, only: [:index] do
-        member do
-          patch :hide
-          patch :unhide
-          patch :approve
-          patch :reject
-        end
-      end
-      resources :chats, only: %i[index show]
-      resources :posts do
-        member do
-          patch :approve
-          patch :reject
-          patch :archive
-          patch :unreject
-          patch :hide
-          patch :unhide
-          patch :pin
-          patch :unpin
-          get :pinned_positions
-          post :bookmark
-          delete :unbookmark
-          patch :update_bookmark
-          post :regenerate
-          post :reingest
-          get :generation_status
-          post :set_featured_media
-          post :clear_featured_media
-          post :add_permaslug
-          patch "permaslugs/:permaslug_id/set_primary", action: :set_primary_permaslug, as: :set_primary_permaslug
-          delete "permaslugs/:permaslug_id", action: :destroy_permaslug, as: :destroy_permaslug
-          # Revision instructions
-          patch :save_revision
-          # Image upload
-          post :upload_media
-          get "media_status/:media_id", action: :media_status, as: :media_status
-          # Source finder
-          post :search_sources
-          get :search_sources_status
-          # AI image generation
-          post :generate_image_concepts
-          get :concept_generation_status
-          post :generate_image
-          get :caption_status
-          get "render_media_card/:media_id", action: :render_media_card, as: :render_media_card
-          # Fact check
-          post :generate_fact_check
-          get :fact_check
-          patch :apply_fact_check
-          # Editor preview + rendered media
-          get :preview
-          get "rendered_media/:media_id", action: :rendered_media, as: :rendered_media
-          # Draft review link
-          post :review_link
-        end
-        resources :post_versions, only: [:index] do
-          member do
-            post :restore
-            get :preview
-          end
-        end
-        collection do
-          get :pending
-          get :published
-          get :archived
-          get :rejected
-          get :generating_failed
-          post :sync_garry
-          post :sync_x_account
-          post :reingest_all_failed
-          post :generate_from_urls
-        end
-      end
-      resources :memberships, only: %i[index show] do
-        collection do
-          get :review
-          post :batch_generate_welcome
-          post :batch_regenerate_welcome
-          post :send_queued_welcomes
-          post :retry_failed_welcomes
-          post :retry_stuck_sending
-        end
-        member do
-          get :review_detail
-          post :approve
-          post :reject
-          post :unreject
-          post :unapprove
-          post :grant_lifetime
-          post :resync_x
-          post :resync_linkedin
-          post :rescore
-          post :regenerate_welcome
-          post :skip
-          post :unskip
-          patch :save_welcome_edits
-        end
-      end
-      resources :team_members
-      resources :content_sources, only: %i[index show destroy] do
-        collection do
-          post :sync_blog_posts
-        end
-        member do
-          post :rescore
-        end
-      end
-      resources :x_accounts do
-        collection do
-          post :sync_all
-        end
-        member do
-          post :sync
-        end
-      end
-      scope "news_bias", controller: "news_bias", as: "news_bias" do
-        get "/", action: :index
-        post "analyze_all", action: :analyze_all
-        post "analyze_article", action: :analyze_article
-        post "analyze_url", action: :analyze_url
-        post "create_and_analyze", action: :create_and_analyze
-        get "publication/:id", action: :publication, as: :publication
-        post "publication/:id/analyze", action: :analyze_publication, as: :analyze_publication
-        post "publication/:id/regenerate_insight", action: :regenerate_insight, as: :regenerate_insight
-        get "writers", action: :writer, as: :writer
-        get "article/:id", action: :article, as: :article
-      end
-      scope "news_bias/figures", controller: "news_bias_figures", as: "news_bias_figures" do
-        get "/", action: :index
-        get "/:id", action: :show, as: :show
-      end
-      scope "news_bias/entities", controller: "news_bias_entities", as: "news_bias_entities" do
-        get "/", action: :index
-        get "/:id", action: :show, as: :show
-      end
-      # news_bias show must be AFTER figures/entities to avoid :id catch-all conflict
-      get "news_bias/:id", to: "news_bias#show", as: "news_bias_show"
-
-      resources :publications do
-        member do
-          post :analyze
-          post :sync
-        end
-        collection do
-          post :sync_all
-        end
-      end
-      resources :stories do
-        member do
-          patch :publish
-          patch :archive
-          patch :unarchive
-          patch :promote
-          patch :pin
-          patch :unpin
-          get :pinned_positions
-          post :regenerate
-          get :generation_status
-          post :add_post
-          delete :remove_post
-          patch :set_representative
-          post :merge
-          post :scan_channels
-          get :scan_status
-        end
-        collection do
-          post :reingest_all
-        end
-      end
-      scope "story_finder", controller: "story_finder", as: "story_finder" do
-        get "/", action: :index
-        post "scan_all", action: :scan_all
-        get "scan_status", action: :scan_status
-      end
-      resources :channels, only: [:index, :show, :edit, :update] do
-        member do
-          post :regenerate_summary
-          get :summary_status
-          post :scan_now
-          get :scan_status
-        end
-      end
-      resources :content_bundles, only: [:index, :show] do
-        member do
-          post :resync
-        end
-      end
-      resources :x_posts, only: [:index, :show] do
-        member do
-          post :reprocess
-          post :resync
-          post :reingest
-          post :force_ingest
-        end
-      end
-      resources :x_threads do
-        collection do
-          post :quick_compose
-          get :quote_tweet_preview
-          get :by_post
-          get :designer
-        end
-        member do
-          post :regenerate
-          post :edit_tweet
-          get :generation_status
-          post :upload_media
-          post :schedule
-          post :unschedule
-          post :post_now
-          post :retry_post
-          post :mine_atoms
-          post :assemble
-          post :reset_to_draft
-          patch :update_posting_mode
-        end
-      end
-      resources :processing_runs, only: [:index, :show] do
-        member do
-          post :retry
-          post :reingest
-        end
-        collection do
-          get :stats
-          post :retry_all_failed
-        end
-      end
-      resources :content_media, only: [:index, :show, :edit, :update] do
-        member do
-          post :set_thumbnail
-          post :toggle_takedown
-          post :analyze
-          post :reprocess
-          get :analysis_status
-        end
-        collection do
-          post :ingest_url
-        end
-      end
-      resources :takedowns, only: [:index, :destroy]
-      resources :action_groups
-      resources :events do
-        member do
-          post :invite
-          post :reset_invitation
-          patch :campaign_settings
-          post :batch_invite_above_threshold
-          patch :update_invitation_status
-        end
-        resources :email_runs, controller: "event_email_runs", only: [:index, :show, :create] do
-          member do
-            get :generation_status
-            post :send_queued
-            post :retry_failed
-            post :regenerate
-            post :approve_all
-            post :archive
-            post :restore
-          end
-          resources :emails, controller: "event_email_run_emails", only: [:index, :show, :update] do
-            member do
-              post :approve
-              post :skip
-              post :unskip
-              post :send_single
-              post :reset
-              post :regenerate
-            end
-          end
-        end
-        resource :you_should_meet, controller: "events/you_should_meet", only: [:show] do
-          post :generate
-          get :generation_status
-          post :suggest_move
-          post :move_member
-          post :regenerate_talking_points
-          post :update_meeting_area
-          get "group/:id", action: :group_show, as: :group_show
-          get "group/:id/print", action: :group_print, as: :group_print
-        end
-      end
-      resources :elections, only: [:index, :show, :create] do
-        member do
-          post :generate_all_bios
-          post :generate_all_summaries
-          get :enrichment_status
-        end
-        resources :races, only: [:create, :destroy]
-        resources :candidacies, only: [:create, :update, :destroy] do
-          member do
-            post :generate_bio
-          end
-        end
-        resources :ballot_measures, only: [:create, :update, :destroy] do
-          member do
-            post :generate_summary
-          end
-        end
-      end
-      resources :ballotpedia_imports, only: [:index, :show, :create] do
-        member { get :import_status }
-      end
-      resource :user_map, only: [:show] do
-        get :data, on: :member
-        get :summary, on: :member
-        get :users_in_bounds, on: :member
-      end
-      resources :feature_flags, only: [:index, :update]
-
-      resource :captain, only: [:show], controller: "captain" do
-        post :test_query, on: :member
-      end
-
-      # Odo Workbench: voice + context management
-      namespace :odo do
-        root to: "workbench#index"
-        resources :users, only: [:show] do
-          resources :voices, controller: "voices" do
-            member do
-              post :extract
-              post :activate
-              post :archive
-              post :add_sources
-              get :extraction_status
-              post :synthesize
-              delete :remove_source
-            end
-          end
-          resources :contexts, controller: "contexts" do
-            member { post :clone_context }
-          end
-        end
-        resource :lab, only: [:show], controller: "lab" do
-          post :generate
-        end
-      end
-
-      resource :deliverability, only: [:show], controller: "deliverability" do
-        post :run_spam_test, on: :member
-        post :cancel_spam_test, on: :member
-        post :import_spam_tests, on: :member
-        get :import_status, on: :member
-        get "spam_test_status/:id", action: :spam_test_status, as: :spam_test_status, on: :member
-        get "spam_test/:id", action: :spam_test_detail, as: :spam_test_detail, on: :member
-        get "spam_test/:id/preview", action: :spam_test_preview, as: :spam_test_preview, on: :member
-      end
-      resource :email_stats, only: [:show], controller: "email_stats"
-      resources :digests, only: [:index, :show, :create] do
-        member do
-          get :generation_status
-          post :send_queued
-          post :retry_failed
-          post :regenerate
-          post :approve_all
-          post :archive
-          post :restore
-        end
-        resources :emails, controller: "user_emails", only: [:index, :show, :update] do
-          member do
-            post :approve
-            post :skip
-            post :unskip
-            post :send_single
-            post :reset
-            post :regenerate
-            post :simulate_reply
-          end
-        end
-      end
-
-      # Inbox: keyboard-driven email conversation management
-      resources :inbox, only: [:index, :show], controller: "inbox" do
-        collection do
-          get :rewrites
-          get :conversation
-          get :article_idea_detail
-          post :send_queued
-          post :retry_failed
-          post :skip_reply
-          post :unskip_reply
-          post :generate_response
-          post :skip_article_idea
-          post :unskip_article_idea
-          post :generate_from_idea
-        end
-      end
-      resources :inbox_responses, only: [:show, :update] do
-        member do
-          post :approve
-          post :send_single
-          post :skip
-          post :unskip
-          post :unapprove
-          post :regenerate
-        end
-      end
-
-      # Highlighter tool: OCR + AI highlighting for screenshots
-      resource :highlighter, only: [:show], controller: "highlighter" do
-        post :ocr, on: :member
-        post :analyze, on: :member
-        post :save_regions, on: :member
-        post :composite, on: :member
-        get :download, on: :member
-      end
-      resources :highlight_sets, only: [], controller: "highlighter" do
-        member do
-          get "/", action: :show_highlight_set, as: ""
-          delete "/", action: :destroy_highlight_set
-        end
-      end
-    end
   end
 
   # Writer portal
@@ -627,6 +179,454 @@ Rails.application.routes.draw do
       end
       collection do
         post :sync
+      end
+    end
+  end
+
+  # Admin panel
+  namespace :admin do
+    root "dashboard#index"
+    resources :stuck_jobs, only: [:index] do
+      post :clear, on: :member
+    end
+    resources :audit_events, only: [:index]
+    resources :ip_blocks, only: [:index, :create, :destroy]
+    resources :blocked_accounts, only: [:index, :show, :update] do
+      collection do
+        post :sync_and_process
+        get :pipeline_status
+      end
+    end
+    resources :organizations do
+      delete :disconnect_x, on: :member
+    end
+    resources :users, only: %i[index show edit update] do
+      resources :user_notes, only: %i[index create destroy]
+      collection do
+        get :search
+        get :export
+      end
+      member do
+        post :impersonate
+        post :block
+        post :unblock
+        get :summary
+        post :clear_bounce
+        post :mark_replies_read
+        post :toggle_reply_read
+        post :toggle_comment_approval
+      end
+    end
+    post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
+    resources :comments, only: [:index] do
+      member do
+        patch :hide
+        patch :unhide
+        patch :approve
+        patch :reject
+      end
+    end
+    resources :chats, only: %i[index show]
+    resources :posts do
+      member do
+        patch :approve
+        patch :reject
+        patch :archive
+        patch :unreject
+        patch :hide
+        patch :unhide
+        patch :pin
+        patch :unpin
+        get :pinned_positions
+        post :bookmark
+        delete :unbookmark
+        patch :update_bookmark
+        post :regenerate
+        post :reingest
+        get :generation_status
+        post :set_featured_media
+        post :clear_featured_media
+        post :add_permaslug
+        patch "permaslugs/:permaslug_id/set_primary", action: :set_primary_permaslug, as: :set_primary_permaslug
+        delete "permaslugs/:permaslug_id", action: :destroy_permaslug, as: :destroy_permaslug
+        # Revision instructions
+        patch :save_revision
+        # Image upload
+        post :upload_media
+        get "media_status/:media_id", action: :media_status, as: :media_status
+        # Source finder
+        post :search_sources
+        get :search_sources_status
+        # AI image generation
+        post :generate_image_concepts
+        get :concept_generation_status
+        post :generate_image
+        get :caption_status
+        get "render_media_card/:media_id", action: :render_media_card, as: :render_media_card
+        # Fact check
+        post :generate_fact_check
+        get :fact_check
+        patch :apply_fact_check
+        # Editor preview + rendered media
+        get :preview
+        get "rendered_media/:media_id", action: :rendered_media, as: :rendered_media
+        # Draft review link
+        post :review_link
+      end
+      resources :post_versions, only: [:index] do
+        member do
+          post :restore
+          get :preview
+        end
+      end
+      collection do
+        get :pending
+        get :published
+        get :archived
+        get :rejected
+        get :generating_failed
+        post :sync_garry
+        post :sync_x_account
+        post :reingest_all_failed
+        post :generate_from_urls
+      end
+    end
+    resources :memberships, only: %i[index show] do
+      collection do
+        get :review
+        post :batch_generate_welcome
+        post :batch_regenerate_welcome
+        post :send_queued_welcomes
+        post :retry_failed_welcomes
+        post :retry_stuck_sending
+      end
+      member do
+        get :review_detail
+        post :approve
+        post :reject
+        post :unreject
+        post :unapprove
+        post :grant_lifetime
+        post :resync_x
+        post :resync_linkedin
+        post :rescore
+        post :regenerate_welcome
+        post :skip
+        post :unskip
+        patch :save_welcome_edits
+      end
+    end
+    resources :team_members
+    resources :content_sources, only: %i[index show destroy] do
+      collection do
+        post :sync_blog_posts
+      end
+      member do
+        post :rescore
+      end
+    end
+    resources :x_accounts do
+      collection do
+        post :sync_all
+      end
+      member do
+        post :sync
+      end
+    end
+    scope "news_bias", controller: "news_bias", as: "news_bias" do
+      get "/", action: :index
+      post "analyze_all", action: :analyze_all
+      post "analyze_article", action: :analyze_article
+      post "analyze_url", action: :analyze_url
+      post "create_and_analyze", action: :create_and_analyze
+      get "publication/:id", action: :publication, as: :publication
+      post "publication/:id/analyze", action: :analyze_publication, as: :analyze_publication
+      post "publication/:id/regenerate_insight", action: :regenerate_insight, as: :regenerate_insight
+      get "writers", action: :writer, as: :writer
+      get "article/:id", action: :article, as: :article
+    end
+    scope "news_bias/figures", controller: "news_bias_figures", as: "news_bias_figures" do
+      get "/", action: :index
+      get "/:id", action: :show, as: :show
+    end
+    scope "news_bias/entities", controller: "news_bias_entities", as: "news_bias_entities" do
+      get "/", action: :index
+      get "/:id", action: :show, as: :show
+    end
+    # news_bias show must be AFTER figures/entities to avoid :id catch-all conflict
+    get "news_bias/:id", to: "news_bias#show", as: "news_bias_show"
+
+    resources :publications do
+      member do
+        post :analyze
+        post :sync
+      end
+      collection do
+        post :sync_all
+      end
+    end
+    resources :stories do
+      member do
+        patch :publish
+        patch :archive
+        patch :unarchive
+        patch :promote
+        patch :pin
+        patch :unpin
+        get :pinned_positions
+        post :regenerate
+        get :generation_status
+        post :add_post
+        delete :remove_post
+        patch :set_representative
+        post :merge
+        post :scan_channels
+        get :scan_status
+      end
+      collection do
+        post :reingest_all
+      end
+    end
+    scope "story_finder", controller: "story_finder", as: "story_finder" do
+      get "/", action: :index
+      post "scan_all", action: :scan_all
+      get "scan_status", action: :scan_status
+    end
+    resources :channels, only: [:index, :show, :edit, :update] do
+      member do
+        post :regenerate_summary
+        get :summary_status
+        post :scan_now
+        get :scan_status
+      end
+    end
+    resources :content_bundles, only: [:index, :show] do
+      member do
+        post :resync
+      end
+    end
+    resources :x_posts, only: [:index, :show] do
+      member do
+        post :reprocess
+        post :resync
+        post :reingest
+        post :force_ingest
+      end
+    end
+    resources :x_threads do
+      collection do
+        post :quick_compose
+        get :quote_tweet_preview
+        get :by_post
+        get :designer
+      end
+      member do
+        post :regenerate
+        post :edit_tweet
+        get :generation_status
+        post :upload_media
+        post :schedule
+        post :unschedule
+        post :post_now
+        post :retry_post
+        post :mine_atoms
+        post :assemble
+        post :reset_to_draft
+        patch :update_posting_mode
+      end
+    end
+    resources :processing_runs, only: [:index, :show] do
+      member do
+        post :retry
+        post :reingest
+      end
+      collection do
+        get :stats
+        post :retry_all_failed
+      end
+    end
+    resources :content_media, only: [:index, :show, :edit, :update] do
+      member do
+        post :set_thumbnail
+        post :toggle_takedown
+        post :analyze
+        post :reprocess
+        get :analysis_status
+      end
+      collection do
+        post :ingest_url
+      end
+    end
+    resources :takedowns, only: [:index, :destroy]
+    resources :action_groups
+    resources :events do
+      member do
+        post :invite
+        post :reset_invitation
+        patch :campaign_settings
+        post :batch_invite_above_threshold
+        patch :update_invitation_status
+      end
+      resources :email_runs, controller: "event_email_runs", only: [:index, :show, :create] do
+        member do
+          get :generation_status
+          post :send_queued
+          post :retry_failed
+          post :regenerate
+          post :approve_all
+          post :archive
+          post :restore
+        end
+        resources :emails, controller: "event_email_run_emails", only: [:index, :show, :update] do
+          member do
+            post :approve
+            post :skip
+            post :unskip
+            post :send_single
+            post :reset
+            post :regenerate
+          end
+        end
+      end
+      resource :you_should_meet, controller: "events/you_should_meet", only: [:show] do
+        post :generate
+        get :generation_status
+        post :suggest_move
+        post :move_member
+        post :regenerate_talking_points
+        post :update_meeting_area
+        get "group/:id", action: :group_show, as: :group_show
+        get "group/:id/print", action: :group_print, as: :group_print
+      end
+    end
+    resources :elections, only: [:index, :show, :create] do
+      member do
+        post :generate_all_bios
+        post :generate_all_summaries
+        get :enrichment_status
+      end
+      resources :races, only: [:create, :destroy]
+      resources :candidacies, only: [:create, :update, :destroy] do
+        member do
+          post :generate_bio
+        end
+      end
+      resources :ballot_measures, only: [:create, :update, :destroy] do
+        member do
+          post :generate_summary
+        end
+      end
+    end
+    resources :ballotpedia_imports, only: [:index, :show, :create] do
+      member { get :import_status }
+    end
+    resource :user_map, only: [:show] do
+      get :data, on: :member
+      get :summary, on: :member
+      get :users_in_bounds, on: :member
+    end
+    resources :feature_flags, only: [:index, :update]
+
+    resource :captain, only: [:show], controller: "captain" do
+      post :test_query, on: :member
+    end
+
+    # Odo Workbench: voice + context management
+    namespace :odo do
+      root to: "workbench#index"
+      resources :users, only: [:show] do
+        resources :voices, controller: "voices" do
+          member do
+            post :extract
+            post :activate
+            post :archive
+            post :add_sources
+            get :extraction_status
+            post :synthesize
+            delete :remove_source
+          end
+        end
+        resources :contexts, controller: "contexts" do
+          member { post :clone_context }
+        end
+      end
+      resource :lab, only: [:show], controller: "lab" do
+        post :generate
+      end
+    end
+
+    resource :deliverability, only: [:show], controller: "deliverability" do
+      post :run_spam_test, on: :member
+      post :cancel_spam_test, on: :member
+      post :import_spam_tests, on: :member
+      get :import_status, on: :member
+      get "spam_test_status/:id", action: :spam_test_status, as: :spam_test_status, on: :member
+      get "spam_test/:id", action: :spam_test_detail, as: :spam_test_detail, on: :member
+      get "spam_test/:id/preview", action: :spam_test_preview, as: :spam_test_preview, on: :member
+    end
+    resource :email_stats, only: [:show], controller: "email_stats"
+    resources :digests, only: [:index, :show, :create] do
+      member do
+        get :generation_status
+        post :send_queued
+        post :retry_failed
+        post :regenerate
+        post :approve_all
+        post :archive
+        post :restore
+      end
+      resources :emails, controller: "user_emails", only: [:index, :show, :update] do
+        member do
+          post :approve
+          post :skip
+          post :unskip
+          post :send_single
+          post :reset
+          post :regenerate
+          post :simulate_reply
+        end
+      end
+    end
+
+    # Inbox: keyboard-driven email conversation management
+    resources :inbox, only: [:index, :show], controller: "inbox" do
+      collection do
+        get :rewrites
+        get :conversation
+        get :article_idea_detail
+        post :send_queued
+        post :retry_failed
+        post :skip_reply
+        post :unskip_reply
+        post :generate_response
+        post :skip_article_idea
+        post :unskip_article_idea
+        post :generate_from_idea
+      end
+    end
+    resources :inbox_responses, only: [:show, :update] do
+      member do
+        post :approve
+        post :send_single
+        post :skip
+        post :unskip
+        post :unapprove
+        post :regenerate
+      end
+    end
+
+    # Highlighter tool: OCR + AI highlighting for screenshots
+    resource :highlighter, only: [:show], controller: "highlighter" do
+      post :ocr, on: :member
+      post :analyze, on: :member
+      post :save_regions, on: :member
+      post :composite, on: :member
+      get :download, on: :member
+    end
+    resources :highlight_sets, only: [], controller: "highlighter" do
+      member do
+        get "/", action: :show_highlight_set, as: ""
+        delete "/", action: :destroy_highlight_set
       end
     end
   end

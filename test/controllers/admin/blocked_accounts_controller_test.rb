@@ -13,7 +13,7 @@ class Admin::BlockedAccountsControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:regular_user)
     get admin_blocked_accounts_path
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "index renders successfully" do

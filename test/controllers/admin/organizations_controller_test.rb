@@ -16,7 +16,7 @@ class Admin::OrganizationsControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:regular_user)
     get admin_organizations_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   test "index filters by affinity" do

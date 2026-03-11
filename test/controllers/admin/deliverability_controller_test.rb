@@ -330,7 +330,7 @@ class Admin::DeliverabilityControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(non_admin)
 
     get admin_deliverability_path
-    assert_response :not_found
+    assert_response :redirect # admin base controller redirects non-admins
   end
 
   private

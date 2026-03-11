@@ -76,14 +76,14 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:verified_user)
     get admin_events_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   test "non-admin redirected from show" do
     sign_out
     sign_in_as users(:verified_user)
     get admin_event_path(@event)
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   # ─── Invite Action ──────────────────────────────────────
@@ -118,7 +118,7 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:verified_user)
     post invite_admin_event_path(@event), params: { user_id: users(:regular_user).id }
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   # ─── Campaign Settings ──────────────────────────────────
@@ -306,7 +306,7 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
       invitation_id: invitation.id, status: "confirmed"
     }
 
-    assert_response :not_found
+    assert_redirected_to root_path
     assert_equal "awaiting_reply", invitation.reload.status
   end
 

@@ -516,7 +516,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     get generating_failed_admin_posts_path
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "generating_failed clears stale auto-gen post without async_job_started_at" do
@@ -669,7 +669,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     patch pin_admin_post_path(@new_post)
 
-    assert_response :not_found
+    assert_response :redirect
     @new_post.reload
     assert_not @new_post.pinned?
   end
@@ -1431,7 +1431,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       post sync_garry_admin_posts_path
     end
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "sync_garry returns turbo_stream response" do
@@ -1656,7 +1656,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     sign_out_and_sign_in_as(users(:verified_user))
 
     get admin_posts_path
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "non-admin cannot regenerate" do
@@ -1666,7 +1666,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_enqueued_jobs(only: PostRegenerationJob) do
       post regenerate_admin_post_path(post_with_bundle)
     end
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "non-admin cannot reingest" do
@@ -1676,14 +1676,14 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_enqueued_jobs(only: PostReingestJob) do
       post reingest_admin_post_path(post_with_bundle)
     end
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "non-admin cannot access generation_status" do
     sign_out_and_sign_in_as(users(:verified_user))
 
     get generation_status_admin_post_path(@new_post), as: :json
-    assert_response :not_found
+    assert_response :redirect
   end
 
   # ─────────────────────────────────────────────────────────
@@ -1697,7 +1697,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       params: { file: fixture_file_upload("test_image.jpg", "image/jpeg") },
       headers: { "Accept" => "application/json" }
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "upload_media creates content_source and content_media" do
@@ -1827,7 +1827,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
         headers: { "Accept" => "application/json" }
     end
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "set_featured_media sets featured_content_media FK" do
@@ -2147,7 +2147,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       post generate_from_urls_admin_posts_path, params: { prompt: "https://example.com/article" }
     end
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "generate_from_urls enqueues PostReingestJob" do
@@ -2203,7 +2203,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     get preview_admin_post_path(@new_post)
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "preview works for draft posts" do
@@ -2274,7 +2274,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     get rendered_media_admin_post_path(post_with_bundle, media_id: 1)
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   # ─────────────────────────────────────────────────────────
@@ -2451,7 +2451,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     post search_sources_admin_post_path(@new_post), params: { query: "test" }, as: :json
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "search_sources_status requires admin auth" do
@@ -2459,7 +2459,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     get search_sources_status_admin_post_path(@new_post), params: { search_id: "test" }, as: :json
 
-    assert_response :not_found
+    assert_response :redirect
   end
 
   def create_post_with_bundle(title, generation_status: "generated")

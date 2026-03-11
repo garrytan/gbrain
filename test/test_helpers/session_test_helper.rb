@@ -9,8 +9,6 @@ module SessionTestHelper
       if user.admin?
         cookie_jar.signed[CookieNames.admin] = user.id
         cookies[CookieNames.admin.to_s] = cookie_jar[CookieNames.admin]
-      else
-        cookies.delete(CookieNames.admin.to_s)
       end
     end
   end

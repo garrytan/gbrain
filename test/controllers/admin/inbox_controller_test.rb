@@ -859,7 +859,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
   test "requires admin" do
     sign_out
     get admin_inbox_index_path
-    assert_response :not_found
+    assert_response :redirect
   end
 
   # ─── Article Idea Detail ──────────────────────────────────────
@@ -1145,18 +1145,18 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
   test "non-admin cannot access article_idea_detail" do
     sign_out
     get article_idea_detail_admin_inbox_index_path(format: :json, id: article_ideas(:enriched_idea).id)
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "non-admin cannot skip article idea" do
     sign_out
     post skip_article_idea_admin_inbox_index_path, params: { id: article_ideas(:enriched_idea).id }, as: :json
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "non-admin cannot generate from idea" do
     sign_out
     post generate_from_idea_admin_inbox_index_path, params: { id: article_ideas(:enriched_idea).id }, as: :json
-    assert_response :not_found
+    assert_response :redirect
   end
 end

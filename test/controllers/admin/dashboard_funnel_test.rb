@@ -298,13 +298,13 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
     sign_in_as(regular)
 
     get admin_root_path
-    assert_response :not_found
+    assert_response :redirect
   end
 
   test "unauthenticated user cannot access dashboard" do
     sign_out
     get admin_root_path
-    assert_response :not_found
+    assert_response :redirect
   end
 
   # ─── Edge cases ────────────────────────────────────────────

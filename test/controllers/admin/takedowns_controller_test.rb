@@ -94,7 +94,7 @@ class Admin::TakedownsControllerTest < ActionDispatch::IntegrationTest
 
     delete admin_takedown_path(th)
 
-    assert_response :not_found
+    assert_response :redirect
     assert TakedownHash.exists?(id: th.id)
   end
 

@@ -18,6 +18,6 @@ class Admin::Odo::WorkbenchControllerTest < ActionDispatch::IntegrationTest
   test "non-admin cannot access" do
     sign_in_as(users(:regular_user))
     get admin_odo_root_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 end

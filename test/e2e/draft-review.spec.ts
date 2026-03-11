@@ -408,23 +408,29 @@ test.describe.serial('Draft review', () => {
   test('non-admin user cannot access admin post edit page', async ({ page }) => {
     await signIn(page, MEMBER_EMAIL);
 
-    // Admin routes are behind cookie constraint — returns 404 to prevent enumeration
-    const response = await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
-    expect(response?.status()).toBe(404);
+    // Try to access admin edit page — should redirect away
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
+
+    // Should NOT be on the admin page — redirected to root with auth error
+    await expect(page).not.toHaveURL(/\/admin\/posts/);
+    await expect(page.locator('text=You are not authorized')).toBeVisible({ timeout: 5000 });
   });
 
   test('non-admin user cannot access admin preview', async ({ page }) => {
     await signIn(page, MEMBER_EMAIL);
 
-    // Admin routes are behind cookie constraint — returns 404 to prevent enumeration
-    const response = await page.goto(`/admin/posts/${DRAFT_SLUG}/preview`);
-    expect(response?.status()).toBe(404);
+    // Try to access preview directly — should redirect away from admin
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/preview`);
+    await expect(page).not.toHaveURL(/\/admin\/posts/);
+    await expect(page.locator('text=You are not authorized')).toBeVisible({ timeout: 5000 });
   });
 
   test('unauthenticated user cannot access admin post pages', async ({ page }) => {
-    // Admin routes are behind cookie constraint — returns 404 to prevent enumeration
-    const response = await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
-    expect(response?.status()).toBe(404);
+    // Try to access admin edit page without signing in
+    await page.goto(`/admin/posts/${DRAFT_SLUG}/edit`);
+
+    // Should be redirected to login
+    await expect(page).not.toHaveURL(/\/admin\/posts/);
   });
 
   // ── Admin Post Show: Overall Comments ──────────────────

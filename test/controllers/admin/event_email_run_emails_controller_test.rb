@@ -232,7 +232,7 @@ class Admin::EventEmailRunEmailsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as users(:verified_user)
 
     get admin_event_email_run_emails_path(@event, @run), as: :json
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   test "non-admin is blocked from approve" do
@@ -240,6 +240,6 @@ class Admin::EventEmailRunEmailsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as users(:verified_user)
 
     post approve_admin_event_email_run_email_path(@event, @run, @email_generated), as: :json
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 end

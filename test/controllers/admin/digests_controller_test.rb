@@ -22,7 +22,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     delete session_path
     sign_in_as(users(:verified_user))
     get admin_digests_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   # ============================================

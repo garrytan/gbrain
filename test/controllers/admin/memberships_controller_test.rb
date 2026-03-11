@@ -1583,6 +1583,6 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(@user)
 
     get admin_memberships_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 end

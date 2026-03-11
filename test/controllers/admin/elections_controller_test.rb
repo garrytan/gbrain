@@ -15,13 +15,13 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
   test "non-admin is redirected from index" do
     sign_in_as @non_admin
     get admin_elections_path
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   test "non-admin is redirected from show" do
     sign_in_as @non_admin
     get admin_election_path(@election)
-    assert_response :not_found
+    assert_redirected_to root_path
   end
 
   # ── Index ──
