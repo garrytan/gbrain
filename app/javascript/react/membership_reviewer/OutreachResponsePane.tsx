@@ -44,13 +44,17 @@ interface OutreachResponsePaneProps {
   scoreHistory: ScoreHistoryEntry[] | null;
   pingSentAt: string | null;
   onPing: () => void;
+  onSimulateReply?: (body: string) => void;
   loadingAction: string | null;
+  isDev?: boolean;
 }
 
 export function OutreachResponsePane({
-  activeTab, tabState: _tabState, membership, thread, scoreHistory, pingSentAt, onPing, loadingAction,
+  activeTab, tabState: _tabState, membership, thread, scoreHistory, pingSentAt, onPing, onSimulateReply, loadingAction, isDev,
 }: OutreachResponsePaneProps) {
   const [showThread, setShowThread] = useState(false);
+  const [showSimReply, setShowSimReply] = useState(false);
+  const [simReplyBody, setSimReplyBody] = useState('');
 
   // ── New tab: application snapshot ──
   if (activeTab === 'new') {
@@ -224,18 +228,58 @@ export function OutreachResponsePane({
           </span>
         </div>
         {/* Ping button: once per application */}
-        {!pingSentAt ? (
-          <button
-            onClick={onPing}
-            disabled={loadingAction === 'ping'}
-            className="mt-2 px-2.5 py-1 text-xs border border-gray-300 rounded bg-white text-gray-600 cursor-pointer"
-            style={{ opacity: loadingAction === 'ping' ? 0.6 : 1 }}
-          >
-            {loadingAction === 'ping' ? 'Sending...' : '\uD83D\uDCCC Send Ping'}
-          </button>
-        ) : (
-          <div className="mt-1 text-xs text-gray-400">
-            {'\uD83D\uDCCC'} Pinged {formatDate(pingSentAt)} · {timeAgo(pingSentAt)}
+        <div className="flex items-center gap-2 mt-2">
+          {!pingSentAt ? (
+            <button
+              onClick={onPing}
+              disabled={loadingAction === 'ping'}
+              className="px-2.5 py-1 text-xs border border-gray-300 rounded bg-white text-gray-600 cursor-pointer"
+              style={{ opacity: loadingAction === 'ping' ? 0.6 : 1 }}
+            >
+              {loadingAction === 'ping' ? 'Sending...' : '\uD83D\uDCCC Send Ping'}
+            </button>
+          ) : (
+            <span className="text-xs text-gray-400">
+              {'\uD83D\uDCCC'} Pinged {formatDate(pingSentAt)} · {timeAgo(pingSentAt)}
+            </span>
+          )}
+          {isDev && onSimulateReply && (
+            <button
+              onClick={() => { setShowSimReply(!showSimReply); setSimReplyBody(''); }}
+              disabled={loadingAction === 'simulate_reply'}
+              className="px-2.5 py-1 text-xs border border-dashed border-orange-300 rounded bg-orange-50 text-orange-600 cursor-pointer"
+            >
+              {loadingAction === 'simulate_reply' ? 'Simulating...' : 'Simulate Reply'}
+            </button>
+          )}
+        </div>
+        {showSimReply && isDev && onSimulateReply && (
+          <div className="mt-2 p-2 border border-dashed border-orange-300 rounded bg-orange-50/50">
+            <textarea
+              value={simReplyBody}
+              onChange={e => setSimReplyBody(e.target.value)}
+              placeholder="Type a simulated reply from the applicant..."
+              className="w-full p-2 border border-orange-200 rounded text-sm bg-white resize-none min-h-[80px]"
+            />
+            <div className="flex gap-1.5 mt-1.5">
+              <button
+                onClick={() => {
+                  onSimulateReply(simReplyBody || 'Thanks for reaching out! This is a simulated reply.');
+                  setShowSimReply(false);
+                  setSimReplyBody('');
+                }}
+                disabled={loadingAction === 'simulate_reply'}
+                className="px-2.5 py-1 text-xs rounded border-0 bg-orange-500 text-white font-medium cursor-pointer"
+              >
+                Send Simulated Reply
+              </button>
+              <button
+                onClick={() => { setShowSimReply(false); setSimReplyBody(''); }}
+                className="px-2.5 py-1 text-xs rounded border border-gray-300 bg-white text-gray-500 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         )}
         {earlierCount > 0 && (

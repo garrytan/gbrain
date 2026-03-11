@@ -863,6 +863,31 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
   }, [current, loadingAction, reviewUrl, csrfToken]);
 
+  const handleSimulateReply = useCallback(async (body: string) => {
+    if (!current || loadingAction) return;
+    setLoadingAction('simulate_reply');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${current.id}/simulate_reply.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Error simulating reply');
+        return;
+      }
+      showToast('Simulated reply created');
+      // Refetch detail to show the new reply in conversation thread
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+    } catch {
+      showToast('Error simulating reply');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [current, loadingAction, reviewUrl, detailUrl, csrfToken]);
+
   const handleBatchGenerateOutreach = useCallback(async () => {
     if (loadingAction) return;
     setLoadingAction('batch_generate_outreach');
@@ -1131,7 +1156,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                     scoreHistory={current.outreach?.score_history || null}
                     pingSentAt={current.outreach?.ping_sent_at || null}
                     onPing={handlePing}
+                    onSimulateReply={handleSimulateReply}
                     loadingAction={loadingAction}
+                    isDev={window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'}
                   />
 
                   {activeOutreachTab === 'decision' ? (

@@ -561,6 +561,53 @@ class Admin::MembershipsController < Admin::BaseController
     end
   end
 
+  # POST /admin/memberships/:id/simulate_reply
+  # Dev-only: simulate an applicant replying to the latest outreach email.
+  def simulate_reply
+    unless Rails.env.local?
+      render json: { error: "Only available in development" }, status: :forbidden
+      return
+    end
+
+    membership = Membership.find(params[:id])
+    conversation_id = membership.outreach_conversation_id
+
+    unless conversation_id
+      render json: { error: "No outreach conversation" }, status: :unprocessable_entity
+      return
+    end
+
+    # Find the most recent sent outreach email in this conversation
+    last_email = UserEmail.where(conversation_id: conversation_id, status: "sent")
+                          .order(created_at: :desc).first
+
+    unless last_email
+      render json: { error: "No sent outreach email to reply to" }, status: :unprocessable_entity
+      return
+    end
+
+    body = params[:body].presence || "Thanks for reaching out! This is a simulated reply for testing."
+    user = membership.user
+
+    reply = UserReply.create!(
+      user_email: last_email,
+      user: user,
+      conversation_id: conversation_id,
+      raw_body: body,
+      extracted_body: body,
+      from_email: user.email_address,
+      subject: "Re: #{last_email.subject}",
+      message_id: "<sim-#{SecureRandom.hex(8)}@dev.garryslist.org>",
+      in_reply_to: last_email.reply_to_address,
+      processing_status: "pending",
+      received_at: Time.current
+    )
+
+    OutreachStepService.on_reply_received!(membership, reply)
+
+    render json: { id: reply.id, conversation_id: conversation_id, status: "created" }
+  end
+
   # POST /admin/memberships/:id/send_ping
   # Sends a ping (check-in) email. Max 1 per 24h.
   def send_ping
