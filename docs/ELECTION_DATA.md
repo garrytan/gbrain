@@ -1,49 +1,95 @@
 # Election Data
 
-**Purpose:** Election data APIs, sync modes, fixture management, and known quirks.
-**When to read:** Before working on election data, Vote Smart, CA SOS, SF Elections APIs, or election sync.
-**Last updated:** 2026-02-22
+**Purpose:** Election data APIs, discovery pipeline, fixture management, and known quirks.
+**When to read:** Before working on election data, Vote Smart, CA SOS, SF Elections APIs, or election discovery/sync.
+**Last updated:** 2026-03-10
 
 > This is the authoritative source for election data integration. CLAUDE.md links here.
 
 ## Overview
 
-Three external APIs keep election data fresh. All are free/public. The hard problem isn't the HTTP calls — it's knowing when government APIs change, move, or break.
+Four external sources feed election data. All are free/public. The hard problem isn't the HTTP calls — it's knowing when government APIs change, move, or break.
 
 | Source | API | Auth | Cost | Rate Limits | Data Available |
 |--------|-----|------|------|-------------|----------------|
-| Vote Smart | `api.votesmart.org` | API key (query param) | Free (civic use) | ~1 req/s recommended | Always |
+| Vote Smart | `app.votesmart-api.org` | JWT Bearer (email/password login) | Free (civic use) | ~1 req/s recommended | Always |
+| Ballotpedia | via Exa search | Exa API key | Per-query | Standard Exa limits | Always |
 | CA Secretary of State | `api.sos.ca.gov` | None | Free | None documented | During/after elections only |
 | SF Elections (SODA) | `data.sfgov.org` | None | Free | 1000 req/hour unauthenticated | Always (historical) |
 
 ## Credentials
 
-**Vote Smart:** Register at votesmart.org/share/api, then:
+**Vote Smart (new REST API):** Register at votesmart.org, then:
 ```bash
 EDITOR=vim bin/rails credentials:edit
 # Add:
 # vote_smart:
-#   api_key: YOUR_KEY
+#   email: YOUR_EMAIL
+#   password: YOUR_PASSWORD
 ```
+
+**Ballotpedia (via Exa):** Needs Exa API key configured in credentials.
 
 **CA SOS / SF Elections:** No credentials needed.
 
-## Sync Commands
+## Auto-Discovery Pipeline
 
-```bash
-# Auto-detect mode based on election date proximity
-bin/rails election_data:sync
+The primary way election data enters the system is via **auto-discovery**, which scans all 4 sources and imports data as `verified: false` for admin review.
 
-# Force a specific mode
-SYNC_MODE=election_day bin/rails election_data:sync
+### How it works
 
-# Kill file to stop gracefully
-touch tmp/.kill.election_sync
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    ElectionDiscoveryService                      │
+├─────────────────────────────────────────────────────────────────┤
+│  Stage 1: Vote Smart — elections, candidates, measures          │
+│  Stage 2: Ballotpedia — URL discovery via Exa search            │
+│  Stage 3: SF Elections — SODA ballot props                      │
+│  Stage 4: CA SOS — statewide + SF ballot measures               │
+│                                                                 │
+│  All imports go through ElectionImportService (verified: false)  │
+│  DiscoverySource tracks URLs for re-scanning                    │
+│  Diff computed before/after for email notifications              │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-**Sync log:** `log/election_sync.log`
+### Discovery Commands
 
-## Sync Modes
+```bash
+# Run discovery (default: CA, current year)
+bin/rails election_data:discover
+
+# Specify year and states
+YEAR=2028 STATES=CA bin/rails election_data:discover
+
+# Show status (pending counts, last run, API config)
+bin/rails election_data:status
+```
+
+### Cron Schedule
+
+`ElectionDiscoveryJob` runs every 3 days (2am PT) via `config/recurring.yml`. Uses `CronRunnable` for tracking + Sentry check-ins.
+
+### Admin Approval Flow
+
+1. Discovery imports data as `verified: false`
+2. Admins review at `/admin/election_discovery`
+3. Approve/reject individual items or bulk-approve per election
+4. Approved items trigger `ElectionEnrichmentJob` for AI content generation
+5. Only `verified: true` items appear in the voter guide
+
+### Chat Tool
+
+Admins can trigger discovery and manage pending items via chat:
+- "Scan for new election data" → `ElectionDiscoveryTool` (scan action)
+- "Show pending election items" → (pending action)
+- "Approve all pending races" → (approve action)
+
+## Legacy Sync (Deprecated)
+
+`ElectionSyncService` and `election_data:sync` still exist but are deprecated. Use `election_data:discover` instead.
+
+### Sync Modes (legacy)
 
 Mode is auto-detected from `(election.date - today)`:
 
@@ -106,36 +152,69 @@ Output shows `[PASS]` or `[API CHANGE DETECTED]` with specific key differences.
 - Year filtering uses `$where=year='YYYY'` (string column, not date)
 - Always include `$limit` param to avoid unbounded queries
 
-**Vote Smart:**
-- Deeply nested responses: `bio.candidate.firstName`, `candidateRating.rating[]`
-- Error format: `{"error": {"errorMessage": "..."}}`
+**Vote Smart (new REST API):**
+- Base URL: `https://app.votesmart-api.org` (no `/api` prefix)
+- JWT auth: POST `/auth/login` with email/password, returns `access_token`
+- Token cached per-instance, auto-refreshes on 401
+- Typed exceptions: `VoteSmartAuthError` (401), `VoteSmartRateLimitError` (429), `VoteSmartNotFoundError` (404)
+- Paginated responses: `data[]` + `meta.lastPage`
 - 0.5s delay between calls recommended (configurable via `VOTE_SMART_DELAY` env var)
-- Some candidates have no ratings (empty array is valid)
+- Some candidates have no ratings (404 → empty array, not error)
 
 ## Architecture
 
-Services are **parse-only** — they return structured hashes and never write to DB. `ElectionSyncService` orchestrates the pipeline:
-
 ```
-Live API → Service.fetch_*() → Parsed hash → ElectionSyncService → ElectionImportService → DB
+┌──────────────────────────┐
+│   ElectionDiscoveryJob   │  CronRunnable (every 3 days)
+│   (cron orchestrator)    │
+└───────────┬──────────────┘
+            │
+┌───────────▼──────────────┐
+│ ElectionDiscoveryService │  4-stage orchestrator
+│  (Vote Smart, Ballotpedia│
+│   SF SODA, CA SOS)       │
+└───────────┬──────────────┘
+            │
+┌───────────▼──────────────┐
+│  ElectionImportService   │  DB writes (find_or_create)
+│  (verified: false)       │  data_sources JSONB provenance
+└───────────┬──────────────┘
+            │
+┌───────────▼──────────────┐
+│  Admin Review            │  /admin/election_discovery
+│  (approve/reject)        │  chat tool, bulk actions
+└───────────┬──────────────┘
+            │
+┌───────────▼──────────────┐
+│ ElectionEnrichmentJob    │  AI bios, summaries
+│ (post-approval)          │  Vote Smart structured data
+└──────────────────────────┘
 ```
 
 | File | Purpose |
 |------|---------|
-| `app/services/concerns/http_json_client.rb` | Shared HTTP module (~15 lines) |
-| `app/services/vote_smart_service.rb` | Vote Smart API parser |
+| `app/services/concerns/http_json_client.rb` | Shared HTTP module |
+| `app/services/concerns/discovery_normalizer.rb` | Office/name/measure normalization for dedup |
+| `app/services/vote_smart_service.rb` | Vote Smart REST API client (JWT auth) |
 | `app/services/ca_sos_service.rb` | CA SOS API parser |
 | `app/services/sf_elections_service.rb` | SF Elections SODA parser |
-| `app/services/election_sync_service.rb` | Orchestrator (calls services -> feeds to import) |
+| `app/services/election_discovery_service.rb` | 4-stage discovery orchestrator |
+| `app/services/election_sync_service.rb` | Legacy sync orchestrator (deprecated) |
 | `app/services/sync_mode_resolver.rb` | Auto-detects sync mode from election date |
-| `app/services/election_import_service.rb` | DB writes (find_or_create) |
-| `lib/tasks/election_data.rake` | Thin rake wrapper for sync |
+| `app/services/election_import_service.rb` | DB writes (find_or_create, verified gate, data_sources) |
+| `app/services/chat_tools/election_discovery_tool.rb` | Chat tool for admin discovery/approval |
+| `app/jobs/election_discovery_job.rb` | CronRunnable job (every 3 days) |
+| `app/jobs/election_enrichment_job.rb` | Post-approval AI content generation |
+| `app/models/discovery_source.rb` | URL watchlist for re-scanning |
+| `lib/tasks/election_data.rake` | Thin rake wrappers |
 | `lib/tasks/election_fixtures.rake` | Fixture capture + check |
 
 ## When Things Break
 
-1. **API returns empty/error:** Services return nil/empty arrays, don't crash. Check `stats[:errors]` in sync output.
+1. **API returns empty/error:** Services return nil/empty arrays, don't crash. Check `result[:errors]` in discovery output.
 2. **Schema changed:** Run smoke tests -> see drift -> update fixtures -> update parser.
-3. **Vote Smart key expired:** Re-register at votesmart.org, update credentials.
+3. **Vote Smart auth fails:** Check email/password in credentials. Token auto-refreshes on 401.
 4. **CA SOS returns nothing:** Normal between elections. `fetch_status` returns `reporting_pct: nil`.
 5. **SODA rate limited:** Increase delay or add app token (free registration at data.sfgov.org).
+6. **Discovery finds duplicates:** Check `DiscoveryNormalizer` — fuzzy office matching may need tuning.
+7. **Pending items piling up:** Check `/admin/election_discovery` for bulk approval.

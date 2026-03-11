@@ -35,38 +35,45 @@ All pages are public (no auth required). Gated by `election_data` feature flag i
 
 301 redirects exist from old URLs (`/elections/races` -> `/offices`, etc.).
 
-### Data sync pipeline (partially working)
+### Auto-discovery pipeline (working)
 
-Three-layer architecture:
+Four-stage architecture with admin approval gate:
 
 ```
-Parse Services          ElectionImportService       DB
-(return hashes)    -->  (find_or_create_by!)   -->  (models)
+ElectionDiscoveryService (4 stages)
+  → Vote Smart → Ballotpedia → SF Elections → CA SOS
+  → ElectionImportService (verified: false)
+  → Admin review → approve/reject
+  → ElectionEnrichmentJob (AI bios + summaries)
 ```
 
 **Parse services** (read-only, no DB writes):
 
 | Service              | API                   | Status           | What it does                                             |
 | -------------------- | --------------------- | ---------------- | -------------------------------------------------------- |
-| `VoteSmartService`   | Vote Smart REST API   | Needs API key    | Candidate bios, interest group ratings, candidate search |
-| `CaSosService`       | CA Secretary of State | Working (public) | Statewide election status, SF ballot measures            |
+| `VoteSmartService`   | Vote Smart REST API   | JWT auth (email/password) | Elections, candidates, measures, bios, ratings |
+| `CaSosService`       | CA Secretary of State | Working (public) | Statewide election status, ballot measures               |
 | `SfElectionsService` | SF Elections SODA     | Working (public) | SF ballot propositions with vote counts                  |
+| Ballotpedia (via Exa)| Exa search API        | Needs Exa key    | URL discovery for Ballotpedia pages                      |
 
-**Orchestrator:** `ElectionSyncService` ties it all together:
+**Discovery orchestrator:** `ElectionDiscoveryService` runs all 4 stages:
+- Stage 1: Vote Smart — fetches elections, candidates (grouped by office/district), measures
+- Stage 2: Ballotpedia — searches Exa for URLs, saves to `DiscoverySource` watchlist
+- Stage 3: SF Elections SODA — fetches ballot props
+- Stage 4: CA SOS — fetches statewide + SF ballot measures
+- All imports go through `ElectionImportService` with `verified: false`
+- Diff computed before/after for email notifications
 
-- Auto-detects sync mode based on election proximity (`SyncModeResolver`)
-- Calls parse services, feeds results to `ElectionImportService`
-- Vote Smart enrichment: searches by last name + office to match `vote_smart_id`, then fetches bios and interest group ratings
-- `SYNC_MODE=force` bypasses all mode checks for manual backfilling
+**Legacy orchestrator:** `ElectionSyncService` still exists (deprecated) — imports as `verified: true`
 
 ### Rake tasks
 
 ```bash
-# Full sync (auto-detects mode from election date)
-bin/rails election_data:sync
+# Run auto-discovery (default: CA, current year)
+bin/rails election_data:discover
 
-# Force all sources regardless of mode
-SYNC_MODE=force bin/rails election_data:sync
+# Discovery with specific year/states
+YEAR=2028 STATES=CA bin/rails election_data:discover
 
 # Sync just SF ballot measures for a specific year
 bin/rails "election_data:sync_measures[2024]"
@@ -201,42 +208,51 @@ FeatureFlag.find_or_create_by!(name: "election_data").update!(enabled: true)
 ## Architecture overview
 
 ```
-db/seeds/elections_*.rb          Seed data (historical + upcoming)
-                                        |
-                                        v
-app/services/election_import_service.rb  Idempotent DB writes
-        ^           ^           ^
-        |           |           |
-vote_smart_     ca_sos_     sf_elections_
-service.rb      service.rb   service.rb      Parse-only (return hashes)
-        ^           ^           ^
-        |           |           |
-app/services/election_sync_service.rb    Orchestrator
-        ^
+config/recurring.yml                     Cron schedule (every 3 days)
         |
-lib/tasks/election_data.rake             Rake tasks
+app/jobs/election_discovery_job.rb       CronRunnable job
+        |
+app/services/election_discovery_service  4-stage orchestrator
+        |
+        ├─ Vote Smart (JWT REST API)
+        ├─ Ballotpedia (Exa search → DiscoverySource watchlist)
+        ├─ SF Elections SODA
+        └─ CA SOS
+        |
+app/services/election_import_service.rb  Idempotent DB writes (verified: false)
+        |
+Admin approval (/admin/election_discovery, chat tool)
+        |
+app/jobs/election_enrichment_job.rb      AI bios + summaries (post-approval)
 ```
 
 ## Key files
 
-| File                                         | What it does                              |
-| -------------------------------------------- | ----------------------------------------- |
-| `config/routes.rb:35-56`                     | All election routes                       |
-| `app/controllers/offices_controller.rb`      | Office pages                              |
-| `app/controllers/candidates_controller.rb`   | Candidate profiles                        |
-| `app/controllers/ballots_controller.rb`      | Ballot measures                           |
-| `app/controllers/elections_controller.rb`    | Voter guide + ballot                      |
-| `app/services/election_import_service.rb`    | Idempotent DB import                      |
-| `app/services/election_sync_service.rb`      | Sync orchestrator                         |
-| `app/services/vote_smart_service.rb`         | Vote Smart API client                     |
-| `app/services/ca_sos_service.rb`             | CA Secretary of State client              |
-| `app/services/sf_elections_service.rb`       | SF Elections SODA client                  |
-| `app/services/sync_mode_resolver.rb`         | Auto-detect sync frequency                |
-| `app/models/concerns/election_promptable.rb` | LLM context for elections                 |
-| `lib/tasks/election_data.rake`               | Rake tasks                                |
-| `db/seeds/elections_2024.rb`                 | 2024 election seed data                   |
-| `db/seeds/elections_2026.rb`                 | 2026 upcoming election seed data          |
-| `docs/RACES_AND_CAMPAIGNS.md`                | Full design doc with data source analysis |
+| File                                              | What it does                              |
+| ------------------------------------------------- | ----------------------------------------- |
+| `config/routes.rb`                                | All election routes                       |
+| `app/controllers/offices_controller.rb`           | Office pages                              |
+| `app/controllers/candidates_controller.rb`        | Candidate profiles                        |
+| `app/controllers/ballots_controller.rb`           | Ballot measures                           |
+| `app/controllers/elections_controller.rb`          | Voter guide + ballot                      |
+| `app/controllers/admin/elections_controller.rb`    | Admin election management + approval      |
+| `app/controllers/admin/election_discovery_controller.rb` | Admin discovery dashboard           |
+| `app/services/election_discovery_service.rb`      | 4-stage discovery orchestrator            |
+| `app/services/election_import_service.rb`         | Idempotent DB import (verified gate)      |
+| `app/services/vote_smart_service.rb`              | Vote Smart REST API client (JWT auth)     |
+| `app/services/ca_sos_service.rb`                  | CA Secretary of State client              |
+| `app/services/sf_elections_service.rb`             | SF Elections SODA client                  |
+| `app/services/concerns/discovery_normalizer.rb`   | Office/name/measure normalization         |
+| `app/services/chat_tools/election_discovery_tool.rb` | Chat tool for admin discovery/approval |
+| `app/services/sync_mode_resolver.rb`              | Auto-detect sync frequency (legacy)       |
+| `app/models/discovery_source.rb`                  | URL watchlist for re-scanning             |
+| `app/models/concerns/election_promptable.rb`      | LLM context for elections                 |
+| `app/jobs/election_discovery_job.rb`              | CronRunnable discovery job (every 3 days) |
+| `app/jobs/election_enrichment_job.rb`             | Post-approval AI content generation       |
+| `lib/tasks/election_data.rake`                    | Rake tasks                                |
+| `db/seeds/elections_2024.rb`                      | 2024 election seed data                   |
+| `db/seeds/elections_2026.rb`                      | 2026 upcoming election seed data          |
+| `docs/RACES_AND_CAMPAIGNS.md`                     | Full design doc with data source analysis |
 
 ## Running things locally
 
