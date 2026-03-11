@@ -1585,4 +1585,144 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     get admin_memberships_path
     assert_redirected_to root_path
   end
+
+  # ============================================
+  # Outreach actions
+  # ============================================
+
+  test "generate_outreach queues job and returns generating" do
+    assert_enqueued_with(job: OutreachEmailGenerationJob) do
+      post generate_outreach_admin_membership_path(@membership), params: { step: "step_1" }, as: :json
+    end
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generating", json["status"]
+    assert_equal "step_1", json["step"]
+  end
+
+  test "generate_outreach requires step param" do
+    post generate_outreach_admin_membership_path(@membership), params: {}, as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "send_outreach sends generated email" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "generated", generated_subject: "Hey", generated_body: "What issues matter?\n\n-Garry",
+      generated_at: Time.current
+    )
+
+    assert_enqueued_with(job: OutreachMailJob) do
+      post send_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    end
+    assert_response :success
+    email.reload
+    assert_equal "approved", email.status
+    @membership.reload
+    assert_equal "step_1", @membership.outreach_step
+  end
+
+  test "send_outreach rejects non-generated email" do
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_subject: "Hey", generated_body: "Body"
+    )
+    post send_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "decide accept approves membership" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+    @user.applicant_screening&.destroy
+    @user.reload
+    @user.create_applicant_screening!(
+      screening_status: "completed", affinity_score: 70,
+      affinity_reasoning: "Good", admin_summary: "Good."
+    )
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "", tool_use: [{ name: "write_outreach_email", input: { subject: "Welcome", body: "You're in!\n\n-Garry" } }],
+      usage: { input_tokens: 500, output_tokens: 50 }
+    })
+
+    post decide_admin_membership_path(@membership), params: { decision: "accept", with_email: true }, as: :json
+    assert_response :success
+    @membership.reload
+    assert @membership.approved?
+  end
+
+  test "decide reject rejects membership" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+    @user.applicant_screening&.destroy
+    @user.reload
+    @user.create_applicant_screening!(
+      screening_status: "completed", affinity_score: 70,
+      affinity_reasoning: "Good", admin_summary: "Good."
+    )
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "", tool_use: [{ name: "write_outreach_email", input: { body: "Not a fit.\n\n-Garry" } }],
+      usage: { input_tokens: 500, output_tokens: 30 }
+    })
+
+    post decide_admin_membership_path(@membership), params: { decision: "reject", with_email: true }, as: :json
+    assert_response :success
+    @membership.reload
+    assert @membership.rejected?
+  end
+
+  test "decide with invalid decision returns error" do
+    post decide_admin_membership_path(@membership), params: { decision: "maybe" }, as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "send_ping generates ping email" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+    @user.applicant_screening&.destroy
+    @user.reload
+    @user.create_applicant_screening!(
+      screening_status: "completed", affinity_score: 70,
+      affinity_reasoning: "Good", admin_summary: "Good.",
+      profile_snapshot: { "linkedin" => { "headline" => "CEO" } }
+    )
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "", tool_use: [{ name: "write_outreach_email", input: { subject: "Hey", body: "Just checking in.\n\n-Garry" } }],
+      usage: { input_tokens: 500, output_tokens: 20 }
+    })
+
+    post send_ping_admin_membership_path(@membership), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generated", json["status"]
+    @membership.reload
+    assert_not_nil @membership.ping_sent_at
+  end
+
+  test "send_ping skips if recently pinged" do
+    @membership.update!(ping_sent_at: 1.hour.ago)
+    post send_ping_admin_membership_path(@membership), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "skipped", json["status"]
+  end
+
+  test "batch_generate_welcome skips outreach users" do
+    # Set up an outreach conversation on this membership
+    @membership.update!(outreach_conversation_id: 999)
+
+    post batch_generate_welcome_admin_memberships_path, as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal 0, json["queued"]
+  end
+
+  test "review_detail includes outreach data" do
+    @membership.update!(outreach_step: "step_1", outreach_conversation_id: nil)
+    get review_detail_admin_membership_path(@membership), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "step_1", json.dig("outreach", "step")
+  end
 end
