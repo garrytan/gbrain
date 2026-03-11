@@ -222,6 +222,88 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     refute_includes result, "status/999"
   end
 
+  test "format_available_tweets unwraps empty quote tweet wrappers" do
+    # Inner quoted tweet
+    inner_tweet = ContentSource.create!(
+      source_url: "https://x.com/originalposter/status/500",
+      source_type: :tweet,
+      raw_content: "This is the real valuable content",
+      metadata: { "author_username" => "originalposter", "tweet_id" => "500" }
+    )
+    # Wrapper tweet (just a t.co URL + [Quoting @...] block)
+    wrapper_tweet = ContentSource.create!(
+      source_url: "https://x.com/quoter/status/501",
+      source_type: :tweet,
+      raw_content: "https://t.co/abc123\n\n[Quoting @originalposter]:\nThis is the real valuable content",
+      metadata: {
+        "author_username" => "quoter",
+        "referenced_tweets" => [{ "type" => "quoted", "id" => "500" }]
+      }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: wrapper_tweet,
+      role: :root,
+      position: 1
+    )
+
+    result = @builder.format_available_tweets
+
+    # Should use the inner tweet's URL, not the wrapper's
+    assert_includes result, "status/500"
+    refute_includes result, "status/501"
+  end
+
+  test "format_available_tweets keeps wrapper when inner tweet not in DB" do
+    # Wrapper tweet points to a quoted tweet that doesn't exist in DB
+    wrapper_tweet = ContentSource.create!(
+      source_url: "https://x.com/quoter/status/701",
+      source_type: :tweet,
+      raw_content: "https://t.co/xyz789\n\n[Quoting @mystery]:\nSome quoted content",
+      metadata: {
+        "author_username" => "quoter",
+        "referenced_tweets" => [{ "type" => "quoted", "id" => "700" }]
+      }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: wrapper_tweet,
+      role: :root,
+      position: 1
+    )
+
+    result = @builder.format_available_tweets
+
+    # Should keep the wrapper tweet (graceful fallback)
+    assert_includes result, "status/701"
+  end
+
+  test "format_available_tweets keeps quote tweets with real commentary" do
+    inner_tweet = ContentSource.create!(
+      source_url: "https://x.com/other/status/600",
+      source_type: :tweet,
+      raw_content: "Original tweet text",
+      metadata: { "author_username" => "other", "tweet_id" => "600" }
+    )
+    quote_with_commentary = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/601",
+      source_type: :tweet,
+      raw_content: "This is my actual hot take on the situation\n\n[Quoting @other]:\nOriginal tweet text",
+      metadata: {
+        "author_username" => "garrytan",
+        "referenced_tweets" => [{ "type" => "quoted", "id" => "600" }]
+      }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: quote_with_commentary,
+      role: :root,
+      position: 1
+    )
+
+    result = @builder.format_available_tweets
+
+    # Should keep the quote tweet with commentary (not unwrap it)
+    assert_includes result, "status/601"
+  end
+
   test "format_available_tweets includes preview and char_count but not full text" do
     short_tweet = ContentSource.create!(
       source_url: "https://x.com/garrytan/status/777",

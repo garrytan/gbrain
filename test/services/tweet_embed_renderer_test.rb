@@ -1009,4 +1009,120 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
 
     assert_equal "", result
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Empty wrapper quote tweet unwrapping
+  # ─────────────────────────────────────────────────────────
+
+  test "render_tweet_aside unwraps empty quote tweet wrapper as full card (t.co URL only)" do
+    # Create inner tweet in DB so find_cached_tweet can re-render as full card
+    ContentSource.create!(
+      source_url: "https://x.com/originalposter/status/999",
+      source_type: :tweet,
+      raw_content: "This is the real content of the tweet.",
+      metadata: { "author_username" => "originalposter", "author_name" => "Original Poster", "tweet_id" => "999" }
+    )
+
+    text = "https://t.co/abc123\n\n[Quoting @originalposter]:\nThis is the real content of the tweet."
+    tweet_data = {
+      author_username: "wrapper_user", author_name: "Wrapper", likes: nil,
+      content_source_id: nil, entities_urls: nil, entities_mentions: nil,
+      referenced_tweets: [{ "type" => "quoted", "id" => "999" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/wrapper_user/status/1")
+
+    # Should render the inner tweet as a full card (not a quote card)
+    assert_includes result, "tweet-card not-prose"
+    assert_includes result, "originalposter"
+    assert_includes result, "real content"
+    # Should NOT have the wrapper user's name
+    refute_includes result, "wrapper_user"
+  end
+
+  test "render_tweet_aside unwraps blank wrapper with fallback to quote card (inner tweet not in DB)" do
+    # No ContentSource for tweet "888" — falls back to returning quote_html as-is
+    text = "\n\n[Quoting @someone]:\nQuoted text here."
+    tweet_data = {
+      author_username: "quoter", author_name: "Quoter", likes: nil,
+      content_source_id: nil, entities_urls: nil, entities_mentions: nil,
+      referenced_tweets: [{ "type" => "quoted", "id" => "888" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/quoter/status/2")
+
+    # Falls back to quote card when inner tweet can't be looked up
+    assert_includes result, "tweet-quote-card"
+    assert_includes result, "someone"
+    refute_includes result, "quoter"
+  end
+
+  test "render_tweet_aside does NOT unwrap quote tweet with real commentary" do
+    text = "This is my actual take on things\n\n[Quoting @other]:\nTheir original tweet."
+    tweet_data = {
+      author_username: "garrytan", author_name: "Garry Tan", likes: nil,
+      content_source_id: nil, entities_urls: nil, entities_mentions: nil,
+      referenced_tweets: [{ "type" => "quoted", "id" => "777" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/3")
+
+    # Should render the full card with wrapper text + nested quote
+    assert_includes result, "tweet-card"
+    assert_includes result, "actual take"
+    assert_includes result, "tweet-quote-card"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Link display length (100 chars)
+  # ─────────────────────────────────────────────────────────
+
+  test "linkify_tweet_text uses expanded URL for display instead of truncated display_url" do
+    text = "Read this https://t.co/xyz"
+    entities_urls = [{
+      "url" => "https://t.co/xyz",
+      "expanded_url" => "https://example.com/very/long/path/to/article",
+      "display_url" => "example.com/very/lo…"  # X API truncates this
+    }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    # Should show the full expanded URL (sans protocol), not the truncated display_url
+    assert_includes result, "example.com/very/long/path/to/article"
+    refute_includes result, "example.com/very/lo…"
+  end
+
+  test "linkify_tweet_text falls back to display_url when expanded_url is nil" do
+    text = "Check https://t.co/nil"
+    entities_urls = [{
+      "url" => "https://t.co/nil",
+      "expanded_url" => nil,
+      "display_url" => "example.com/some/pa…"
+    }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    # Should use display_url as fallback (protocol already stripped by X API)
+    assert_includes result, "example.com/some/pa…"
+  end
+
+  test "linkify_tweet_text truncates display URL at 100 chars" do
+    long_path = "a" * 120
+    text = "Link https://t.co/abc"
+    entities_urls = [{
+      "url" => "https://t.co/abc",
+      "expanded_url" => "https://example.com/#{long_path}",
+      "display_url" => "example.com/aaa…"
+    }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    # href should have the full URL (for clicking)
+    assert_includes result, "href=\"https://example.com/#{long_path}\""
+    # Displayed text (between > and </a>) should be truncated with ellipsis
+    assert_includes result, "\u2026</a>"
+    # Displayed text should NOT contain the full 120-char path
+    display_text = result.match(/>([^<]+)<\/a>/)[1]
+    assert_operator display_text.length, :<=, 101  # 100 chars + ellipsis
+  end
 end

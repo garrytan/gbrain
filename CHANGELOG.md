@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Phase 2 XPost expansion** — Recovery now covers all 5 stuck processing steps (`ingesting`, `parallel_io`, `checking_completeness`, `evaluating`, `generating`) via `XPost::STUCK_PROCESSING_STEPS`. Linked Post check also expanded to all stuck statuses.
 - **GeneratePostFromBundleJob ensure block** — Added safety net that resets stuck posts when the job exits abnormally (OOM, timeout). Uses `has_content` check to preserve generated content.
 - **Admin page auto-gen fallback** — `clear_stale_async_job!` now handles posts without `async_job_started_at` via atomic WHERE, preventing TOCTOU races.
+- **Empty wrapper quote tweet unwrapping** — Quote tweets with no original commentary (just a t.co link or blank wrapper) are now unwrapped at both the post generation and rendering layers. The prompt builder replaces empty wrappers with the inner quoted tweet's ContentSource, and the renderer re-renders as a full card if one slips through.
+- **Link display text truncation** — Tweet card links now show up to 100 characters of the expanded URL (protocol and `www.` stripped) instead of X API's pre-truncated ~30-character `display_url`.
+- **Link display fallback chain** — When `expanded_url` is missing from X API entities, the display now correctly falls back to `display_url` instead of showing raw t.co URLs.
 
 ## [1.19.1.0] - 2026-03-10
 

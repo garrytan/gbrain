@@ -829,6 +829,14 @@ class PostPromptBuilder
     tweets = tweets.reject { |t| t.raw_content.to_s.start_with?("RT @") }
     return "[]" if tweets.empty?
 
+    # Unwrap empty quote tweets: if a quote tweet's own text is just a t.co URL or blank
+    # (no original commentary), replace it with the inner quoted tweet's ContentSource.
+    # This prevents the LLM from embedding a meaningless wrapper tweet.
+    tweets = tweets.map { |t| unwrap_empty_quote_tweet(t) }
+    tweets.compact!
+    tweets.uniq!(&:source_url)
+    return "[]" if tweets.empty?
+
     tweets_data = tweets.map do |tweet|
       username = tweet.metadata&.dig("author_username") || "unknown"
       full_text = tweet.raw_content.to_s
@@ -865,6 +873,27 @@ class PostPromptBuilder
     end
 
     JSON.pretty_generate(tweets_data)
+  end
+
+  # Detect empty wrapper quote tweets and replace with the inner quoted tweet.
+  # A quote tweet is "empty" when its own text (before the [Quoting @...] block)
+  # is just a t.co URL or blank — the author added no original commentary.
+  def unwrap_empty_quote_tweet(tweet)
+    refs = tweet.metadata&.dig("referenced_tweets")
+    return tweet unless refs&.any? { |r| r["type"] == "quoted" }
+
+    # Strip the [Quoting @...] block to get the wrapper's own text
+    main_text = tweet.raw_content.to_s.sub(TweetEmbedRenderer::QUOTE_TWEET_PATTERN, "").strip
+    # Remove any t.co URLs — if nothing meaningful remains, it's an empty wrapper
+    without_tco = main_text.gsub(%r{https?://t\.co/\S+}, "").strip
+    return tweet if without_tco.present?
+
+    # Find the quoted tweet's ContentSource
+    quoted_id = refs.find { |r| r["type"] == "quoted" }&.dig("id")
+    return tweet unless quoted_id
+
+    quoted_cs = ContentSource.where("metadata->>'tweet_id' = ?", quoted_id).first
+    quoted_cs || tweet
   end
 
   def format_available_links

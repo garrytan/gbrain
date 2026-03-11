@@ -121,6 +121,25 @@ class TweetEmbedRenderer
       # Split text into main body and optional quote tweet
       main_text, quote_html = extract_quote_tweet(text.to_s, tweet_data: tweet_data)
 
+      # Unwrap empty quote tweets: if the wrapper text is just a t.co URL or blank,
+      # re-render the inner quoted tweet as a full card (the wrapper adds no value).
+      stripped_main = main_text.strip.gsub(%r{https?://t\.co/\S+}, "").strip
+      if stripped_main.blank? && quote_html.present?
+        refs = tweet_data[:referenced_tweets] || []
+        quoted_ref = refs.find { |r| r["type"] == "quoted" }
+        if quoted_ref
+          quoted_username = text.to_s.match(QUOTE_TWEET_PATTERN)&.[](1)
+          quoted_tweet_id = quoted_ref["id"]
+          inner_data = find_cached_tweet(quoted_tweet_id)
+          if inner_data
+            inner_url = "https://x.com/#{inner_data[:author_username] || quoted_username}/status/#{quoted_tweet_id}"
+            inner_text = inner_data[:text].to_s
+            return render_tweet_aside(inner_text, inner_data, inner_url)
+          end
+        end
+        return quote_html
+      end
+
       # Linkify: expand t.co URLs and @mentions using entities data
       quote_tco = find_quote_tweet_tco(tweet_data)
       linkified_text = linkify_tweet_text(
@@ -311,7 +330,13 @@ class TweetEmbedRenderer
         end
 
         expanded = entity["expanded_url"] || tco_url
-        display = entity["display_url"] || expanded
+        # X API's display_url is truncated to ~25-35 chars. Use expanded URL
+        # with protocol stripped, truncated at 100 chars for better readability.
+        display = (entity["expanded_url"].presence || entity["display_url"] || tco_url)
+                    .sub(%r{\Ahttps?://}, "")
+                    .sub(/\Awww\./, "")
+                    .sub(%r{/\z}, "")
+        display = display[0...100] + "\u2026" if display.length > 100
         escaped_expanded = ERB::Util.html_escape(expanded)
         escaped_display = ERB::Util.html_escape(display)
 
