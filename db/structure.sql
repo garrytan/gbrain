@@ -544,7 +544,8 @@ CREATE TABLE public.applicant_screenings (
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     admin_summary text,
-    web_search_results jsonb
+    web_search_results jsonb,
+    score_history jsonb DEFAULT '[]'::jsonb
 );
 
 
@@ -2599,7 +2600,13 @@ CREATE TABLE public.memberships (
     civic_issues_selected jsonb DEFAULT '[]'::jsonb,
     civic_engagement_selected jsonb DEFAULT '[]'::jsonb,
     skipped_at timestamp(6) without time zone,
-    approved_by_id bigint
+    approved_by_id bigint,
+    outreach_step character varying,
+    outreach_conversation_id bigint,
+    ping_sent_at timestamp(6) without time zone,
+    extracted_profile_data jsonb DEFAULT '{}'::jsonb,
+    shared_personal_example boolean DEFAULT false NOT NULL,
+    membership_version integer DEFAULT 1 NOT NULL
 );
 
 
@@ -3937,7 +3944,9 @@ CREATE TABLE public.user_emails (
     retry_count integer DEFAULT 0 NOT NULL,
     edited_by_id bigint,
     event_invitation_id bigint,
-    event_email_run_id bigint
+    event_email_run_id bigint,
+    outreach_step character varying,
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 
@@ -7855,6 +7864,20 @@ CREATE INDEX index_memberships_on_approved_by_id ON public.memberships USING btr
 
 
 --
+-- Name: index_memberships_on_outreach_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_memberships_on_outreach_conversation_id ON public.memberships USING btree (outreach_conversation_id);
+
+
+--
+-- Name: index_memberships_on_outreach_step; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_memberships_on_outreach_step ON public.memberships USING btree (outreach_step);
+
+
+--
 -- Name: index_memberships_on_status; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8790,6 +8813,13 @@ CREATE INDEX index_user_emails_on_sent_message_id ON public.user_emails USING bt
 --
 
 CREATE INDEX index_user_emails_on_user_id ON public.user_emails USING btree (user_id);
+
+
+--
+-- Name: index_user_emails_on_user_id_and_email_type_and_outreach_step; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_user_emails_on_user_id_and_email_type_and_outreach_step ON public.user_emails USING btree (user_id, email_type, outreach_step);
 
 
 --
@@ -10815,10 +10845,18 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260312194913'),
+('20260312082345'),
+('20260312022157'),
 ('20260311120001'),
 ('20260311120000'),
+('20260311095328'),
+('20260311062958'),
 ('20260311020000'),
 ('20260311011449'),
+('20260311000103'),
+('20260311000102'),
+('20260311000101'),
+('20260311000056'),
 ('20260310160000'),
 ('20260310100000'),
 ('20260310055208'),
