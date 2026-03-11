@@ -156,6 +156,30 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
     assert_nil post.async_job_started_at
   end
 
+  test "recover_run with content enqueues featured image generation" do
+    post = Post.create!(
+      title: "Content Post",
+      author: @admin,
+      status: "draft",
+      generation_status: "phase_2_write",
+      structured_content: { "body" => "Full article content here" }
+    )
+
+    run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      post: post,
+      job_type: "PostReingestJob"
+    )
+    run.update_columns(started_at: 1.hour.ago, updated_at: 30.minutes.ago)
+
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [post.id]) do
+      @service.detect_and_recover!
+    end
+
+    post.reload
+    assert_equal "generated", post.generation_status
+  end
+
   # ─── No-op ───────────────────────────────────────────────────
 
   test "returns zeros when nothing is stuck" do
@@ -469,6 +493,70 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
 
     xpost.reload
     assert_equal "failed", xpost.processing_step
+  end
+
+  test "recovers stuck XPost with orphaned post via bundle and enqueues image gen" do
+    root_source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/test/status/orphan_repair_#{SecureRandom.hex(4)}",
+      title: "Orphan repair test",
+      raw_content: "test"
+    )
+    bundle = ContentBundle.create!(
+      bundle_type: "thread",
+      root_content_source: root_source,
+      post_worthy: true,
+      worthiness_evaluated_at: Time.current
+    )
+    # Post was created by ProcessJob but xpost was never linked
+    post = Post.create!(
+      title: "Orphaned Post",
+      author: @admin,
+      status: "draft",
+      generation_status: "generated",
+      content_bundle: bundle,
+      structured_content: { "body" => "Generated content" }
+    )
+    xpost = XPost.create!(
+      tweet_id: "orphan_repair_#{SecureRandom.hex(4)}",
+      author_username: "test",
+      text: "Orphan tweet",
+      tweeted_at: 4.hours.ago,
+      processing_step: "generating",
+      processing_attempted_at: 3.hours.ago,
+      post_id: nil,
+      content_bundle: bundle
+    )
+
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [post.id]) do
+      results = @service.detect_and_recover!
+      assert_equal 1, results[:xposts_recovered]
+    end
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+    assert_equal post.id, xpost.post_id, "xpost.post_id should be repaired via bundle lookup"
+  end
+
+  test "recovers stuck XPost with no post_id and no bundle gracefully" do
+    xpost = XPost.create!(
+      tweet_id: "no_bundle_#{SecureRandom.hex(4)}",
+      author_username: "test",
+      text: "No bundle tweet",
+      tweeted_at: 4.hours.ago,
+      processing_step: "generating",
+      processing_attempted_at: 3.hours.ago,
+      post_id: nil,
+      content_bundle_id: nil
+    )
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:xposts_recovered]
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+    assert_nil xpost.post_id
   end
 
   test "skips XPost at generating less than 2 hours old" do

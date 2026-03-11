@@ -288,6 +288,115 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_nothing_raised { @harness.send(:attach_featured_image, @post, 999999999) }
   end
 
+  test "attach_featured_image rejects media from different bundle" do
+    # Create a media record in a different bundle
+    other_source = ContentSource.create!(
+      source_type: :article,
+      source_url: "https://example.com/other-article-#{SecureRandom.hex(4)}",
+      title: "Other article",
+      raw_content: "content"
+    )
+    other_bundle = ContentBundle.create!(
+      bundle_type: "thread",
+      root_content_source: other_source,
+      post_worthy: true,
+      worthiness_evaluated_at: Time.current
+    )
+    other_bundle.content_bundle_items.create!(
+      content_source: other_source,
+      role: :linked_article,
+      position: 1
+    )
+    other_media = other_source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete
+    )
+    # Attach a file so displayable_as_image? returns true
+    other_media.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Post belongs to a different bundle
+    post = Post.create!(
+      title: "Test Post",
+      author: users(:admin_user),
+      status: :draft,
+      content_bundle: @bundle
+    )
+
+    @harness.send(:attach_featured_image, post, other_media.id)
+
+    assert_nil post.featured_content_media_id, "Should not attach media from a different bundle"
+  end
+
+  test "attach_featured_image accepts media from same bundle" do
+    # Create a media in the test bundle
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/test/status/same_bundle_#{SecureRandom.hex(4)}",
+      title: "Same bundle source",
+      raw_content: "test"
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: source,
+      role: :root,
+      position: 1
+    )
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete
+    )
+    media.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    post = Post.create!(
+      title: "Test Post",
+      author: users(:admin_user),
+      status: :draft,
+      content_bundle: @bundle
+    )
+
+    @harness.send(:attach_featured_image, post, media.id)
+
+    assert_equal media.id, post.featured_content_media_id, "Should attach media from same bundle"
+  end
+
+  test "attach_featured_image bypasses bundle validation when post has no bundle" do
+    # Create a media record (not in any bundle)
+    source = ContentSource.create!(
+      source_type: :uploaded_image,
+      source_url: "uploaded://#{SecureRandom.uuid}",
+      title: "Uploaded image",
+      raw_content: "content"
+    )
+    media = source.content_media.create!(
+      media_type: :photo,
+      processing_status: :complete
+    )
+    media.file.attach(
+      io: StringIO.new("fake image data"),
+      filename: "test.jpg",
+      content_type: "image/jpeg"
+    )
+
+    # Post with no bundle (manual post)
+    post = Post.create!(
+      title: "Manual Post",
+      author: users(:admin_user),
+      status: :draft,
+      content_bundle: nil
+    )
+
+    @harness.send(:attach_featured_image, post, media.id)
+
+    assert_equal media.id, post.featured_content_media_id, "Should attach without bundle validation for manual posts"
+  end
+
   # ─────────────────────────────────────────────────────────
   # save_channel_classifications
   # ─────────────────────────────────────────────────────────

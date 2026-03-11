@@ -310,9 +310,10 @@ class ProcessJob < ApplicationJob
     if bundle.post.present?
       post = bundle.post
       if post.generation_status_generated? || post.generation_status_edited?
-        # Success states - mark complete
+        # Success states - mark complete and ensure featured image generation ran
         @xpost.update!(processing_step: :complete, post_id: post.id, post_generated_at: Time.current)
         ilog "Post already exists: Post##{post.id}"
+        post.enqueue_featured_image_generation
         return
       elsif post.generation_status_failed?
         # Failed state - look up actual error for xpost record, then return.

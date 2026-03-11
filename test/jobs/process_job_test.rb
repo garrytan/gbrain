@@ -221,7 +221,9 @@ class ProcessJobTest < ActiveSupport::TestCase
       generation_status: :generated
     )
 
-    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [generated_post.id]) do
+      ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+    end
 
     xpost.reload
     assert_equal "complete", xpost.processing_step
@@ -252,7 +254,9 @@ class ProcessJobTest < ActiveSupport::TestCase
       generation_status: :edited
     )
 
-    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+    assert_enqueued_with(job: GenerateFeaturedImageJob, args: [edited_post.id]) do
+      ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+    end
 
     xpost.reload
     assert_equal "complete", xpost.processing_step

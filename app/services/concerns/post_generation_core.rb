@@ -990,6 +990,18 @@ module PostGenerationCore
       return
     end
 
+    # Validate media belongs to this post's bundle (prevents LLM-hallucinated IDs from other bundles)
+    if post.content_bundle_id.present? && source_media.content_source_id.present?
+      in_bundle = ContentBundleItem.exists?(
+        content_bundle_id: post.content_bundle_id,
+        content_source_id: source_media.content_source_id
+      )
+      unless in_bundle
+        log_warn "Featured media ID #{media_id} (source ##{source_media.content_source_id}) not in bundle ##{post.content_bundle_id} — skipping hallucinated ID"
+        return
+      end
+    end
+
     # Set the FK directly - no longer copying blobs
     post.featured_content_media = source_media
     log_info "Set featured_content_media to ContentMedia##{media_id}"

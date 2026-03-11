@@ -6,11 +6,14 @@
 #   ├── Phase 1: Stale ProcessingRuns
 #   │   └── running > 45min + no activity > 15min → timeout! + reset post
 #   │       └── Bundle fallback: if run.post nil, finds post via content_bundle
+#   │       └─► If post has content → set "generated" + enqueue featured image gen
 #   │
 #   ├── Phase 2: Stuck XPosts
 #   │   └── processing_step IN STUCK_PROCESSING_STEPS AND processing_attempted_at < 2h
-#   │       ├─► Reset xpost → processing_step: "failed"
-#   │       └─► Reset linked Post if gen IN STUCK_GENERATION_STATUSES AND no async_job_started_at
+#   │       ├─► Find post via xpost.post_id OR xpost.content_bundle.post (orphan repair)
+#   │       ├─► Reset xpost → processing_step: "failed" (+ repair post_id if orphaned)
+#   │       ├─► Reset linked Post if gen IN STUCK_GENERATION_STATUSES AND no async_job_started_at
+#   │       └─► Enqueue featured image gen if post is "generated"/"edited"
 #   │
 #   ├── Phase 3: Stuck Posts (any processing status)
 #   │   └── generation_status IN STUCK_GENERATION_STATUSES AND updated_at < 2h
@@ -78,6 +81,8 @@ class StaleRunCleanupService
       async_job_started_at: nil
     )
 
+    post.enqueue_featured_image_generation if has_content
+
     Sentry.capture_message(
       "StaleRunCleanupService recovered stuck run",
       level: :warning,
@@ -95,27 +100,43 @@ class StaleRunCleanupService
   # These fell through all safety nets — the ProcessJob either crashed (OOM, deploy)
   # or the rescue block failed (DB connection lost during error handling).
   # Resetting to "failed" feeds into retry_failed_posts! on the next cycle.
+  # Also repairs orphaned posts: if ProcessJob crashed after creating the post but
+  # before updating xpost.post_id, we find the post via the bundle and re-link it.
   def recover_stuck_xposts!
     stuck = XPost.where(processing_step: XPost::STUCK_PROCESSING_STEPS)
       .where("processing_attempted_at < ?", STUCK_GENERATING_THRESHOLD.ago)
 
     count = 0
     stuck.find_each do |xpost|
-      xpost.update!(
+      # Find the linked Post — either via direct FK or via bundle (orphan repair)
+      post = if xpost.post_id.present?
+        Post.find_by(id: xpost.post_id)
+      elsif xpost.content_bundle_id.present?
+        ContentBundle.find_by(id: xpost.content_bundle_id)&.post
+      end
+
+      # Merge failure mark + linkage repair into single update
+      xpost_attrs = {
         processing_step: "failed",
         processing_error: "Stuck in #{xpost.processing_step} — auto-recovered by StaleRunCleanupService"
-      )
+      }
+      xpost_attrs[:post_id] = post.id if post && xpost.post_id != post.id
+      xpost.update!(xpost_attrs)
 
-      # Also reset the linked Post if it's stuck in a processing status without an active admin job
-      post = xpost.post_id.present? ? Post.find_by(id: xpost.post_id) : nil
-      if post && Post::STUCK_GENERATION_STATUSES.include?(post.generation_status) && post.async_job_started_at.nil?
-        post.update!(generation_status: "failed", async_job_type: nil)
+      # Handle the linked post's state
+      if post
+        if Post::STUCK_GENERATION_STATUSES.include?(post.generation_status) && post.async_job_started_at.nil?
+          post.update!(generation_status: "failed", async_job_type: nil)
+        elsif %w[generated edited].include?(post.generation_status)
+          post.enqueue_featured_image_generation
+        end
       end
 
       Sentry.capture_message(
         "StaleRunCleanupService recovered stuck XPost",
         level: :warning,
-        extra: { xpost_id: xpost.id, post_id: xpost.post_id,
+        extra: { xpost_id: xpost.id, post_id: post&.id || xpost.post_id,
+                 repaired_linkage: post.present? && xpost.post_id_previously_was.nil?,
                  processing_attempted_at: xpost.processing_attempted_at&.iso8601 }
       )
       count += 1
