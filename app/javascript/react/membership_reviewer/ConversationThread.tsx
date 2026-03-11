@@ -5,15 +5,16 @@ interface ConversationThreadProps {
   messages: OutreachThreadMessage[];
 }
 
-const STEP_LABELS: Record<string, string> = {
-  step_1: 'Step 1',
-  step_2: 'Step 2',
-  step_2b: 'Step 2b',
-  accept: 'Accept',
-  reject: 'Reject',
-  ping: 'Ping',
-  reply: 'Reply',
-};
+/** Dynamic step label: step_N → "Email N", legacy step_2b → "Email 3" */
+function stepLabel(step: string | null | undefined): string {
+  if (!step) return '';
+  if (step === 'step_2b') return 'Email 3';
+  const match = step.match(/^step_(\d+)$/);
+  if (match) return `Email ${match[1]}`;
+  // Special steps
+  const specials: Record<string, string> = { accept: 'Accept', reject: 'Reject', reply: 'Reply' };
+  return specials[step] || step;
+}
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -54,7 +55,7 @@ export function ConversationThread({ messages }: ConversationThreadProps) {
             <div className="flex items-center gap-2 mb-1 text-xs text-gray-500">
               {msg.type === 'outbound' && msg.step && (
                 <span className="bg-gray-200 text-gray-600 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase">
-                  {STEP_LABELS[msg.step] || msg.step}
+                  {stepLabel(msg.step)}
                 </span>
               )}
               {msg.type === 'inbound' && msg.from && (

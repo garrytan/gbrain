@@ -38,12 +38,13 @@ export interface OutreachDraftByStep {
   final_subject: string | null;
   final_body: string | null;
   sent_at: string | null;
+  metadata?: Record<string, string> | null;
 }
 
 export interface OutreachData {
   step: string | null;
   conversation_id: number | null;
-  ping_sent_at: string | null;
+  shared_personal_example: boolean;
   extracted_profile_data: Record<string, { value: string; confidence: string; extracted_at: string }> | null;
   score_history: ScoreHistoryEntry[] | null;
   conversation_thread: OutreachThreadMessage[];

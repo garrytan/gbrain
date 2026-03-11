@@ -1,7 +1,11 @@
 import React from 'react';
 import type { OutreachDraftByStep, OutreachThreadMessage, ScoreHistoryEntry } from './OutreachTypes';
 
-// ─── Tab State Machine ──────────────────────────────────────────
+// ─── Tab State Machine (Dynamic) ──────────────────────────────
+//
+// Tabs are derived from conversation data, not hardcoded.
+// For each step_N with a draft or sent email → "Email N" tab.
+// "Next" tab → generates the next step. "Decision" tab → always last.
 //
 //   DISABLED  ──(prev step sent)──▶  AVAILABLE
 //   AVAILABLE ──(generate clicked)──▶ GENERATING
@@ -17,40 +21,61 @@ import type { OutreachDraftByStep, OutreachThreadMessage, ScoreHistoryEntry } fr
 //   generating: amber pulse
 //   sent:      green check
 //   waiting:   amber pulse dot
-//   has_reply: orange dot
+//   has_reply: orange dot + quality indicator (green/yellow/red)
 //   active:    slate-700 + bottom border
 
-export type TabKey = 'new' | 'step_1' | 'step_2' | 'step_3' | 'decision';
+export type TabKey = string;
 
 export type TabState = 'disabled' | 'available' | 'generating' | 'has_draft' | 'sent' | 'waiting' | 'has_reply';
+
+export type ReplyQuality = 'good' | 'fair' | 'thin' | null;
 
 export interface TabDefinition {
   key: TabKey;
   label: string;
-  generatesStep: string | null; // the outreach step this tab's editor generates
+  generatesStep: string | null;
   state: TabState;
   scoreDelta: number | null;
+  replyQuality: ReplyQuality;
 }
 
-const TAB_DEFS: { key: TabKey; label: string; generatesStep: string | null }[] = [
-  { key: 'new', label: 'New', generatesStep: 'step_1' },
-  { key: 'step_1', label: 'Step 1', generatesStep: 'step_2' },
-  { key: 'step_2', label: 'Step 2', generatesStep: 'step_2b' },
-  { key: 'step_3', label: 'Step 3', generatesStep: 'reply' },
-  { key: 'decision', label: 'Decision', generatesStep: null },
-];
+/**
+ * Parse step string to number. Handles legacy step_2b → 3.
+ */
+function stepToNumber(step: string): number {
+  if (step === 'step_2b') return 3;
+  const match = step.match(/^step_(\d+)$/);
+  return match ? parseInt(match[1], 10) : 0;
+}
 
-// Maps tab key to the step whose sent status enables this tab
-const TAB_REQUIRES_SENT: Record<TabKey, string | null> = {
-  new: null, // always available
-  step_1: 'step_1', // available after step_1 sent
-  step_2: 'step_2', // available after step_2 sent
-  step_3: 'step_2b', // available after step_2b sent
-  decision: null, // always available
-};
+/**
+ * Assess reply quality based on word count.
+ * Green (good): >100 words, Yellow (fair): 50-100, Red (thin): <50
+ */
+function assessReplyQuality(body: string | null): ReplyQuality {
+  if (!body) return 'thin';
+  const words = body.trim().split(/\s+/).filter(w => w.length > 0).length;
+  if (words > 100) return 'good';
+  if (words >= 50) return 'fair';
+  return 'thin';
+}
+
+/**
+ * Get the next step string given existing drafts/sent emails.
+ */
+export function getNextStep(drafts: OutreachDraftByStep[]): string {
+  let maxStep = 0;
+  for (const d of drafts) {
+    if (!d.step) continue;
+    const n = stepToNumber(d.step);
+    if (n > maxStep) maxStep = n;
+  }
+  return `step_${maxStep + 1}`;
+}
 
 /**
  * Derive tab states from outreach data.
+ * Tabs are dynamic: one per step with a draft/sent email, plus "Next" and "Decision".
  */
 export function deriveTabStates(
   drafts: OutreachDraftByStep[],
@@ -63,6 +88,14 @@ export function deriveTabStates(
     if (d.step) draftByStep[d.step] = d;
   }
 
+  // Collect all step numbers that have drafts/sent emails
+  const stepNumbers = new Set<number>();
+  for (const d of drafts) {
+    if (!d.step) continue;
+    const n = stepToNumber(d.step);
+    if (n > 0) stepNumbers.add(n);
+  }
+
   // Build lookup: which steps have been sent
   const sentSteps = new Set<string>();
   for (const d of drafts) {
@@ -72,16 +105,13 @@ export function deriveTabStates(
   }
 
   // Find replies after each outbound step
-  const outboundByStep: Record<string, OutreachThreadMessage> = {};
   const repliesAfterStep: Record<string, OutreachThreadMessage> = {};
   let lastOutboundStep: string | null = null;
 
   for (const msg of thread) {
     if (msg.type === 'outbound' && msg.step) {
-      outboundByStep[msg.step] = msg;
       lastOutboundStep = msg.step;
     } else if (msg.type === 'inbound' && lastOutboundStep) {
-      // First reply after each outbound step
       if (!repliesAfterStep[lastOutboundStep]) {
         repliesAfterStep[lastOutboundStep] = msg;
       }
@@ -98,56 +128,107 @@ export function deriveTabStates(
     }
   }
 
-  return TAB_DEFS.map(({ key, label, generatesStep }) => {
-    let state: TabState = 'available';
+  const tabs: TabDefinition[] = [];
+  const sortedSteps = Array.from(stepNumbers).sort((a, b) => a - b);
 
-    if (key === 'new') {
-      // New tab: check if step_1 draft exists
-      const draft = draftByStep['step_1'];
+  // "New" tab if no steps exist, or "Email N" tabs for each existing step
+  if (sortedSteps.length === 0) {
+    // No outreach yet — show "New" tab
+    tabs.push({
+      key: 'new',
+      label: 'New',
+      generatesStep: 'step_1',
+      state: draftByStep['step_1']
+        ? (draftByStep['step_1'].status === 'generating' ? 'generating'
+          : draftByStep['step_1'].status === 'generated' ? 'has_draft'
+          : 'available')
+        : 'available',
+      scoreDelta: null,
+      replyQuality: null,
+    });
+  } else {
+    for (const n of sortedSteps) {
+      const stepKey = `step_${n}`;
+      // Legacy: step_2b mapped to step 3 by stepToNumber
+      const actualStep = Object.keys(draftByStep).find(s => stepToNumber(s) === n) || stepKey;
+      const draft = draftByStep[actualStep];
+
+      let state: TabState = 'available';
+
       if (draft) {
         if (draft.status === 'generating') state = 'generating';
         else if (draft.status === 'generated') state = 'has_draft';
-        else if (draft.status === 'sent' || draft.status === 'approved' || draft.status === 'sending') state = 'sent';
-      }
-    } else if (key === 'decision') {
-      state = 'available'; // always available
-    } else {
-      // Step tabs: step_1, step_2, step_3
-      const requiresSent = TAB_REQUIRES_SENT[key];
-
-      // Check if prerequisite step was sent
-      if (requiresSent && !sentSteps.has(requiresSent)) {
-        state = 'disabled';
-      } else {
-        // This tab's step has been sent, check for reply
-        if (requiresSent && repliesAfterStep[requiresSent]) {
-          state = 'has_reply';
-        } else if (requiresSent && sentSteps.has(requiresSent)) {
-          state = 'waiting';
-        }
-
-        // Override with draft state if there's a draft for the next step
-        if (generatesStep) {
-          const nextDraft = draftByStep[generatesStep];
-          if (nextDraft) {
-            if (nextDraft.status === 'generating') state = 'generating';
-            else if (nextDraft.status === 'generated') state = 'has_draft';
-            else if (nextDraft.status === 'sent' || nextDraft.status === 'approved' || nextDraft.status === 'sending') state = 'sent';
+        else if (['sent', 'approved', 'sending'].includes(draft.status)) {
+          // Check for reply
+          if (repliesAfterStep[actualStep]) {
+            state = 'has_reply';
+          } else {
+            state = 'waiting';
           }
         }
       }
+
+      // Reply quality
+      const reply = repliesAfterStep[actualStep];
+      const replyQuality = reply ? assessReplyQuality(reply.body) : null;
+
+      // Score delta — check both step key formats
+      const scoreDelta = scoreDeltas[stepKey] ?? scoreDeltas[actualStep] ?? null;
+
+      tabs.push({
+        key: stepKey,
+        label: `Email ${n}`,
+        generatesStep: actualStep, // This tab edits/sends step_N
+        state,
+        scoreDelta,
+        replyQuality,
+      });
+    }
+  }
+
+  // "Next" tab: always present when there are existing steps with the last one sent+replied
+  const maxStep = sortedSteps.length > 0 ? sortedSteps[sortedSteps.length - 1] : 0;
+  if (maxStep > 0) {
+    const nextStepKey = `step_${maxStep + 1}`;
+    const nextDraft = draftByStep[nextStepKey];
+    let nextState: TabState = 'available';
+
+    // Disable if last step hasn't been sent yet
+    const lastStepKey = `step_${maxStep}`;
+    const lastActualStep = Object.keys(draftByStep).find(s => stepToNumber(s) === maxStep) || lastStepKey;
+    if (!sentSteps.has(lastActualStep)) {
+      nextState = 'disabled';
+    } else if (nextDraft) {
+      if (nextDraft.status === 'generating') nextState = 'generating';
+      else if (nextDraft.status === 'generated') nextState = 'has_draft';
     }
 
-    // Score delta for this tab
-    const scoreDelta = key === 'new' ? null : (scoreDeltas[key] ?? null);
+    tabs.push({
+      key: 'next',
+      label: 'Next',
+      generatesStep: nextStepKey,
+      state: nextState,
+      scoreDelta: null,
+      replyQuality: null,
+    });
+  }
 
-    return { key, label, generatesStep, state, scoreDelta };
+  // Decision tab: always last
+  tabs.push({
+    key: 'decision',
+    label: 'Decision',
+    generatesStep: null,
+    state: 'available',
+    scoreDelta: null,
+    replyQuality: null,
   });
+
+  return tabs;
 }
 
 /**
  * Suggest which tab to auto-select on applicant load.
- * Priority: pending draft > unread reply > furthest reached > 'new'
+ * Priority: pending draft > unread reply > furthest reached > 'new'/'next'
  */
 export function suggestActiveTab(tabs: TabDefinition[]): TabKey {
   // 1. Tab with a generated draft waiting for review
@@ -162,11 +243,11 @@ export function suggestActiveTab(tabs: TabDefinition[]): TabKey {
   const generating = tabs.find(t => t.state === 'generating');
   if (generating) return generating.key;
 
-  // 4. Furthest reached tab (last non-disabled)
-  const reachable = tabs.filter(t => t.state !== 'disabled');
+  // 4. Furthest reached tab (last non-disabled, excluding decision)
+  const reachable = tabs.filter(t => t.state !== 'disabled' && t.key !== 'decision');
   if (reachable.length > 0) return reachable[reachable.length - 1].key;
 
-  return 'new';
+  return tabs[0]?.key || 'new';
 }
 
 interface OutreachTabBarProps {
@@ -175,7 +256,13 @@ interface OutreachTabBarProps {
   onTabChange: (tab: TabKey) => void;
 }
 
-function TabIndicator({ state }: { state: TabState }) {
+const QUALITY_COLORS: Record<string, string> = {
+  good: 'bg-emerald-500',
+  fair: 'bg-amber-500',
+  thin: 'bg-red-500',
+};
+
+function TabIndicator({ state, replyQuality }: { state: TabState; replyQuality: ReplyQuality }) {
   switch (state) {
     case 'has_draft':
       return <span className="w-1.5 h-1.5 rounded-full bg-blue-500 inline-block" />;
@@ -186,7 +273,14 @@ function TabIndicator({ state }: { state: TabState }) {
     case 'waiting':
       return <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse inline-block" />;
     case 'has_reply':
-      return <span className="w-1.5 h-1.5 rounded-full bg-orange-500 inline-block" />;
+      return (
+        <span className="flex items-center gap-0.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-orange-500 inline-block" />
+          {replyQuality && (
+            <span className={`w-1 h-1 rounded-full ${QUALITY_COLORS[replyQuality]} inline-block`} />
+          )}
+        </span>
+      );
     default:
       return null;
   }
@@ -195,9 +289,11 @@ function TabIndicator({ state }: { state: TabState }) {
 export function OutreachTabBar({ tabs, activeTab, onTabChange }: OutreachTabBarProps) {
   return (
     <div className="flex border-b border-[var(--fog-dark,#d1d5db)] bg-white px-2 shrink-0">
-      {tabs.map((tab) => {
+      {tabs.map((tab, idx) => {
         const isActive = tab.key === activeTab;
         const isDisabled = tab.state === 'disabled';
+        // Show keyboard shortcut hint (1-indexed)
+        const shortcutNum = idx + 1;
 
         return (
           <button
@@ -213,9 +309,10 @@ export function OutreachTabBar({ tabs, activeTab, onTabChange }: OutreachTabBarP
                   ? 'text-gray-300 border-b-transparent cursor-default'
                   : 'text-gray-500 border-b-transparent cursor-pointer hover:text-gray-700',
             ].join(' ')}
+            title={`${tab.label} (${shortcutNum})`}
           >
             {tab.label}
-            <TabIndicator state={isDisabled ? 'disabled' : tab.state} />
+            <TabIndicator state={isDisabled ? 'disabled' : tab.state} replyQuality={tab.replyQuality} />
             {tab.scoreDelta !== null && tab.scoreDelta !== 0 && (
               <span className={`text-[10px] font-semibold ${tab.scoreDelta > 0 ? 'text-emerald-600' : 'text-red-500'}`}>
                 {tab.scoreDelta > 0 ? '+' : ''}{tab.scoreDelta}

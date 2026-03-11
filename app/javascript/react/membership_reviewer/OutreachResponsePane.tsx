@@ -25,14 +25,16 @@ function formatDate(iso: string): string {
     ' ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 }
 
-// Step label for the outbound message that precedes the current tab
-const PREV_STEP_MAP: Record<TabKey, string | null> = {
-  new: null,
-  step_1: 'step_1',
-  step_2: 'step_2',
-  step_3: 'step_2b',
-  decision: null,
-};
+/**
+ * Parse step key to the step whose sent message this tab shows.
+ * "step_N" tab shows the step_N outbound + reply after it.
+ * "new" and "decision" show no step.
+ */
+function getStepForTab(activeTab: TabKey): string | null {
+  const match = activeTab.match(/^step_(\d+)$/);
+  if (match) return activeTab;
+  return null;
+}
 
 // ─── Component ─────────────────────────────────────────────────
 
@@ -42,15 +44,13 @@ interface OutreachResponsePaneProps {
   membership: MembershipData;
   thread: OutreachThreadMessage[];
   scoreHistory: ScoreHistoryEntry[] | null;
-  pingSentAt: string | null;
-  onPing: () => void;
   onSimulateReply?: (body: string) => void;
   loadingAction: string | null;
   isDev?: boolean;
 }
 
 export function OutreachResponsePane({
-  activeTab, tabState: _tabState, membership, thread, scoreHistory, pingSentAt, onPing, onSimulateReply, loadingAction, isDev,
+  activeTab, tabState: _tabState, membership, thread, scoreHistory, onSimulateReply, loadingAction, isDev,
 }: OutreachResponsePaneProps) {
   const [showThread, setShowThread] = useState(false);
   const [showSimReply, setShowSimReply] = useState(false);
@@ -101,7 +101,7 @@ export function OutreachResponsePane({
         {membership.social_connections.length > 0 && (
           <div className="mt-3">
             <SocialProfileCard
-              snapshot={membership.outreach?.extracted_profile_data ? extractProfileSnapshot(membership.outreach.extracted_profile_data) : null}
+              snapshot={null}
               socialConnections={membership.social_connections}
             />
           </div>
@@ -153,7 +153,7 @@ export function OutreachResponsePane({
   }
 
   // ── Step tabs: show reply or waiting state ──
-  const prevStep = PREV_STEP_MAP[activeTab];
+  const prevStep = getStepForTab(activeTab);
   if (!prevStep) return null;
 
   // Find the outbound message for this step and subsequent reply
@@ -182,7 +182,6 @@ export function OutreachResponsePane({
   const stepScoreDelta = scoreHistory?.find(h => h.trigger === activeTab);
 
   if (reply) {
-    // Has reply: show reply text + score delta + time since
     return (
       <div className="px-4 py-3 border-b border-gray-200 bg-gray-50/50 max-h-[300px] overflow-y-auto">
         <div className="flex items-center gap-2 mb-2">
@@ -219,7 +218,7 @@ export function OutreachResponsePane({
   }
 
   if (lastOutbound) {
-    // Sent, no reply yet: show waiting state + ping
+    // Sent, no reply yet: show waiting state + simulate reply (dev only)
     return (
       <div className="px-4 py-3 border-b border-gray-200 bg-amber-50/50">
         <div className="flex items-center gap-2">
@@ -227,22 +226,7 @@ export function OutreachResponsePane({
             {prevStep.replace('_', ' ')} sent {formatDate(lastOutbound.at)} · {timeAgo(lastOutbound.at)}
           </span>
         </div>
-        {/* Ping button: once per application */}
         <div className="flex items-center gap-2 mt-2">
-          {!pingSentAt ? (
-            <button
-              onClick={onPing}
-              disabled={loadingAction === 'ping'}
-              className="px-2.5 py-1 text-xs border border-gray-300 rounded bg-white text-gray-600 cursor-pointer"
-              style={{ opacity: loadingAction === 'ping' ? 0.6 : 1 }}
-            >
-              {loadingAction === 'ping' ? 'Sending...' : '\uD83D\uDCCC Send Ping'}
-            </button>
-          ) : (
-            <span className="text-xs text-gray-400">
-              {'\uD83D\uDCCC'} Pinged {formatDate(pingSentAt)} · {timeAgo(pingSentAt)}
-            </span>
-          )}
           {isDev && onSimulateReply && (
             <button
               onClick={() => { setShowSimReply(!showSimReply); setSimReplyBody(''); }}
@@ -302,13 +286,5 @@ export function OutreachResponsePane({
   }
 
   // No outbound yet for this step — blank/available
-  return null;
-}
-
-/** Convert extracted_profile_data to ProfileSnapshot format for SocialProfileCard */
-function extractProfileSnapshot(data: Record<string, { value: string; confidence: string; extracted_at: string }> | null) {
-  if (!data) return null;
-  // SocialProfileCard expects a specific shape, but extracted_profile_data is key-value
-  // Return null and let the card render from socialConnections instead
   return null;
 }

@@ -9,7 +9,7 @@ import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import { UserContextPanel } from './shared/UserContextPanel';
 import { useInFlightActions } from './shared/useInFlightActions';
-import { OutreachTabBar, deriveTabStates, suggestActiveTab } from './membership_reviewer/OutreachTabBar';
+import { OutreachTabBar, deriveTabStates, suggestActiveTab, getNextStep } from './membership_reviewer/OutreachTabBar';
 import type { TabKey } from './membership_reviewer/OutreachTabBar';
 import { OutreachResponsePane } from './membership_reviewer/OutreachResponsePane';
 import type { OutreachDraftByStep } from './membership_reviewer/OutreachTypes';
@@ -34,12 +34,55 @@ function getDisplayStatus(m: MembershipData): string {
 }
 
 function outreachBadge(step?: string | null): { text: string; color: string } | null {
-  switch (step) {
-    case 'step_1': return { text: 'S1', color: '#2563eb' };
-    case 'step_2': return { text: 'S2', color: '#7c3aed' };
-    case 'step_2b': return { text: 'S2b', color: '#7c3aed' };
-    default: return null;
-  }
+  if (!step) return null;
+  const match = step.match(/^step_(\d+)$/);
+  if (!match) return null;
+  const n = parseInt(match[1], 10);
+  // Cycle through colors for higher steps
+  const colors = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#dc2626'];
+  return { text: `S${n}`, color: colors[(n - 1) % colors.length] };
+}
+
+// ─── Extracted Profile Dossier ──────────────────────────────────
+
+const EXTRACTABLE_FIELDS = ['civic_issues', 'occupation', 'location', 'grew_up', 'civic_anger_story', 'most_broken', 'influential_leader', 'why_join'];
+const FIELD_LABELS: Record<string, string> = {
+  civic_issues: 'Civic Issues', occupation: 'Occupation', location: 'Location',
+  grew_up: 'Grew Up', civic_anger_story: 'Civic Anger Story',
+  most_broken: 'Most Broken', influential_leader: 'Influential Leader', why_join: 'Why Join',
+};
+
+function ExtractedProfileSection({ data }: { data: Record<string, { value: string; confidence: string; extracted_at: string }> }) {
+  const filledCount = EXTRACTABLE_FIELDS.filter(f => data[f]?.value).length;
+  const pct = Math.round((filledCount / EXTRACTABLE_FIELDS.length) * 100);
+
+  return (
+    <div className="border-t border-gray-200 pt-2 mb-2.5">
+      <div className="flex items-center gap-2 mb-1.5">
+        <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Profile</span>
+        <span className="text-[10px] text-gray-400">{filledCount}/{EXTRACTABLE_FIELDS.length}</span>
+      </div>
+      <div className="w-full h-1.5 bg-gray-200 rounded-full mb-2 overflow-hidden">
+        <div
+          className="h-full rounded-full transition-all duration-300"
+          style={{ width: `${pct}%`, background: pct >= 75 ? '#059669' : pct >= 50 ? '#d97706' : '#6b7280' }}
+        />
+      </div>
+      {EXTRACTABLE_FIELDS.map(field => {
+        const entry = data[field];
+        if (!entry?.value) return null;
+        return (
+          <div key={field} className="mb-1.5">
+            <div className="text-[10px] font-semibold text-gray-400 uppercase mb-0.5">{FIELD_LABELS[field] || field}</div>
+            <div className="text-xs text-gray-700 leading-snug">
+              {entry.value}
+              <span className="text-[9px] text-gray-300 ml-1 italic">from conversation</span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 // Sub-components extracted to membership_reviewer/
@@ -108,6 +151,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveAbortRef = useRef<AbortController | null>(null);
+  const [showCorrections, setShowCorrections] = useState(false);
 
   // v2 outreach tab state
   const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('new');
@@ -224,9 +268,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     );
   }, [isV2, current?.outreach?.drafts, current?.outreach?.conversation_thread, current?.outreach?.score_history]);
 
-  // Map tab key → outreach step for the draft it edits
-  const TAB_STEP_MAP: Record<string, string> = { new: 'step_1', step_1: 'step_2', step_2: 'step_2b', step_3: 'reply' };
-  const activeOutreachStep = TAB_STEP_MAP[activeOutreachTab] || null;
+  // Derive the outreach step for the active tab from tab definitions
+  const activeOutreachStep: string | null = useMemo(() => {
+    if (activeOutreachTab === 'decision') return null;
+    const tab = outreachTabs.find(t => t.key === activeOutreachTab);
+    return tab?.generatesStep || null;
+  }, [activeOutreachTab, outreachTabs]);
   const activeOutreachDraft: OutreachDraftByStep | null = useMemo(() => {
     if (!isV2 || !current?.outreach || activeOutreachTab === 'decision') return null;
     return current.outreach.drafts?.find(d => d.step === activeOutreachStep) || null;
@@ -299,8 +346,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
             setEditBody('');
           }
         } else {
-          const step = TAB_STEP_MAP[suggested];
-          const draft = current?.outreach?.drafts?.find(d => d.step === step);
+          const suggestedTab = outreachTabs.find(t => t.key === suggested);
+          const step = suggestedTab?.generatesStep || null;
+          const draft = step ? current?.outreach?.drafts?.find(d => d.step === step) : null;
           if (draft) {
             setEditSubject(draft.final_subject || draft.generated_subject || '');
             setEditBody(draft.final_body || draft.generated_body || '');
@@ -340,8 +388,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         setEditBody('');
       }
     } else {
-      const step = TAB_STEP_MAP[tab];
-      const draft = current?.outreach?.drafts?.find(d => d.step === step);
+      const tabDef = outreachTabs.find(t => t.key === tab);
+      const step = tabDef?.generatesStep || null;
+      const draft = step ? current?.outreach?.drafts?.find(d => d.step === step) : null;
       if (draft) {
         setEditSubject(draft.final_subject || draft.generated_subject || '');
         setEditBody(draft.final_body || draft.generated_body || '');
@@ -350,7 +399,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         setEditBody('');
       }
     }
-  }, [current]);
+  }, [current, outreachTabs]);
 
   // Debounced autosave — branches between welcome and outreach edits
   useEffect(() => {
@@ -780,14 +829,16 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
   // ─── Outreach handlers ──────────────────────────────────────
 
-  const handleGenerateOutreach = useCallback(async () => {
+  const handleGenerateOutreach = useCallback(async (corrections?: string) => {
     if (!current || loadingAction || !activeOutreachStep) return;
     setLoadingAction('generate_outreach');
     try {
+      const payload: Record<string, string> = { step: activeOutreachStep };
+      if (corrections) payload.corrections = corrections;
       const url = reviewUrl.replace('/review.json', `/${current.id}/generate_outreach.json`);
       const res = await apiFetch(url, csrfToken, {
         method: 'POST',
-        body: JSON.stringify({ step: activeOutreachStep }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -838,30 +889,6 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       setLoadingAction(null);
     }
   }, [current, activeOutreachDraft, loadingAction, editSubject, editBody, reviewUrl, detailUrl, csrfToken, refreshList]);
-
-  const handlePing = useCallback(async () => {
-    if (!current || loadingAction) return;
-    setLoadingAction('ping');
-    try {
-      const url = reviewUrl.replace('/review.json', `/${current.id}/send_ping.json`);
-      const res = await apiFetch(url, csrfToken, { method: 'POST' });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        showToast(data.error || (data.status === 'skipped' ? 'Already pinged' : 'Error sending ping'));
-        return;
-      }
-      showToast('Ping sent');
-      // Update local state to show pinged
-      setDetail(prev => {
-        if (!prev?.outreach) return prev;
-        return { ...prev, outreach: { ...prev.outreach, ping_sent_at: new Date().toISOString() } };
-      });
-    } catch {
-      showToast('Error sending ping');
-    } finally {
-      setLoadingAction(null);
-    }
-  }, [current, loadingAction, reviewUrl, csrfToken]);
 
   const handleSimulateReply = useCallback(async (body: string) => {
     if (!current || loadingAction) return;
@@ -935,11 +962,14 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   }, [isV2, activeOutreachDraft?.id, activeOutreachDraft?.status, activeOutreachStep, detailUrl, csrfToken]);
 
   // Keyboard shortcuts
-  const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange });
-  handlersRef.current = { handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange };
+  const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject });
+  handlersRef.current = { handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject };
+
+  // Build dynamic tab keys for keyboard shortcut mapping
+  const tabKeysRef = useRef<TabKey[]>([]);
+  tabKeysRef.current = outreachTabs.map(t => t.key);
 
   useEffect(() => {
-    const TAB_KEYS: TabKey[] = ['new', 'step_1', 'step_2', 'step_3', 'decision'];
     const handler = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') {
@@ -951,11 +981,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       const isNavKey = ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key);
       if (!isNavKey && (loadingAction || (current && isInFlight(current.id)))) return;
 
-      // v2 tab switching: 1-5
-      if (isV2 && e.key >= '1' && e.key <= '5') {
+      // v2 dynamic tab switching: 1-9
+      if (isV2 && e.key >= '1' && e.key <= '9') {
         e.preventDefault();
         const idx = parseInt(e.key) - 1;
-        if (idx < TAB_KEYS.length) handlersRef.current.handleOutreachTabChange(TAB_KEYS[idx]);
+        const tabKeys = tabKeysRef.current;
+        if (idx < tabKeys.length) handlersRef.current.handleOutreachTabChange(tabKeys[idx]);
         return;
       }
 
@@ -963,6 +994,27 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       if (isV2 && e.key === 'g' && activeOutreachTab !== 'decision') {
         e.preventDefault();
         handlersRef.current.handleGenerateOutreach();
+        return;
+      }
+
+      // v2: e to send outreach email
+      if (isV2 && e.key === 'e' && activeOutreachTab !== 'decision') {
+        e.preventDefault();
+        handlersRef.current.handleSendOutreach();
+        return;
+      }
+
+      // v2: d to jump to decision tab
+      if (isV2 && e.key === 'd') {
+        e.preventDefault();
+        handlersRef.current.handleOutreachTabChange('decision');
+        return;
+      }
+
+      // v2: c to open corrections textarea
+      if (isV2 && e.key === 'c' && activeOutreachTab !== 'decision') {
+        e.preventDefault();
+        setShowCorrections(true);
         return;
       }
 
@@ -982,6 +1034,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           if (!emailReadyRef.current) return;
           handlersRef.current.handleApproveAndQueue();
           break;
+        case 'A':
+          if (isV2) {
+            e.preventDefault();
+            handlersRef.current.handleApproveOnly();
+          }
+          break;
         case 's':
           e.preventDefault();
           handlersRef.current.handleApproveOnly();
@@ -990,9 +1048,19 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           e.preventDefault();
           handlersRef.current.handleSkipOrUnskip();
           break;
+        case 'X':
+          if (isV2) {
+            e.preventDefault();
+            handlersRef.current.handleReject();
+          }
+          break;
         case 'r':
           e.preventDefault();
-          handlersRef.current.handleRegenerateWelcome();
+          if (isV2 && activeOutreachTab !== 'decision') {
+            handlersRef.current.handleGenerateOutreach();
+          } else {
+            handlersRef.current.handleRegenerateWelcome();
+          }
           break;
       }
     };
@@ -1088,7 +1156,11 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       socialConnections={current.social_connections}
       memories={current.memories || []}
       csrfToken={csrfToken}
-    />
+    >
+      {isV2 && current.outreach?.extracted_profile_data && (
+        <ExtractedProfileSection data={current.outreach.extracted_profile_data} />
+      )}
+    </UserContextPanel>
   ) : (
     <div className="p-6 text-gray-400 text-[13px] text-center">Select an applicant</div>
   );
@@ -1154,8 +1226,6 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                     membership={current}
                     thread={current.outreach?.conversation_thread || []}
                     scoreHistory={current.outreach?.score_history || null}
-                    pingSentAt={current.outreach?.ping_sent_at || null}
-                    onPing={handlePing}
                     onSimulateReply={handleSimulateReply}
                     loadingAction={loadingAction}
                     isDev={window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'}
@@ -1274,6 +1344,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                                 }
                               }}
                               autosaveStatus={autosaveStatus}
+                              showCorrections={showCorrections}
+                              onCorrectionsToggle={setShowCorrections}
                             />
                           )}
                         </div>
