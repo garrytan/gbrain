@@ -10,5 +10,18 @@
       "Edit(**/*.key)",
       "Edit(**/*.enc)"
     ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/rubocop-format.sh"
+          }
+        ]
+      }
+    ]
   }
 }
