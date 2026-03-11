@@ -39,10 +39,11 @@ class TweetBlockquoteRendererTest < ActiveSupport::TestCase
     assert_includes result, "unknown"
   end
 
-  test "renders inline markdown in text" do
+  test "renders inline markdown in text without double-escaping" do
     result = TweetBlockquoteRenderer.render("This is **bold** text", url: @url, bundle: @bundle)
 
     assert_includes result, "<strong>bold</strong>"
+    refute_includes result, "&lt;strong&gt;"
   end
 
   test "uses render_tweet_aside for consistent X-style card design" do

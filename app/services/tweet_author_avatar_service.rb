@@ -15,6 +15,10 @@ require "open-uri"
 # initial-letter avatar).
 class TweetAuthorAvatarService
   DOWNLOAD_TIMEOUT = 10 # seconds
+  # NOTE: No retry/backoff on HTTP failures. Acceptable for current callers
+  # (rake backfill, ThreadIngestionService, ContentBundleReingestService) which
+  # are all background jobs with graceful nil fallback. Add exponential backoff
+  # if this service is ever called from a synchronous request path.
   S3_PREFIX = "author_avatars"
 
   class << self

@@ -103,8 +103,9 @@ test.describe('React mount: MembershipReviewer', () => {
     await expect(reviewer).toBeVisible({ timeout: 10000 });
 
     // Should render the review UI with action buttons (Skip, Approve, Reject)
+    // Use exact match to avoid matching "Unapproved" status toggle button
     await expect(
-      page.getByRole('button', { name: /Approve/i })
+      page.getByRole('button', { name: /\bApprove\b/i })
     ).toBeVisible({ timeout: 10000 });
   });
 });

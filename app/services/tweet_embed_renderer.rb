@@ -71,7 +71,9 @@ class TweetEmbedRenderer
     def render_tweet_aside(text, tweet_data, url, truncated: false)
       # Split text into main body and optional quote tweet
       main_text, quote_html = extract_quote_tweet(text.to_s, tweet_data: tweet_data)
-      escaped_text = ERB::Util.html_escape(main_text)
+      # Explicit html_safe? check: TweetBlockquoteRenderer passes pre-rendered
+      # markdown (SafeBuffer), while render_full_blockquote passes raw text.
+      escaped_text = main_text.html_safe? ? main_text : ERB::Util.html_escape(main_text)
 
       if truncated
         line_count = [((TWEET_FULL_BLOCKQUOTE_THRESHOLD / 80.0).ceil), 20].min
@@ -237,6 +239,7 @@ class TweetEmbedRenderer
       quoted_date = if preloaded_dates&.key?(quoted_tweet_id)
         preloaded_dates[quoted_tweet_id]
       else
+        Rails.logger.debug { "[TweetEmbedRenderer] N+1 fallback: querying ContentSource for quoted tweet #{quoted_tweet_id}" }
         ContentSource.where("metadata->>'tweet_id' = ?", quoted_tweet_id).pick(:published_at)
       end
 
