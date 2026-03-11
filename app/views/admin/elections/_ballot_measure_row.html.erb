@@ -1,78 +1,75 @@
-<tbody id="ballot_measure_<%= ballot_measure.id %>">
-<tr>
-  <td>
-    <% if ballot_measure.identifier == ballot_measure.title %>
-      <span class="text-light">—</span>
-    <% else %>
-      <span class="font-medium text-primary"><%= ballot_measure.identifier %></span>
-    <% end %>
-  </td>
-  <td>
-    <span class="text-primary"><%= ballot_measure.title %></span>
-    <% if ballot_measure.ballotpedia_url.present? %>
-      <a href="<%= ballot_measure.ballotpedia_url %>" target="_blank" style="font-size: 10px; color: #9ca3af; text-decoration: none; margin-left: 2px;" title="Ballotpedia">&#8599;</a>
-    <% end %>
-    <% if ballot_measure.status.present? %>
-      <span class="badge badge-neutral ml-1"><%= ballot_measure.status.humanize %></span>
-    <% end %>
-    <% unless ballot_measure.plain_english_summary.present? %>
-      <% if local_assigns[:summary_result] && summary_result[:status] != :enriched %>
-        <p class="text-xs mt-1" style="color: #C62828;"><%= summary_result[:message] %></p>
-      <% end %>
-      <%= button_to "Generate Summary",
-            generate_summary_admin_election_ballot_measure_path(election, ballot_measure),
-            method: :post,
-            class: "btn btn-primary",
-            style: "font-size: 11px; padding: 2px 8px; margin-top: 4px;",
-            data: { turbo_submits_with: "Generating..." } %>
-    <% end %>
-  </td>
-  <td>
-    <% color = case ballot_measure.gl_position
-       when "yes" then "#2E7D32"
-       when "no" then "#C62828"
-       else "var(--hills)"
-       end %>
-    <%= form_with model: ballot_measure, url: admin_election_ballot_measure_path(election, ballot_measure), method: :patch do |f| %>
-      <select name="ballot_measure[gl_position]" onchange="this.form.requestSubmit()" style="padding: 4px 8px; font-size: 12px; font-weight: 500; color: <%= color %>; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer;">
-        <option value="no_position" <%= "selected" if ballot_measure.gl_position_no_position? %>>No Position</option>
-        <option value="yes" <%= "selected" if ballot_measure.gl_position_yes? %>>YES</option>
-        <option value="no" <%= "selected" if ballot_measure.gl_position_no? %>>NO</option>
-      </select>
-    <% end %>
-  </td>
-  <td data-controller="inline-edit">
-    <div data-inline-edit-target="display" style="display: flex; align-items: baseline; gap: 8px;">
-      <% if ballot_measure.gl_reasoning.present? %>
-        <span class="text-muted text-xs" style="flex: 1;"><%= truncate(ballot_measure.gl_reasoning, length: 120) %></span>
+<details class="edit-toggle" id="ballot_measure_<%= ballot_measure.id %>" style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+  <summary style="display: flex; align-items: baseline; justify-content: space-between;">
+    <div>
+      <span class="edit-arrow">&#9654;</span>
+      <% if ballot_measure.identifier != ballot_measure.title %>
+        <span class="font-medium text-primary"><%= ballot_measure.identifier %></span>
+        <span class="text-primary" style="margin-left: 4px;"><%= ballot_measure.title %></span>
       <% else %>
-        <span class="text-light text-xs" style="flex: 1;">—</span>
+        <span class="font-medium text-primary"><%= ballot_measure.title %></span>
       <% end %>
-      <button type="button" data-action="inline-edit#toggle" style="font-size: 11px; color: var(--earth-mid); background: none; border: none; cursor: pointer; white-space: nowrap;">Edit</button>
-    </div>
-    <div data-inline-edit-target="form" hidden>
-      <%= form_with model: ballot_measure, url: admin_election_ballot_measure_path(election, ballot_measure), method: :patch, style: "font-size: 12px;" do |f| %>
-        <label style="font-size: 11px; font-weight: 500; color: var(--hills); display: block; margin-bottom: 2px;">GL Reasoning</label>
-        <textarea name="ballot_measure[gl_reasoning]" rows="2" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= ballot_measure.gl_reasoning %></textarea>
-        <label style="font-size: 11px; font-weight: 500; color: var(--hills); display: block; margin-top: 8px; margin-bottom: 2px;">Plain English Summary</label>
-        <textarea name="ballot_measure[plain_english_summary]" rows="2" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= ballot_measure.plain_english_summary %></textarea>
-        <div style="margin-top: 4px; text-align: right;">
-          <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
-        </div>
+      <% if ballot_measure.status.present? %>
+        <span class="badge badge-neutral ml-1"><%= ballot_measure.status.humanize %></span>
       <% end %>
     </div>
-  </td>
-  <td style="width: 40px; text-align: center;">
-    <%= button_to admin_election_ballot_measure_path(election, ballot_measure), method: :delete, style: "background: none; border: none; cursor: pointer; color: #999; font-size: 13px; padding: 4px;", data: { turbo_confirm: "Delete #{ballot_measure.identifier}?" }, title: "Delete measure" do %>
-      &times;
+    <div onclick="event.stopPropagation();">
+      <% if ballot_measure.ballotpedia_url.present? %>
+        <a href="<%= ballot_measure.ballotpedia_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
+      <% end %>
+    </div>
+  </summary>
+
+  <div class="election-show-form" style="margin-top: 8px; padding: 12px; background: var(--fog); border-radius: 4px;">
+    <%= form_with model: ballot_measure, url: admin_election_ballot_measure_path(election, ballot_measure), method: :patch do |f| %>
+      <%# GL Position %>
+      <div style="margin-bottom: 10px;">
+        <label class="form-label">GL Position</label>
+        <% color = case ballot_measure.gl_position
+           when "yes" then "#2E7D32"
+           when "no" then "#C62828"
+           else "var(--hills)"
+           end %>
+        <select name="ballot_measure[gl_position]" onchange="this.form.requestSubmit()" class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
+          <option value="no_position" <%= "selected" if ballot_measure.gl_position_no_position? %>>No Position</option>
+          <option value="yes" <%= "selected" if ballot_measure.gl_position_yes? %>>YES</option>
+          <option value="no" <%= "selected" if ballot_measure.gl_position_no? %>>NO</option>
+        </select>
+      </div>
+
+      <%# GL Reasoning %>
+      <div style="margin-bottom: 10px;">
+        <label class="form-label">GL Reasoning</label>
+        <textarea name="ballot_measure[gl_reasoning]" rows="2" class="form-input" style="resize: vertical;"><%= ballot_measure.gl_reasoning %></textarea>
+      </div>
+
+      <%# Plain English Summary %>
+      <div style="margin-bottom: 10px;">
+        <label class="form-label">Plain English Summary</label>
+        <% if ballot_measure.plain_english_summary.present? %>
+          <textarea name="ballot_measure[plain_english_summary]" rows="3" class="form-input" style="resize: vertical;"><%= ballot_measure.plain_english_summary %></textarea>
+        <% else %>
+          <div style="margin-bottom: 6px;">
+            <% if local_assigns[:summary_result] && summary_result[:status] != :enriched %>
+              <p class="text-xs" style="color: #C62828; margin-bottom: 4px;"><%= summary_result[:message] %></p>
+            <% end %>
+            <%= button_to "Generate Summary",
+                  generate_summary_admin_election_ballot_measure_path(election, ballot_measure),
+                  method: :post,
+                  class: "btn btn-primary",
+                  style: "font-size: 11px; padding: 2px 8px;",
+                  data: { turbo_submits_with: "Generating..." } %>
+          </div>
+          <textarea name="ballot_measure[plain_english_summary]" rows="3" class="form-input" style="resize: vertical;" placeholder="Or write a summary manually..."></textarea>
+        <% end %>
+      </div>
+
+      <%# Actions %>
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 8px;">
+        <%= button_to admin_election_ballot_measure_path(election, ballot_measure), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 11px; padding: 0;", data: { turbo_confirm: "Delete #{ballot_measure.identifier}?" } do %>
+          Delete Measure
+        <% end %>
+        <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
+      </div>
     <% end %>
-  </td>
-</tr>
-<% if ballot_measure.plain_english_summary.present? %>
-  <tr>
-    <td colspan="5" style="padding-top: 0; border-top: none;">
-      <p class="text-xs text-hills" style="padding-left: 4px;"><%= ballot_measure.plain_english_summary %></p>
-    </td>
-  </tr>
-<% end %>
-</tbody>
+  </div>
+</details>
