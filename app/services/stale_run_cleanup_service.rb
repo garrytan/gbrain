@@ -5,15 +5,17 @@
 #   │
 #   ├── Phase 1: Stale ProcessingRuns
 #   │   └── running > 45min + no activity > 15min → timeout! + reset post
+#   │       └── Bundle fallback: if run.post nil, finds post via content_bundle
 #   │
 #   ├── Phase 2: Stuck XPosts
-#   │   └── processing_step = "generating" AND processing_attempted_at < 2h
+#   │   └── processing_step IN STUCK_PROCESSING_STEPS AND processing_attempted_at < 2h
 #   │       ├─► Reset xpost → processing_step: "failed"
-#   │       └─► Reset linked Post if gen="generating" AND no async_job_started_at
+#   │       └─► Reset linked Post if gen IN STUCK_GENERATION_STATUSES AND no async_job_started_at
 #   │
-#   ├── Phase 3: Stuck Posts (orphaned)
-#   │   └── generation_status = "generating" AND no async_job_started_at AND updated_at < 2h
-#   │       └─► Reset → generation_status: "failed"
+#   ├── Phase 3: Stuck Posts (any processing status)
+#   │   └── generation_status IN STUCK_GENERATION_STATUSES AND updated_at < 2h
+#   │       AND (no async_job_started_at OR async_job_started_at < 2h)
+#   │       └─► Reset → has content? "generated" : "failed"
 #   │
 #   └── Phase 4: Retry failed posts
 #       └── Posts at "failed" > 30min cooldown → PostReingestJob
@@ -37,15 +39,15 @@ class StaleRunCleanupService
 
     # Phase 1: Stale ProcessingRuns
     stale_runs.find_each do |run|
-      recover_run!(run)
+      post_recovered = recover_run!(run)
       results[:runs_recovered] += 1
-      results[:posts_reset] += 1 if run.post_id.present?
+      results[:posts_reset] += 1 if post_recovered
     end
 
-    # Phase 2: Stuck XPosts at "generating" with no active job
+    # Phase 2: Stuck XPosts at active processing steps with no active job
     results[:xposts_recovered] = recover_stuck_xposts!
 
-    # Phase 3: Stuck Posts at "generating" without async_job_started_at
+    # Phase 3: Stuck Posts in any processing status
     results[:orphaned_posts_recovered] = recover_stuck_posts!
 
     # Phase 4: Retry failed posts (picks up newly-failed from phases 2+3)
@@ -61,14 +63,17 @@ class StaleRunCleanupService
   def recover_run!(run)
     run.timeout!(final_step: "stale_cleanup")
 
-    return unless run.post
+    # Bundle fallback: GeneratePostFromBundleJob targets bundle, not post,
+    # so run.post is nil. Find the post via content_bundle instead.
+    post = run.post || run.content_bundle&.post
+    return false unless post
 
-    post = run.post
     has_content = post.structured_content.is_a?(Hash) &&
                   post.structured_content["body"].present?
+    reset_to = has_content ? "generated" : "failed"
 
     post.update!(
-      generation_status: has_content ? "generated" : "failed",
+      generation_status: reset_to,
       async_job_type: nil,
       async_job_started_at: nil
     )
@@ -77,28 +82,33 @@ class StaleRunCleanupService
       "StaleRunCleanupService recovered stuck run",
       level: :warning,
       extra: { run_id: run.id, post_id: post.id, job_type: run.job_type,
-               started_at: run.started_at, reset_to: has_content ? "generated" : "failed" }
+               started_at: run.started_at, reset_to: reset_to }
     )
+    true
+  rescue => e
+    Rails.logger.error "[StaleRunCleanupService] recover_run! failed for run #{run.id}: #{e.class}: #{e.message}"
+    Sentry.capture_exception(e, extra: { run_id: run.id }) if defined?(Sentry)
+    false
   end
 
-  # Phase 2: XPosts stuck at "generating" for > 2 hours.
+  # Phase 2: XPosts stuck at active processing steps for > 2 hours.
   # These fell through all safety nets — the ProcessJob either crashed (OOM, deploy)
   # or the rescue block failed (DB connection lost during error handling).
   # Resetting to "failed" feeds into retry_failed_posts! on the next cycle.
   def recover_stuck_xposts!
-    stuck = XPost.where(processing_step: "generating")
+    stuck = XPost.where(processing_step: XPost::STUCK_PROCESSING_STEPS)
       .where("processing_attempted_at < ?", STUCK_GENERATING_THRESHOLD.ago)
 
     count = 0
     stuck.find_each do |xpost|
       xpost.update!(
         processing_step: "failed",
-        processing_error: "Stuck in generating — auto-recovered by StaleRunCleanupService"
+        processing_error: "Stuck in #{xpost.processing_step} — auto-recovered by StaleRunCleanupService"
       )
 
-      # Also reset the linked Post if it's stuck at "generating" without an active admin job
+      # Also reset the linked Post if it's stuck in a processing status without an active admin job
       post = xpost.post_id.present? ? Post.find_by(id: xpost.post_id) : nil
-      if post && post.generation_status == "generating" && post.async_job_started_at.nil?
+      if post && Post::STUCK_GENERATION_STATUSES.include?(post.generation_status) && post.async_job_started_at.nil?
         post.update!(generation_status: "failed", async_job_type: nil)
       end
 
@@ -113,23 +123,30 @@ class StaleRunCleanupService
     count
   end
 
-  # Phase 3: Posts stuck at "generating" without async_job_started_at for > 2 hours.
-  # These are posts created by ProcessJob (not admin reingest) where the generation
-  # never completed. The admin-level staleness check (GenerationStalenessDetector)
-  # only fires on page visit and requires async_job_started_at to be set.
+  # Phase 3: Posts stuck in any processing status for > 2 hours.
+  # Catches both auto-gen posts (GeneratePostFromBundleJob, no async_job_started_at)
+  # and admin-triggered posts whose async_job_started_at is also stale (fell through
+  # Phase 1 — e.g., ProcessingRun targeted bundle instead of post, or run was never created).
+  # The 2-hour threshold is 3x the max generation time (40 min MEGA).
   def recover_stuck_posts!
-    stuck = Post.where(generation_status: "generating")
-      .where(async_job_started_at: nil)
+    stuck = Post.where(generation_status: Post::STUCK_GENERATION_STATUSES)
       .where("updated_at < ?", STUCK_GENERATING_THRESHOLD.ago)
+      .where("async_job_started_at IS NULL OR async_job_started_at < ?", STUCK_GENERATING_THRESHOLD.ago)
 
     count = 0
     stuck.find_each do |post|
-      post.update!(generation_status: "failed", async_job_type: nil)
+      has_content = post.structured_content.is_a?(Hash) &&
+                    post.structured_content["body"].present?
+      reset_to = has_content ? "generated" : "failed"
+
+      post.update!(generation_status: reset_to, async_job_type: nil, async_job_started_at: nil)
 
       Sentry.capture_message(
         "StaleRunCleanupService recovered orphaned stuck post",
         level: :warning,
         extra: { post_id: post.id, title: post.title&.truncate(80),
+                 previous_status: post.generation_status_before_last_save,
+                 reset_to: reset_to,
                  updated_at: post.updated_at_before_last_save&.iso8601 }
       )
       count += 1

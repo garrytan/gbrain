@@ -37,6 +37,10 @@ class XPost < ApplicationRecord
     failed: "failed"
   }, prefix: :step
 
+  # Processing steps that indicate a long-running job should be running but may be stuck.
+  # Used by StaleRunCleanupService Phase 2 to detect and recover stuck XPosts.
+  STUCK_PROCESSING_STEPS = %w[ingesting parallel_io checking_completeness evaluating generating].freeze
+
   # Propagate worthiness to ContentSource when it changes
   after_commit :propagate_worthiness_to_content_source, on: [:create, :update],
                if: :saved_change_to_garrylist_worthy?

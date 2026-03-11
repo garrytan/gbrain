@@ -941,6 +941,7 @@ class Admin::PostsController < Admin::BaseController
   def clear_stale_async_job!(post)
     timeout = STALE_JOB_TIMEOUTS[post.async_job_type] || STALE_JOB_DEFAULT_TIMEOUT
 
+    # Primary: admin-triggered jobs with async_job_started_at
     clear_stale_generation!(post,
       status_field: :generation_status,
       active_values: POST_ACTIVE_STATUSES,
@@ -955,6 +956,17 @@ class Admin::PostsController < Admin::BaseController
         # Clear async job metadata
         p.update_columns(async_job_type: nil, async_job_started_at: nil)
       })
+
+    # Fallback: auto-gen posts without async_job_started_at
+    # (GeneratePostFromBundleJob never sets it, so clear_stale_generation! returns early)
+    # Uses atomic WHERE to prevent TOCTOU race, matching GenerationStalenessDetector pattern.
+    if post.async_job_started_at.nil? && POST_ACTIVE_STATUSES.include?(post.generation_status)
+      rows = Post.where(id: post.id, async_job_started_at: nil)
+        .where(generation_status: POST_ACTIVE_STATUSES)
+        .where("updated_at < ?", STALE_JOB_DEFAULT_TIMEOUT.ago)
+        .update_all(generation_status: "failed", async_job_type: nil)
+      post.reload if rows > 0
+    end
   end
 
   # Shared flow for regenerate and reingest actions.

@@ -519,6 +519,85 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "generating_failed clears stale auto-gen post without async_job_started_at" do
+    stale_post = Post.create!(
+      title: "Stale Auto-Gen Post",
+      status: "draft",
+      author: @admin,
+      generation_status: "phase_1_research",
+      structured_content: {}
+    )
+    stale_post.update_columns(updated_at: 1.hour.ago)
+
+    get generating_failed_admin_posts_path
+
+    assert_response :success
+    stale_post.reload
+    assert_equal "failed", stale_post.generation_status
+  end
+
+  test "generating_failed does not clear recent auto-gen post" do
+    recent_post = Post.create!(
+      title: "Recent Auto-Gen Post",
+      status: "draft",
+      author: @admin,
+      generation_status: "phase_1_research",
+      structured_content: {}
+    )
+    # updated_at is now (recent) — should not be cleared
+
+    get generating_failed_admin_posts_path
+
+    assert_response :success
+    recent_post.reload
+    assert_equal "phase_1_research", recent_post.generation_status
+  end
+
+  test "generating_failed does not clear post with async_job_started_at" do
+    admin_post = Post.create!(
+      title: "Admin-Triggered Post",
+      status: "draft",
+      author: @admin,
+      generation_status: "phase_1_research",
+      structured_content: {},
+      async_job_type: "reingesting",
+      async_job_started_at: 10.minutes.ago
+    )
+    admin_post.update_columns(updated_at: 1.hour.ago)
+
+    get generating_failed_admin_posts_path
+
+    assert_response :success
+    admin_post.reload
+    # The primary clear_stale_generation! handles this via async_job_started_at;
+    # the fallback should NOT fire because async_job_started_at is present
+    assert_equal "phase_1_research", admin_post.generation_status
+  end
+
+  test "generating_failed atomic WHERE prevents race with completing job" do
+    # Post is in phase_1_research but a job just completed and set it to generated
+    # before the update_all runs. The atomic WHERE should prevent overwriting.
+    post = Post.create!(
+      title: "Racing Post",
+      status: "draft",
+      author: @admin,
+      generation_status: "phase_1_research",
+      structured_content: {}
+    )
+    post.update_columns(updated_at: 1.hour.ago)
+
+    # Simulate the job completing between the if-check and the update_all
+    # by updating the post right after creation but before the page loads
+    post.update_columns(generation_status: "generated")
+
+    get generating_failed_admin_posts_path
+
+    assert_response :success
+    post.reload
+    # Should still be "generated" — the atomic WHERE won't match "generated"
+    assert_equal "generated", post.generation_status
+  end
+
   # ─────────────────────────────────────────────────────────
   # Hide/Unhide tests
   # ─────────────────────────────────────────────────────────

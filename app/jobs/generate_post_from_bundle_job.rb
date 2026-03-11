@@ -18,27 +18,27 @@ class GeneratePostFromBundleJob < ApplicationJob
   end
 
   def perform(content_bundle_id)
-    bundle = ContentBundle.find(content_bundle_id)
+    @bundle = ContentBundle.find(content_bundle_id)
 
     # Skip if post already exists (hard safety via DB unique index)
-    return if bundle.post.present?
+    return if @bundle.post.present?
 
     # Skip if not worthy
-    return unless bundle.post_worthy?
+    return unless @bundle.post_worthy?
 
     # Stability delay: if bundle was recently modified, requeue
-    if bundle.updated_at > STABILITY_DELAY.ago
-      Rails.logger.info "[GeneratePostFromBundleJob] Bundle #{bundle.id} modified recently, requeueing in #{STABILITY_DELAY.to_i}s"
+    if @bundle.updated_at > STABILITY_DELAY.ago
+      Rails.logger.info "[GeneratePostFromBundleJob] Bundle #{@bundle.id} modified recently, requeueing in #{STABILITY_DELAY.to_i}s"
       self.class.set(wait: STABILITY_DELAY).perform_later(content_bundle_id)
       return
     end
 
     # Start tracking
-    start_processing_run!(target: bundle)
+    start_processing_run!(target: @bundle)
 
     Timeout.timeout(OVERALL_TIMEOUT) do
       post = with_outcome(:llm_call, service_name: "anthropic") do
-        PostGenerationService.new(bundle).generate!
+        PostGenerationService.new(@bundle).generate!
       end
 
       final_step = post ? "generated" : "generation_returned_nil"
@@ -62,5 +62,37 @@ class GeneratePostFromBundleJob < ApplicationJob
   rescue => e
     fail_processing_run!(error: e, final_step: "failed")
     raise
+
+  ensure
+    reset_stuck_post_from_bundle! if @bundle
+  end
+
+  private
+
+  # Safety net: if the job exits with the post still in a processing status,
+  # reset it so the post doesn't stay stuck forever. This handles cases where
+  # the normal rescue handlers didn't run (OOM, Timeout::Error swallowed by
+  # inner rescue, etc.). AsyncStateSafetyNet can't be used here because it
+  # assumes arguments.first is a post_id and checks async_job_type matching.
+  def reset_stuck_post_from_bundle!
+    # Bypass association cache — @bundle.post was cached as nil by the
+    # early `return if @bundle.post.present?` guard at the top of perform.
+    post = Post.find_by(content_bundle_id: @bundle.id)
+    return unless post
+    return unless Post::STUCK_GENERATION_STATUSES.include?(post.generation_status)
+    return if post.async_job_started_at.present? # admin job took over
+
+    has_content = post.structured_content.is_a?(Hash) &&
+                  post.structured_content["body"].present?
+    reset_to = has_content ? "generated" : "failed"
+
+    post.update_columns(
+      generation_status: reset_to,
+      async_job_type: nil,
+      async_job_started_at: nil
+    )
+    Rails.logger.warn "[GeneratePostFromBundleJob] ensure: reset Post##{post.id} to #{reset_to}"
+  rescue => e
+    Rails.logger.error "[GeneratePostFromBundleJob] ensure: #{e.class}: #{e.message}"
   end
 end

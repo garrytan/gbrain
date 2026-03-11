@@ -507,14 +507,14 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
     assert_equal "failed", post.generation_status
   end
 
-  test "skips Post at generating with async_job_started_at set" do
+  test "skips Post with recent async_job_started_at" do
     bundle = content_bundles(:thread_bundle)
     post = Post.create!(
       title: "Admin Reingest Post", author: @admin, status: "draft",
       generation_status: "generating", content_bundle: bundle,
       structured_content: {},
       async_job_type: "reingesting",
-      async_job_started_at: 3.hours.ago
+      async_job_started_at: 10.minutes.ago
     )
     post.update_columns(updated_at: 3.hours.ago)
 
@@ -524,6 +524,27 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
 
     post.reload
     assert_equal "generating", post.generation_status
+  end
+
+  test "recovers Post with stale async_job_started_at" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Stale Admin Post", author: @admin, status: "draft",
+      generation_status: "phase_1_research", content_bundle: bundle,
+      structured_content: {},
+      async_job_type: "reingesting",
+      async_job_started_at: 3.hours.ago
+    )
+    post.update_columns(updated_at: 3.hours.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:orphaned_posts_recovered]
+
+    post.reload
+    assert_equal "failed", post.generation_status
+    assert_nil post.async_job_type
+    assert_nil post.async_job_started_at
   end
 
   test "skips Post at generating less than 2 hours old" do
@@ -541,5 +562,159 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
 
     post.reload
     assert_equal "generating", post.generation_status
+  end
+
+  test "recovers orphaned Post stuck at phase_1_research without content" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Draft: Tweet by @test", author: @admin, status: "draft",
+      generation_status: "phase_1_research", content_bundle: bundle,
+      structured_content: {}
+    )
+    post.update_columns(updated_at: 3.hours.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:orphaned_posts_recovered]
+
+    post.reload
+    assert_equal "failed", post.generation_status
+    assert_nil post.async_job_type
+    assert_nil post.async_job_started_at
+  end
+
+  test "recovers orphaned Post stuck at phase_1_research with content to generated" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Draft: Tweet by @test", author: @admin, status: "draft",
+      generation_status: "phase_1_research", content_bundle: bundle,
+      structured_content: { "body" => "Previously generated article content" }
+    )
+    post.update_columns(updated_at: 3.hours.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:orphaned_posts_recovered]
+
+    post.reload
+    assert_equal "generated", post.generation_status
+    assert_nil post.async_job_type
+    assert_nil post.async_job_started_at
+  end
+
+  # ─── Phase 1: Bundle fallback ─────────────────────────────
+
+  test "recover_run! finds post via content_bundle when run.post is nil" do
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/test/status/bundle_fallback_1",
+      title: "Bundle fallback test",
+      raw_content: "test"
+    )
+    bundle = ContentBundle.create!(
+      bundle_type: "thread",
+      root_content_source: source,
+      post_worthy: true,
+      worthiness_evaluated_at: Time.current
+    )
+    post = Post.create!(
+      title: "Draft: Tweet by @test", author: @admin, status: "draft",
+      generation_status: "phase_1_research", content_bundle: bundle,
+      structured_content: {}
+    )
+
+    # ProcessingRun targets the bundle, not the post (like GeneratePostFromBundleJob)
+    run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      content_bundle: bundle,
+      job_type: "GeneratePostFromBundleJob"
+    )
+    run.update_columns(started_at: 1.hour.ago, updated_at: 30.minutes.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:runs_recovered]
+    assert_equal 1, results[:posts_reset]
+
+    run.reload
+    assert_equal "timeout", run.status
+
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  test "recover_run! handles bundle without post gracefully" do
+    source = ContentSource.create!(
+      source_type: :tweet,
+      source_url: "https://x.com/test/status/bundle_no_post_1",
+      title: "No post bundle",
+      raw_content: "test"
+    )
+    bundle = ContentBundle.create!(
+      bundle_type: "thread",
+      root_content_source: source,
+      post_worthy: true,
+      worthiness_evaluated_at: Time.current
+    )
+
+    # ProcessingRun targets bundle, but post was never created (crash before Post.create!)
+    run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      content_bundle: bundle,
+      job_type: "GeneratePostFromBundleJob"
+    )
+    run.update_columns(started_at: 1.hour.ago, updated_at: 30.minutes.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:runs_recovered]
+    assert_equal 0, results[:posts_reset]
+
+    run.reload
+    assert_equal "timeout", run.status
+  end
+
+  # ─── Phase 2: XPost expansion ─────────────────────────────
+
+  test "recovers XPost stuck at parallel_io" do
+    xpost = XPost.create!(
+      tweet_id: "stuck_xpost_parallel_io", author_username: "test",
+      text: "Stuck during parallel IO", tweeted_at: 4.hours.ago,
+      processing_step: "parallel_io",
+      processing_attempted_at: 3.hours.ago,
+      post_id: nil
+    )
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:xposts_recovered]
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+    assert_match(/parallel_io/, xpost.processing_error)
+  end
+
+  test "recovers linked Post at phase_1_research when XPost stuck" do
+    bundle = content_bundles(:thread_bundle)
+    post = Post.create!(
+      title: "Draft: Tweet by @test", author: @admin, status: "draft",
+      generation_status: "phase_1_research", content_bundle: bundle,
+      structured_content: {}
+    )
+    xpost = XPost.create!(
+      tweet_id: "stuck_xpost_linked_phase1", author_username: "test",
+      text: "Stuck tweet with phase_1 post", tweeted_at: 4.hours.ago,
+      processing_step: "generating",
+      processing_attempted_at: 3.hours.ago,
+      post_id: post.id
+    )
+
+    @service.detect_and_recover!
+
+    xpost.reload
+    assert_equal "failed", xpost.processing_step
+
+    post.reload
+    assert_equal "failed", post.generation_status
   end
 end

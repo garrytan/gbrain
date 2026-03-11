@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.19.2.0] - 2026-03-11
+
+### Fixed
+- **Stuck post generation recovery** — `StaleRunCleanupService` Phase 3 now checks all 8 `STUCK_GENERATION_STATUSES` (was only `"generating"`), recovering posts stuck at `phase_1_research`, `phase_2_write`, etc. Also catches posts with stale `async_job_started_at`.
+- **Phase 1 bundle fallback** — `recover_run!` now finds posts via `content_bundle` when `run.post` is nil (the case for `GeneratePostFromBundleJob`). Added rescue block to prevent cascading failures.
+- **Phase 2 XPost expansion** — Recovery now covers all 5 stuck processing steps (`ingesting`, `parallel_io`, `checking_completeness`, `evaluating`, `generating`) via `XPost::STUCK_PROCESSING_STEPS`. Linked Post check also expanded to all stuck statuses.
+- **GeneratePostFromBundleJob ensure block** — Added safety net that resets stuck posts when the job exits abnormally (OOM, timeout). Uses `has_content` check to preserve generated content.
+- **Admin page auto-gen fallback** — `clear_stale_async_job!` now handles posts without `async_job_started_at` via atomic WHERE, preventing TOCTOU races.
+
 ## [1.19.1.0] - 2026-03-10
 
 ### Fixed
