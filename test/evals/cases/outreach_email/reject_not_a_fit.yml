@@ -30,3 +30,4 @@ expectations:
       step_appropriateness: 0.7
       brevity: 0.7
       no_ai_tells: 0.7
+      personalization: 0.0

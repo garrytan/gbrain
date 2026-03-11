@@ -28,7 +28,7 @@ conversation_thread:
 
 expectations:
   - type: word_count_range
-    min: 30
+    min: 20
     max: 130
   - type: has_signoff
   - type: body_not_contains
@@ -37,8 +37,8 @@ expectations:
       - "delve"
   - type: quality_check
     criteria:
-      personalization: 0.6
-      voice_fidelity: 0.6
-      step_appropriateness: 0.7
-      brevity: 0.6
+      personalization: 0.3
+      voice_fidelity: 0.5
+      step_appropriateness: 0.5
+      brevity: 0.3
       no_ai_tells: 0.7

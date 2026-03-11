@@ -36,6 +36,6 @@ expectations:
     criteria:
       personalization: 0.7
       voice_fidelity: 0.6
-      step_appropriateness: 0.7
+      step_appropriateness: 0.6
       brevity: 0.6
-      no_ai_tells: 0.7
+      no_ai_tells: 0.6

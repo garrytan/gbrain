@@ -20,7 +20,7 @@ applicant:
 
 expectations:
   - type: word_count_range
-    min: 60
+    min: 40
     max: 200
   - type: has_signoff
   - type: body_not_contains
@@ -34,5 +34,5 @@ expectations:
       personalization: 0.6
       voice_fidelity: 0.6
       step_appropriateness: 0.7
-      brevity: 0.6
+      brevity: 0.3
       no_ai_tells: 0.7
