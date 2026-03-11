@@ -11,7 +11,7 @@
 <%# NOTE: Garry Tan does not want the navbar to be sticky or fixed. It scrolls with the page.
     Do not add position:sticky or position:fixed here. If you think it needs it, ask Garry first.
     This has been broken twice already (PRs #351, #425) and each time it hid the AdminBar or dev toolbar. %>
-<nav class="bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'border-b border-fog-dark' %>" data-controller="mobile-menu">
+<nav class="relative bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'border-b border-fog-dark' %>" data-controller="mobile-menu">
   <div class="<%= compact ? 'px-3 py-1' : "#{wide ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 sm:px-6" %>">
     <div class="flex justify-between items-center <%= 'py-1 sm:py-2' unless compact %>">
       <div class="flex items-center <%= compact ? 'gap-4' : 'gap-4 sm:gap-8' %>">
@@ -106,41 +106,50 @@
   <!-- Mobile menu overlay -->
     <div data-mobile-menu-target="overlay" data-action="click->mobile-menu#close" class="hidden fixed inset-0 bg-black/50 z-40 sm:hidden"></div>
 
-    <!-- Mobile menu dropdown -->
-    <div data-mobile-menu-target="menu" class="hidden absolute top-full left-0 right-0 bg-white border-b border-fog-dark shadow-lg z-50 sm:hidden">
-      <div class="px-4 py-4 space-y-1">
+    <!-- Mobile menu sidebar -->
+    <div data-mobile-menu-target="menu" class="hidden fixed top-0 right-0 bottom-0 w-72 bg-white shadow-2xl z-50 sm:hidden overflow-y-auto">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-fog">
+        <span class="text-sm font-semibold text-earth-dark uppercase tracking-wide">Menu</span>
+        <button type="button" data-action="click->mobile-menu#close" class="p-1 text-earth hover:text-earth-dark" aria-label="Close menu">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="px-5 py-3">
         <% if has_invite? %>
-          <%= link_to "Top Stories", stories_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
-          <%= link_to "Issues", channels_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "Top Stories", stories_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+          <%= link_to "Issues", channels_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% if FeatureFlag.enabled?(:show_action_groups) %>
-            <%= link_to "Action Groups", action_groups_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+            <%= link_to "Action Groups", action_groups_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% end %>
           <% if FeatureFlag.enabled?(:show_political_ai) %>
-            <%= link_to "Your Political AI", chat_path, class: "block py-3 text-earth-dark font-medium border-b border-fog", data: { turbo: false } %>
+            <%= link_to "Your Political AI", chat_path, class: "block py-2.5 text-earth-dark font-medium text-sm", data: { turbo: false } %>
           <% end %>
           <% if FeatureFlag.enabled?(:election_data) %>
-            <%= link_to "Elections", elections_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+            <%= link_to "Elections", elections_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% end %>
-          <%= link_to "About Us", about_us_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
-          <%= link_to "Search", search_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+          <%= link_to "About Us", about_us_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+          <%= link_to "Search", search_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% if current_user&.member? %>
-            <%= link_to "Submit Idea", new_article_idea_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+            <%= link_to "Submit Idea", new_article_idea_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% end %>
         <% end %>
+        <% if has_invite? %><div class="border-t border-fog my-2"></div><% end %>
         <% if authenticated? %>
           <% if current_user&.admin? %>
-            <%= link_to "Admin", admin_root_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
+            <%= link_to "Admin", admin_root_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% end %>
           <% unless current_user.member? %>
-            <%= link_to "Apply for Membership", membership_path, class: "block py-3 text-bridge font-medium border-b border-fog" %>
+            <%= link_to "Apply for Membership", membership_path, class: "block py-2.5 text-bridge font-medium text-sm" %>
           <% end %>
-          <%= link_to account_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" do %>
+          <%= link_to account_path, class: "block py-2.5 text-earth-dark font-medium text-sm" do %>
             <%= current_user.name.presence || "Account" %>
           <% end %>
-          <%= button_to "Log out", session_path, method: :delete, class: "block w-full text-left py-3 text-hills hover:text-earth font-medium" %>
+          <%= button_to "Log out", session_path, method: :delete, class: "block w-full text-left py-2.5 text-hills hover:text-earth font-medium text-sm" %>
         <% else %>
-          <%= link_to "Log in", new_session_path, class: "block py-3 text-earth-dark font-medium border-b border-fog" %>
-          <%= link_to "Join", apply_path, class: "block py-3 text-bridge font-semibold" %>
+          <%= link_to "Log in", new_session_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+          <%= link_to "Join", apply_path, class: "block py-2.5 text-bridge font-semibold text-sm" %>
         <% end %>
       </div>
     </div>
