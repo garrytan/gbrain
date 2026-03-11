@@ -111,6 +111,9 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P2: CSP violation analysis rake task** — `rake csp:report[logfile]` parses `[CSP Violation]` log entries. **Depends on:** CSP endpoint (shipped).
 - [ ] **P2: Remove unsafe_inline from CSP + add nonces** — Migrate ~18 inline scripts + ~40 inline styles. **Depends on:** CSP rake task.
 
+### Membership Review
+- [ ] **Stale data detection on MembershipReviewer tab switch** — When two admins review the same applicant, or a background rescore updates the draft, tab content can become stale. Fix: re-fetch detail on tab switch and diff against local state; show "Content updated" toast if changed. **Files:** `app/javascript/react/MembershipReviewer.tsx`. **Effort:** S. **Depends on:** Tab-based outreach UI shipped.
+
 ## Fact-Check
 
 - [ ] **P2: Perplexity in other pipelines** — Use PerplexityService in PostResearchService and chat tools for grounded fact-checking beyond the evidence blast. Perplexity now proven in source finder (v1.15). **Effort:** M.
