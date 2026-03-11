@@ -274,6 +274,16 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 
 ### Bash Guidelines
 
+**Background task output persistence:** When running long commands (test suites, evals, builds) in the background, ALWAYS tee output to a persistent log file so results survive context compaction:
+```bash
+bin/test-lane 2>&1 | tee tmp/last_rails_test.log | tail -10
+npm run test 2>&1 | tee tmp/last_npm_test.log | tail -10
+```
+- Store in `tmp/` (gitignored, survives session)
+- Use `tmp/last_rails_test.log`, `tmp/last_npm_test.log`, `tmp/last_e2e_test.log`, `tmp/last_eval_test.log`
+- When a background task completes but the task ID is no longer accessible, read the log file instead of re-running the suite
+- NEVER say "that task is no longer accessible, let me re-run" — the log file has the results
+
 **Avoid output buffering issues:**
 - DO NOT pipe through `head`, `tail`, `less`, `more`
 - DO NOT use `| head -n X` or `| tail -n X`
