@@ -78,8 +78,19 @@ class Membership < ApplicationRecord
     )
   end
 
+  # Outreach step values (watermark of last outreach sent):
+  #   nil      → no outreach sent
+  #   step_1   → "what issues?" sent
+  #   step_2   → "tell me more" sent
+  #   step_2b  → terse-reply nudge sent
+  OUTREACH_STEPS = %w[step_1 step_2 step_2b].freeze
+
   def skip_essay_validation?
-    draft? || activation_source.present?
+    draft? || activation_source.present? || conversational_onboarding?
+  end
+
+  def conversational_onboarding?
+    FeatureFlag.enabled?(:conversational_onboarding)
   end
 
   after_commit :check_auto_event_invites, if: -> { saved_change_to_status? && (active? || approved?) }
