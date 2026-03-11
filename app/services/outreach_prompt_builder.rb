@@ -174,7 +174,8 @@ class OutreachPromptBuilder
     else
       "Include ONE of Garry's example answers (provided below) to show what you mean.\n" \
       "Format: \"Here, let me paste you what radicalized me: [example]\" — use this framing MAX ONCE\n" \
-      "across the entire conversation. Keep it conversational, NOT meta or indirect."
+      "across the entire conversation. Keep the example to 2-3 sentences MAX — excerpt or paraphrase,\n" \
+      "don't paste the full answer. The example should support the conversation, not dominate it."
     end
   end
 
@@ -231,13 +232,13 @@ class OutreachPromptBuilder
       **Length**: 50-150 words.
 
       **Content**:
-      1. Answer any questions they asked
+      1. **Answer their specific question first** — don't skip what they asked about
       2. Acknowledge any info they shared
       3. Keep the conversation going naturally
       4. Sign off as -Garry
 
-      If they shared useful info about themselves, acknowledge it warmly.
-      If they asked a question, answer it directly.
+      IMPORTANT: If they asked a question, answer it directly and concretely.
+      Don't deflect or only ask questions back. Give them real information first.
     SECTION
   end
 
