@@ -194,8 +194,8 @@ class DigestEmailEvalRunner
 
     # Retry if banned AI phrases detected (mirrors DigestWriterService)
     violations = detect_banned_phrases(parsed["body"]) + detect_banned_phrases(parsed["subject"])
-    if violations.any? && attempt <= DigestWriterService::MAX_RETRIES
-      EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/#{DigestWriterService::MAX_RETRIES + 1}, retrying)")
+    if violations.any? && attempt <= 2
+      EvalLogger.step("Banned phrases detected: #{violations.join(', ')} (attempt #{attempt}/3, retrying)")
       return call_llm(prompt, attempt: attempt + 1)
     end
 

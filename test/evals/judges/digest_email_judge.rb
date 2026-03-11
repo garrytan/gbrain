@@ -122,7 +122,7 @@ class DigestEmailJudge
     disliked = (user_context["disliked_politicians"] || []).map { |p| p["name"] }.join(", ")
     memories = (user_context["memories"] || []).first(5).join("\n")
     essays = (user_context["essays"] || {}).map { |k, v| "#{k}: #{v}" }.join("\n")
-    channels = (user_context["supported_channels"] || []).join(", ")
+    channels = (user_context["supported_channels"] || []).map { |c| c.is_a?(Hash) ? (c["name"] || c[:name]) : c }.join(", ")
     recent_replies = (user_context["recent_replies"] || []).map { |r| r["body"] }.first(2).join("\n")
 
     # Post catalog summary

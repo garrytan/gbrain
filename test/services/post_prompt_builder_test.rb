@@ -894,47 +894,47 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Section 5: article_engine_instructions + voice_mandate_section
+  # Section 5: default_context_instructions + voice_mandate_section
   # (decomposed from format_type_specific_voice_instructions)
   # ─────────────────────────────────────────────────────────
 
-  test "article_engine_instructions for community_defense includes personal voice" do
+  test "default_context_instructions for community_defense includes personal voice" do
     outline = { article_type: "community_defense", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:article_engine_instructions)
+    result = builder.send(:default_context_instructions)
     assert_includes result, "COMMUNITY DEFENSE"
     assert_includes result, "Personal voice"
     assert_includes result, "MANIFESTO"
   end
 
-  test "article_engine_instructions for tech_showcase includes wonder" do
+  test "default_context_instructions for tech_showcase includes wonder" do
     outline = { article_type: "tech_showcase", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:article_engine_instructions)
+    result = builder.send(:default_context_instructions)
     assert_includes result, "TECH SHOWCASE"
     assert_includes result, "Lead with wonder"
   end
 
-  test "article_engine_instructions for profile_piece includes humanity" do
+  test "default_context_instructions for profile_piece includes humanity" do
     outline = { article_type: "profile_piece", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:article_engine_instructions)
+    result = builder.send(:default_context_instructions)
     assert_includes result, "PROFILE PIECE"
     assert_includes result, "humanity"
   end
 
-  test "article_engine_instructions for policy_argument includes evidence" do
+  test "default_context_instructions for policy_argument includes evidence" do
     outline = { article_type: "policy_argument", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:article_engine_instructions)
+    result = builder.send(:default_context_instructions)
     assert_includes result, "POLICY ARGUMENT"
     assert_includes result, "Evidence carries"
   end
 
-  test "article_engine_instructions with nil article_type returns default" do
+  test "default_context_instructions with nil article_type returns default" do
     outline = { sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:article_engine_instructions)
+    result = builder.send(:default_context_instructions)
     # Default should be policy_argument
     assert_includes result, "POLICY ARGUMENT"
   end

@@ -11,13 +11,20 @@
 #   split           │ Sonnet  │ Split into 2-3 tweets, renumber
 #   regenerate      │ Opus    │ Creative regen with thread context
 #
+# ─── Voice resolution ──────────────────────────────────────────
+#
+#   @x_thread.writing_voice_id  → @voice_override_id (priority 0)
+#   ├── found + active → voice_rules_for_editing uses WritingVoice
+#   └── nil/archived   → falls back to XThread::VOICE_RULES
+#
 class XThreadEditService
   include VerboseLogging
-
-  VOICE_RULES = XThread::VOICE_RULES
+  include GarryVoiceConcern
+  include VoicePromptConcern
 
   def initialize(x_thread)
     @x_thread = x_thread
+    @voice_override_id = x_thread.writing_voice_id
   end
 
   # Rewrite a tweet to fit within 280 weighted characters.
@@ -36,7 +43,7 @@ class XThreadEditService
           Rewrite this tweet to fit within 280 weighted characters. Preserve the meaning, voice, and URLs.
           Do NOT include @mentions — refer to people by name. Keep it punchy — compress, don't dilute.
 
-          #{VOICE_RULES}
+          #{voice_rules_for_editing}
 
           Current tweet (position #{position + 1} of #{@x_thread.tweets.length} in thread):
           #{tweet["text"]}
@@ -69,7 +76,7 @@ class XThreadEditService
           Split this tweet into 2-3 separate tweets, each ≤280 weighted characters.
           Maintain the flow and voice. Each tweet should be a complete thought.
 
-          #{VOICE_RULES}
+          #{voice_rules_for_editing}
 
           Tweet to split (position #{position + 1} of #{@x_thread.tweets.length} in thread):
           #{tweet["text"]}
@@ -116,7 +123,7 @@ class XThreadEditService
           that serves the same purpose in the thread but with fresh phrasing and approach.
           Must be ≤280 weighted characters. Do NOT include @mentions — refer to people by name.
 
-          #{VOICE_RULES}
+          #{voice_rules_for_editing}
 
           Full thread:
           #{thread_context_summary}
@@ -134,6 +141,39 @@ class XThreadEditService
 
     new_text = response[:content].to_s.strip.gsub(/\A["']|["']\z/, "")
     update_tweet_text!(position, new_text)
+  end
+
+  # Voice rules for editing operations. Uses WritingVoice when selected,
+  # falls back to hardcoded XThread::VOICE_RULES.
+  def voice_rules_for_editing
+    if voice_source
+      parts = [resolved_voice_dna]
+      x_voice = resolved_x_thread_voice
+      parts << "\n## X/Twitter Voice\n#{x_voice}" if x_voice.present?
+      parts.join("\n")
+    else
+      XThread::VOICE_RULES
+    end
+  end
+
+  def resolve_author
+    @x_thread.post&.author
+  end
+
+  def resolve_post
+    @x_thread.post
+  end
+
+  def default_context_instructions
+    <<~FALLBACK
+      ## X/Twitter Platform Conventions
+
+      - NO hashtags. Ever.
+      - Okay to use emoji sparingly
+      - Quote tweets are evidence, not decoration
+      - Mix short punchy tweets with longer argument tweets
+      - Engagement comes from CONTROVERSY + SPECIFICITY, not from length
+    FALLBACK
   end
 
   private

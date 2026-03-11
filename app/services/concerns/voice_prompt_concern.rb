@@ -10,6 +10,11 @@
 # ┌──────────────────────────────────────────────────────┐
 # │  Voice resolution flow                                │
 # │                                                       │
+# │  @voice_override_id (UI dropdown, priority 0)         │
+# │    └► WritingVoice.active.find_by(id:)               │
+# │       ├── found → use it                             │
+# │       └── nil   → fall through ↓                     │
+# │                                                       │
 # │  resolve_post() → Post (optional, nil by default)     │
 # │    └► post.writing_voice (if set and active)          │
 # │       ├── active → use it                             │
@@ -32,10 +37,10 @@
 # │  resolved_context_instructions(article_type:)         │
 # │    → WritingContext for user + slug (user-scoped)      │
 # │    → WritingContext global + slug (global fallback)    │
-# │    → article_engine_instructions (final fallback)     │
+# │    → default_context_instructions (final fallback)     │
 # │                                                       │
 # │  Feature flag: DISABLE_WRITING_CONTEXTS=1             │
-# │    Forces article_engine_instructions always           │
+# │    Forces default_context_instructions always           │
 # └──────────────────────────────────────────────────────┘
 module VoicePromptConcern
   extend ActiveSupport::Concern
@@ -63,33 +68,9 @@ module VoicePromptConcern
     voice_source.voice_trait_schema.presence || sounds_like_garry_schema
   end
 
-  def resolved_context_instructions(article_type: nil)
-    return article_engine_instructions if ENV["DISABLE_WRITING_CONTEXTS"] == "1"
-
-    # 1. Per-post override: explicit writing_context on the post (wins even when article_type is nil)
-    post = resolve_post
-    if post&.writing_context_id
-      override = post.writing_context
-      if override
-        instructions = override.context_instructions.presence || article_engine_instructions
-        Rails.logger.info "[VoicePromptConcern] context=#{override.slug} (post override WritingContext##{override.id})"
-        return instructions
-      end
-    end
-
-    # 2. Slug-based lookup (needs article_type)
-    return article_engine_instructions if article_type.blank?
-
-    context = find_writing_context(article_type)
-    if context
-      Rails.logger.info "[VoicePromptConcern] context=#{context.slug} (#{context.global? ? 'global' : 'user'})"
-      context.context_instructions.presence || article_engine_instructions
-    else
-      article_engine_instructions
-    end
-  rescue ActiveRecord::ConnectionTimeoutError, ActiveRecord::StatementInvalid => e
-    Rails.logger.warn "[VoicePromptConcern] WritingContext DB error, falling back: #{e.class}"
-    article_engine_instructions
+  def resolved_context_instructions(article_type: nil, vars: {})
+    instructions = resolve_raw_context_instructions(article_type: article_type)
+    vars.present? ? interpolate_template(instructions, vars) : instructions
   end
 
   def resolved_banned_phrases
@@ -114,6 +95,11 @@ module VoicePromptConcern
     voice_source.channel_voices&.dig("chat").presence || chat_voice_section
   end
 
+  def resolved_x_thread_voice
+    return nil unless voice_source
+    voice_source.channel_voices&.dig("x_thread").presence
+  end
+
   def resolved_vocabulary_rules
     return garry_vocabulary_rules unless voice_source
     voice_source.vocabulary_rules.presence || garry_vocabulary_rules
@@ -127,6 +113,16 @@ module VoicePromptConcern
   private
 
   def resolve_voice
+    # 0. Explicit override (from x_thread.writing_voice_id or digest_run, set by UI dropdown)
+    if @voice_override_id
+      voice = WritingVoice.active.find_by(id: @voice_override_id)
+      if voice
+        Rails.logger.info "[VoicePromptConcern] author=#{resolve_author&.id} voice=WritingVoice##{voice.id} (explicit override)"
+        return voice
+      end
+      Rails.logger.info "[VoicePromptConcern] override voice_id=#{@voice_override_id} not found/active, falling through"
+    end
+
     # 1. Per-post override: explicit writing_voice on the post
     post = resolve_post
     if post&.writing_voice_id
@@ -149,9 +145,46 @@ module VoicePromptConcern
     nil
   end
 
+  def resolve_raw_context_instructions(article_type: nil)
+    return default_context_instructions if ENV["DISABLE_WRITING_CONTEXTS"] == "1"
+
+    # 1. Per-post override: explicit writing_context on the post (wins even when article_type is nil)
+    post = resolve_post
+    if post&.writing_context_id
+      override = post.writing_context
+      if override
+        instructions = override.context_instructions.presence || default_context_instructions
+        Rails.logger.info "[VoicePromptConcern] context=#{override.slug} (post override WritingContext##{override.id})"
+        return instructions
+      end
+    end
+
+    # 2. Slug-based lookup (needs article_type)
+    return default_context_instructions if article_type.blank?
+
+    context = find_writing_context(article_type)
+    if context
+      Rails.logger.info "[VoicePromptConcern] context=#{context.slug} (#{context.global? ? 'global' : 'user'})"
+      context.context_instructions.presence || default_context_instructions
+    else
+      default_context_instructions
+    end
+  rescue ActiveRecord::ConnectionTimeoutError, ActiveRecord::StatementInvalid => e
+    Rails.logger.warn "[VoicePromptConcern] WritingContext DB error, falling back: #{e.class}"
+    default_context_instructions
+  end
+
+  # Interpolate {{key}} placeholders in template text. Unmatched keys stay as-is.
+  def interpolate_template(text, vars)
+    text.gsub(/\{\{(\w+)\}\}/) do
+      key = $1
+      vars[key.to_sym]&.to_s || vars[key]&.to_s || "{{#{key}}}"
+    end
+  end
+
   # Including classes MUST implement this to use resolved_context_instructions.
-  def article_engine_instructions
-    raise NotImplementedError, "#{self.class} must implement article_engine_instructions"
+  def default_context_instructions
+    raise NotImplementedError, "#{self.class} must implement default_context_instructions"
   end
 
   # User-scoped → global fallback for WritingContext lookup.

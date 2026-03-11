@@ -16,7 +16,7 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     end
 
     # Required by VoicePromptConcern — PostPromptBuilder implements this
-    def article_engine_instructions
+    def default_context_instructions
       "fallback type-specific instructions"
     end
 
@@ -80,7 +80,7 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     assert_equal ctx.context_instructions, result
   end
 
-  test "resolved_context_instructions falls back to article_engine_instructions when no context found" do
+  test "resolved_context_instructions falls back to default_context_instructions when no context found" do
     result = @builder.resolved_context_instructions(article_type: "unknown_type")
     assert_equal "fallback type-specific instructions", result
   end
@@ -245,7 +245,7 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
 
   # --- NotImplementedError contract ---
 
-  test "resolved_context_instructions raises NotImplementedError without article_engine_instructions" do
+  test "resolved_context_instructions raises NotImplementedError without default_context_instructions" do
     bare_class = Class.new do
       include GarryVoiceConcern
       include VoicePromptConcern
@@ -327,5 +327,115 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     # article_type is nil, but post override should still return context instructions
     result = builder.resolved_context_instructions(article_type: nil)
     assert_equal ctx.context_instructions, result
+  end
+
+  # --- resolved_x_thread_voice ---
+
+  test "resolved_x_thread_voice returns x_thread channel voice when present" do
+    writing_voices(:garry_voice).update_column(:channel_voices, { "x_thread" => "Punchy, opinionated, founder energy." })
+    builder = TestBuilder.new
+    result = builder.resolved_x_thread_voice
+    assert_equal "Punchy, opinionated, founder energy.", result
+  end
+
+  test "resolved_x_thread_voice returns nil when no voice source" do
+    ENV["DISABLE_WRITING_VOICES"] = "1"
+    result = @builder.resolved_x_thread_voice
+    assert_nil result
+  ensure
+    ENV.delete("DISABLE_WRITING_VOICES")
+  end
+
+  test "resolved_x_thread_voice returns nil when x_thread channel is empty" do
+    writing_voices(:garry_voice).update_column(:channel_voices, { "x_thread" => "" })
+    builder = TestBuilder.new
+    assert_nil builder.resolved_x_thread_voice
+  end
+
+  test "resolved_x_thread_voice returns nil when x_thread key missing from channel_voices" do
+    writing_voices(:garry_voice).update_column(:channel_voices, { "email" => "email voice" })
+    builder = TestBuilder.new
+    assert_nil builder.resolved_x_thread_voice
+  end
+
+  # --- interpolate_template ---
+
+  test "interpolate_template replaces all present vars" do
+    template = "Hello {{name}}, welcome to {{place}}."
+    result = @builder.send(:interpolate_template, template, { name: "Mike", place: "SF" })
+    assert_equal "Hello Mike, welcome to SF.", result
+  end
+
+  test "interpolate_template leaves unmatched keys as-is" do
+    template = "Hello {{name}}, your {{missing}} is ready."
+    result = @builder.send(:interpolate_template, template, { name: "Mike" })
+    assert_equal "Hello Mike, your {{missing}} is ready.", result
+  end
+
+  test "interpolate_template accepts string keys" do
+    template = "Hello {{name}}."
+    result = @builder.send(:interpolate_template, template, { "name" => "Mike" })
+    assert_equal "Hello Mike.", result
+  end
+
+  test "interpolate_template handles empty vars" do
+    template = "Hello {{name}}."
+    result = @builder.send(:interpolate_template, template, {})
+    assert_equal "Hello {{name}}.", result
+  end
+
+  # --- resolved_context_instructions with vars ---
+
+  test "resolved_context_instructions interpolates vars into context" do
+    result = @builder.resolved_context_instructions(
+      article_type: "x_thread",
+      vars: { account_handle: "@garrytan", author_name: "Garry Tan" }
+    )
+    assert_includes result, "@garrytan"
+    assert_includes result, "Garry Tan"
+    assert_not_includes result, "{{account_handle}}"
+    assert_not_includes result, "{{author_name}}"
+  end
+
+  test "resolved_context_instructions without vars returns raw template" do
+    result = @builder.resolved_context_instructions(article_type: "x_thread")
+    assert_includes result, "{{account_handle}}"
+    assert_includes result, "{{author_name}}"
+  end
+
+  # --- @voice_override_id (priority 0 in resolve_voice) ---
+
+  class OverrideTestBuilder < TestBuilder
+    def initialize(voice_override_id: nil, **kwargs)
+      super(**kwargs)
+      @voice_override_id = voice_override_id
+    end
+  end
+
+  test "voice_override_id returns that voice when valid and active" do
+    voice = writing_voices(:garry_voice)
+    builder = OverrideTestBuilder.new(voice_override_id: voice.id)
+    assert_equal voice, builder.voice_source
+  end
+
+  test "voice_override_id falls through when voice not found" do
+    builder = OverrideTestBuilder.new(voice_override_id: 999999)
+    # Falls through to normal resolution — should find Garry's primary
+    assert_equal writing_voices(:garry_voice), builder.voice_source
+  end
+
+  test "voice_override_id falls through when voice is archived" do
+    voice = writing_voices(:garry_voice)
+    voice.update_column(:status, "archived")
+    builder = OverrideTestBuilder.new(voice_override_id: voice.id)
+    # Falls through — archived voice not returned by .active scope
+    assert_nil builder.voice_source
+  ensure
+    voice.update_column(:status, "active")
+  end
+
+  test "voice_override_id nil uses normal resolution chain" do
+    builder = OverrideTestBuilder.new(voice_override_id: nil)
+    assert_equal writing_voices(:garry_voice), builder.voice_source
   end
 end

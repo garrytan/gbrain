@@ -193,6 +193,15 @@
         </select>
       </div>
       <div style="margin-bottom: 12px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Voice</label>
+        <select name="writing_voice_id" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
+          <option value="">Default (author's primary)</option>
+          <% WritingVoice.active.includes(:user).order(:name).each do |v| %>
+            <option value="<%= v.id %>"><%= v.name %> (<%= v.user&.name || 'System' %>)<%= ' ★' if v.is_primary %></option>
+          <% end %>
+        </select>
+      </div>
+      <div style="margin-bottom: 12px;">
         <label style="display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer;">
           <input type="checkbox" id="limit-checkbox"
                  onchange="var inp=document.getElementById('limit-input'); inp.disabled=!this.checked; if(!this.checked) inp.value='50';">

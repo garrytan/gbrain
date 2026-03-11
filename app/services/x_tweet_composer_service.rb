@@ -18,11 +18,16 @@
 #   Parse JSON → validate char count → return tweet text
 #
 class XTweetComposerService
+  include GarryVoiceConcern
+  include VoicePromptConcern
+
   MAX_TEXT_CHARS = 255 # 280 total - 23 URL (t.co) - 2 newlines before URL
 
-  def initialize(post, max_text_chars: nil)
+  def initialize(post, max_text_chars: nil, account_handle: nil, writing_voice_id: nil)
     @post = post
     @max_text_chars = max_text_chars || MAX_TEXT_CHARS
+    @account_handle = account_handle
+    @voice_override_id = writing_voice_id
     @llm = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
   end
 
@@ -41,10 +46,23 @@ class XTweetComposerService
   private
 
   def system_prompt
-    <<~PROMPT
-      You write single tweets for @garrytan (800K followers, YC managing partner, angel investor, civic engagement advocate) promoting Garry's List articles on X.
+    voice_section = if voice_source
+      parts = [resolved_voice_dna]
+      x_voice = resolved_x_thread_voice
+      parts << "\n## X/Twitter Voice\n#{x_voice}" if x_voice.present?
+      parts.join("\n")
+    else
+      XThread::VOICE_RULES
+    end
 
-      #{XThread::VOICE_RULES}
+    context = resolved_context_instructions(article_type: "x_thread", vars: context_vars)
+
+    <<~PROMPT
+      You write single tweets promoting articles on X.
+
+      #{voice_section}
+
+      #{context}
 
       ## Your Task
       Given a post's title, subtitle, and TLDR, compose ONE tweet that drives clicks to the article.
@@ -66,6 +84,47 @@ class XTweetComposerService
       Respond with ONLY a JSON object, no other text:
       {"tweet_text": "your tweet here", "strategy": "tldr|title|custom"}
     PROMPT
+  end
+
+  def resolve_post
+    @post
+  end
+
+  def resolve_author
+    @post&.author || User.find_by(email_address: User::GARRY_TAN_EMAIL)
+  end
+
+  def default_context_instructions
+    <<~FALLBACK
+      ## Identity
+
+      You are posting on X/Twitter.
+
+      ## X/Twitter Platform Conventions
+
+      - NO hashtags. Ever.
+      - Okay to use emoji sparingly
+      - Sound like a founder who's seen things, not a content marketer
+      - First-person is fine. "I" is fine. Opinions are mandatory.
+    FALLBACK
+  end
+
+  def context_vars
+    author = resolve_author
+    voice = voice_source
+    {
+      author_name: voice&.voice_dna&.dig("author_name") || author&.first_name || "the author",
+      account_handle: @account_handle || author_x_handle || "@garrytan"
+    }
+  end
+
+  def author_x_handle
+    author = resolve_author
+    return nil unless author
+    conn = author.social_connections.active.x.personal.first
+    return nil unless conn
+    name = conn.raw_data&.dig("user_info", "username") || conn.raw_data&.dig("username")
+    name.present? ? "@#{name}" : nil
   end
 
   def user_prompt

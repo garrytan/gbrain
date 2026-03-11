@@ -70,6 +70,7 @@ interface XThread {
   target_tweet_count: number | null;
   created_at: string;
   updated_at: string;
+  writing_voice_id: number | null;
 }
 
 interface XConnection {
@@ -225,7 +226,7 @@ const EMPTY_THREAD: XThread = {
   atoms: [], avatar_url: null, alt_tweets: null, post_to_org: false,
   org_status: null, org_thread_url: null, org_last_error: null, stale: false,
   posting_mode: 'auto', max_tweet_chars: null, target_tweet_count: null,
-  created_at: '', updated_at: '',
+  writing_voice_id: null, created_at: '', updated_at: '',
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────
@@ -1257,13 +1258,22 @@ function ConnectionStatus({ connection, label }: { connection: XConnection | Org
 
 // ─── Main Component ────────────────────────────────────────────
 
+interface VoiceOption {
+  id: number;
+  name: string;
+  owner_name: string;
+  is_primary: boolean;
+}
+
 interface XThreadDesignerProps {
   postId: number;
   initialThreadId: number | null;
   csrfToken: string;
+  availableVoices: VoiceOption[];
+  initialVoiceId: number | null;
 }
 
-export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadDesignerProps) {
+export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableVoices = [], initialVoiceId = null }: XThreadDesignerProps) {
   const [thread, dispatch] = useReducer(threadReducer, EMPTY_THREAD);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1295,6 +1305,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadD
   const [postingMode, setPostingMode] = useState<'auto' | 'manual' | 'single'>('auto');
   const [modeChangeLoading, setModeChangeLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [voiceId, setVoiceId] = useState<number | null>(initialVoiceId);
 
   // ─── Dynamic account labels (from connection data) ──────────
   const personalUsername = xConnection?.username ? `@${xConnection.username}` : 'Personal account';
@@ -1476,6 +1487,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadD
       if (data.org_connection) setOrgConnection(data.org_connection);
       setDirection(data.thread.direction || '');
       setPostingMode(data.thread.posting_mode || 'auto');
+      setVoiceId(data.thread.writing_voice_id ?? null);
       if (data.thread.scheduled_at) {
         setScheduledAt(data.thread.scheduled_at.slice(0, 16));
       }
@@ -1526,7 +1538,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadD
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ post_id: postId, target_account: targetAccount }),
+        body: JSON.stringify({ post_id: postId, target_account: targetAccount, writing_voice_id: voiceId }),
       });
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
@@ -1539,6 +1551,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadD
       setSelectedThreadId(data.thread.id);
       setDirection(data.thread.direction || '');
       setPostingMode(data.thread.posting_mode || 'auto');
+      setVoiceId(data.thread.writing_voice_id ?? null);
       saveVersionRef.current = 0;
       setLoading(false);
       await fetchThreadList();
@@ -1955,6 +1968,31 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadD
     }
   }, [postingMode, thread.id, csrfToken, showToast]);
 
+  const handleVoiceChange = useCallback(async (newVoiceId: number | null) => {
+    if (newVoiceId === voiceId) return;
+    const previousVoiceId = voiceId;
+    setVoiceId(newVoiceId); // Optimistic update
+    try {
+      const res = await fetch(`/admin/x_threads/${thread.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ x_thread: { writing_voice_id: newVoiceId } }),
+      });
+      if (res.ok) {
+        const voiceName = newVoiceId
+          ? availableVoices.find(v => v.id === newVoiceId)?.name || 'Selected voice'
+          : 'Default voice';
+        showToast(`Voice: ${voiceName}`);
+      } else {
+        setVoiceId(previousVoiceId); // Revert on failure
+        showToast('Failed to update voice — please try again');
+      }
+    } catch {
+      setVoiceId(previousVoiceId); // Revert on failure
+      showToast('Failed to update voice — please try again');
+    }
+  }, [voiceId, thread.id, csrfToken, availableVoices, showToast]);
+
   const handleCopyThread = useCallback(() => {
     const text = [...thread.tweets]
       .sort((a: Tweet, b: Tweet) => a.position - b.position)
@@ -2081,6 +2119,35 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken }: XThreadD
               ? 'API-safe thread: no @mentions, no quote tweets. Posted via API.'
               : 'Full features: @mentions + quote tweets. Copy & post manually.'}
           </div>
+
+          {/* Voice selector */}
+          {availableVoices.length > 0 && (
+            <div style={{ marginTop: '12px' }}>
+              <label style={{ fontSize: '11px', color: X_TEXT_SECONDARY, display: 'block', marginBottom: '4px', fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                Voice
+              </label>
+              <select
+                value={voiceId ?? ''}
+                onChange={(e) => handleVoiceChange(e.target.value ? Number(e.target.value) : null)}
+                disabled={isGenerating || thread.id === 0}
+                data-testid="voice-select"
+                style={{
+                  width: '100%', fontSize: '13px', border: `1px solid ${X_BORDER}`, borderRadius: '8px',
+                  padding: '6px 10px', background: 'transparent', color: X_TEXT, fontFamily: X_FONT,
+                  outline: 'none', colorScheme: 'dark', boxSizing: 'border-box',
+                  cursor: (isGenerating || thread.id === 0) ? 'not-allowed' : 'pointer',
+                  opacity: (isGenerating || thread.id === 0) ? 0.5 : 1,
+                }}
+              >
+                <option value="">Default voice</option>
+                {availableVoices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} ({v.owner_name}){v.is_primary ? ' ★' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Constraint inputs */}
           <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -2733,13 +2800,15 @@ function mountXThreadDesigner(elementId: string) {
   const initialThreadId = dataset.initialThreadId ? parseInt(dataset.initialThreadId, 10) : null;
   const csrfToken = dataset.csrfToken ||
     document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+  const availableVoices: VoiceOption[] = dataset.availableVoices ? JSON.parse(dataset.availableVoices) : [];
+  const initialVoiceId = dataset.initialVoiceId ? parseInt(dataset.initialVoiceId, 10) : null;
 
   if (!postId) {
     console.error('XThreadDesigner: No post ID found');
     return;
   }
 
-  mountReactComponent(container, <XThreadDesigner postId={postId} initialThreadId={initialThreadId} csrfToken={csrfToken} />, 'XThreadDesigner');
+  mountReactComponent(container, <XThreadDesigner postId={postId} initialThreadId={initialThreadId} csrfToken={csrfToken} availableVoices={availableVoices} initialVoiceId={initialVoiceId} />, 'XThreadDesigner');
 }
 
 function initXThreadDesigner() {

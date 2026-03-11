@@ -17,7 +17,8 @@
        created_at: @digest_run.created_at.iso8601,
        generation_started_at: @digest_run.generation_started_at&.iso8601,
        generation_completed_at: @digest_run.generation_completed_at&.iso8601,
-       sent_at: @digest_run.sent_at&.iso8601
+       sent_at: @digest_run.sent_at&.iso8601,
+       writing_voice_name: @digest_run.writing_voice&.name
      }.to_json %>"
      data-emails-url="<%= admin_digest_emails_path(@digest_run, format: :json) %>"
      data-status-url="<%= generation_status_admin_digest_path(@digest_run, format: :json) %>"

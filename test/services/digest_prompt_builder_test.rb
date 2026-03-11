@@ -2,6 +2,10 @@ require "test_helper"
 
 class DigestPromptBuilderTest < ActiveSupport::TestCase
   setup do
+    # Most tests here verify the hardcoded fallback content (identity/structure/examples).
+    # Disable WritingContexts so tests hit default_context_instructions, not the simplified fixture.
+    ENV["DISABLE_WRITING_CONTEXTS"] = "1"
+
     @user_context = {
       first_name: "Mike",
       full_name: "Mike Chen",
@@ -27,6 +31,10 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
         featured_media_id: 101, user_has_read: false, user_channel_match: ["Housing"]
       }
     ]
+  end
+
+  teardown do
+    ENV.delete("DISABLE_WRITING_CONTEXTS")
   end
 
   test "builds system prompt with key sections" do
@@ -487,5 +495,47 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
     assert_includes system, "65-160 words total"
     assert_includes system, "Under 100 is ideal"
+  end
+
+  # ─── WritingContext integration ──────────────────────────
+
+  test "uses WritingContext email_digest when available" do
+    ENV.delete("DISABLE_WRITING_CONTEXTS")  # re-enable for this test
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    # WritingContext fixture has full content with template vars interpolated
+    assert_includes system, "Garry Tan writing a daily personal email"
+    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
+    # Universal sections still present
+    assert_includes system, "## Accuracy"
+    assert_includes system, "## Format"
+  end
+
+  test "interpolates template vars in WritingContext" do
+    ENV.delete("DISABLE_WRITING_CONTEXTS")  # re-enable for this test
+    builder = DigestPromptBuilder.new(
+      user_context: @user_context,
+      posts: @posts,
+      preferences_url: "https://garryslist.org/prefs"
+    )
+    system = builder.build[:system]
+
+    # Template vars should be interpolated
+    assert_includes system, "https://garryslist.org/prefs"
+    refute_includes system, "{{preferences_url}}"
+    refute_includes system, "{{frequency}}"
+    refute_includes system, "{{author_name}}"
+  end
+
+  test "falls back to hardcoded content when no WritingContext" do
+    # DISABLE_WRITING_CONTEXTS is already set in setup
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    # Should use the hardcoded identity + structure + examples
+    assert_includes system, "Garry Tan writing a daily personal email"
+    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
+    assert_includes system, "## Example emails"
   end
 end

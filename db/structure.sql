@@ -1584,7 +1584,8 @@ CREATE TABLE public.digest_runs (
     updated_at timestamp(6) without time zone NOT NULL,
     period_start timestamp(6) without time zone,
     period_end timestamp(6) without time zone,
-    deleted_at timestamp(6) without time zone
+    deleted_at timestamp(6) without time zone,
+    writing_voice_id bigint
 );
 
 
@@ -4414,7 +4415,8 @@ CREATE TABLE public.x_threads (
     target_account character varying DEFAULT 'personal'::character varying NOT NULL,
     alt_tweets jsonb,
     max_tweet_chars integer,
-    target_tweet_count integer
+    target_tweet_count integer,
+    writing_voice_id bigint
 );
 
 
@@ -7009,6 +7011,13 @@ CREATE INDEX index_device_sightings_on_user_id ON public.device_sightings USING 
 
 
 --
+-- Name: index_digest_runs_on_writing_voice_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_digest_runs_on_writing_voice_id ON public.digest_runs USING btree (writing_voice_id);
+
+
+--
 -- Name: index_districts_on_boundary; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8948,6 +8957,13 @@ CREATE INDEX index_x_threads_on_status_and_scheduled_at ON public.x_threads USIN
 
 
 --
+-- Name: index_x_threads_on_writing_voice_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_x_threads_on_writing_voice_id ON public.x_threads USING btree (writing_voice_id);
+
+
+--
 -- Name: content_sources content_sources_search_vector_update; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -9666,6 +9682,14 @@ ALTER TABLE ONLY public.chat_messages
 
 
 --
+-- Name: digest_runs fk_rails_8874fed4b9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.digest_runs
+    ADD CONSTRAINT fk_rails_8874fed4b9 FOREIGN KEY (writing_voice_id) REFERENCES public.writing_voices(id);
+
+
+--
 -- Name: tweet_links fk_rails_8971acb326; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10178,6 +10202,14 @@ ALTER TABLE ONLY public.figures
 
 
 --
+-- Name: x_threads fk_rails_ed508ac5ad; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_ed508ac5ad FOREIGN KEY (writing_voice_id) REFERENCES public.writing_voices(id);
+
+
+--
 -- Name: social_connections fk_rails_ee730c1296; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10360,11 +10392,13 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260310100000'),
 ('20260310055208'),
 ('20260310000000'),
 ('20260309220000'),
 ('20260309210558'),
 ('20260309180000'),
+('20260309100000'),
 ('20260309025720'),
 ('20260308203451'),
 ('20260308200003'),

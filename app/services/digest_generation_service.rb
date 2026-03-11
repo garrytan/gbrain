@@ -29,7 +29,7 @@ class DigestGenerationService
     end
   end
 
-  def generate!(frequency = "daily", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil, limit: nil)
+  def generate!(frequency = "daily", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil, limit: nil, writing_voice_id: nil)
     log "[DigestGenerationService].generate! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
 
     # 1. Determine period (use overrides if provided)
@@ -51,7 +51,8 @@ class DigestGenerationService
       post_catalog: post_catalog,
       period_start: period_start,
       period_end: period_end,
-      generation_started_at: Time.current
+      generation_started_at: Time.current,
+      writing_voice_id: writing_voice_id
     )
 
     # 4. Find eligible users (with optional limit for partial generation)

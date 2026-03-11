@@ -752,9 +752,10 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     service = XThreadDesignerService.new(@x_thread)
     system = service.send(:build_assemble_system_prompt)
 
-    assert_includes system, "@garrytan"
     assert_includes system, "Opener Archetypes"
-    assert_includes system, "Voice Rules"
+    # Voice content comes from WritingVoice or fallback
+    assert(system.include?("Voice Rules") || system.include?("Actually Sounds"),
+      "Expected voice rules or voice DNA in assembly prompt")
     assert_includes system, "NO hashtags"
     assert_includes system, "Top Viral Threads"
     assert_includes system, "IRON RULE"
@@ -1155,6 +1156,52 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     assert_match(/everything\.\nhttps?:/, tweets.last["text"])
   end
 
+  # ─── compress_overlong_tweets! ─────────────────────────────────
+
+  test "compress_overlong_tweets! calls rewrite_to_fit! for tweets over limit" do
+    @x_thread.update!(tweets: [
+      { "position" => 0, "text" => "Short tweet", "media_content_media_ids" => [] },
+      { "position" => 1, "text" => "A" * 300, "media_content_media_ids" => [] },
+      { "position" => 2, "text" => "Another short one", "media_content_media_ids" => [] }
+    ])
+
+    service = XThreadDesignerService.new(@x_thread)
+    edit_service_mock = mock("edit_service")
+    edit_service_mock.expects(:rewrite_to_fit!).with(position: 1).once
+    XThreadEditService.stubs(:new).with(@x_thread).returns(edit_service_mock)
+
+    service.send(:compress_overlong_tweets!)
+  end
+
+  test "compress_overlong_tweets! is no-op when all tweets under limit" do
+    @x_thread.update!(tweets: [
+      { "position" => 0, "text" => "Short tweet", "media_content_media_ids" => [] },
+      { "position" => 1, "text" => "Another short one", "media_content_media_ids" => [] }
+    ])
+
+    service = XThreadDesignerService.new(@x_thread)
+    XThreadEditService.expects(:new).never
+
+    service.send(:compress_overlong_tweets!)
+  end
+
+  test "compress_overlong_tweets! rescues errors and continues" do
+    @x_thread.update!(tweets: [
+      { "position" => 0, "text" => "A" * 300, "media_content_media_ids" => [] },
+      { "position" => 1, "text" => "B" * 300, "media_content_media_ids" => [] }
+    ])
+
+    service = XThreadDesignerService.new(@x_thread)
+    edit_service_mock = mock("edit_service")
+    # First call raises, second call succeeds
+    edit_service_mock.expects(:rewrite_to_fit!).with(position: 0).raises(RuntimeError, "API timeout")
+    edit_service_mock.expects(:rewrite_to_fit!).with(position: 1).once
+    XThreadEditService.stubs(:new).with(@x_thread).returns(edit_service_mock)
+
+    # Should not raise — rescues per-tweet
+    assert_nothing_raised { service.send(:compress_overlong_tweets!) }
+  end
+
   # Integration test: assemble! auto-injects URL when LLM forgets it
   test "assemble! auto-injects article URL when LLM omits it from last tweet" do
     AnthropicAdapter.any_instance.unstub(:chat)
@@ -1309,7 +1356,9 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
     system = builder.build_system_prompt
 
     assert_includes system, "OPENER ARCHETYPES"
-    assert_includes system, "Voice Rules"
+    # Voice content comes from WritingVoice or fallback VOICE_RULES
+    assert(system.include?("Voice Rules") || system.include?("Actually Sounds"),
+      "Expected voice rules or voice DNA in system prompt")
     assert_includes system, "NO hashtags"
     assert_includes system, "MUST call the create_thread tool"
   end

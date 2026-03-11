@@ -29,10 +29,13 @@
 # (those with x_tweet_id set) are locked and cannot be edited or re-posted.
 # retry! resumes from the first tweet without an x_tweet_id.
 #
+require "twitter-text"
+
 class XThread < ApplicationRecord
   belongs_to :post
   belongs_to :created_by, class_name: "User"
   belongs_to :posted_by, class_name: "User", optional: true
+  belongs_to :writing_voice, optional: true
 
   STATUSES = %w[draft scheduled posting posted failed cancelled].freeze
   GENERATION_STATUSES = %w[generating generated failed].freeze
@@ -58,19 +61,11 @@ class XThread < ApplicationRecord
     - Emojis count as 2 characters each
   VOICE
 
-  # Weighted character count matching X/Twitter's t.co rules:
-  #   - URLs (http/https) → 23 chars (t.co wrapping)
-  #   - Emoji (presentation sequences) → 2 chars each
-  #   - Everything else → 1 char
+  # Weighted character count using twitter-text gem (matches X/Twitter exactly).
+  # t.co wrapping: all valid URLs → 23 chars. Emoji → 2 chars. CJK → 2 chars.
   def self.weighted_char_count(text)
     return 0 if text.blank?
-    # Replace URLs with 23-char placeholder
-    normalized = text.gsub(%r{https?://\S+}, "x" * 23)
-    count = 0
-    normalized.each_char do |c|
-      count += c.match?(/\p{Emoji_Presentation}|\p{Emoji}\uFE0F/) ? 2 : 1
-    end
-    count
+    Twitter::TwitterText::Validation.parse_tweet(text)[:weighted_length]
   end
 
   validates :status, inclusion: { in: STATUSES }
@@ -358,7 +353,8 @@ class XThread < ApplicationRecord
       org_thread_url: org_thread_url,
       org_last_error: org_last_error,
       stale: stale?,
-      updated_at: updated_at.iso8601
+      updated_at: updated_at.iso8601,
+      writing_voice_id: writing_voice_id
     )
   end
 

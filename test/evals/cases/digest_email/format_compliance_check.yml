@@ -75,8 +75,7 @@ expectations:
   - type: body_contains
     patterns:
       - "Hi Chris"
-      - "Garry"
-      - "Founder, garryslist.org"
+      - "/-Garry/i"
       - "PS"
       - "garryslist.org/account"
   # Section headers must use underline notation (__text__), not bold

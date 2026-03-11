@@ -1607,7 +1607,7 @@ class PostPromptBuilder
 
   # Article engine instructions — the case statement extracted from format_type_specific_voice_instructions.
   # This is the fallback for resolved_context_instructions when no WritingContext is found.
-  def article_engine_instructions
+  def default_context_instructions
     article_type = @outline&.dig(:article_type)
 
     case article_type

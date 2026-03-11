@@ -42,7 +42,8 @@ class Admin::DigestsController < Admin::BaseController
       special_instructions: special_instructions,
       period_start: period_start,
       period_end: period_end,
-      limit: limit
+      limit: limit,
+      writing_voice_id: params[:writing_voice_id].presence&.to_i
     )
 
     respond_to do |format|

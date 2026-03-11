@@ -36,6 +36,7 @@ interface DigestRun {
   sent_at: string | null;
   last_email_completed_at?: string | null;
   swept_count?: number;
+  writing_voice_name?: string | null;
 }
 
 interface EmailSummary {
@@ -1183,6 +1184,7 @@ function DigestReviewer({
         </div>
         <div className="text-xs text-gray-500 mt-0.5">
           {new Date(run.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+          {run.writing_voice_name && <span className="ml-2 text-gray-400">· {run.writing_voice_name}</span>}
         </div>
         <FilterTabs
           active={digestFilter}

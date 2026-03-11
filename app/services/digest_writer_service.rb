@@ -34,7 +34,8 @@ class DigestWriterService
       posts: context[:posts],
       special_instructions: @user_email.digest_run.special_instructions,
       apply_url: build_apply_url(context[:user_context]),
-      frequency: @user_email.digest_run.frequency
+      frequency: @user_email.digest_run.frequency,
+      writing_voice_id: @user_email.digest_run.writing_voice_id
     ).build
 
     # Store user context snapshot + enriched post data

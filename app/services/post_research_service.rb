@@ -2015,7 +2015,7 @@ class PostResearchService
 
   # VoicePromptConcern calls this as fallback — PostResearchService doesn't
   # use resolved_context_instructions but needs the method to exist.
-  def article_engine_instructions
+  def default_context_instructions
     ""
   end
 end

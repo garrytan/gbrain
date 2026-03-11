@@ -64,6 +64,10 @@ class VoiceExtractionService
         chat_voice: {
           type: "string",
           description: "How this writer sounds in chat — even more casual, quick responses"
+        },
+        x_thread_voice: {
+          type: "string",
+          description: "How this writer sounds in X/Twitter threads — punchy, opinionated, founder energy"
         }
       },
       required: %w[author_name core_energy tonal_signature rhythm hates does
@@ -182,7 +186,8 @@ class VoiceExtractionService
       },
       channel_voices: {
         "email" => result["email_voice"],
-        "chat" => result["chat_voice"]
+        "chat" => result["chat_voice"],
+        "x_thread" => result["x_thread_voice"]
       }.compact,
       voice_guide: result["voice_guide"],
       vocabulary_rules: result["vocabulary_rules"] || "",

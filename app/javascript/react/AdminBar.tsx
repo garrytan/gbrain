@@ -1186,8 +1186,11 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
 
   const handleDesignThread = useCallback(() => {
     // Navigate to the thread designer — it handles thread creation via its sidebar
-    window.location.href = post.designer_url || `/admin/x_threads/designer?post_id=${post.id}`;
-  }, [post.id, post.designer_url]);
+    const baseUrl = post.designer_url || `/admin/x_threads/designer?post_id=${post.id}`;
+    const separator = baseUrl.includes('?') ? '&' : '?';
+    const url = voiceId ? `${baseUrl}${separator}writing_voice_id=${voiceId}` : baseUrl;
+    window.location.href = url;
+  }, [post.id, post.designer_url, voiceId]);
 
   const handleQuickCompose = useCallback(async () => {
     if (!post.quick_compose_url) return;
@@ -1202,7 +1205,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
-        body: JSON.stringify({ post_id: post.id }),
+        body: JSON.stringify({ post_id: post.id, writing_voice_id: voiceId }),
       });
 
       if (!response.ok) {

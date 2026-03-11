@@ -79,8 +79,7 @@ expectations:
   - type: body_contains
     patterns:
       - "Hi Jason"
-      - "Garry"
-      - "Founder, garryslist.org"
+      - "/-Garry/i"
   - type: body_contains_any
     patterns:
       - "/application/i"

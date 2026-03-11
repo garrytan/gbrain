@@ -35,7 +35,8 @@ class Admin::XThreadsController < Admin::BaseController
       posting_mode: params[:posting_mode] || "auto",
       target_account: target,
       generation_status: "generating",
-      generation_started_at: Time.current
+      generation_started_at: Time.current,
+      writing_voice_id: params[:writing_voice_id].presence&.to_i
     )
 
     Rails.logger.info "[XThreads] Created thread #{x_thread.id} for Post##{post.id} targeting #{target}"
@@ -64,7 +65,8 @@ class Admin::XThreadsController < Admin::BaseController
       target_account: target,
       posting_mode: "single",
       auto_approve_post: !post.published?,
-      generation_status: "generating"
+      generation_status: "generating",
+      writing_voice_id: params[:writing_voice_id].presence&.to_i
     )
 
     compose_single_tweet!(x_thread)
@@ -456,7 +458,8 @@ class Admin::XThreadsController < Admin::BaseController
   # Used by quick_compose, regenerate (single mode), and update_posting_mode (→ single).
   def compose_single_tweet!(x_thread)
     max_text = x_thread.max_tweet_chars ? [x_thread.max_tweet_chars - 25, 50].max : nil
-    tweet_text = XTweetComposerService.new(x_thread.post, max_text_chars: max_text).compose!
+    tweet_text = XTweetComposerService.new(x_thread.post, max_text_chars: max_text,
+      writing_voice_id: x_thread.writing_voice_id).compose!
     full_text = "#{tweet_text}\n\n#{x_thread.post.article_url}"
     x_thread.update!(
       tweets: [{ "position" => 0, "text" => full_text }],
@@ -466,7 +469,7 @@ class Admin::XThreadsController < Admin::BaseController
   end
 
   def x_thread_params
-    permitted = params.require(:x_thread).permit(:direction, :posting_mode, :max_tweet_chars, :target_tweet_count)
+    permitted = params.require(:x_thread).permit(:direction, :posting_mode, :max_tweet_chars, :target_tweet_count, :writing_voice_id)
     # tweets is a JSONB array of hashes — can't use standard strong params
     if params[:x_thread][:tweets].present?
       permitted[:tweets] = params[:x_thread][:tweets].map do |tweet|

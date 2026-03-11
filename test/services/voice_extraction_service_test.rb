@@ -24,7 +24,7 @@ class VoiceExtractionServiceTest < ActiveSupport::TestCase
     assert_kind_of Array, @voice.voice_dna["anti_patterns"]
   end
 
-  test "populates channel_voices from email_voice and chat_voice" do
+  test "populates channel_voices from email_voice, chat_voice, and x_thread_voice" do
     extraction_result = full_extraction_result
     stub_llm_response(extraction_result)
 
@@ -33,6 +33,7 @@ class VoiceExtractionServiceTest < ActiveSupport::TestCase
 
     assert_equal "Sound like a real person typing quickly", @voice.channel_voices["email"]
     assert_equal "Keep it tight. React fast.", @voice.channel_voices["chat"]
+    assert_equal "Punchy, opinionated, founder energy.", @voice.channel_voices["x_thread"]
   end
 
   test "sets all text fields" do
@@ -105,7 +106,8 @@ class VoiceExtractionServiceTest < ActiveSupport::TestCase
       "banned_phrases" => ["never say this"],
       "banned_vocabulary" => ["synergize"],
       "email_voice" => "Sound like a real person typing quickly",
-      "chat_voice" => "Keep it tight. React fast."
+      "chat_voice" => "Keep it tight. React fast.",
+      "x_thread_voice" => "Punchy, opinionated, founder energy."
     }
   end
 

@@ -24,8 +24,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.18.2.0] - 2026-03-10
 
 ### Added
+- **Voice selector dropdown** — Admins can explicitly choose which WritingVoice to use when generating X threads (XThreadDesigner, AdminBar quick compose) and digest emails (generate modal). Stored on `x_threads.writing_voice_id` and `digest_runs.writing_voice_id`.
+- **Voice-aware XThreadEditService** — Rewrite, split, and regenerate operations now use the selected WritingVoice instead of hardcoded VOICE_RULES. Falls back to VOICE_RULES when no voice selected.
+- **Auto-compress overlong tweets** — `compress_overlong_tweets!` step after X thread generation automatically compresses tweets over 280 chars via `XThreadEditService#rewrite_to_fit!`.
 - **Auto fact-check after regeneration** — FactCheckJob automatically enqueues after every final regeneration pass (PostRegenerationJob and PostReingestJob). Skips intermediate LFG→MEGA Part A passes. Non-fatal: enqueue failure leaves post in "generated" state for manual fact-check.
 - **AutoFactCheckable concern** — Shared concern extracted for DRY enqueue logic across both job types.
+
+### Fixed
+- **X thread URL dedup** — `ensure_article_url_in_last_tweet!` now checks post path (`/posts/slug`) instead of site host, preventing duplicate URL injection when LLM uses production domain in test.
+- **X thread char counting** — `XThread.weighted_char_count` now uses `twitter-text` gem for exact X/Twitter character counting (t.co URL wrapping, emoji, CJK).
+- **Digest prompt channel format** — `DigestPromptBuilder` and digest eval judge now handle both string and hash channel formats in `supported_channels`/`opposed_channels`.
+- **Digest sign-off compliance** — Strengthened sign-off instruction in prompt tool definition and structure section to reduce Haiku omission rate.
+- **Digest eval runner** — Fixed `DigestWriterService::MAX_RETRIES` reference (constant was removed from service).
+- **Digest eval `high_rated_member`** — Enriched test user data (memories, essays, issue positions) so personalization_depth criterion has data to evaluate against.
 
 ## [1.18.1.0] - 2026-03-10
 
@@ -57,6 +68,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Story Finder daily digest email** — `AdminMailer.story_finder_digest` sends score-coded cluster summary to admins after morning scan. Includes channel names, evidence URLs, and CTA link to Story Finder.
 - **Shared cluster card partial** — Extracted `_cluster_card.html.erb` for DRY rendering across Story Finder pages. Supports channel badges and freshness indicators.
 - **Shared Story Finder styles partial** — Extracted 188-line `<style>` block from channels/show into `_story_finder_styles.html.erb`.
+- **Per-account voice profiles for X threads + digest emails** — WritingVoice now affects X thread generation (XThreadPromptBuilder, XTweetComposerService, XThreadDesignerService) and digest emails (DigestPromptBuilder). When a user has a WritingVoice, it replaces hardcoded VOICE_RULES. WritingContext templates with `{{var}}` placeholders provide configurable platform conventions separate from voice.
+- **WritingContext for X threads and email digests** — Global WritingContexts seeded for "x_thread" and "email_digest" slugs. Users can clone and customize platform conventions per channel.
+- **x_thread channel voice** — VoiceExtractionService now synthesizes X/Twitter-specific voice alongside email and chat voices.
+- **Template interpolation** — `resolved_context_instructions` supports `vars:` parameter for `{{key}}` placeholder replacement in WritingContext templates.
 - **Three-tier tweet rendering** — Long tweets (>280 chars) auto-render as full-width styled blockquotes instead of Twitter widgets with "Show more" truncation. Tier 1 (<=280): Twitter widget. Tier 2 (281-3500): full-text blockquote with engagement stats. Tier 3 (>3500): sentence-boundary truncation with expand/collapse via `text_clamp_controller`.
 - **`{{blockquote:URL|text}}` embed syntax** — New editorial excerpt syntax for curating specific segments of very long tweets. `TweetBlockquoteRenderer` shares visual design with tier 2 via `render_tweet_aside`.
 - **EmbedRegistry** — Central registry for all `{{type:content}}` template embeds. DRYs 5 repetitive extract-placeholder-replace loops in `markdown_with_embeds` down to ~10 lines. Eliminates `@preloaded_tweets` global state hack — preloaded data now flows through extraction entries.
@@ -65,6 +80,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **News scan reduced to 1x/day** — Removed midday and evening scans; morning 6am scan is sufficient. `CRON_MONITOR_INTERVAL` updated to 25h.
 - **`generate_from_urls` dual format** — Responds to both HTML (redirect) and JSON (API response with `post_id`, `edit_url`, `title`) for AJAX composer support.
+- **Renamed `article_engine_instructions` → `default_context_instructions`** across all prompt builders and concerns. The method now serves as fallback for any WritingContext lookup.
+- **Removed hardcoded Garry identity** from XThreadPromptBuilder, XTweetComposerService, and XThreadDesignerService. Identity now comes from WritingContext template interpolation.
 - **Prompt guidance updated** — `PostPromptBuilder` TWEET EMBEDS section now describes three-tier rendering and `{{blockquote:URL|text}}` syntax. HANDLING LONG TWEETS rewritten: full text is always visible, so LLM should never repeat tweet content.
 - **`strip_self_quotes` extended** — Pattern #4 strips `{{blockquote:URL|text}}` for @garrytan tweets.
 - **`UrlExtractor` extended** — Extracts URLs from `{{blockquote:URL|text}}` embeds.

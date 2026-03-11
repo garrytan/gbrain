@@ -65,8 +65,7 @@ expectations:
   - type: body_contains
     patterns:
       - "Hi Pat"
-      - "Garry"
-      - "Founder, garryslist.org"
+      - "/-Garry/i"
   - type: body_excludes
     patterns:
       - "Dear Pat"

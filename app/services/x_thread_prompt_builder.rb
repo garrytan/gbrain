@@ -1,35 +1,42 @@
 # Packages Post data into a prompt for the X Thread Designer LLM.
 #
-# Follows the same Context → Instructions ordering as PostPromptBuilder:
-#
-#   ┌──────────────────────────────────────────────────────────────┐
-#   │  CONTEXT (material first)                                    │
-#   │  ├── Post content (title, subtitle, TLDR, body)             │
-#   │  ├── Phase 1 data (hook, sections, screenshottable_lines,   │
-#   │  │   closing, sounds_like_garry, prior_takes, key_facts)    │
-#   │  ├── Available media (photos with descriptions, tweet URLs)  │
-#   │  └── Post URL                                                │
-#   ├──────────────────────────────────────────────────────────────┤
-#   │  INSTRUCTIONS                                                │
-#   │  1. Thread design rules (opener archetypes, structure)       │
-#   │  2. Voice guide (Garry on X — punchy, direct)               │
-#   │  3. Tool usage guidance                                      │
-#   └──────────────────────────────────────────────────────────────┘
+# ┌──────────────────────────────────────────────────────────────┐
+# │  Voice + Context Resolution                                   │
+# │                                                               │
+# │  VOICE (how you sound):                                       │
+# │    WritingVoice.primary_for(author)                           │
+# │    ├── found → voice_dna + channel_voices["x_thread"]        │
+# │    └── nil   → XThread::VOICE_RULES (hardcoded Garry)        │
+# │                                                               │
+# │  CONTEXT (platform rules, structure):                         │
+# │    WritingContext slug "x_thread"                              │
+# │    ├── user-scoped → use it (with {{var}} interpolation)      │
+# │    ├── global      → use it                                   │
+# │    └── none        → hardcoded fallback                       │
+# ├──────────────────────────────────────────────────────────────┤
+# │  STRUCTURAL (universal, unchanged):                           │
+# │    thread_design_rules — opener archetypes, structure, chars  │
+# └──────────────────────────────────────────────────────────────┘
 #
 # Public methods used by both design (build_user_prompt) and assembly
 # (XThreadDesignerService#build_assemble_prompt) flows:
 #   - article_context_sections — Phase 1 outline + research context
 #   - thread_design_rules — opener archetypes, structure, char counting
-#   - voice_rules — @garrytan voice guide from 983 threads
+#   - voice_rules — voice + context (from WritingVoice/WritingContext or Garry fallback)
 #
 class XThreadPromptBuilder
-  def initialize(post, direction: nil, posting_mode: "auto", max_tweet_chars: nil, target_tweet_count: nil)
+  include GarryVoiceConcern
+  include VoicePromptConcern
+
+  def initialize(post, direction: nil, posting_mode: "auto", max_tweet_chars: nil, target_tweet_count: nil, account_handle: nil, writing_voice_id: nil)
     @post = post
     @direction = direction
     @posting_mode = posting_mode
     @max_tweet_chars = max_tweet_chars || 280
     @target_tweet_count = target_tweet_count  # nil = 3-8 range
     @bundle = post.content_bundle
+    @account_handle = account_handle
+    @voice_override_id = writing_voice_id
   end
 
   def build_system_prompt
@@ -37,11 +44,11 @@ class XThreadPromptBuilder
 
     if @posting_mode == "manual"
       <<~PROMPT
-        You are a thread designer for @garrytan on X/Twitter. Your job is to create
-        a thread of #{tweet_count_str} tweets that promotes a Garry's List article and drives engagement.
+        You are a thread designer on X/Twitter. Your job is to create
+        a thread of #{tweet_count_str} tweets that promotes an article and drives engagement.
 
         You have tools available to research the topic before designing the thread.
-        Use them to find supporting evidence, quote-tweet targets, and Garry's prior takes.
+        Use them to find supporting evidence, quote-tweet targets, and prior takes.
 
         CRITICAL: You MUST call the create_thread tool to submit your final thread design.
         Do NOT end your turn without calling create_thread. Never respond with a thread
@@ -53,11 +60,11 @@ class XThreadPromptBuilder
       PROMPT
     else
       <<~PROMPT
-        You are a thread designer for @garrytan on X/Twitter. Your job is to create
-        a thread of #{tweet_count_str} tweets that promotes a Garry's List article and drives engagement.
+        You are a thread designer on X/Twitter. Your job is to create
+        a thread of #{tweet_count_str} tweets that promotes an article and drives engagement.
 
         You have tools available to research the topic before designing the thread.
-        Use them to find supporting evidence and Garry's prior takes.
+        Use them to find supporting evidence and prior takes.
 
         IMPORTANT: This thread will be posted via the X API, which blocks quote tweets
         and @mentions for automated accounts. Do NOT use quote_tweet_url. Do NOT use
@@ -266,7 +273,72 @@ class XThreadPromptBuilder
   end
 
   def voice_rules
-    "## Voice Rules\n\n#{XThread::VOICE_RULES}"
+    parts = []
+
+    # Voice — from WritingVoice or hardcoded Garry fallback
+    if voice_source
+      parts << resolved_voice_dna
+      x_voice = resolved_x_thread_voice
+      parts << "\n## X/Twitter Voice\n#{x_voice}" if x_voice.present?
+      banned = resolved_banned_phrases
+      parts << "\n## Banned Phrases\n#{banned.map { |p| "- #{p}" }.join("\n")}" if banned.any?
+      vocab = resolved_banned_vocabulary
+      parts << "\n## Banned Vocabulary\n#{vocab.map { |v| "- #{v}" }.join("\n")}" if vocab.any?
+    else
+      parts << "## Voice Rules\n\n#{XThread::VOICE_RULES}"
+    end
+
+    # Context — from WritingContext "x_thread" (user-scoped → global → fallback)
+    context = resolved_context_instructions(article_type: "x_thread", vars: context_vars)
+    parts << "\n## X Thread Context\n#{context}"
+
+    parts.join("\n")
+  end
+
+  def resolve_post
+    @post
+  end
+
+  def resolve_author
+    @post&.author || User.find_by(email_address: User::GARRY_TAN_EMAIL)
+  end
+
+  def default_context_instructions
+    <<~FALLBACK
+      ## Identity
+
+      You are posting on X/Twitter.
+
+      ## X/Twitter Platform Conventions
+
+      - NO hashtags. Ever.
+      - Okay to use emoji sparingly
+      - Quote tweets are evidence, not decoration
+      - Mix short punchy tweets with longer argument tweets
+      - Engagement comes from CONTROVERSY + SPECIFICITY, not from length
+      - Sound like a founder who's seen things, not a content marketer
+      - First-person is fine. "I" is fine. Opinions are mandatory.
+    FALLBACK
+  end
+
+  private
+
+  def context_vars
+    author = resolve_author
+    voice = voice_source
+    {
+      author_name: voice&.voice_dna&.dig("author_name") || author&.first_name || "the author",
+      account_handle: @account_handle || author_x_handle || "@garrytan"
+    }
+  end
+
+  def author_x_handle
+    author = resolve_author
+    return nil unless author
+    conn = author.social_connections.active.x.personal.first
+    return nil unless conn
+    name = conn.raw_data&.dig("user_info", "username") || conn.raw_data&.dig("username")
+    name.present? ? "@#{name}" : nil
   end
 
   def collect_available_media

@@ -333,7 +333,7 @@ class EmbedRegistryTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "tweet preload stores content source in extraction entry" do
-    tweet_id = "999888777"
+    tweet_id = "123456789012345"
     cs = ContentSource.create!(
       source_type: "tweet",
       source_url: "https://x.com/testuser/status/#{tweet_id}",

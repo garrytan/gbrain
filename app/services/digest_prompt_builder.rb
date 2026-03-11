@@ -22,7 +22,7 @@ class DigestPromptBuilder
       type: "object",
       properties: {
         subject: { type: "string", description: "Email subject line - punchy, specific, names a person or issue" },
-        body: { type: "string", description: "Full email body in plain text with [link](url) and {{media:ID}} notation. Must end with -Garry sign-off and 'Founder, garryslist.org'. No em dashes." },
+        body: { type: "string", description: "Full email body in plain text with [link](url) and {{media:ID}} notation. MUST end with exactly: '-Garry\\nFounder, garryslist.org\\n\\nPS here\\'s the link if you want to change how often I email you: [preferences_url]'. Never omit the sign-off. No em dashes." },
         personal_references: {
           type: "object",
           description: "What personal details about this user you referenced in the email. This is used to avoid repeating the same personal touches in future emails.",
@@ -49,13 +49,14 @@ class DigestPromptBuilder
     }
   }.freeze
 
-  def initialize(user_context:, posts:, special_instructions: nil, preferences_url: nil, apply_url: nil, frequency: "daily")
+  def initialize(user_context:, posts:, special_instructions: nil, preferences_url: nil, apply_url: nil, frequency: "daily", writing_voice_id: nil)
     @user_context = user_context
     @posts = posts
     @special_instructions = special_instructions
     @preferences_url = preferences_url || "https://garryslist.org/account"
     @apply_url = apply_url
     @frequency = frequency
+    @voice_override_id = writing_voice_id
   end
 
   def build
@@ -68,11 +69,9 @@ class DigestPromptBuilder
 
   def build_system_prompt
     [
-      identity_section,
+      resolved_context_instructions(article_type: "email_digest", vars: digest_context_vars),
       engagement_style_section,
       expertise_guidance_section,
-      structure_section,
-      example_emails_section,
       digest_voice_section,
       accuracy_section,
       format_section,
@@ -150,10 +149,10 @@ class DigestPromptBuilder
     if ctx[:supported_channels].present?
       parts << ""
       parts << "### Topic signals (INTERNAL — do NOT mention subscriptions to the user)"
-      parts << "Interested in: #{ctx[:supported_channels].map { |c| c[:name] }.join(', ')}"
+      parts << "Interested in: #{ctx[:supported_channels].map { |c| c.is_a?(Hash) ? c[:name] : c }.join(', ')}"
     end
     if ctx[:opposed_channels].present?
-      parts << "Not interested in: #{ctx[:opposed_channels].map { |c| c[:name] }.join(', ')}"
+      parts << "Not interested in: #{ctx[:opposed_channels].map { |c| c.is_a?(Hash) ? c[:name] : c }.join(', ')}"
     end
 
     # Personalization history (exclusion list)
@@ -298,10 +297,15 @@ class DigestPromptBuilder
       what you know about this person. Keep questions SHORT. One sentence max.
       Skip it entirely if nothing connects naturally.
 
-      #{subscriber_pitch_section}SIGN-OFF:
+      #{subscriber_pitch_section}SIGN-OFF (REQUIRED — never omit this):
       -Garry
       Founder, garryslist.org
 
+      PS here's the link if you want to change how often I email you: #{@preferences_url}
+
+      The sign-off block above is MANDATORY. Every email must end with exactly:
+      -Garry
+      Founder, garryslist.org
       PS here's the link if you want to change how often I email you: #{@preferences_url}
     STRUCTURE
   end
@@ -485,5 +489,27 @@ class DigestPromptBuilder
 
       PITCH
     end
+  end
+
+  # Fallback when no WritingContext "email_digest" exists.
+  # Combines identity + structure + examples as the hardcoded default.
+  def default_context_instructions
+    [identity_section, structure_section, example_emails_section].join("\n")
+  end
+
+  def digest_context_vars
+    author = resolve_author
+    voice = voice_source
+    # Prefer user's full name for emails, fall back to voice_dna author_name
+    author_name = author&.name.presence ||
+                  voice&.voice_dna&.dig("author_name") ||
+                  "Garry Tan"
+    {
+      author_name: author_name,
+      frequency: @frequency == "weekly" ? "weekly" : "daily",
+      time_ref: @frequency == "weekly" ? "this week" : "today",
+      preferences_url: @preferences_url,
+      subscriber_pitch: subscriber_pitch_section
+    }
   end
 end

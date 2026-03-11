@@ -130,6 +130,7 @@ class XThreadDesignerService
         source_content_hash: @post.structured_content.present? ? Digest::SHA256.hexdigest(@post.structured_content.to_json) : nil
       )
       log "[XThreadDesignerService:#{@x_thread.id}].assemble! - success, #{thread_data[:tweets].length} tweets"
+      compress_overlong_tweets!
     else
       @x_thread.update!(
         generation_status: "failed",
@@ -158,7 +159,8 @@ class XThreadDesignerService
     @x_thread.update!(generation_status: "generating")
 
     prompt_builder = XThreadPromptBuilder.new(@post, direction: @direction, posting_mode: @posting_mode,
-      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)
+      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count,
+      writing_voice_id: @x_thread.writing_voice_id)
     system_prompt = prompt_builder.build_system_prompt
     user_prompt = prompt_builder.build_user_prompt
 
@@ -249,6 +251,7 @@ class XThreadDesignerService
         source_content_hash: @post.structured_content.present? ? Digest::SHA256.hexdigest(@post.structured_content.to_json) : nil
       )
       log "[XThreadDesignerService:#{@x_thread.id}].design! - success, #{thread_data[:tweets].length} tweets (#{duration_ms}ms)"
+      compress_overlong_tweets!
     else
       @x_thread.update!(
         generation_status: "failed",
@@ -361,12 +364,12 @@ class XThreadDesignerService
 
   def build_assemble_system_prompt
     prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode,
-      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)
+      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count,
+      writing_voice_id: @x_thread.writing_voice_id)
     examples = XThreadTools::GetThreadExamplesTool.new(user: @x_thread.created_by).call({})
 
     <<~PROMPT
-      You are @garrytan writing an X/Twitter thread. 800K followers, YC managing partner,
-      angel investor, civic engagement advocate. You're promoting a Garry's List article.
+      You are writing an X/Twitter thread promoting an article.
 
       #{@target_tweet_count ? "Write a thread of exactly #{@target_tweet_count} tweets" : "Write a thread of 3-8 tweets"} that a founder would actually post — specific,
       punchy, opinionated. Every tweet must earn the next click.
@@ -398,7 +401,7 @@ class XThreadDesignerService
       5. INSIDER ACCESS: You were there, you saw it, authority from experience.
       6. PHILOSOPHICAL FOUNDER TAKE: Big-picture truth that resonates with builders.
 
-      ## Reference: @garrytan's Top Viral Threads
+      ## Reference: Top Viral Threads
       Study the arc, the specificity, the voice. These are the standard.
       #{examples}
     PROMPT
@@ -406,7 +409,8 @@ class XThreadDesignerService
 
   def build_assemble_prompt(atoms)
     prompt_builder = XThreadPromptBuilder.new(@post, posting_mode: @posting_mode,
-      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count)
+      max_tweet_chars: @max_tweet_chars, target_tweet_count: @target_tweet_count,
+      writing_voice_id: @x_thread.writing_voice_id)
 
     sections = []
     sections << "## Article\n"
@@ -561,9 +565,11 @@ class XThreadDesignerService
     article_url = @post.article_url
     text = last_tweet["text"].to_s
     card = last_tweet["card_url"].to_s
-    site_host = AppConstants.site_host
-    text_has_url = text.include?(site_host)
-    card_has_url = card.include?(site_host)
+    # Check for post path (/posts/slug) not just host — handles env mismatch
+    # where LLM uses garryslist.org but article_url returns localhost:3000
+    post_path = "/posts/#{@post.to_param}"
+    text_has_url = text.include?(post_path)
+    card_has_url = card.include?(post_path)
 
     if text_has_url
       # URL already in text — just ensure card_url is set for link card preview
@@ -579,6 +585,31 @@ class XThreadDesignerService
       last_tweet["text"] = text.rstrip + separator + article_url
       last_tweet["card_url"] = article_url
       log "[XThreadDesignerService:#{@x_thread.id}] auto-injected article URL into last tweet (was missing entirely)"
+    end
+  end
+
+  # Auto-compress any tweets that exceed the character limit.
+  # Called after save in both design! and assemble! flows.
+  # Uses XThreadEditService#rewrite_to_fit! (Sonnet-powered compression).
+  # Rescues errors per-tweet so one failure doesn't block the rest.
+  def compress_overlong_tweets!
+    max_chars = @max_tweet_chars || 280
+    overlong = @x_thread.tweets.select do |tweet|
+      XThread.weighted_char_count(tweet["text"].to_s) > max_chars
+    end
+    return if overlong.empty?
+
+    log "[XThreadDesignerService:#{@x_thread.id}] #{overlong.length} tweet(s) over #{max_chars} chars, compressing"
+    edit_service = XThreadEditService.new(@x_thread)
+
+    overlong.each do |tweet|
+      pos = tweet["position"]
+      char_count = XThread.weighted_char_count(tweet["text"].to_s)
+      log "[XThreadDesignerService:#{@x_thread.id}] compressing tweet position #{pos} (#{char_count} > #{max_chars})"
+      edit_service.rewrite_to_fit!(position: pos)
+      @x_thread.reload
+    rescue => e
+      log "[XThreadDesignerService:#{@x_thread.id}] compress tweet position #{pos} failed: #{e.class}: #{e.message}"
     end
   end
 

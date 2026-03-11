@@ -7,5 +7,7 @@
      data-post-id="<%= post&.id %>"
      data-initial-thread-id="<%= initial_thread&.id %>"
      data-csrf-token="<%= form_authenticity_token %>"
+     data-available-voices="<%= WritingVoice.active.includes(:user).order(:name).map { |v| { id: v.id, name: v.name, owner_name: v.user&.name || 'System', is_primary: v.is_primary } }.to_json %>"
+     data-initial-voice-id="<%= initial_thread&.writing_voice_id %>"
      style="height: 100%;">
 </div>

@@ -287,4 +287,47 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
       service.rewrite_to_fit!(position: 0)
     end
   end
+
+  # ─── voice_rules_for_editing ────────────────────────────────
+
+  test "voice_rules_for_editing uses WritingVoice when x_thread has writing_voice_id" do
+    voice = writing_voices(:garry_voice)
+    voice.update_column(:channel_voices, { "x_thread" => "Punchy founder energy. No corporate speak." })
+    @x_thread.update_column(:writing_voice_id, voice.id)
+    service = XThreadEditService.new(@x_thread.reload)
+
+    result = service.voice_rules_for_editing
+    assert_includes result, "How Garry Actually Sounds"   # from voice_dna
+    assert_includes result, "Punchy founder energy"        # from x_thread channel voice
+  end
+
+  test "voice_rules_for_editing falls back to VOICE_RULES when no voice source" do
+    ENV["DISABLE_WRITING_VOICES"] = "1"
+    @x_thread.update_column(:writing_voice_id, nil)
+    service = XThreadEditService.new(@x_thread.reload)
+
+    result = service.voice_rules_for_editing
+    assert_equal XThread::VOICE_RULES, result
+  ensure
+    ENV.delete("DISABLE_WRITING_VOICES")
+  end
+
+  test "rewrite_to_fit uses selected voice rules in prompt" do
+    voice = writing_voices(:garry_voice)
+    voice.update_column(:channel_voices, { "x_thread" => "Short, spicy, founder takes." })
+    @x_thread.update_column(:writing_voice_id, voice.id)
+    service = XThreadEditService.new(@x_thread.reload)
+
+    AnthropicAdapter.any_instance.unstub(:chat)
+    adapter_mock = mock("adapter")
+    adapter_mock.expects(:chat).with { |kwargs|
+      content = kwargs[:messages][0][:content]
+      content.include?("How Garry Actually Sounds") &&
+        content.include?("Short, spicy, founder takes") &&
+        !content.include?(XThread::VOICE_RULES)
+    }.returns({ content: "Compressed tweet" })
+
+    AnthropicAdapter.expects(:new).with(model: AnthropicAdapter::MODEL_SONNET).returns(adapter_mock)
+    service.rewrite_to_fit!(position: 0)
+  end
 end

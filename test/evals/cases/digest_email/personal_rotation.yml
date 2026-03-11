@@ -109,8 +109,7 @@ expectations:
   - type: body_contains
     patterns:
       - "Hi Sarah"
-      - "Garry"
-      - "Founder, garryslist.org"
+      - "/-Garry/i"
       - "PS"
   - type: body_contains_any
     patterns:
