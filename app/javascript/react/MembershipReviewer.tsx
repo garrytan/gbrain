@@ -13,6 +13,7 @@ import { OutreachTabBar, deriveTabStates, suggestActiveTab, getNextStep } from '
 import type { TabKey } from './membership_reviewer/OutreachTabBar';
 import { OutreachResponsePane } from './membership_reviewer/OutreachResponsePane';
 import type { OutreachDraftByStep } from './membership_reviewer/OutreachTypes';
+import { findTriggeringReply, hasReplyAfterStep } from './membership_reviewer/OutreachTypes';
 import type { WelcomeEmail, MembershipData, ListItem, ListResponse, MembershipReviewerProps } from './membership_reviewer/ReviewerTypes';
 import { StatusPane } from './membership_reviewer/StatusPane';
 import { WelcomeEmailEditor } from './membership_reviewer/WelcomeEmailEditor';
@@ -85,6 +86,54 @@ function ExtractedProfileSection({ data }: { data: Record<string, { value: strin
   );
 }
 
+/** Dev-only: simulate a reply to the last sent outreach email. Rendered below the sent email in the editor area. */
+function SimulateReplySection({ onSimulateReply, loadingAction }: { onSimulateReply: (body: string) => void; loadingAction: string | null }) {
+  const [showForm, setShowForm] = useState(false);
+  const [body, setBody] = useState('');
+
+  return (
+    <div className="mt-3 pt-3 border-t border-gray-200">
+      {!showForm ? (
+        <button
+          onClick={() => { setShowForm(true); setBody(''); }}
+          disabled={loadingAction === 'simulate_reply'}
+          className="px-2.5 py-1 text-xs border border-dashed border-orange-300 rounded bg-orange-50 text-orange-600 cursor-pointer"
+        >
+          {loadingAction === 'simulate_reply' ? 'Simulating...' : 'Simulate Reply'}
+        </button>
+      ) : (
+        <div className="p-2 border border-dashed border-orange-300 rounded bg-orange-50/50">
+          <textarea
+            value={body}
+            onChange={e => setBody(e.target.value)}
+            placeholder="Type a simulated reply from the applicant..."
+            className="w-full p-2 border border-orange-200 rounded text-sm bg-white resize-none min-h-[80px]"
+          />
+          <div className="flex gap-1.5 mt-1.5">
+            <button
+              onClick={() => {
+                onSimulateReply(body || 'Thanks for reaching out! This is a simulated reply.');
+                setShowForm(false);
+                setBody('');
+              }}
+              disabled={loadingAction === 'simulate_reply'}
+              className="px-2.5 py-1 text-xs rounded border-0 bg-orange-500 text-white font-medium cursor-pointer"
+            >
+              Send Simulated Reply
+            </button>
+            <button
+              onClick={() => { setShowForm(false); setBody(''); }}
+              className="px-2.5 py-1 text-xs rounded border border-gray-300 bg-white text-gray-500 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Sub-components extracted to membership_reviewer/
 
 // ─── Main Component ─────────────────────────────────────────────
@@ -152,6 +201,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveAbortRef = useRef<AbortController | null>(null);
   const [showCorrections, setShowCorrections] = useState(false);
+  // Post-simulate-reply polling: polls for async job results (extracted_profile_data, memories, score_history)
+  const simulatePollRef = useRef<number | null>(null);
+  const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string } | null>(null);
 
   // v2 outreach tab state
   const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('new');
@@ -911,7 +963,42 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       showToast('Simulated reply created');
       // Refetch detail to show the new reply in conversation thread
       const detUrl = detailUrl.replace(':id', String(current.id));
-      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+      const freshData = await apiFetch(detUrl, csrfToken).then(r => r.json()).catch(() => null);
+      if (freshData) {
+        setDetail(freshData);
+        // Start polling for async job results (extracted_profile_data, memories, score_history)
+        // These are populated by background jobs that take ~5-10s after simulate_reply
+        if (simulatePollRef.current) clearInterval(simulatePollRef.current);
+        const memberId = current.id;
+        simulatePollBaselineRef.current = {
+          profile: JSON.stringify(freshData.outreach?.extracted_profile_data || null),
+          memories: JSON.stringify(freshData.memories || []),
+          score: JSON.stringify(freshData.outreach?.score_history || null),
+        };
+        let elapsed = 0;
+        simulatePollRef.current = window.setInterval(async () => {
+          elapsed += 3000;
+          if (elapsed > 30000) {
+            if (simulatePollRef.current) clearInterval(simulatePollRef.current);
+            simulatePollRef.current = null;
+            return;
+          }
+          try {
+            const pollData = await apiFetch(detUrl, csrfToken).then(r => r.json());
+            // Check if any of the three async fields changed
+            const baseline = simulatePollBaselineRef.current;
+            if (!baseline) return;
+            const newProfile = JSON.stringify(pollData.outreach?.extracted_profile_data || null);
+            const newMemories = JSON.stringify(pollData.memories || []);
+            const newScore = JSON.stringify(pollData.outreach?.score_history || null);
+            if (newProfile !== baseline.profile || newMemories !== baseline.memories || newScore !== baseline.score) {
+              setDetail(pollData);
+              if (simulatePollRef.current) clearInterval(simulatePollRef.current);
+              simulatePollRef.current = null;
+            }
+          } catch { /* ignore poll errors */ }
+        }, 3000);
+      }
     } catch {
       showToast('Error simulating reply');
     } finally {
@@ -964,6 +1051,16 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
     return () => { clearInterval(pollTimer); clearTimeout(timeout); };
   }, [isV2, activeOutreachDraft?.id, activeOutreachDraft?.status, activeOutreachStep, detailUrl, csrfToken]);
+
+  // Cleanup simulate-reply polling when applicant changes or component unmounts
+  useEffect(() => {
+    return () => {
+      if (simulatePollRef.current) {
+        clearInterval(simulatePollRef.current);
+        simulatePollRef.current = null;
+      }
+    };
+  }, [selectedId]);
 
   // Keyboard shortcuts
   const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject });
@@ -1223,16 +1320,13 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                     onTabChange={handleOutreachTabChange}
                   />
 
-                  {/* v2: Response pane (application snapshot / reply / waiting+ping / decision summary) */}
+                  {/* v2: Response pane (application snapshot / triggering reply / decision summary) */}
                   <OutreachResponsePane
                     activeTab={activeOutreachTab}
                     tabState={outreachTabs.find(t => t.key === activeOutreachTab)?.state || 'available'}
                     membership={current}
                     thread={current.outreach?.conversation_thread || []}
                     scoreHistory={current.outreach?.score_history || null}
-                    onSimulateReply={handleSimulateReply}
-                    loadingAction={loadingAction}
-                    isDev={window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'}
                   />
 
                   {activeOutreachTab === 'decision' ? (
@@ -1318,19 +1412,30 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                             </div>
                           )}
                           {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) ? (
-                            <div className="p-3 overflow-y-auto flex-1 opacity-60">
-                              <div>
-                                <label className="text-xs text-gray-400 block mb-0.5">Subject</label>
-                                <div className="w-full px-2 py-1.5 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500">
-                                  {activeOutreachDraft.final_subject || activeOutreachDraft.generated_subject || '(no subject)'}
+                            <div className="p-3 overflow-y-auto flex-1">
+                              <div className="opacity-60">
+                                <div>
+                                  <label className="text-xs text-gray-400 block mb-0.5">Subject</label>
+                                  <div className="w-full px-2 py-1.5 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500">
+                                    {activeOutreachDraft.final_subject || activeOutreachDraft.generated_subject || '(no subject)'}
+                                  </div>
+                                </div>
+                                <div className="mt-2">
+                                  <label className="text-xs text-gray-400 block mb-0.5">Body</label>
+                                  <div className="w-full p-2 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500 whitespace-pre-wrap leading-normal min-h-[200px]">
+                                    {activeOutreachDraft.final_body || activeOutreachDraft.generated_body || '(no body)'}
+                                  </div>
                                 </div>
                               </div>
-                              <div className="mt-2">
-                                <label className="text-xs text-gray-400 block mb-0.5">Body</label>
-                                <div className="w-full p-2 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500 whitespace-pre-wrap leading-normal min-h-[200px]">
-                                  {activeOutreachDraft.final_body || activeOutreachDraft.generated_body || '(no body)'}
-                                </div>
-                              </div>
+                              {/* Simulate Reply: below sent email, shown when dev + no reply yet */}
+                              {(window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+                                activeOutreachStep &&
+                                !hasReplyAfterStep(current.outreach?.conversation_thread || [], activeOutreachStep) && (
+                                <SimulateReplySection
+                                  onSimulateReply={handleSimulateReply}
+                                  loadingAction={loadingAction}
+                                />
+                              )}
                             </div>
                           ) : (
                             <WelcomeEmailEditor
@@ -1358,6 +1463,19 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                             <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
                               Preview
                             </div>
+                            {/* Triggering reply context above the email preview */}
+                            {activeOutreachStep && (() => {
+                              const reply = findTriggeringReply(current.outreach?.conversation_thread || [], activeOutreachStep);
+                              if (!reply) return null;
+                              return (
+                                <div className="px-3 py-2 bg-blue-50 border-b border-blue-100">
+                                  <div className="text-xs text-gray-500 mb-1">Reply from {current.user.name || current.user.email}</div>
+                                  <div className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">
+                                    {reply.body || '(no content)'}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                             {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) ? (
                               <WelcomeEmailPreview
                                 editSubject={activeOutreachDraft.final_subject || activeOutreachDraft.generated_subject || ''}

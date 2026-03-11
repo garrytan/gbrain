@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { TabKey, TabState } from './OutreachTabBar';
 import type { OutreachThreadMessage, ScoreHistoryEntry } from './OutreachTypes';
+import { findTriggeringReply } from './OutreachTypes';
 import type { MembershipData } from './ReviewerTypes';
 import { ConversationThread } from './ConversationThread';
 import { ScoreSparkline } from './ScoreSparkline';
@@ -19,15 +20,9 @@ function timeAgo(iso: string): string {
   return `${Math.floor(days / 7)}w ago`;
 }
 
-function formatDate(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
-    ' ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-}
-
 /**
  * Parse step key to the step whose sent message this tab shows.
- * "step_N" tab shows the step_N outbound + reply after it.
+ * "step_N" tab shows the step_N outbound + the triggering reply before it.
  * "new" and "decision" show no step.
  */
 function getStepForTab(activeTab: TabKey): string | null {
@@ -37,6 +32,16 @@ function getStepForTab(activeTab: TabKey): string | null {
 }
 
 // ─── Component ─────────────────────────────────────────────────
+//
+// Layout per tab type:
+//
+//   "new" tab:       Application snapshot (location, civic issues, score)
+//   "step_1" tab:    Application snapshot (no prior reply for first outreach)
+//   "step_N" tab:    Triggering reply (the inbound that prompted step N)
+//   "decision" tab:  Conversation summary + expandable thread
+//
+// Simulate Reply UI has moved to the editor area in MembershipReviewer.
+//
 
 interface OutreachResponsePaneProps {
   activeTab: TabKey;
@@ -44,20 +49,15 @@ interface OutreachResponsePaneProps {
   membership: MembershipData;
   thread: OutreachThreadMessage[];
   scoreHistory: ScoreHistoryEntry[] | null;
-  onSimulateReply?: (body: string) => void;
-  loadingAction: string | null;
-  isDev?: boolean;
 }
 
 export function OutreachResponsePane({
-  activeTab, tabState: _tabState, membership, thread, scoreHistory, onSimulateReply, loadingAction, isDev,
+  activeTab, tabState: _tabState, membership, thread, scoreHistory,
 }: OutreachResponsePaneProps) {
   const [showThread, setShowThread] = useState(false);
-  const [showSimReply, setShowSimReply] = useState(false);
-  const [simReplyBody, setSimReplyBody] = useState('');
 
-  // ── New tab: application snapshot ──
-  if (activeTab === 'new') {
+  // ── Shared: application snapshot (used by "new" tab and step_1) ──
+  function renderApplicationSnapshot() {
     return (
       <div className="px-4 py-3 border-b border-gray-200 bg-gray-50/50 max-h-[300px] overflow-y-auto">
         <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
@@ -110,6 +110,11 @@ export function OutreachResponsePane({
     );
   }
 
+  // ── New tab: application snapshot ──
+  if (activeTab === 'new') {
+    return renderApplicationSnapshot();
+  }
+
   // ── Decision tab: summary ──
   if (activeTab === 'decision') {
     const outboundCount = thread.filter(m => m.type === 'outbound').length;
@@ -131,7 +136,7 @@ export function OutreachResponsePane({
           {outboundCount + inboundCount > 0
             ? `${outboundCount + inboundCount} messages exchanged`
             : 'No conversation yet'}
-          {lastMsg && ` \u00B7 Last ${lastMsg.type === 'inbound' ? 'reply' : 'sent'} ${formatDate(lastMsg.at)}`}
+          {lastMsg && ` \u00B7 Last ${lastMsg.type === 'inbound' ? 'reply' : 'sent'} ${new Date(lastMsg.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' ' + new Date(lastMsg.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`}
         </div>
         {thread.length > 0 && (
           <div className="mt-2">
@@ -152,139 +157,55 @@ export function OutreachResponsePane({
     );
   }
 
-  // ── Step tabs: show reply or waiting state ──
-  const prevStep = getStepForTab(activeTab);
-  if (!prevStep) return null;
+  // ── Step tabs: show triggering reply or application snapshot ──
+  const currentStep = getStepForTab(activeTab);
+  if (!currentStep) return null;
 
-  // Find the outbound message for this step and subsequent reply
-  const outbound = thread.filter(m => m.type === 'outbound' && m.step === prevStep);
-  const lastOutbound = outbound.length > 0 ? outbound[outbound.length - 1] : null;
+  // Find the triggering reply — the last inbound BEFORE this step's outbound
+  const triggeringReply = findTriggeringReply(thread, currentStep);
 
-  // Find reply after the outbound
-  let reply: OutreachThreadMessage | null = null;
-  if (lastOutbound) {
-    const outboundIdx = thread.indexOf(lastOutbound);
-    for (let i = outboundIdx + 1; i < thread.length; i++) {
-      if (thread[i].type === 'inbound') {
-        reply = thread[i];
-        break;
-      }
-    }
+  // Step 1 or no triggering reply: show application snapshot
+  if (!triggeringReply) {
+    return renderApplicationSnapshot();
   }
 
-  // Earlier messages for inline thread toggle
-  const earlierCount = thread.filter(m => {
-    if (!lastOutbound) return false;
-    return m.at < lastOutbound.at;
-  }).length;
+  // Earlier messages for inline thread toggle (messages before the triggering reply)
+  const earlierCount = thread.filter(m => m.at < triggeringReply.at).length;
 
   // Score delta for this step
   const stepScoreDelta = scoreHistory?.find(h => h.trigger === activeTab);
 
-  if (reply) {
-    return (
-      <div className="px-4 py-3 border-b border-gray-200 bg-gray-50/50 max-h-[300px] overflow-y-auto">
-        <div className="flex items-center gap-2 mb-2">
-          <span className="text-[13px] text-gray-500">Reply from {membership.user.name || membership.user.email}</span>
-          <span className="text-xs text-gray-400">{timeAgo(reply.at)}</span>
-          {stepScoreDelta && stepScoreDelta.delta !== null && stepScoreDelta.delta !== 0 && (
-            <span className={`text-xs font-semibold px-1.5 py-px rounded ${
-              stepScoreDelta.delta > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
-            }`}>
-              {stepScoreDelta.previous_score} → {stepScoreDelta.score} ({stepScoreDelta.delta > 0 ? '+' : ''}{stepScoreDelta.delta})
-            </span>
-          )}
-        </div>
-        <div className="text-[13px] text-gray-800 whitespace-pre-wrap leading-relaxed">
-          {reply.body}
-        </div>
-        {earlierCount > 0 && (
-          <div className="mt-2">
-            <button
-              onClick={() => setShowThread(!showThread)}
-              className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
-            >
-              {showThread ? 'Hide earlier messages' : `Show ${earlierCount} earlier messages`}
-            </button>
-            {showThread && (
-              <div className="mt-2 max-h-[200px] overflow-y-auto">
-                <ConversationThread messages={thread} />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  if (lastOutbound) {
-    // Sent, no reply yet: show waiting state + simulate reply (dev only)
-    return (
-      <div className="px-4 py-3 border-b border-gray-200 bg-amber-50/50">
-        <div className="flex items-center gap-2">
-          <span className="text-[13px] text-gray-600">
-            {prevStep.replace('_', ' ')} sent {formatDate(lastOutbound.at)} · {timeAgo(lastOutbound.at)}
+  return (
+    <div className="px-4 py-3 border-b border-gray-200 bg-gray-50/50 max-h-[300px] overflow-y-auto">
+      <div className="flex items-center gap-2 mb-2">
+        <span className="text-[13px] text-gray-500">Reply from {membership.user.name || membership.user.email}</span>
+        <span className="text-xs text-gray-400">{timeAgo(triggeringReply.at)}</span>
+        {stepScoreDelta && stepScoreDelta.delta !== null && stepScoreDelta.delta !== 0 && (
+          <span className={`text-xs font-semibold px-1.5 py-px rounded ${
+            stepScoreDelta.delta > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
+          }`}>
+            {stepScoreDelta.previous_score} → {stepScoreDelta.score} ({stepScoreDelta.delta > 0 ? '+' : ''}{stepScoreDelta.delta})
           </span>
-        </div>
-        <div className="flex items-center gap-2 mt-2">
-          {isDev && onSimulateReply && (
-            <button
-              onClick={() => { setShowSimReply(!showSimReply); setSimReplyBody(''); }}
-              disabled={loadingAction === 'simulate_reply'}
-              className="px-2.5 py-1 text-xs border border-dashed border-orange-300 rounded bg-orange-50 text-orange-600 cursor-pointer"
-            >
-              {loadingAction === 'simulate_reply' ? 'Simulating...' : 'Simulate Reply'}
-            </button>
-          )}
-        </div>
-        {showSimReply && isDev && onSimulateReply && (
-          <div className="mt-2 p-2 border border-dashed border-orange-300 rounded bg-orange-50/50">
-            <textarea
-              value={simReplyBody}
-              onChange={e => setSimReplyBody(e.target.value)}
-              placeholder="Type a simulated reply from the applicant..."
-              className="w-full p-2 border border-orange-200 rounded text-sm bg-white resize-none min-h-[80px]"
-            />
-            <div className="flex gap-1.5 mt-1.5">
-              <button
-                onClick={() => {
-                  onSimulateReply(simReplyBody || 'Thanks for reaching out! This is a simulated reply.');
-                  setShowSimReply(false);
-                  setSimReplyBody('');
-                }}
-                disabled={loadingAction === 'simulate_reply'}
-                className="px-2.5 py-1 text-xs rounded border-0 bg-orange-500 text-white font-medium cursor-pointer"
-              >
-                Send Simulated Reply
-              </button>
-              <button
-                onClick={() => { setShowSimReply(false); setSimReplyBody(''); }}
-                className="px-2.5 py-1 text-xs rounded border border-gray-300 bg-white text-gray-500 cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-        {earlierCount > 0 && (
-          <div className="mt-2">
-            <button
-              onClick={() => setShowThread(!showThread)}
-              className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
-            >
-              {showThread ? 'Hide conversation' : `Show ${earlierCount + 1} messages`}
-            </button>
-            {showThread && (
-              <div className="mt-2 max-h-[200px] overflow-y-auto">
-                <ConversationThread messages={thread} />
-              </div>
-            )}
-          </div>
         )}
       </div>
-    );
-  }
-
-  // No outbound yet for this step — blank/available
-  return null;
+      <div className="text-[13px] text-gray-800 whitespace-pre-wrap leading-relaxed">
+        {triggeringReply.body || '(no content)'}
+      </div>
+      {earlierCount > 0 && (
+        <div className="mt-2">
+          <button
+            onClick={() => setShowThread(!showThread)}
+            className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
+          >
+            {showThread ? 'Hide earlier messages' : `Show ${earlierCount} earlier messages`}
+          </button>
+          {showThread && (
+            <div className="mt-2 max-h-[200px] overflow-y-auto">
+              <ConversationThread messages={thread} />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
