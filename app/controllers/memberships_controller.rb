@@ -215,7 +215,7 @@ class MembershipsController < ApplicationController
     replies = UserReply.where(conversation_id: conversation_id).order(:created_at)
 
     (emails.map { |e| { type: :outbound, at: e.created_at, subject: e.subject, body: e.final_body || e.body, step: e.outreach_step } } +
-     replies.map { |r| { type: :inbound, at: r.created_at, body: r.body } })
+     replies.map { |r| { type: :inbound, at: r.created_at, body: r.extracted_body || r.raw_body } })
       .sort_by { |m| m[:at] }
   end
 
