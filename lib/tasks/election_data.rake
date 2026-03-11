@@ -25,15 +25,16 @@ namespace :election_data do
     puts "=" * 60
   end
 
-  desc "Enrich all verified races/measures (bios, summaries) across all elections"
+  desc "Enrich all verified races/measures (bios, summaries) across all elections. FORCE=1 to regenerate existing bios."
   task enrich: :environment do
     type = ENV.fetch("TYPE", "all") # "bios", "summaries", or "all"
+    force = ENV["FORCE"] == "1"
 
     puts "=" * 60
-    puts "ELECTION DATA ENRICHMENT (type=#{type})"
+    puts "ELECTION DATA ENRICHMENT (type=#{type}#{', FORCE' if force})"
     puts "=" * 60
 
-    ElectionEnrichmentJob.perform_now(nil, type, verbose: true)
+    ElectionEnrichmentJob.perform_now(nil, type, verbose: true, force: force)
 
     puts "\n" + "=" * 60
     puts "ENRICHMENT COMPLETE"

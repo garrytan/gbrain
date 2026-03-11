@@ -20,8 +20,8 @@ class BallotpediaScraperService
   # @param person [Person] the person to enrich
   # @param candidacy [Candidacy, nil] optional candidacy to enrich with endorsements/funding
   # @return [Hash] { status: :enriched/:skipped/:no_ballotpedia/:error, ... }
-  def enrich_person(person, candidacy: nil)
-    return { status: :skipped, message: "Bio already present" } if person.bio.present?
+  def enrich_person(person, candidacy: nil, force: false)
+    return { status: :skipped, message: "Bio already present" } if person.bio.present? && !force
 
     url = person.ballotpedia_url.presence || find_ballotpedia_url("#{person.name} ballotpedia")
     return { status: :no_ballotpedia, message: "No Ballotpedia page found for #{person.name}" } unless url

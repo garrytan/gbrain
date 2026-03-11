@@ -104,6 +104,20 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
     end
   end
 
+  # ── candidacy_id scoping ──
+
+  test "enrich_bios with candidacy_id only processes that one candidacy" do
+    target = @election.candidacies.includes(:person).first
+
+    BallotpediaScraperService.any_instance
+      .expects(:enrich_person)
+      .once
+      .with(target.person, candidacy: target, force: true)
+      .returns({ status: :enriched, fields: ["bio"] })
+
+    ElectionEnrichmentJob.perform_now(@election.id, "bios", force: true, candidacy_id: target.id)
+  end
+
   # ── enrich_summaries ──
 
   test "enrich_summaries calls enrich_measure for measures with blank summary" do

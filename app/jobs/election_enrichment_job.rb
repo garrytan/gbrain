@@ -11,9 +11,11 @@ class ElectionEnrichmentJob < ApplicationJob
 
   # election_id is optional — if nil, enriches all verified candidates/measures globally
   # verbose: true prints progress to stdout (for rake task usage)
-  def perform(election_id = nil, type = "all", verbose: false)
+  def perform(election_id = nil, type = "all", verbose: false, force: false, candidacy_id: nil)
     @election = Election.find(election_id) if election_id
     @verbose = verbose
+    @force = force
+    @candidacy_id = candidacy_id
     service = BallotpediaScraperService.new(verbose: false)
 
     case type
@@ -48,11 +50,13 @@ class ElectionEnrichmentJob < ApplicationJob
 
       # Vote Smart structured data (if ID available from discovery)
       if candidacy.person.vote_smart_id.present?
+        log "    fetching Vote Smart data..."
         enrich_from_vote_smart(candidacy.person)
       end
 
-      result = Timeout.timeout(30) do
-        service.enrich_person(candidacy.person, candidacy: candidacy)
+      log "    scraping Ballotpedia..."
+      result = Timeout.timeout(60) do
+        service.enrich_person(candidacy.person, candidacy: candidacy, force: @force)
       end
 
       if result[:status] == :enriched
@@ -125,7 +129,11 @@ class ElectionEnrichmentJob < ApplicationJob
   end
 
   def verified_candidacies_missing_bios
-    scope = Candidacy.joins(:race, :person).where(races: { verified: true }).where("people.bio IS NULL OR people.bio = ''").includes(:person)
+    if @candidacy_id
+      return Candidacy.where(id: @candidacy_id).includes(:person).to_a
+    end
+    scope = Candidacy.joins(:race, :person).where(races: { verified: true }).includes(:person)
+    scope = scope.where("people.bio IS NULL OR people.bio = ''") unless @force
     scope = scope.where(races: { election_id: @election.id }) if @election
     scope.to_a
   end

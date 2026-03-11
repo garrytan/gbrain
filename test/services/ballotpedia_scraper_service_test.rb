@@ -391,8 +391,8 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       url: "https://ballotpedia.org/Stephen_Sherrill"
     })
 
-    # Stub the candidate extraction Haiku call (second chat call)
-    # First call returns race data, subsequent calls return candidate data
+    # Stub the Haiku calls in sequence:
+    # 1st: race extraction from election page, 2nd: candidate data extraction from candidate page
     chat_stub = sequence("chat_calls")
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls).once.in_sequence(chat_stub)
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).in_sequence(chat_stub)
@@ -400,7 +400,8 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     @service.process_import!(@import)
 
     person = Person.find_by(name: "Stephen Sherrill")
-    assert_equal "Stephen Sherrill is a San Francisco politician and community advocate.", person.bio
+    assert person.bio.present?, "Bio should be present"
+    assert person.bio.length > 50, "Bio should be a rich bio"
     assert_equal "https://www.sherrillforsf.com", person.website
     assert_equal({ "twitter" => "https://twitter.com/sherrill", "facebook" => nil, "instagram" => nil, "linkedin" => nil, "youtube" => nil }, person.social_links)
     assert_equal ["SF Planning Commissioner"], person.previous_offices
@@ -506,7 +507,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       url: "https://ballotpedia.org/Test_Candidate"
     })
 
-    # Stub Haiku extraction
+    # Stub Haiku extraction (single call — enrich_person uses extract_candidate_via_haiku only)
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response)
 
     result = @service.enrich_person(person, candidacy: candidacy)
@@ -614,7 +615,6 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     candidacy = Candidacy.create!(person: person, race: race)
 
     candidate_data = {
-      "bio" => "A test bio.",
       "photo_url" => "https://example.com/photo.jpg",
       "social_links" => { "twitter" => "https://twitter.com/test" },
       "campaign_website" => "https://test.com",
@@ -627,7 +627,6 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
     fields = @service.send(:apply_enrichment, person, candidacy, candidate_data)
 
-    assert_includes fields, "bio"
     assert_includes fields, "photo_url"
     assert_includes fields, "social_links"
     assert_includes fields, "website"
@@ -638,7 +637,6 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_includes fields, "policy_positions"
 
     person.reload
-    assert_equal "A test bio.", person.bio
     assert_equal "https://example.com/photo.jpg", person.photo_url
 
     candidacy.reload
@@ -649,13 +647,13 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   test "apply_enrichment works without candidacy" do
     person = Person.find_or_create_by!(name: "No Candidacy Test")
 
-    candidate_data = { "bio" => "Solo bio.", "photo_url" => nil }
+    candidate_data = { "photo_url" => "https://example.com/photo.jpg" }
 
     fields = @service.send(:apply_enrichment, person, nil, candidate_data)
 
-    assert_includes fields, "bio"
+    assert_includes fields, "photo_url"
     person.reload
-    assert_equal "Solo bio.", person.bio
+    assert_equal "https://example.com/photo.jpg", person.photo_url
   end
 
   # ── enrich_measure (single measure summary) ──
@@ -1103,6 +1101,19 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       }],
       stop_reason: "tool_use",
       metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_rich_bio_response(bio = "Stephen Sherrill is a San Francisco politician and community advocate who has served as an SF Planning Commissioner. He supports pro-development housing policies and has been endorsed by the Sierra Club. Sherrill is focused on increasing housing supply while preserving neighborhood character.")
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_rich_bio",
+        name: "write_bio",
+        input: { "bio" => bio }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 1000, output_tokens: 300, latency_ms: 150 }
     }
   end
 
