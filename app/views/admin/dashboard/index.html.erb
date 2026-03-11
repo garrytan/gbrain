@@ -25,6 +25,33 @@
     </div>
   </div>
 
+  <% if @outreach_new + @outreach_awaiting > 0 %>
+  <div class="card p-4 mb-6">
+    <div class="flex justify-between items-center mb-3">
+      <h2 class="text-sm font-semibold">Outreach Pipeline</h2>
+      <%= link_to "Review →", review_admin_memberships_path, class: "link text-xs font-medium" %>
+    </div>
+    <div class="flex items-center gap-4 text-sm">
+      <div>
+        <span class="font-semibold text-gray-800"><%= @outreach_new %></span>
+        <span class="text-muted text-xs">new</span>
+      </div>
+      <span class="text-gray-300">|</span>
+      <div>
+        <span class="font-semibold text-blue-600"><%= @outreach_awaiting %></span>
+        <span class="text-muted text-xs">awaiting reply</span>
+      </div>
+      <% if @outreach_accepted_today > 0 %>
+        <span class="text-gray-300">|</span>
+        <div>
+          <span class="font-semibold text-emerald-600"><%= @outreach_accepted_today %></span>
+          <span class="text-muted text-xs">accepted today</span>
+        </div>
+      <% end %>
+    </div>
+  </div>
+  <% end %>
+
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
     <%# Recent Users %>
     <div class="card p-4">
