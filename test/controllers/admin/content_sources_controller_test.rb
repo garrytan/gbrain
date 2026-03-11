@@ -15,7 +15,7 @@ class Admin::ContentSourcesControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:regular_user)
     get admin_content_sources_path
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   test "index filters by type" do

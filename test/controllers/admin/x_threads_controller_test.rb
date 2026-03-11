@@ -38,7 +38,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as(users(:regular_user))
     get admin_x_threads_path
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─── Show ──────────────────────────────────────────────────────
@@ -375,7 +375,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     post_record = posts(:published_post)
     post admin_x_threads_path(post_id: post_record.id, format: :json)
 
-    assert_response :redirect
+    assert_response :not_found
   end
 
   test "regenerate requires admin" do
@@ -385,7 +385,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     post regenerate_admin_x_thread_path(@thread, format: :json),
       params: { direction: "test" }
 
-    assert_response :redirect
+    assert_response :not_found
   end
 
   test "destroy via HTML redirects with notice" do
@@ -992,6 +992,13 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
       cookie_jar.signed[CookieNames.session] = Current.session.id
       cookies[CookieNames.session.to_s] = cookie_jar[CookieNames.session]
+
+      if user.admin?
+        cookie_jar.signed[CookieNames.admin] = user.id
+        cookies[CookieNames.admin.to_s] = cookie_jar[CookieNames.admin]
+      else
+        cookies.delete(CookieNames.admin.to_s)
+      end
     end
   end
 

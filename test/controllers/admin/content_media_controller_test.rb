@@ -78,7 +78,7 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
       params: { timestamp: 1.0 },
       as: :json
 
-    assert_response :redirect
+    assert_response :not_found
   end
 
   test "set_thumbnail handles extraction errors" do
@@ -136,7 +136,7 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(users(:verified_user))
 
     get admin_content_media_path
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─────────────────────────────────────────────────────────
@@ -164,7 +164,7 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(users(:verified_user))
 
     get admin_content_medium_path(@photo)
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─────────────────────────────────────────────────────────
@@ -205,7 +205,7 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
     patch admin_content_medium_path(@photo), params: {
       content_media: { visual_description: "Hacked" }
     }
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─────────────────────────────────────────────────────────
@@ -245,7 +245,7 @@ class Admin::ContentMediaControllerTest < ActionDispatch::IntegrationTest
 
     post toggle_takedown_admin_content_medium_path(@photo), as: :json
 
-    assert_response :redirect
+    assert_response :not_found
   end
 
   test "toggle_takedown returns sibling_ids and propagates to siblings" do

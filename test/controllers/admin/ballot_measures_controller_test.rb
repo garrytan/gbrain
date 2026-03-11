@@ -16,7 +16,7 @@ class Admin::BallotMeasuresControllerTest < ActionDispatch::IntegrationTest
     patch admin_election_ballot_measure_path(@election, @measure), params: {
       ballot_measure: { gl_position: "yes" }
     }
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   # ── Update ──

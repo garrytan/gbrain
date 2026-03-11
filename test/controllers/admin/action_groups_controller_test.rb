@@ -13,7 +13,7 @@ class Admin::ActionGroupsControllerTest < ActionDispatch::IntegrationTest
   test "non-admin is redirected" do
     sign_in_as @non_admin
     get admin_action_groups_path
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   # ── Index ──

@@ -16,7 +16,7 @@ class Admin::ChannelsControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:regular_user)
     get admin_channels_path
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   test "edit renders form" do

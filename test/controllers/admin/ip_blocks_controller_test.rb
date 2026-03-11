@@ -30,7 +30,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(users(:verified_user))
 
     get admin_ip_blocks_path
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─── Create ────────────────────────────────────────────────
@@ -116,7 +116,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(users(:verified_user))
 
     delete admin_ip_block_path(block)
-    assert_response :redirect
+    assert_response :not_found
     assert IpBlock.exists?(id: block.id)
   end
 

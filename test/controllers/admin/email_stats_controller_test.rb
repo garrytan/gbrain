@@ -123,7 +123,7 @@ class Admin::EmailStatsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(non_admin)
 
     get admin_email_stats_path
-    assert_response :redirect
+    assert_response :not_found
   end
 
   private

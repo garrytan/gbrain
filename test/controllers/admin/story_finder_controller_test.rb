@@ -115,7 +115,7 @@ class Admin::StoryFinderControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:regular_user)
     get admin_story_finder_path
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   # ═══════════════════════════════════════════════════════════════

@@ -16,7 +16,7 @@ class Admin::XAccountsControllerTest < ActionDispatch::IntegrationTest
     sign_out
     sign_in_as users(:regular_user)
     get admin_x_accounts_path
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   test "show renders successfully" do

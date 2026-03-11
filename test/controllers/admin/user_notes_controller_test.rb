@@ -140,7 +140,7 @@ class Admin::UserNotesControllerTest < ActionDispatch::IntegrationTest
   test "non-admin gets redirected" do
     sign_in_as(users(:regular_user))
     get admin_user_user_notes_path(@target_user, format: :json)
-    assert_response :redirect
+    assert_response :not_found
   end
 
   private
@@ -150,6 +150,13 @@ class Admin::UserNotesControllerTest < ActionDispatch::IntegrationTest
     ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
       cookie_jar.signed[CookieNames.session] = Current.session.id
       cookies[CookieNames.session.to_s] = cookie_jar[CookieNames.session]
+
+      if user.admin?
+        cookie_jar.signed[CookieNames.admin] = user.id
+        cookies[CookieNames.admin.to_s] = cookie_jar[CookieNames.admin]
+      else
+        cookies.delete(CookieNames.admin.to_s)
+      end
     end
   end
 end

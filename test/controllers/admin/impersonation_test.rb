@@ -61,8 +61,7 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   test "non-admin cannot impersonate" do
     sign_in_as(@regular_user)
     post impersonate_admin_user_path(@admin)
-    assert_redirected_to root_path
-    assert_equal "You are not authorized to access this page.", flash[:alert]
+    assert_response :not_found
   end
 
   # ─────────────────────────────────────────────────
@@ -286,6 +285,13 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
     ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
       cookie_jar.signed[CookieNames.session] = Current.session.id
       cookies[CookieNames.session.to_s] = cookie_jar[CookieNames.session]
+
+      if user.admin?
+        cookie_jar.signed[CookieNames.admin] = user.id
+        cookies[CookieNames.admin.to_s] = cookie_jar[CookieNames.admin]
+      else
+        cookies.delete(CookieNames.admin.to_s)
+      end
     end
   end
 end

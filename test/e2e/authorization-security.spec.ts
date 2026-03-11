@@ -32,13 +32,10 @@ test.describe('Non-admin user authorization', () => {
   });
 
   for (const route of ADMIN_ROUTES) {
-    test(`redirected from ${route} with unauthorized message`, async ({ page }) => {
-      await page.goto(route);
-      // Should redirect to root with "not authorized" flash
-      await expect(page).toHaveURL('/');
-      // Check for the authorization error flash message
-      const body = await page.textContent('body');
-      expect(body).toContain('You are not authorized');
+    test(`${route} returns 404 (hidden from non-admins)`, async ({ page }) => {
+      const response = await page.goto(route);
+      // Admin routes are behind cookie constraint — returns 404 to prevent enumeration
+      expect(response?.status()).toBe(404);
     });
   }
 
@@ -85,9 +82,10 @@ test.describe('Blocked user', () => {
 
 test.describe('Unauthenticated access', () => {
   for (const route of ADMIN_ROUTES) {
-    test(`${route} redirects to login`, async ({ page }) => {
-      await page.goto(route);
-      await expect(page).toHaveURL(/\/session\/new/);
+    test(`${route} returns 404 (hidden from unauthenticated users)`, async ({ page }) => {
+      const response = await page.goto(route);
+      // Admin routes are behind cookie constraint — returns 404 to prevent enumeration
+      expect(response?.status()).toBe(404);
     });
   }
 

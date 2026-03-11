@@ -180,10 +180,10 @@ class Admin::CommentsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as @verified
 
     get admin_comments_path
-    assert_redirected_to root_path
+    assert_response :not_found
 
     comment = @post.comments.create!(body: "Test", user: @verified)
     patch hide_admin_comment_path(comment)
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 end

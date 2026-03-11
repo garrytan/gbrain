@@ -16,7 +16,7 @@ class Admin::CandidaciesControllerTest < ActionDispatch::IntegrationTest
     patch admin_election_candidacy_path(@election, @candidacy), params: {
       candidacy: { gl_endorsement: "endorsed" }
     }
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   # ── Update ──
@@ -89,7 +89,7 @@ class Admin::CandidaciesControllerTest < ActionDispatch::IntegrationTest
   test "generate_bio redirects for non-admin" do
     sign_in_as @non_admin
     post generate_bio_admin_election_candidacy_path(@election, @candidacy)
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 
   test "generate_bio handles no_ballotpedia result" do

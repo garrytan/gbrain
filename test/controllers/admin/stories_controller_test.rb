@@ -36,7 +36,7 @@ class Admin::StoriesControllerTest < ActionDispatch::IntegrationTest
   test "index requires admin" do
     sign_out_and_sign_in_as(users(:verified_user))
     get admin_stories_path
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─────────────────────────────────────────────────────────

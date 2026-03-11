@@ -56,7 +56,7 @@ class Admin::ProcessingRunsControllerTest < ActionDispatch::IntegrationTest
 
     get admin_processing_runs_path
 
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─────────────────────────────────────────────────────────
@@ -136,7 +136,7 @@ class Admin::ProcessingRunsControllerTest < ActionDispatch::IntegrationTest
       post reingest_admin_processing_run_path(run)
     end
 
-    assert_response :redirect
+    assert_response :not_found
   end
 
   # ─────────────────────────────────────────────────────────

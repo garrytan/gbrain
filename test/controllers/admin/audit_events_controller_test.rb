@@ -58,6 +58,6 @@ class Admin::AuditEventsControllerTest < ActionDispatch::IntegrationTest
   test "non-admin cannot access audit events" do
     sign_in_as(@regular)
     get admin_audit_events_path
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 end

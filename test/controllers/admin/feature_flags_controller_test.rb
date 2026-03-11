@@ -41,6 +41,6 @@ class Admin::FeatureFlagsControllerTest < ActionDispatch::IntegrationTest
   test "non-admin cannot access feature flags" do
     sign_in_as(users(:regular_user))
     get admin_feature_flags_path
-    assert_redirected_to root_path
+    assert_response :not_found
   end
 end

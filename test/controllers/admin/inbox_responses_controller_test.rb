@@ -499,6 +499,6 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(users(:verified_user))
 
     get admin_inbox_response_path(response_id), as: :json
-    assert_response :redirect
+    assert_response :not_found
   end
 end
