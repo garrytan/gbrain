@@ -14,17 +14,17 @@ class ElectionImportService
       election
     end
 
-    # Import a race for an office
-    def import_race(election:, office_title:, jurisdiction_code: nil, district_number: nil, district_type: nil, status: "completed", ballotpedia_url: nil)
+    # Import a race for an office.
+    # verified: false for auto-discovery, true for manual admin imports (backward compat).
+    # data_sources: hash merged into race.data_sources for provenance tracking.
+    def import_race(election:, office_title:, jurisdiction_code: nil, jurisdiction_name: nil, district_number: nil, district_type: nil, status: "completed", ballotpedia_url: nil, verified: true, data_sources: {})
       jurisdiction_code ||= "ca_sf"
-      jurisdiction = Jurisdiction.find_by!(code: jurisdiction_code)
+      jurisdiction = find_or_create_jurisdiction!(jurisdiction_code, jurisdiction_name)
+      office = find_or_create_office!(office_title, jurisdiction, district_type: district_type)
 
-      office = Office.find_by!(title: office_title, jurisdiction: jurisdiction)
       district = nil
-
       if district_number.present?
-        # Determine district type based on office
-        dt = district_type || infer_district_type(office_title)
+        dt = district_type || office.district_type || infer_district_type(office_title)
         district = District.find_by(jurisdiction: jurisdiction, district_type: dt, number: district_number)
       end
 
@@ -33,7 +33,7 @@ class ElectionImportService
       find_attrs = { election: election, office: office, district: district }
       find_attrs[:district_number] = district_number if district_number.present?
 
-      resolved_district_type = district_type || (district ? district.district_type : nil) || infer_district_type(office_title)
+      resolved_district_type = district_type || office.district_type || (district ? district.district_type : nil) || infer_district_type(office_title)
 
       race = Race.find_or_create_by!(find_attrs) do |r|
         r.name = district_number.present? ? "#{office_title} District #{district_number}" : office_title
@@ -41,26 +41,46 @@ class ElectionImportService
         r.district_type = resolved_district_type
         r.district_number = district_number
         r.status = status
-        r.ballotpedia_url = ballotpedia_url if r.respond_to?(:ballotpedia_url=)
+        r.verified = verified
+        r.ballotpedia_url = ballotpedia_url
+        r.data_sources = data_sources
       end
 
-      if ballotpedia_url.present? && race.respond_to?(:ballotpedia_url) && race.ballotpedia_url.blank?
-        race.update!(ballotpedia_url: ballotpedia_url)
+      # Update existing race fields if data changed
+      updates = {}
+      updates[:ballotpedia_url] = ballotpedia_url if ballotpedia_url.present? && race.ballotpedia_url.blank?
+      if data_sources.present?
+        updates[:data_sources] = race.data_sources.merge(data_sources)
+      end
+      if updates.any?
+        log_changes(race, updates)
+        race.update!(updates)
       end
 
       Rails.logger.info("[ElectionImportService] Created/found race: #{race.name}")
       race
     end
 
-    # Import a person and their candidacy
-    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {}, ballotpedia_url: nil)
+    # Import a person and their candidacy.
+    # data_sources: hash merged into person.data_sources for provenance tracking.
+    def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {}, ballotpedia_url: nil, vote_smart_id: nil, data_sources: {})
       person = Person.find_or_create_by!(name: name) do |p|
         p.party = party
-        p.ballotpedia_url = ballotpedia_url if p.respond_to?(:ballotpedia_url=)
+        p.ballotpedia_url = ballotpedia_url
+        p.vote_smart_id = vote_smart_id
+        p.data_sources = data_sources
       end
 
-      if ballotpedia_url.present? && person.respond_to?(:ballotpedia_url) && person.ballotpedia_url.blank?
-        person.update!(ballotpedia_url: ballotpedia_url)
+      # Update existing person fields
+      person_updates = {}
+      person_updates[:ballotpedia_url] = ballotpedia_url if ballotpedia_url.present? && person.ballotpedia_url.blank?
+      person_updates[:vote_smart_id] = vote_smart_id if vote_smart_id.present? && person.vote_smart_id.blank?
+      if data_sources.present?
+        person_updates[:data_sources] = person.data_sources.merge(data_sources)
+      end
+      if person_updates.any?
+        log_changes(person, person_updates)
+        person.update!(person_updates)
       end
 
       candidacy = Candidacy.find_or_create_by!(race: race, person: person) do |c|
@@ -93,17 +113,21 @@ class ElectionImportService
       candidacy
     end
 
-    # Import a ballot measure
-    def import_ballot_measure(election:, identifier:, title:, jurisdiction_code: nil, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil, status: nil, ballotpedia_url: nil, scope_key: nil, scope_value: nil)
+    # Import a ballot measure.
+    # verified: false for auto-discovery, true for manual admin imports.
+    # data_sources: hash merged into measure.data_sources for provenance tracking.
+    def import_ballot_measure(election:, identifier:, title:, jurisdiction_code: nil, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil, status: nil, ballotpedia_url: nil, scope_key: nil, scope_value: nil, verified: true, data_sources: {})
       measure = BallotMeasure.find_or_create_by!(
         election: election,
         identifier: identifier
       ) do |m|
         m.title = title
         m.jurisdiction = Jurisdiction.find_by(code: jurisdiction_code || "ca_sf")
+        m.verified = verified
+        m.data_sources = data_sources
       end
 
-      measure.update!(
+      updates = {
         official_summary: summary,
         result: result,
         yes_votes: yes_votes,
@@ -116,7 +140,14 @@ class ElectionImportService
         ballotpedia_url: ballotpedia_url,
         scope_key: scope_key,
         scope_value: scope_value
-      )
+      }.compact
+
+      if data_sources.present?
+        updates[:data_sources] = measure.data_sources.merge(data_sources)
+      end
+
+      log_changes(measure, updates) if measure.persisted? && !measure.previously_new_record?
+      measure.update!(updates)
 
       Rails.logger.info("[ElectionImportService] Added ballot measure: #{identifier} - #{title}")
       measure
@@ -130,7 +161,7 @@ class ElectionImportService
 
       district = nil
       if district_number.present?
-        dt = infer_district_type(office_title)
+        dt = office.district_type || infer_district_type(office_title)
         district = District.find_by(jurisdiction: jurisdiction, district_type: dt, number: district_number)
       end
 
@@ -173,6 +204,58 @@ class ElectionImportService
 
     private
 
+    def find_or_create_jurisdiction!(code, name = nil)
+      raise ArgumentError, "Invalid jurisdiction code: #{code}" unless code.match?(/\A[a-z0-9_]+\z/)
+
+      Jurisdiction.find_or_create_by!(code: code) do |j|
+        j.name = name || code.sub("ca_", "").titleize
+        j.jurisdiction_type = infer_jurisdiction_type(code)
+        j.parent = Jurisdiction.find_by(code: "ca") if code.start_with?("ca_") && code != "ca"
+      end
+    end
+
+    def find_or_create_office!(title, jurisdiction, district_type: nil)
+      # First: try exact match
+      existing = Office.find_by(title: title, jurisdiction: jurisdiction)
+      return existing if existing
+
+      # Second: try fuzzy match against existing offices in this jurisdiction
+      fuzzy_match = find_fuzzy_office_match(title, jurisdiction)
+      if fuzzy_match
+        Rails.logger.info("[ElectionImportService] Fuzzy office match: '#{title}' → '#{fuzzy_match.title}'")
+        return fuzzy_match
+      end
+
+      # Third: auto-create, flag unknown district types for admin classification
+      inferred_dt = district_type || infer_district_type(title)
+      needs_classification = (inferred_dt == "citywide" && title.match?(/district|ward|seat/i))
+
+      Office.create!(title: title, jurisdiction: jurisdiction) do |o|
+        o.level = infer_office_level(jurisdiction.code)
+        o.district_type = inferred_dt
+        o.needs_classification = needs_classification
+      end
+    end
+
+    def find_fuzzy_office_match(title, jurisdiction)
+      normalized = normalize_title(title)
+      jurisdiction.offices.find_each do |office|
+        existing_normalized = normalize_title(office.title)
+        # Exact normalized match or substring containment
+        return office if normalized == existing_normalized
+        return office if normalized.include?(existing_normalized) && existing_normalized.length > 10
+        return office if existing_normalized.include?(normalized) && normalized.length > 10
+      end
+      nil
+    end
+
+    def normalize_title(title)
+      title.downcase
+        .gsub(/\b(san francisco|sf|city of|county of|state of|california|ca)\b/i, "")
+        .gsub(/\s+/, " ")
+        .strip
+    end
+
     def infer_district_type(office_title)
       case office_title
       when /Board of Supervisors|Supervisor/i
@@ -187,6 +270,32 @@ class ElectionImportService
         "bart"
       else
         "citywide"
+      end
+    end
+
+    def infer_jurisdiction_type(code)
+      case code
+      when "us" then "federal"
+      when /\A[a-z]{2}\z/ then "state"
+      when /_county$/ then "county"
+      else "municipal"
+      end
+    end
+
+    def infer_office_level(jurisdiction_code)
+      case jurisdiction_code
+      when "us" then "federal"
+      when /\A[a-z]{2}\z/ then "state"
+      else "municipal"
+      end
+    end
+
+    def log_changes(record, updates)
+      updates.each do |field, new_value|
+        next if field == :data_sources
+        old_value = record.send(field)
+        next if old_value == new_value || old_value.blank?
+        Rails.logger.info("[ElectionImportService] #{record.class.name} #{record.try(:name) || record.try(:identifier) || record.id} updated: #{field} changed from '#{old_value}' to '#{new_value}'")
       end
     end
   end

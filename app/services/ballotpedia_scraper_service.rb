@@ -23,7 +23,7 @@ class BallotpediaScraperService
   def enrich_person(person, candidacy: nil)
     return { status: :skipped, message: "Bio already present" } if person.bio.present?
 
-    url = find_ballotpedia_url("#{person.name} ballotpedia")
+    url = person.ballotpedia_url.presence || find_ballotpedia_url("#{person.name} ballotpedia")
     return { status: :no_ballotpedia, message: "No Ballotpedia page found for #{person.name}" } unless url
 
     # Scrape and extract
@@ -105,30 +105,14 @@ class BallotpediaScraperService
     raise
   end
 
-  private
-
-  # Search Exa for a Ballotpedia URL matching the query.
-  # Filters out generic election/ballot list pages.
+  # Scrape a single Ballotpedia URL: fetch → extract via Haiku → import via ElectionImportService.
+  # Called by ElectionDiscoveryService (verified: false, enrich: false) and process_import! (defaults).
   #
-  # @param query [String] search query (e.g. "John Smith ballotpedia")
-  # @return [String, nil] Ballotpedia URL or nil
-  def find_ballotpedia_url(query)
-    search_result = WebSearchService.search(
-      query,
-      num_results: 3,
-      include_content: false
-    )
-
-    search_result[:results]
-      &.map { |r| r[:url] }
-      &.find do |u|
-        next false unless u&.include?("ballotpedia.org")
-        path = URI.parse(u).path.to_s.downcase
-        GENERIC_PAGE_PATTERNS.none? { |pattern| path.include?(pattern) }
-      end
-  end
-
-  def process_url(url)
+  # @param url [String] Ballotpedia URL to scrape
+  # @param verified [Boolean] whether imported records should be verified (default: true for manual imports)
+  # @param enrich [Boolean] whether to enrich candidates with bios and measures with summaries (default: true)
+  # @return [Hash] { url:, status:, races:, ballot_measures:, errors: }
+  def process_url(url, verified: true, enrich: true)
     scraped = scrape_with_retry(url)
     markdown = scraped[:content]
     page_title = scraped[:title]
@@ -136,13 +120,15 @@ class BallotpediaScraperService
     log "[BallotpediaScraperService].process_url - scraped #{markdown.to_s.length} chars"
 
     extracted = extract_via_haiku(markdown, url)
-    import_result = import_extracted(extracted, source_url: url)
+    import_result = import_extracted(extracted, source_url: url, verified: verified)
 
-    # Enrich candidates with bios from individual Ballotpedia pages
-    enrich_candidates(import_result[:races])
+    if enrich
+      # Enrich candidates with bios from individual Ballotpedia pages
+      enrich_candidates(import_result[:races])
 
-    # Enrich ballot measures with plain-English summaries
-    enrich_measures(import_result[:ballot_measures])
+      # Enrich ballot measures with plain-English summaries
+      enrich_measures(import_result[:ballot_measures])
+    end
 
     {
       url: url,
@@ -166,6 +152,29 @@ class BallotpediaScraperService
       ballot_measures: [],
       errors: []
     }
+  end
+
+  private
+
+  # Search Exa for a Ballotpedia URL matching the query.
+  # Filters out generic election/ballot list pages.
+  #
+  # @param query [String] search query (e.g. "John Smith ballotpedia")
+  # @return [String, nil] Ballotpedia URL or nil
+  def find_ballotpedia_url(query)
+    search_result = WebSearchService.search(
+      query,
+      num_results: 3,
+      include_content: false
+    )
+
+    search_result[:results]
+      &.map { |r| r[:url] }
+      &.find do |u|
+        next false unless u&.include?("ballotpedia.org")
+        path = URI.parse(u).path.to_s.downcase
+        GENERIC_PAGE_PATTERNS.none? { |pattern| path.include?(pattern) }
+      end
   end
 
   CDN_ERROR_PATTERN = /50[0-9]|backend fetch failed/i
@@ -320,7 +329,7 @@ class BallotpediaScraperService
     CONTEXT
   end
 
-  def import_extracted(extracted, source_url: nil)
+  def import_extracted(extracted, source_url: nil, verified: true)
     elections = []
     races = []
     ballot_measures = []
@@ -370,7 +379,9 @@ class BallotpediaScraperService
           jurisdiction_code: jcode,
           district_number: district_number,
           status: "upcoming",
-          ballotpedia_url: source_url
+          ballotpedia_url: source_url,
+          verified: verified,
+          data_sources: verified ? {} : { "ballotpedia" => { discovered_at: Time.current.iso8601, source_url: source_url } }
         )
 
         race_import_status = race.previously_new_record? ? "created" : "unchanged"
@@ -452,7 +463,9 @@ class BallotpediaScraperService
           status: measure_hash["status"],
           ballotpedia_url: measure_hash["ballotpedia_url"],
           scope_key: scope[:scope_key],
-          scope_value: scope[:scope_value]
+          scope_value: scope[:scope_value],
+          verified: verified,
+          data_sources: verified ? {} : { "ballotpedia" => { discovered_at: Time.current.iso8601, source_url: source_url } }
         )
 
         if !existed_before

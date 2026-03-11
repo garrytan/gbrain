@@ -58,6 +58,7 @@ class ChatResponderService
     ChatTools::AdminStatsTool,
     ChatTools::ExportCsvTool,
     ChatTools::ApplicationQueueTool,
+    ChatTools::ElectionDiscoveryTool,
   ].freeze
 
   # Post Writer tools: read-only planning tools for the Writer Chat "plan agent."
