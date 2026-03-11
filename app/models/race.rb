@@ -18,6 +18,8 @@ class Race < ApplicationRecord
   RACE_TYPES = %w[general primary special runoff recall].freeze
   validates :race_type, inclusion: { in: RACE_TYPES }, allow_nil: true
 
+  scope :verified, -> { where(verified: true) }
+  scope :pending_review, -> { where(verified: false) }
   scope :for_district, ->(type, number) { where(district_type: type, district_number: number) }
   scope :by_status, ->(status) { where(status: status) }
   scope :upcoming, -> { where(status: %w[filing_open upcoming]) }
@@ -49,7 +51,7 @@ class Race < ApplicationRecord
   # Accepts a User (reads .districts) or a Hash of districts directly.
   # If user has no districts or is nil, returns all races.
   def self.for_user_ballot(election, user_or_districts = nil)
-    races = election.races.includes(:office, :district, candidacies: :person)
+    races = election.races.verified.includes(:office, :district, candidacies: :person)
 
     user_districts = case user_or_districts
     when Hash then user_or_districts.compact_blank

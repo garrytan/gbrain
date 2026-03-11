@@ -19,6 +19,8 @@ class BallotMeasure < ApplicationRecord
   validates :identifier, presence: true
   validates :title, presence: true
 
+  scope :verified, -> { where(verified: true) }
+  scope :pending_review, -> { where(verified: false) }
   scope :by_identifier, -> { order(:identifier) }
   scope :passed, -> { where(result: "passed") }
   scope :failed, -> { where(result: "failed") }
@@ -28,7 +30,7 @@ class BallotMeasure < ApplicationRecord
   # Matches user's district keys against measure's scope_key/scope_value.
   # Measures with no scope (scope_key=nil) show to everyone.
   def self.for_user_ballot(election, user_or_districts = nil)
-    measures = election.ballot_measures.by_identifier
+    measures = election.ballot_measures.verified.by_identifier
 
     districts = case user_or_districts
     when Hash then user_or_districts.compact_blank

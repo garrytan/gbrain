@@ -15,9 +15,13 @@ class Office < ApplicationRecord
   VOTING_METHODS = %w[ranked_choice plurality top_two runoff electoral_college].freeze
   validates :voting_method, inclusion: { in: VOTING_METHODS }, allow_nil: true
 
+  DISTRICT_TYPES = %w[supervisor assembly senate congressional bart citywide school_board dccc].freeze
+  validates :district_type, inclusion: { in: DISTRICT_TYPES }, allow_nil: true
+
   scope :districted, -> { where(is_districted: true) }
   scope :at_large, -> { where(is_districted: false) }
   scope :by_level, ->(level) { where(level: level) }
+  scope :needs_classification, -> { where(needs_classification: true) }
 
   def to_s
     title
