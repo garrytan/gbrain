@@ -43,20 +43,53 @@ class ProcessUserReplyJob < ApplicationJob
       )
     end
 
-    # Queue AI response generation
-    GenerateResponseJob.perform_later(reply.id)
+    if outreach_reply?(reply)
+      # Outreach reply: skip auto-response, queue rescoring instead
+      handle_outreach_reply(reply)
+    else
+      # Standard reply: queue AI response generation
+      GenerateResponseJob.perform_later(reply.id)
 
-    # Extract follow-up prompts for re-engagement (idempotent — cron job also catches these)
-    begin
-      FollowUpExtractionService.new(source: reply).extract!
-    rescue => e
-      Rails.logger.warn("[ProcessUserReplyJob] Follow-up extraction failed (non-critical): #{e.class} - #{e.message}")
-      Sentry.capture_exception(e, level: :warning, extra: { user_reply_id: reply.id })
+      # Extract follow-up prompts for re-engagement (idempotent — cron job also catches these)
+      begin
+        FollowUpExtractionService.new(source: reply).extract!
+      rescue => e
+        Rails.logger.warn("[ProcessUserReplyJob] Follow-up extraction failed (non-critical): #{e.class} - #{e.message}")
+        Sentry.capture_exception(e, level: :warning, extra: { user_reply_id: reply.id })
+      end
     end
 
     Rails.logger.info("[ProcessUserReplyJob] Processed reply ##{user_reply_id}: #{extracted.size} memories extracted")
   rescue => e
     Rails.logger.error("[ProcessUserReplyJob] Failed for reply ##{user_reply_id}: #{e.class} - #{e.message}")
     reply&.update!(processing_status: "failed")
+  end
+
+  private
+
+  # Is this reply part of an outreach conversation?
+  # Check parent email type OR match conversation_id to membership outreach
+  def outreach_reply?(reply)
+    return true if reply.user_email&.email_type == "outreach"
+
+    # apply@ cold inbound: no parent email, but conversation matches outreach
+    if reply.user && reply.conversation_id.present?
+      reply.user.membership&.outreach_conversation_id == reply.conversation_id
+    else
+      false
+    end
+  end
+
+  def handle_outreach_reply(reply)
+    membership = reply.user&.membership
+    return unless membership
+
+    # Queue rescoring (enriches profile_snapshot + rescores + chains ConversationIntelligenceJob)
+    OutreachRescorerJob.perform_later(reply.user_id) if defined?(OutreachRescorerJob)
+
+    # Update conversation state via OutreachStepService
+    OutreachStepService.on_reply_received!(membership, reply) if defined?(OutreachStepService)
+
+    Rails.logger.info("[ProcessUserReplyJob] Outreach reply ##{reply.id}: queued rescoring for user #{reply.user_id}")
   end
 end
