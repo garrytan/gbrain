@@ -258,7 +258,11 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const emailStatus = current?.welcome_email?.status;
 
   // v2 outreach detection and tab derivation
-  const isV2 = !!current?.outreach;
+  const isV2 = !!current?.outreach && (
+    (current.outreach.drafts && current.outreach.drafts.length > 0) ||
+    !!current.outreach.conversation_id ||
+    !!current.outreach.step
+  );
   const outreachTabs = useMemo(() => {
     if (!isV2 || !current?.outreach) return [];
     return deriveTabStates(
