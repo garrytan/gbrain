@@ -55,7 +55,14 @@ class Admin::BallotMeasuresController < Admin::BaseController
     @ballot_measure.update!(verified: true)
 
     respond_to do |format|
-      format.turbo_stream { render turbo_stream: turbo_stream.remove("pending_measure_#{@ballot_measure.id}") }
+      format.turbo_stream do
+        render turbo_stream: [
+          turbo_stream.remove("pending_measure_#{@ballot_measure.id}"),
+          turbo_stream.append("verified_measures",
+            partial: "admin/elections/ballot_measure_row",
+            locals: { ballot_measure: @ballot_measure, election: @election })
+        ]
+      end
       format.html { redirect_to admin_election_path(@election), notice: "Approved measure: #{@ballot_measure.identifier}." }
     end
   end

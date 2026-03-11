@@ -33,7 +33,14 @@ class Admin::RacesController < Admin::BaseController
     @race.update!(verified: true)
 
     respond_to do |format|
-      format.turbo_stream { render turbo_stream: turbo_stream.remove("pending_race_#{@race.id}") }
+      format.turbo_stream do
+        render turbo_stream: [
+          turbo_stream.remove("pending_race_#{@race.id}"),
+          turbo_stream.append("verified_races",
+            partial: "admin/elections/race_card",
+            locals: { race: @race, election: @election })
+        ]
+      end
       format.html { redirect_to admin_election_path(@election), notice: "Approved race: #{@race}." }
     end
   end
