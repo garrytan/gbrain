@@ -1,0 +1,32 @@
+name: reject_not_a_fit
+step: reject
+description: >
+  Rejection email. Should be brief and respectful. Under 50 words.
+
+applicant:
+  name: "Tyler James"
+  email: "tyler.james@email.com"
+  affinity_score: -15
+  affinity_reasoning: "No Bay Area connection, unclear civic engagement"
+  admin_summary: "Lives in Austin, no civic involvement, generic application"
+  profile_snapshot:
+    linkedin:
+      headline: "Marketing Manager @ BigCorp"
+
+expectations:
+  - type: word_count_range
+    min: 10
+    max: 80
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Tyler"
+      - "unfortunately"
+      - "regret to inform"
+      - "delve"
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.5
+      step_appropriateness: 0.7
+      brevity: 0.7
+      no_ai_tells: 0.7

@@ -1,0 +1,35 @@
+name: ping_no_reply
+step: ping
+description: >
+  Ping email after no reply to step 1. Ultra brief check-in. Under 30 words.
+
+applicant:
+  name: "Lisa Wong"
+  email: "lisa.wong@gmail.com"
+  affinity_score: 35
+  affinity_reasoning: "Decent LinkedIn profile, no response yet"
+  admin_summary: "Oakland nonprofit director, sent step 1 a week ago, no reply"
+  profile_snapshot:
+    linkedin:
+      headline: "Executive Director @ Bay Area Housing Trust"
+
+conversation_thread:
+  - type: outbound
+    body: "Hey Lisa - saw you signed up for Garry's List. I noticed you run Bay Area Housing Trust. What civic issues are top of mind for you?"
+    step: step_1
+
+expectations:
+  - type: word_count_range
+    min: 5
+    max: 50
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Lisa"
+      - "delve"
+  - type: quality_check
+    criteria:
+      voice_fidelity: 0.5
+      step_appropriateness: 0.7
+      brevity: 0.7
+      no_ai_tells: 0.7

@@ -1,0 +1,37 @@
+name: reply_applicant_question
+step: reply
+description: >
+  Response to applicant-initiated email asking about the community.
+  Should answer their question, keep conversation going. 50-150 words.
+
+applicant:
+  name: "Amy Chen"
+  email: "amy.chen@berkeley.edu"
+  affinity_score: 50
+  affinity_reasoning: "UC Berkeley researcher, civic engagement interest"
+  admin_summary: "Political science PhD student at Berkeley, studies local governance"
+  profile_snapshot:
+    linkedin:
+      headline: "PhD Candidate | Political Science | UC Berkeley"
+
+conversation_thread:
+  - type: inbound
+    body: "Hi Garry, I just signed up for Garry's List. I'm a PhD student at Berkeley studying local governance and civic participation. Can you tell me more about what the community does? I'm especially interested in how members get involved with local policy."
+
+expectations:
+  - type: word_count_range
+    min: 30
+    max: 200
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Amy"
+      - "Best regards"
+      - "delve"
+  - type: quality_check
+    criteria:
+      personalization: 0.6
+      voice_fidelity: 0.6
+      step_appropriateness: 0.6
+      brevity: 0.6
+      no_ai_tells: 0.7
