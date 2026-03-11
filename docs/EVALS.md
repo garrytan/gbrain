@@ -230,6 +230,14 @@ All file lists verified by FileTracer manifests (`_traced_deps.json`). Run `bin/
 
 tool_usage, voice_fidelity, onboarding, disagreement, group_recommendations
 
+## Word Count / Length Targets in Prompts
+
+When writing prompts that have word count targets evaluated by evals with `word_count_range` expectations, build in a ~15% buffer between what the prompt says and what the eval allows:
+
+- **Ceilings:** If eval max = X words, tell the prompt to target ~85% of X. Example: eval max=200 → prompt says "150 words max" or "100-150 words"
+- **Floors:** If eval min = X words, tell the prompt to target ~115% of X. Example: eval min=30 → prompt says "at least 50 words"
+- **Why:** LLMs are non-deterministic with length instructions. Without the buffer, outputs frequently land just outside the eval range, causing flaky failures that aren't real quality issues.
+
 ## Adding New Eval Cases
 
 1. Create YAML file in `test/evals/cases/<category>/`
