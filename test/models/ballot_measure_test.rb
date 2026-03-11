@@ -37,15 +37,15 @@ class BallotMeasureTest < ActiveSupport::TestCase
     # Create state-level and local measures
     state_measure = BallotMeasure.create!(
       election: @election, identifier: "State Prop 1", title: "State Measure",
-      scope_key: "state_exec", scope_value: "CA"
+      scope_key: "state_exec", scope_value: "CA", verified: true
     )
     local_measure = BallotMeasure.create!(
       election: @election, identifier: "Local Measure X", title: "SF Local",
-      scope_key: "local_exec", scope_value: "SAN FRANCISCO"
+      scope_key: "local_exec", scope_value: "SAN FRANCISCO", verified: true
     )
     other_local = BallotMeasure.create!(
       election: @election, identifier: "Local Measure Y", title: "Oakland Local",
-      scope_key: "local_exec", scope_value: "OAKLAND"
+      scope_key: "local_exec", scope_value: "OAKLAND", verified: true
     )
 
     # User with SF districts sees state + SF local, not Oakland
@@ -60,11 +60,11 @@ class BallotMeasureTest < ActiveSupport::TestCase
   test "for_user_ballot includes unscoped measures for everyone" do
     unscoped = BallotMeasure.create!(
       election: @election, identifier: "Unscoped 1", title: "Shows to all",
-      scope_key: nil, scope_value: nil
+      scope_key: nil, scope_value: nil, verified: true
     )
     scoped = BallotMeasure.create!(
       election: @election, identifier: "Scoped 1", title: "Only CA",
-      scope_key: "state_exec", scope_value: "CA"
+      scope_key: "state_exec", scope_value: "CA", verified: true
     )
 
     districts = { "state_exec" => "CA" }
@@ -77,11 +77,11 @@ class BallotMeasureTest < ActiveSupport::TestCase
   test "for_user_ballot user without local_exec sees only state measures" do
     state_measure = BallotMeasure.create!(
       election: @election, identifier: "State Prop 2", title: "State Only",
-      scope_key: "state_exec", scope_value: "CA"
+      scope_key: "state_exec", scope_value: "CA", verified: true
     )
     local_measure = BallotMeasure.create!(
       election: @election, identifier: "Local Measure Z", title: "SF Only",
-      scope_key: "local_exec", scope_value: "SAN FRANCISCO"
+      scope_key: "local_exec", scope_value: "SAN FRANCISCO", verified: true
     )
 
     # User with only state_exec, no local_exec
@@ -98,7 +98,7 @@ class BallotMeasureTest < ActiveSupport::TestCase
 
     state_measure = BallotMeasure.create!(
       election: @election, identifier: "User Prop 1", title: "Via User",
-      scope_key: "state_exec", scope_value: "CA"
+      scope_key: "state_exec", scope_value: "CA", verified: true
     )
 
     measures = BallotMeasure.for_user_ballot(@election, user)

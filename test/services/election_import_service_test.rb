@@ -239,24 +239,100 @@ class ElectionImportServiceTest < ActiveSupport::TestCase
     assert_equal "citywide", race.district_type
   end
 
-  test "import_race raises RecordNotFound for unknown office" do
-    assert_raises(ActiveRecord::RecordNotFound) do
-      ElectionImportService.import_race(
-        election: @election,
-        office_title: "Nonexistent Office",
-        jurisdiction_code: "ca_sf"
-      )
-    end
+  test "import_race auto-creates unknown office" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "City Comptroller",
+      jurisdiction_code: "ca_sf",
+      status: "upcoming"
+    )
+
+    assert_equal "City Comptroller", race.office.title
+    assert_equal "citywide", race.district_type
   end
 
-  test "import_race raises RecordNotFound for unknown jurisdiction" do
-    assert_raises(ActiveRecord::RecordNotFound) do
-      ElectionImportService.import_race(
-        election: @election,
-        office_title: "Mayor",
-        jurisdiction_code: "nonexistent"
-      )
-    end
+  test "import_race auto-creates unknown jurisdiction" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Mayor",
+      jurisdiction_code: "ca_oak",
+      status: "upcoming"
+    )
+
+    assert_equal "ca_oak", race.office.jurisdiction.code
+  end
+
+  # ── verified gate ──
+
+  test "import_race defaults to verified true" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Board of Supervisors",
+      jurisdiction_code: "ca_sf",
+      district_number: 11,
+      status: "upcoming"
+    )
+
+    assert race.verified?
+  end
+
+  test "import_race can set verified false for discovery" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Board of Supervisors",
+      jurisdiction_code: "ca_sf",
+      district_number: 12,
+      status: "upcoming",
+      verified: false
+    )
+
+    assert_not race.verified?
+  end
+
+  test "import_ballot_measure defaults to verified true" do
+    measure = ElectionImportService.import_ballot_measure(
+      election: @election,
+      identifier: "Prop Verified",
+      title: "Test Measure"
+    )
+
+    assert measure.verified?
+  end
+
+  test "import_ballot_measure can set verified false for discovery" do
+    measure = ElectionImportService.import_ballot_measure(
+      election: @election,
+      identifier: "Prop Discovery",
+      title: "Discovered Measure",
+      verified: false
+    )
+
+    assert_not measure.verified?
+  end
+
+  # ── data_sources ──
+
+  test "import_race merges data_sources" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Board of Supervisors",
+      jurisdiction_code: "ca_sf",
+      district_number: 13,
+      status: "upcoming",
+      data_sources: { "vote_smart" => { "discovered_at" => "2026-03-10" } }
+    )
+
+    assert_equal "2026-03-10", race.data_sources.dig("vote_smart", "discovered_at")
+  end
+
+  test "import_candidacy saves vote_smart_id" do
+    candidacy = ElectionImportService.import_candidacy(
+      race: create_test_race,
+      name: "VS Candidate",
+      vote_smart_id: 99999
+    )
+
+    assert_equal 99999, candidacy.person.vote_smart_id
   end
 
   private
