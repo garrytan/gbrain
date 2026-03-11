@@ -189,7 +189,7 @@ class MembershipsController < ApplicationController
     @google_maps_api_key = Rails.application.credentials.dig(:google, :maps_api_key)
   end
 
-  # Conversational onboarding: social connect only, no essays/evaluation/geocoding.
+  # Conversational onboarding: lightweight signup (social connect + optional address).
   # Screening runs on social profile data alone.
   def create_conversational
     # Update user name if provided
@@ -197,13 +197,36 @@ class MembershipsController < ApplicationController
       current_user.update!(name: params[:user][:name])
     end
 
+    location = params.dig(:membership, :location)
+    civic_selections = Array(params.dig(:membership, :civic_issues_list)).reject(&:blank?)
+    errors = []
+    errors << [:location, "can't be blank"] if location.blank?
+    errors << [:civic_issues_selected, "select at least one civic issue"] if civic_selections.empty?
+    civic_text = params.dig(:membership, :civic_issues).to_s.strip
+    errors << [:civic_issues, "must be at least 80 characters"] if civic_text.length < 80
+    if errors.any?
+      @membership = current_user.membership || current_user.build_membership
+      errors.each { |field, msg| @membership.errors.add(field, msg) }
+      render :show, status: :unprocessable_entity
+      return
+    end
+
     @membership = current_user.membership || current_user.build_membership
     @membership.status = "applied"
     @membership.applied_at = Time.current
+    @membership.location = location
+    @membership.civic_issues = params.dig(:membership, :civic_issues)
+    @membership.civic_issues_selected = Array(params.dig(:membership, :civic_issues_list)).reject(&:blank?)
 
     if @membership.save
+      # Geocode location into districts for personalized ballot
+      if @membership.location.present? && current_user.districts.blank?
+        geo_result = AddressGeocodeService.geocode(@membership.location)
+        current_user.update_from_geocode_result(geo_result) if geo_result
+      end
+
       ApplicantScreeningJob.perform_later(current_user.id)
-      redirect_to membership_path, notice: "You're on the waitlist! Garry will be in touch soon."
+      redirect_to membership_path, notice: "Application submitted! Garry will be in touch soon."
     else
       @membership.status = @membership.status_was || "draft"
       render :show, status: :unprocessable_entity

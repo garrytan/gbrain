@@ -2,13 +2,7 @@
 
   <% if (@membership.nil? || @membership.new_record? || @membership.draft?) && @membership&.conversational_onboarding? %>
     <%# ═══ SIMPLIFIED SIGNUP (conversational onboarding) ═══ %>
-    <h2 class="font-display text-3xl text-earth-dark mb-2 max-w-3xl">Join Garry's List</h2>
-    <p class="text-earth mb-8 max-w-3xl">
-      Connect your LinkedIn or X to verify your identity, and you're in the queue.
-      Garry will be in touch soon.
-    </p>
-
-    <%= form_with model: @membership, url: membership_path, method: :post, class: "space-y-6 max-w-3xl" do |form| %>
+    <%= form_with model: @membership, url: membership_path, method: :post, class: "space-y-6 max-w-3xl", data: { controller: "membership-form", action: "submit->membership-form#validateAndSubmit" } do |form| %>
       <% if @membership&.errors&.any? %>
         <div class="bg-bridge/10 border border-bridge/20 text-bridge-dark px-4 py-3 rounded-md text-sm">
           <ul class="list-disc list-inside">
@@ -19,27 +13,38 @@
         </div>
       <% end %>
 
-      <% if current_user.name.blank? %>
-        <div>
-          <h3 class="font-display text-xl text-earth-dark mb-2">What's your name?</h3>
-          <p class="text-sm text-hills mb-4">Real names only — no pseudonyms.</p>
-          <input type="text" name="user[name]" required placeholder="Your full name" data-1p-ignore autocomplete="off" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge">
-        </div>
-      <% end %>
+      <%# Progress bar %>
+      <div class="w-full bg-fog rounded-full h-1.5 mb-2">
+        <div class="bg-bridge h-1.5 rounded-full transition-all duration-300" data-membership-form-target="progress" style="width: 50%"></div>
+      </div>
 
-      <% if current_user.accepted_tos_at.blank? %>
-        <div>
-          <label class="flex items-start gap-2 cursor-pointer">
-            <input type="checkbox" name="accept_tos" value="1" required class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
-            <span class="text-sm text-earth">
-              I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
-            </span>
-          </label>
-        </div>
-      <% end %>
+      <%# ── Step 0: Social Verification (skippable) ── %>
+      <div data-membership-form-target="step">
+        <h2 class="font-display text-3xl text-earth-dark mb-2">Join Garry's List</h2>
+        <p class="text-earth mb-8">
+          Garry's List is a membership community, and to that end, we'd like to get to know you better. If you don't have a LinkedIn or X, no sweat, but it makes it much more likely you get to join the community if you do.
+        </p>
 
-      <%# Social Verification %>
-      <div>
+        <% if current_user.name.blank? %>
+          <div data-membership-form-target="nameContainer">
+            <h3 class="font-display text-xl text-earth-dark mb-2">What's your name?</h3>
+            <p class="text-sm text-hills mb-4">Real names only — no pseudonyms.</p>
+            <input type="text" name="user[name]" required placeholder="Your full name" data-membership-form-target="fullName" data-action="input->membership-form#onNameInput" data-1p-ignore autocomplete="off" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge mb-6">
+            <input type="hidden" name="name_flagged" value="" data-membership-form-target="nameFlagged">
+          </div>
+        <% end %>
+
+        <% if current_user.accepted_tos_at.blank? %>
+          <div class="mb-6">
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" data-action="change->membership-form#saveToStorage" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+              <span class="text-sm text-earth">
+                I accept the <%= link_to "Terms of Service", terms_path, class: "text-bridge hover:text-bridge-dark", target: "_blank" %>
+              </span>
+            </label>
+          </div>
+        <% end %>
+
         <h3 class="font-display text-xl text-earth-dark mb-2">Verify your identity</h3>
         <p class="text-sm text-hills mb-4">Connect at least one social account so we know you're a real person.</p>
 
@@ -87,10 +92,71 @@
         <p class="text-xs text-hills mt-4">We only use this to verify your identity. We won't post anything.</p>
       </div>
 
+      <%# ── Step 1: Address + Civic Issues (Haiku-gated) ── %>
+      <div data-membership-form-target="step" data-evaluatable-step="civic_issues" class="hidden">
+        <h2 class="font-display text-3xl text-earth-dark mb-2">Almost there</h2>
+        <p class="text-earth mb-8">
+          Garry's List is a real membership community where you'll meet real people in real life, and we can't accept everyone. Please answer these questions truthfully so we can make sure everyone has an excellent experience becoming a part of the community.
+        </p>
+
+        <h3 class="font-display text-2xl text-earth-dark mb-2">What's your address or nearest cross street?</h3>
+        <p class="text-sm text-hills mb-4">Garry's List will help you find your local, county and state representatives, and figure out who is most aligned with what you care about. To do that, we'll need to know where you vote.</p>
+        <%= form.text_field :location, required: true, placeholder: "e.g., 123 Main St, San Francisco", autocomplete: "off", data: { membership_form_target: "locationInput", action: "input->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge mb-8" %>
+
+        <h3 class="font-display text-2xl text-earth-dark mb-2">What civic issues matter most to you?</h3>
+        <p class="text-sm text-hills mb-2"><%= FeatureFlag.enabled?(:show_political_ai) ? "We'll personalize your emails and AI to focus on what matters to you." : "We'll personalize your emails to focus on what matters to you." %></p>
+        <p class="text-base text-hills mb-4">Select all that apply, and feel free to add your own</p>
+        <%
+          civic_issues = {
+            "Housing" => "Build more, zone smarter, stop pricing families out",
+            "Public Safety" => "Safe streets, accountability for crime, fair prosecution",
+            "Education" => "Merit, excellence, and opportunity for every kid",
+            "Pro-Technology" => "Innovation, abundance, and building the future",
+            "Taxes" => "Stop taxing us out of California",
+            "Asian American Issues" => "Representation, anti-Asian hate, and community advocacy",
+            "Transit" => "Reliable, safe public transit that actually works",
+            "Homelessness" => "Real treatment and recovery, not managed decline",
+            "Small Business" => "Cut red tape, support local storefronts",
+            "Immigration" => "Skilled immigration, H1B reform, welcoming talent",
+            "Government Accountability" => "Waste, fraud, and abuse in government and nonprofits",
+            "Elections" => "Election integrity, voting reform, and accountability"
+          }
+          saved_civic_selections = Array(@membership.civic_issues_selected)
+        %>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
+          <% civic_issues.each do |issue, description| %>
+            <label class="flex items-start gap-2.5 cursor-pointer p-2.5 rounded-md border border-transparent hover:border-fog-dark hover:bg-fog/50 transition-colors">
+              <input type="checkbox" name="membership[civic_issues_list][]" value="<%= issue %>" <%= "checked" if saved_civic_selections.include?(issue) %> data-action="change->membership-form#onEvaluatableCheckboxChange" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+              <div>
+                <span class="text-base font-semibold text-earth-dark"><%= issue %></span>
+                <span class="text-sm text-hills block leading-snug"><%= description %></span>
+              </div>
+            </label>
+          <% end %>
+        </div>
+        <%= form.text_area :civic_issues, rows: 3, required: true, minlength: 80, placeholder: "Tell us more about what matters to you and why...", data: { membership_form_target: "civicIssuesText", action: "input->membership-form#onEvaluatableInput", "1p-ignore": "" }, autocomplete: "off", class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base overflow-hidden resize-none" %>
+        <p class="text-sm mt-1 text-hills" data-membership-form-target="civicIssuesCount">Write at least 80 characters</p>
+        <div class="step-feedback hidden text-sm text-bridge mt-2"></div>
+      </div>
+
+      <%# Navigation buttons %>
       <div class="pt-4">
         <input type="hidden" name="conversational_onboarding" value="1">
-        <%= form.submit "Join the Waitlist", class: "w-full bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-md font-medium cursor-pointer transition-colors" %>
+        <div class="flex items-center justify-between">
+          <button type="button" data-membership-form-target="prevButton" data-action="click->membership-form#prev" class="hidden text-earth hover:text-earth-dark text-sm font-medium">
+            &larr; Back
+          </button>
+          <div></div>
+          <button type="button" data-membership-form-target="nextButton" data-action="click->membership-form#next" class="bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
+            Next Step &rarr;
+          </button>
+          <%= form.submit "Submit Application", data: { membership_form_target: "submitButton" }, class: "hidden bg-bridge hover:bg-bridge-dark text-white px-6 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+        </div>
       </div>
+    <% end %>
+
+    <% if @google_maps_api_key.present? %>
+      <script async defer src="https://maps.googleapis.com/maps/api/js?key=<%= @google_maps_api_key %>&libraries=places&callback=initPlacesAutocomplete"></script>
     <% end %>
 
   <% elsif (@membership.nil? || @membership.new_record? || @membership.draft?) %>
