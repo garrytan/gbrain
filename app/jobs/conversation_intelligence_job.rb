@@ -8,6 +8,9 @@ class ConversationIntelligenceJob < ApplicationJob
   def perform(user_id)
     user = User.find(user_id)
     ConversationIntelligenceExtractor.new(user).extract!
+
+    # Auto-generate next draft after extraction completes
+    AutoDraftJob.perform_later(user_id)
   rescue ActiveRecord::RecordNotFound
     Rails.logger.warn "[ConversationIntelligenceJob] User #{user_id} not found"
   rescue => e

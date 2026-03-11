@@ -1,0 +1,46 @@
+# Auto-generates the next outreach draft when a reply arrives.
+# Chained from ConversationIntelligenceJob after extraction completes.
+# Human always sends — this only creates the draft.
+#
+# Same concurrency key as OutreachEmailGenerationJob to prevent races.
+class AutoDraftJob < ApplicationJob
+  queue_as :low
+
+  limits_concurrency to: 1, key: ->(user_id) { "outreach_email_#{user_id}" }
+
+  def perform(user_id)
+    user = User.find(user_id)
+    membership = user.membership
+    return unless membership&.applied?
+
+    next_step = OutreachStepService.suggest_next_step(membership)
+
+    # Check if draft already exists for next step
+    if user.user_emails.where(email_type: "outreach", outreach_step: next_step)
+        .where(status: %w[generating generated pending]).exists?
+      Rails.logger.info "[AutoDraftJob] Draft already exists for #{next_step}, skipping"
+      return
+    end
+
+    # Check unfilled fields — if all filled, no need for more exchanges
+    filled = membership.safe_extracted_profile_data.count { |_, v| v.present? }
+    if filled >= ConversationIntelligenceExtractor::EXTRACTABLE_FIELDS.size
+      Rails.logger.info "[AutoDraftJob] All fields filled for membership #{membership.id}, skipping"
+      return
+    end
+
+    # Generate draft
+    email = OutreachEmailGenerator.new(user, step: next_step).generate!
+    Rails.logger.info "[AutoDraftJob] Auto-generated #{next_step} draft for user #{user_id}"
+
+    # Broadcast to admin UI via ActionCable
+    if defined?(MembershipOutreachChannel)
+      MembershipOutreachChannel.broadcast_to(
+        membership,
+        { type: "draft_ready", step: next_step, email_id: email.id }
+      )
+    end
+  rescue ActiveRecord::RecordNotFound
+    Rails.logger.warn "[AutoDraftJob] User #{user_id} not found"
+  end
+end

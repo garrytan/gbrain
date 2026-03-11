@@ -1677,37 +1677,6 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
-  test "send_ping generates ping email" do
-    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
-    @user.applicant_screening&.destroy
-    @user.reload
-    @user.create_applicant_screening!(
-      screening_status: "completed", affinity_score: 70,
-      affinity_reasoning: "Good", admin_summary: "Good.",
-      profile_snapshot: { "linkedin" => { "headline" => "CEO" } }
-    )
-
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
-      content: "", tool_use: [{ name: "write_outreach_email", input: { subject: "Hey", body: "Just checking in.\n\n-Garry" } }],
-      usage: { input_tokens: 500, output_tokens: 20 }
-    })
-
-    post send_ping_admin_membership_path(@membership), as: :json
-    assert_response :success
-    json = JSON.parse(response.body)
-    assert_equal "generated", json["status"]
-    @membership.reload
-    assert_not_nil @membership.ping_sent_at
-  end
-
-  test "send_ping skips if recently pinged" do
-    @membership.update!(ping_sent_at: 1.hour.ago)
-    post send_ping_admin_membership_path(@membership), as: :json
-    assert_response :success
-    json = JSON.parse(response.body)
-    assert_equal "skipped", json["status"]
-  end
-
   test "batch_generate_welcome skips outreach users" do
     # Set up an outreach conversation on this membership
     @membership.update!(outreach_conversation_id: 999)

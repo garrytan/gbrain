@@ -12,6 +12,12 @@ class OutreachMailJob < ApplicationJob
     resend_id = message.message_id&.delete("<>")
     user_email.update!(sent_message_id: resend_id) if resend_id.present?
     user_email.mark_sent!
+
+    # Track that personal example was shared (for "radicalized me" conceit — max once)
+    if user_email.outreach_step == "step_1"
+      membership = user_email.user&.membership
+      membership&.update!(shared_personal_example: true) unless membership&.shared_personal_example?
+    end
   rescue Resend::Error::RateLimitExceededError, Resend::Error::InternalServerError
     raise # Let retry_on handle
   rescue => e

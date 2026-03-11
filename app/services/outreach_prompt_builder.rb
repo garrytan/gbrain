@@ -1,17 +1,21 @@
 # Builds the system + user prompt for outreach email generation.
 # Step-aware prompting for conversational onboarding flow.
 #
-# Steps: step_1, step_2, step_2b, accept, reject, ping, reply
+# Dynamic steps: step_1, step_2, ... step_N, accept, reject, reply
+#
+# Strategy:
+#   - Exchange 1 (step_1): 2-3 questions from priority fields, include personal example
+#   - Exchange 2+ (step_N): 2 questions from unfilled fields, acknowledge their reply
+#   - Each email asks multiple questions to fill profile efficiently
+#   - "Radicalized me" example used at most once (tracked via shared_personal_example flag)
 #
 # Pattern: follows WelcomePromptBuilder exactly.
 class OutreachPromptBuilder
   include GarryVoiceConcern
   include VoicePromptConcern
 
-  STEPS = %w[step_1 step_2 step_2b accept reject ping reply].freeze
-
   def initialize(user:, step:, screening: nil, conversation_thread: [], corrections: nil)
-    raise ArgumentError, "Invalid step: #{step}" unless STEPS.include?(step.to_s)
+    raise ArgumentError, "Invalid step: #{step}" unless Membership.valid_outreach_step?(step.to_s)
 
     @user = user
     @step = step.to_s
@@ -31,6 +35,10 @@ class OutreachPromptBuilder
 
   private
 
+  def step_number
+    @step.delete_prefix("step_").to_i
+  end
+
   def build_system_prompt
     sections = [
       identity_section,
@@ -40,9 +48,18 @@ class OutreachPromptBuilder
       accuracy_section,
       format_section
     ]
-    sections << example_answers_section if @step == "step_2"
+    sections << example_answers_section if should_include_examples?
     sections << corrections_section if @corrections.present?
+    sections << self_check_section if step_number >= 1
     sections.join("\n\n")
+  end
+
+  # Include examples when:
+  # - It's a step email (not accept/reject/reply)
+  # - The "radicalized me" personal example hasn't been shared yet
+  def should_include_examples?
+    return false unless @step.start_with?("step_")
+    !@membership&.shared_personal_example?
   end
 
   def identity_section
@@ -57,12 +74,57 @@ class OutreachPromptBuilder
   end
 
   def step_instructions
-    send(:"#{@step}_instructions")
+    case @step
+    when "accept" then accept_instructions
+    when "reject" then reject_instructions
+    when "reply" then reply_instructions
+    else
+      step_number == 1 ? first_exchange_instructions : followup_exchange_instructions
+    end
   end
 
-  def step_1_instructions
+  # ─── Unfilled field logic ───────────────────────────────────────
+
+  def unfilled_fields
+    filled = @membership&.safe_extracted_profile_data&.select { |_k, v| v.present? }&.keys || []
+    ConversationIntelligenceExtractor::EXTRACTABLE_FIELDS - filled
+  end
+
+  def question_fields_for_exchange
+    remaining = unfilled_fields
+    if step_number == 1
+      # Prioritize the most evocative questions for first exchange
+      priority = %w[grew_up most_broken civic_anger_story influential_leader why_join]
+      remaining = priority.select { |f| remaining.include?(f) }
+    end
+    max_questions = step_number == 1 ? 3 : 2
+    remaining.first(max_questions)
+  end
+
+  def question_fields_description
+    fields = question_fields_for_exchange
+    return "" if fields.empty?
+
+    field_descriptions = {
+      "civic_issues" => "what civic/political issues matter to them",
+      "occupation" => "what they do professionally",
+      "location" => "where they live",
+      "grew_up" => "where they grew up and their origin story",
+      "civic_anger_story" => "a specific time civic issues made them angry",
+      "most_broken" => "what's most broken in their city or state",
+      "influential_leader" => "a political leader they admire",
+      "why_join" => "why they want to join Garry's List"
+    }
+
+    lines = fields.map { |f| "- #{field_descriptions[f] || f.humanize}" }
+    lines.join("\n")
+  end
+
+  # ─── Step instructions ──────────────────────────────────────────
+
+  def first_exchange_instructions
     <<~SECTION
-      ## Your Task: First Outreach (Step 1)
+      ## Your Task: First Outreach (Exchange 1)
 
       This person just signed up with their social accounts. You're reaching out for the first time.
 
@@ -73,53 +135,47 @@ class OutreachPromptBuilder
         Make it personal and specific, not generic.
 
       **Content**:
-      1. Quick hello, reference something specific from their social profiles
-      2. Ask: "What civic issues matter to you in the Bay Area?"
+      1. Quick hello, reference something specific from their social profiles or civic question response
+      2. Ask 2-3 of these questions naturally (weave them into conversation, don't list them):
+      #{question_fields_description}
       3. Sign off as -Garry
 
-      Do NOT ask multiple questions. One question only. Keep it conversational.
+      #{example_usage_instruction}
+
+      Ask questions conversationally — NOT as a numbered list. Weave them into the flow.
     SECTION
   end
 
-  def step_2_instructions
+  def followup_exchange_instructions
     <<~SECTION
-      ## Your Task: Follow-up (Step 2)
+      ## Your Task: Follow-up (Exchange #{step_number})
 
-      They replied to your first email. Now dig deeper based on what they said.
+      They replied to your previous email. Continue the conversation.
 
-      **Tone**: More probing, reference their step 1 reply specifically
-      **Length**: 100-200 words max.
-      **Subject**: Reply-style subject (Re: previous subject) — the tool should NOT set a new subject.
+      **Tone**: Warm, reference their reply specifically. Acknowledge what they shared.
+      **Length**: 80-150 words max. Brief and real.
+      **Subject**: Reply-style subject (Re: previous subject) — do NOT set a new subject.
 
       **Content**:
-      1. React genuinely to what they said in their reply
-      2. Ask for their story: where they grew up, what's most broken in their city,
-         or a time civic issues made them angry
-      3. Include 1-2 of Garry's own example answers (provided below) so they know
-         the depth and style you're looking for. Pick the most relevant one.
-         Format: "Here's my answer to give you a sense of what I'm looking for: [example]"
-      4. Sign off as -Garry
+      1. React genuinely to what they said — acknowledge specific details from their reply
+      2. Ask about these topics naturally (don't list them):
+      #{question_fields_description}
+      3. Sign off as -Garry
 
-      Keep it conversational. Don't ask all questions at once — pick the 1-2 most natural follow-ups.
+      #{example_usage_instruction}
+
+      If they shared something personal, respond with empathy. Keep it conversational.
     SECTION
   end
 
-  def step_2b_instructions
-    <<~SECTION
-      ## Your Task: Gentle Nudge (Step 2b)
-
-      Their previous reply was too brief or vague. You need more to evaluate them.
-
-      **Tone**: Gentle, encouraging, reference the specific terse answer
-      **Length**: 50-100 words max. Ultra brief.
-
-      **Content**:
-      1. Acknowledge what they said
-      2. Ask them to expand on the specific thing that was too brief
-      3. Sign off as -Garry
-
-      Don't be pushy. Just a friendly nudge. "Can you tell me more about X?"
-    SECTION
+  def example_usage_instruction
+    if @membership&.shared_personal_example?
+      "You already shared a personal example in a previous email — don't repeat it."
+    else
+      "Include ONE of Garry's example answers (provided below) to show what you mean.\n" \
+      "Format: \"Here, let me paste you what radicalized me: [example]\" — use this framing MAX ONCE\n" \
+      "across the entire conversation. Keep it conversational, NOT meta or indirect."
+    end
   end
 
   def accept_instructions
@@ -165,21 +221,6 @@ class OutreachPromptBuilder
     SECTION
   end
 
-  def ping_instructions
-    <<~SECTION
-      ## Your Task: Check-in Ping
-
-      They haven't replied to your last email. Send an ultra brief check-in.
-
-      **Tone**: Casual, brief, no pressure
-      **Length**: Under 30 words.
-
-      **Content**:
-      Just a quick "Hey, checking in — still interested?" style message.
-      Sign off as -Garry.
-    SECTION
-  end
-
   def reply_instructions
     <<~SECTION
       ## Your Task: Reply to Applicant-Initiated Email
@@ -222,13 +263,23 @@ class OutreachPromptBuilder
     SECTION
   end
 
+  def self_check_section
+    <<~SECTION
+      ## Final Check
+
+      Before finalizing: Is this email something Garry Tan, one of the busiest people
+      in the world, would actually send? If it's too long, cut it. If it sounds like
+      a form letter, rewrite it. Keep it short and real.
+    SECTION
+  end
+
   def example_answers_section
     examples = Membership::EXAMPLE_ANSWERS
     return "" if examples.blank?
 
-    lines = ["## Garry's Example Answers (include 1-2 relevant ones in the email)"]
-    lines << "Pick the most relevant example based on what they said in step 1."
-    lines << "Format in the email: \"Here's my answer to give you a sense of what I'm looking for: [example]\""
+    lines = ["## Garry's Example Answers (include 1 relevant one in the email)"]
+    lines << "Pick the most relevant example based on what they've shared so far."
+    lines << "Format in the email: \"Here, let me paste you what radicalized me: [example]\" — weave it in naturally, don't make it feel like an application."
     lines << ""
 
     examples.each do |field, answer|

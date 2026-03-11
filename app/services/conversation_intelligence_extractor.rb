@@ -25,10 +25,13 @@ class ConversationIntelligenceExtractor
   def extract!
     return unless @membership
 
-    conversation_id = @membership.outreach_conversation_id
-    return unless conversation_id
+    thread = @membership.conversation_thread
+    return if thread.empty?
 
-    thread_text = build_thread_text(conversation_id)
+    thread_text = thread.map { |msg|
+      sender = msg[:type] == :outbound ? "Garry" : (@user.name || "Applicant")
+      "#{sender}: #{msg[:body]}"
+    }.join("\n\n")
     return if thread_text.blank?
 
     prompt = build_extraction_prompt(thread_text)
@@ -53,21 +56,6 @@ class ConversationIntelligenceExtractor
   end
 
   private
-
-  def build_thread_text(conversation_id)
-    emails = UserEmail.where(conversation_id: conversation_id)
-      .where(status: %w[generated approved sent])
-      .order(:created_at)
-    replies = UserReply.where(conversation_id: conversation_id).order(:created_at)
-
-    messages = []
-    (emails.map { |e| [e.created_at, "Garry: #{e.final_body || e.generated_body}"] } +
-     replies.map { |r| [r.created_at, "#{@user.name || 'Applicant'}: #{r.extracted_body || r.raw_body}"] })
-      .sort_by(&:first)
-      .each { |_at, text| messages << text }
-
-    messages.join("\n\n")
-  end
 
   def build_extraction_prompt(thread_text)
     {

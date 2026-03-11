@@ -99,50 +99,56 @@ class OutreachStepServiceTest < ActiveSupport::TestCase
     assert @membership.rejected?
   end
 
-  test "ping! generates ping email and sets ping_sent_at" do
-    email = OutreachStepService.ping!(@membership)
-
-    assert_equal "generated", email.status
-    @membership.reload
-    assert_not_nil @membership.ping_sent_at
-  end
-
-  test "ping! skips if already pinged within 24h" do
-    @membership.update!(ping_sent_at: 1.hour.ago)
-
-    result = OutreachStepService.ping!(@membership)
-
-    assert_nil result
-  end
-
-  test "ping! allows after 24h" do
-    @membership.update!(ping_sent_at: 2.days.ago)
-
-    email = OutreachStepService.ping!(@membership)
-
-    assert_equal "generated", email.status
-  end
-
-  test "on_reply_received! clears ping_sent_at" do
-    @membership.update!(ping_sent_at: 1.hour.ago, outreach_step: "step_1")
+  test "on_reply_received! returns suggested next step" do
     reply = OpenStruct.new(body: "I care about housing")
 
-    OutreachStepService.on_reply_received!(@membership, reply)
+    result = OutreachStepService.on_reply_received!(@membership, reply)
 
-    @membership.reload
-    assert_nil @membership.ping_sent_at
+    # With no sent emails, suggests step_1
+    assert_equal "step_1", result
   end
 
-  test "suggest_next_step returns correct progression" do
+  test "suggest_next_step is dynamic based on sent emails" do
+    # No emails sent → step_1
     assert_equal "step_1", OutreachStepService.suggest_next_step(@membership)
 
-    @membership.outreach_step = "step_1"
+    # Create a sent step_1 email
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "step_1",
+      status: "sent", sent_at: 1.day.ago
+    )
     assert_equal "step_2", OutreachStepService.suggest_next_step(@membership)
 
-    @membership.outreach_step = "step_2"
-    assert_equal "step_2b", OutreachStepService.suggest_next_step(@membership)
+    # Create a sent step_2 email
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "step_2",
+      status: "sent", sent_at: 12.hours.ago
+    )
+    assert_equal "step_3", OutreachStepService.suggest_next_step(@membership)
 
-    @membership.outreach_step = "step_2b"
-    assert_nil OutreachStepService.suggest_next_step(@membership)
+    # Create a sent step_3 email
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "step_3",
+      status: "sent", sent_at: 6.hours.ago
+    )
+    assert_equal "step_4", OutreachStepService.suggest_next_step(@membership)
+  end
+
+  test "suggest_next_step ignores non-step emails" do
+    # Create sent accept email — should not affect step counting
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "accept",
+      status: "sent", sent_at: 1.day.ago
+    )
+    assert_equal "step_1", OutreachStepService.suggest_next_step(@membership)
+  end
+
+  test "suggest_next_step ignores generating/pending emails" do
+    # Create generating step_1 email — not yet sent
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "step_1",
+      status: "generating"
+    )
+    assert_equal "step_1", OutreachStepService.suggest_next_step(@membership)
   end
 end

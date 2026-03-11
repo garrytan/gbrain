@@ -78,12 +78,37 @@ class Membership < ApplicationRecord
     )
   end
 
-  # Outreach step values (watermark of last outreach sent):
-  #   nil      → no outreach sent
-  #   step_1   → "what issues?" sent
-  #   step_2   → "tell me more" sent
-  #   step_2b  → terse-reply nudge sent
-  OUTREACH_STEPS = %w[step_1 step_2 step_2b].freeze
+  # Dynamic outreach steps: step_1, step_2, step_3, ... step_N
+  # Special steps: accept, reject, reply (not stored on membership.outreach_step)
+  VALID_STEP_PATTERN = /\Astep_\d+\z/.freeze
+  SPECIAL_STEPS = %w[accept reject reply].freeze
+
+  def self.valid_outreach_step?(step)
+    SPECIAL_STEPS.include?(step.to_s) || VALID_STEP_PATTERN.match?(step.to_s)
+  end
+
+  # Shared thread loading for OutreachEmailGenerator + ConversationIntelligenceExtractor.
+  # Returns array of hashes: [{ type: :outbound/:inbound, at:, body:, subject:, step: }, ...]
+  def conversation_thread
+    return [] unless outreach_conversation_id
+
+    emails = user.user_emails.where(conversation_id: outreach_conversation_id)
+      .where(status: %w[generated approved sent])
+      .order(:created_at)
+    replies = UserReply.where(conversation_id: outreach_conversation_id).order(:created_at)
+
+    (emails.map { |e| { type: :outbound, at: e.created_at, subject: e.subject,
+        body: e.final_body || e.generated_body || e.body, step: e.outreach_step } } +
+     replies.map { |r| { type: :inbound, at: r.created_at,
+        body: r.extracted_body || r.raw_body } })
+      .sort_by { |m| m[:at] }
+  end
+
+  # Type-safe accessor — extracted_profile_data always returns Hash
+  def safe_extracted_profile_data
+    epd = extracted_profile_data
+    epd.is_a?(Hash) ? epd : {}
+  end
 
   def skip_essay_validation?
     draft? || activation_source.present? || conversational_onboarding?

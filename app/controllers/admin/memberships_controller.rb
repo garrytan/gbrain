@@ -119,8 +119,8 @@ class Admin::MembershipsController < Admin::BaseController
       outreach: {
         step: membership.outreach_step,
         conversation_id: membership.outreach_conversation_id,
-        ping_sent_at: membership.ping_sent_at&.iso8601,
         extracted_profile_data: membership.extracted_profile_data,
+        shared_personal_example: membership.shared_personal_example?,
         score_history: membership.user.applicant_screening&.score_history,
         conversation_thread: conversation_thread || [],
         current_draft: outreach_email && outreach_email.status.in?(%w[generating generated]) ? {
@@ -130,7 +130,8 @@ class Admin::MembershipsController < Admin::BaseController
           subject: outreach_email.subject,
           body: outreach_email.body,
           generated_subject: outreach_email.generated_subject,
-          generated_body: outreach_email.generated_body
+          generated_body: outreach_email.generated_body,
+          metadata: outreach_email.try(:metadata) || {}
         } : nil,
         drafts: outreach_emails.map { |e|
           {
@@ -143,7 +144,8 @@ class Admin::MembershipsController < Admin::BaseController
             generated_body: e.generated_body,
             final_subject: e.final_subject,
             final_body: e.final_body,
-            sent_at: e.sent_at&.iso8601
+            sent_at: e.sent_at&.iso8601,
+            metadata: e.try(:metadata) || {}
           }
         }
       }
@@ -266,7 +268,7 @@ class Admin::MembershipsController < Admin::BaseController
   end
 
   def batch_generate_welcome
-    memberships = Membership.applied.includes(:user)
+    memberships = Membership.applied.where(outreach_conversation_id: nil).includes(:user)
     user_ids = memberships.map(&:user_id)
     existing_user_ids = UserEmail.welcomes.where(user_id: user_ids).pluck(:user_id)
     missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }
@@ -526,7 +528,7 @@ class Admin::MembershipsController < Admin::BaseController
     )
 
     # Update outreach step on membership
-    if email.outreach_step.in?(Membership::OUTREACH_STEPS)
+    if Membership.valid_outreach_step?(email.outreach_step)
       membership.update!(outreach_step: email.outreach_step)
     end
 
@@ -603,24 +605,11 @@ class Admin::MembershipsController < Admin::BaseController
       received_at: Time.current
     )
 
+    # Trigger memory extraction pipeline (same as real reply flow)
+    ProcessUserReplyJob.perform_later(reply.id) if defined?(ProcessUserReplyJob)
     OutreachStepService.on_reply_received!(membership, reply)
 
     render json: { id: reply.id, conversation_id: conversation_id, status: "created" }
-  end
-
-  # POST /admin/memberships/:id/send_ping
-  # Sends a ping (check-in) email. Max 1 per 24h.
-  def send_ping
-    membership = Membership.find(params[:id])
-    email = OutreachStepService.ping!(membership)
-
-    if email
-      OutreachMailJob.perform_later(email.id)
-      AdminAuditEvent.log!(action: "send_ping", target: membership)
-      render json: { status: "sending", email_id: email.id }
-    else
-      render json: { status: "skipped", reason: "Ping already sent or no outreach sent yet" }
-    end
   end
 
   private

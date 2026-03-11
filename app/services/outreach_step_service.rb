@@ -5,7 +5,6 @@
 #   OutreachStepService.send_outreach!(membership, step: "step_1")
 #   OutreachStepService.accept!(membership, with_email: true)
 #   OutreachStepService.reject!(membership, with_email: false)
-#   OutreachStepService.ping!(membership)
 #
 class OutreachStepService
   class << self
@@ -58,60 +57,31 @@ class OutreachStepService
       email
     end
 
-    # Send a ping (check-in) email. Max 1 per outreach step.
-    # Requires at least one sent outreach email to exist.
-    def ping!(membership)
-      if membership.ping_sent_at.present? && membership.ping_sent_at > 1.day.ago
-        Rails.logger.info "[OutreachStepService] Ping already sent for membership #{membership.id} within 24h, skipping"
-        return nil
-      end
-
-      unless membership.user.user_emails.outreach.where(status: "sent").exists?
-        Rails.logger.info "[OutreachStepService] No sent outreach for membership #{membership.id}, skipping ping"
-        return nil
-      end
-
-      user = membership.user
-      email = OutreachEmailGenerator.new(user, step: "ping").generate!
-
-      membership.update!(ping_sent_at: Time.current)
-
-      email
-    end
-
     # Generate a reply to an applicant-initiated email.
     def reply_to_applicant!(membership, corrections: nil)
       user = membership.user
       OutreachEmailGenerator.new(user, step: "reply", corrections: corrections).generate!
     end
 
-    # Called when a reply is received. Suggests next step and triggers rescoring.
+    # Called when a reply is received. Triggers rescoring.
     def on_reply_received!(membership, reply)
       # Queue rescoring (enriches profile_snapshot + rescores)
       OutreachRescorerJob.perform_later(membership.user_id) if defined?(OutreachRescorerJob)
-
-      # Clear ping tracking since they replied
-      membership.update!(ping_sent_at: nil) if membership.ping_sent_at.present?
 
       # Return suggested next step for admin
       suggest_next_step(membership)
     end
 
-    # Suggest the next outreach step based on conversation state.
+    # Suggest the next outreach step based on sent emails.
+    # Dynamic: counts sent step_N emails and returns step_{N+1}.
     def suggest_next_step(membership)
-      case membership.outreach_step
-      when nil, ""
-        "step_1"
-      when "step_1"
-        "step_2"
-      when "step_2"
-        # Check if last reply was terse
-        "step_2b" # Admin can override to accept/reject
-      when "step_2b"
-        nil # Admin decides: accept or reject
-      else
-        nil
-      end
+      max_step = membership.user.user_emails.where(email_type: "outreach")
+        .where("outreach_step ~ ?", "^step_\\d+$")
+        .where(status: %w[approved sent])
+        .pluck(:outreach_step)
+        .map { |s| s.delete_prefix("step_").to_i }
+        .max || 0
+      "step_#{max_step + 1}"
     end
   end
 end
