@@ -133,20 +133,20 @@ class VoteSmartService
     nil
   end
 
-  # Fetch interest group ratings for a candidate.
-  # Returns: [{ sig_name:, rating:, timespan:, category: }, ...]
+  # Fetch interest group ratings for a candidate (v2 endpoint includes SIG names).
+  # Returns: [{ sig_name:, rating:, timespan:, category:, rating_name: }, ...]
   # Returns empty array when no ratings exist (404).
   def fetch_candidate_ratings(candidate_id)
-    data = api_get("/v1/ratings/by-candidate", candidateId: candidate_id)
+    data = api_get("/v2/ratings/by-candidate", candidateId: candidate_id)
     return [] unless data.is_a?(Hash)
 
     ratings = data["data"] || []
     Array(ratings).map do |r|
       {
-        sig_name: r["sigName"] || r.dig("sig", "name"),
-        rating: r["rating"]&.to_i,
-        timespan: r["timespan"],
-        category: r.dig("categories", 0, "name") || r["categoryName"],
+        sig_name: r.dig("sig", "name"),
+        rating: r["ratingValue"]&.to_i,
+        timespan: r["timeSpan"],
+        category: r.dig("categories", 0, "name"),
         rating_name: r["ratingName"]
       }
     end

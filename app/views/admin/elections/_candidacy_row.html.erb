@@ -71,9 +71,9 @@
         <div style="margin-bottom: 10px;">
           <label class="form-label">Interest Group Ratings (Vote Smart)</label>
           <div style="font-size: 11px; color: var(--hills); margin-top: 2px; line-height: 1.6;">
-            <% vs_ratings.each do |r| %>
+            <% vs_ratings.sort_by { |r| -(r["rating"] || 0) }.each do |r| %>
               <div>
-                <strong><%= r["sig_name"] %></strong>: <%= r["rating"] %>
+                <strong><%= r["sig_name"] %></strong>: <%= r["rating"] %>/100
                 <% if r["timespan"].present? || r["category"].present? %>
                   <span class="text-light">(<%= [r["timespan"], r["category"]].compact.join(", ") %>)</span>
                 <% end %>

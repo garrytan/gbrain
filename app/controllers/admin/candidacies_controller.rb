@@ -33,7 +33,7 @@ class Admin::CandidaciesController < Admin::BaseController
 
     if @candidacy.update(candidacy_params)
       respond_to do |format|
-        format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy }) }
+        format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy, election: @election }) }
         format.html { redirect_to admin_election_path(@election), notice: "Updated." }
       end
     else
@@ -52,14 +52,14 @@ class Admin::CandidaciesController < Admin::BaseController
 
     @candidacy.reload
     respond_to do |format|
-      format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy, bio_result: bio_result }) }
+      format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy, election: @election, bio_result: bio_result }) }
       format.html { redirect_to admin_election_path(@election) }
     end
   rescue Timeout::Error
     @candidacy.reload
     bio_result = { status: :error, message: "Timed out — try again" }
     respond_to do |format|
-      format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy, bio_result: bio_result }) }
+      format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy, election: @election, bio_result: bio_result }) }
       format.html do
         flash[:alert] = "Bio generation timed out for #{@candidacy.person.name}."
         redirect_to admin_election_path(@election)
