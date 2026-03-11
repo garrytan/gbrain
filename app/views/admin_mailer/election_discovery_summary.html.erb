@@ -1,0 +1,47 @@
+<h2>Election Discovery Report — <%= Date.current.strftime("%B %-d, %Y") %></h2>
+
+<% if @diff[:new_races].present? || @diff[:new_measures].present? %>
+  <h3>NEW since last scan</h3>
+  <ul>
+    <% if @diff[:new_races].present? %>
+      <li>+<%= @diff[:new_races].size %> races: <%= @diff[:new_races].first(5).map { |r| r[:name] }.join(", ") %><%= "..." if @diff[:new_races].size > 5 %></li>
+    <% end %>
+    <% if @diff[:new_candidates].present? %>
+      <li>+<%= @diff[:new_candidates].size %> candidates across new races</li>
+    <% end %>
+    <% if @diff[:new_measures].present? %>
+      <li>+<%= @diff[:new_measures].size %> ballot measures: <%= @diff[:new_measures].first(5).map { |m| m[:identifier] }.join(", ") %><%= "..." if @diff[:new_measures].size > 5 %></li>
+    <% end %>
+  </ul>
+<% else %>
+  <p>No new items discovered.</p>
+<% end %>
+
+<% if @diff[:updated_records].present? %>
+  <h3>CHANGED</h3>
+  <ul>
+    <% @diff[:updated_records].first(20).each do |change| %>
+      <li><%= change %></li>
+    <% end %>
+  </ul>
+<% end %>
+
+<h3>SOURCES</h3>
+<ul>
+  <% @stages.each do |stage_name, stage_data| %>
+    <li><%= stage_name %>: <%= stage_data[:summary] || "completed" %> (<%= stage_data[:status] || "OK" %>)</li>
+  <% end %>
+</ul>
+
+<% if @errors.any? %>
+  <h3>ERRORS</h3>
+  <ul>
+    <% @errors.each do |error| %>
+      <li style="color: #dc2626;"><%= error %></li>
+    <% end %>
+  </ul>
+<% end %>
+
+<p>
+  <a href="<%= admin_election_discovery_url %>">Review pending items</a>
+</p>
