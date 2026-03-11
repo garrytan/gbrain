@@ -222,9 +222,10 @@ class PostSourceFinderService
   def fetch_captain_results(query)
     return [] unless CaptainService.available?
 
-    optimized_query = CaptainQueryOptimizer.optimize(query)
+    optimized_query = CaptainQueryOptimizer.optimize_with_llm(query)
     captain = CaptainService.search_all(optimized_query, limit_per_dataset: 2,
-      caller_name: "post_source_finder", caller_context: @post ? "post_#{@post.id}" : "standalone")
+      caller_name: "post_source_finder", caller_context: @post ? "post_#{@post.id}" : "standalone",
+      metadata: { pre_optimization_query: query })
 
     captain[:results].map do |r|
       { title: r[:title], url: r[:url], date: r[:date], snippet: r[:snippet], source: "captain" }

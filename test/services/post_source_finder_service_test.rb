@@ -189,6 +189,14 @@ class PostSourceFinderServiceTest < ActiveSupport::TestCase
     assert_equal 0, result[:source_counts][:captain]
   end
 
+  test "search! uses optimize_with_llm for Captain queries" do
+    stub_perplexity_sources(citations: ["https://example.com/1"])
+    stub_captain_available([])
+    CaptainQueryOptimizer.expects(:optimize_with_llm).returns("optimized query")
+
+    @service.search!(query: "verbose query about things")
+  end
+
   # ─────────────────────────────────────────────────────────
   # Exa integration
   # ─────────────────────────────────────────────────────────

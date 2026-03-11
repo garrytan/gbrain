@@ -1014,6 +1014,15 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert_equal 2, result[:raw_results].size
   end
 
+  test "execute_search_newspaper_archives uses optimize_with_llm" do
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).returns(results: [{ title: "R", url: "u" }], errors: [])
+    CaptainQueryOptimizer.expects(:optimize_with_llm).returns("optimized")
+
+    service = PostResearchService.new(@bundle)
+    service.send(:execute_search_newspaper_archives, { "query" => "verbose query" })
+  end
+
   test "execute_search_newspaper_archives enforces rate limit" do
     CaptainService.stubs(:available?).returns(true)
     CaptainService.stubs(:search_all).returns(results: [{ title: "R", url: "u" }], errors: [])

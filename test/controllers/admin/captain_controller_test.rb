@@ -148,15 +148,40 @@ class Admin::CaptainControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Test Article", json["results"][0]["title"]
   end
 
-  test "test_query with optimize flag" do
+  test "test_query with deterministic optimize flag" do
+    CaptainService.stubs(:search_all).returns({ results: [], errors: {} })
+
+    post test_query_admin_captain_path, params: { query: "What is the housing policy in San Francisco?", optimize: "deterministic" }, as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert json["deterministic_query"].present?
+    assert_nil json["llm_simplified_query"]
+  end
+
+  test "test_query with llm optimize flag" do
+    CaptainService.stubs(:search_all).returns({ results: [], errors: {} })
+
+    post test_query_admin_captain_path, params: {
+      query: "What is the housing policy in San Francisco regarding 40% affordable units?",
+      optimize: "llm"
+    }, as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert json["deterministic_query"].present?
+    assert json["llm_simplified_query"].present?
+  end
+
+  test "test_query with legacy optimize=1 uses deterministic" do
     CaptainService.stubs(:search_all).returns({ results: [], errors: {} })
 
     post test_query_admin_captain_path, params: { query: "What is the housing policy in San Francisco?", optimize: "1" }, as: :json
     assert_response :success
 
     json = JSON.parse(response.body)
-    assert json["optimized_query"].present?
-    assert_not_equal json["original_query"], json["optimized_query"]
+    assert json["deterministic_query"].present?
+    assert_nil json["llm_simplified_query"]
   end
 
   test "test_query requires query" do

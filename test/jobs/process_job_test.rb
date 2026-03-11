@@ -445,11 +445,11 @@ class ProcessJobTest < ActiveSupport::TestCase
     # Make xpost.update! always fail when setting processing_step to "failed",
     # simulating persistent DB failure during error handling across all retries.
     original_update = XPost.instance_method(:update!)
-    XPost.define_method(:update!) do |**attrs|
+    XPost.define_method(:update!) do |attrs|
       if attrs[:processing_step]&.to_s == "failed"
         raise ActiveRecord::ConnectionNotEstablished, "DB connection lost"
       end
-      original_update.bind(self).call(**attrs)
+      original_update.bind(self).call(attrs)
     end
 
     # retry_on swallows the error after max attempts, so we can't assert_raises.
@@ -462,8 +462,8 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_match(/DB error during cleanup/, xpost.processing_error)
   ensure
     # Restore original method
-    XPost.define_method(:update!) do |**attrs|
-      original_update.bind(self).call(**attrs)
+    XPost.define_method(:update!) do |attrs|
+      original_update.bind(self).call(attrs)
     end if original_update
   end
 

@@ -176,6 +176,9 @@ module ActiveSupport
         # Stub Groq clustering (source finder)
         GroqClusterService.any_instance.stubs(:cluster!).returns(nil)
 
+        # Stub Groq query simplifier (Captain search optimization)
+        GroqQuerySimplifier.any_instance.stubs(:simplify).returns(nil)
+
         # Stub LLM adapters (not LlmClient - it's just a wrapper)
         AnthropicAdapter.any_instance.stubs(:chat).returns({
           content: "Stubbed LLM response",

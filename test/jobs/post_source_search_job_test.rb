@@ -87,14 +87,14 @@ class PostSourceSearchJobTest < ActiveSupport::TestCase
     assert_includes cached[:error], "WebSearchService::Error"
   end
 
-  test "perform rescues GroqClusterService::Error and writes failed status" do
-    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(GroqClusterService::Error.new("Groq down"))
+  test "perform rescues GroqApiClient::Error and writes failed status" do
+    PostSourceFinderService.any_instance.stubs(:search_progressive!).raises(GroqApiClient::Error.new("Groq down"))
 
     PostSourceSearchJob.perform_now(@post.id, "q", @search_id)
 
     cached = Rails.cache.read(@cache_key)
     assert_equal "failed", cached[:status]
-    assert_includes cached[:error], "GroqClusterService::Error"
+    assert_includes cached[:error], "GroqApiClient::Error"
   end
 
   test "perform rescues Anthropic API error and writes failed status" do

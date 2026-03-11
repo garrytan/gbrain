@@ -1747,17 +1747,20 @@ class PostResearchService
     @newspaper_search_count += 1
 
     # Optimize query for better Captain hit rates
-    optimized_query = CaptainQueryOptimizer.optimize(query)
+    optimized_query = CaptainQueryOptimizer.optimize_with_llm(query)
+    captain_metadata = { pre_optimization_query: query }
 
     # Single outlet or parallel search all
     caller_context = "bundle_#{@bundle&.id}"
     all_results = if outlet.present?
       result = CaptainService.search(outlet, optimized_query, limit: 5,
-        caller_name: "post_research", caller_context: caller_context)
+        caller_name: "post_research", caller_context: caller_context,
+        metadata: captain_metadata)
       result[:results]
     else
       result = CaptainService.search_all(optimized_query, limit_per_dataset: 3,
-        caller_name: "post_research", caller_context: caller_context)
+        caller_name: "post_research", caller_context: caller_context,
+        metadata: captain_metadata)
       result[:results]
     end
 

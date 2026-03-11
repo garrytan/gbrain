@@ -5,9 +5,8 @@
 # Takes a query + array of articles, returns scored story-angle clusters
 # matching ClusterBriefingTool's produce_briefing schema.
 #
-# Uses Groq's OpenAI-compatible API (same raw Net::HTTP pattern as
-# GrokSearchService). Retry once on transient errors. Returns nil
-# on any failure — caller must handle fallback to unclustered results.
+# Uses GroqApiClient concern for HTTP, error classification, and retry.
+# Returns nil on any failure — caller must handle fallback to unclustered results.
 #
 # Pipeline position:
 #   PostSourceFinderService → [this service] → clustered result
@@ -19,33 +18,21 @@
 #   GroqClusterService#cluster!
 #     │ builds prompt + OpenAI function_call schema
 #     ▼
-#   Groq API (Llama 3.3 70B, ~1.2s)
+#   Groq API (Llama 3.3 70B, ~1.2s)  [via GroqApiClient]
 #     │ returns produce_briefing tool_call
 #     ▼
 #   Parse → Array<Hash> (ClusterBriefingTool format)
 #     or nil on failure
 #
 class GroqClusterService
-  include VerboseLogging
+  include GroqApiClient
 
   MODEL = "llama-3.3-70b-versatile"
-  API_URL = "https://api.groq.com/openai/v1/chat/completions"
   TIMEOUT = 5           # seconds per attempt (×2 worst case = 10s)
   MAX_RETRIES = 1       # retry once on transient errors
   MAX_TOKENS = 4096
 
-  class Error < StandardError; end
-  class ParseError < Error; end
-  class RateLimitError < Error; end
-
-  # Transient errors safe to retry
-  TRANSIENT_ERRORS = [
-    Net::ReadTimeout, Net::OpenTimeout, Errno::ECONNREFUSED,
-    Errno::ECONNRESET, Errno::ETIMEDOUT
-  ].freeze
-
   def initialize(verbose: false)
-    @api_key = Rails.application.credentials.dig(:groq, :api_key)
     @verbose = verbose
     self.verbose_logging = verbose
   end
@@ -58,7 +45,7 @@ class GroqClusterService
   def cluster!(query:, articles:)
     return nil if articles.empty?
 
-    unless @api_key.present?
+    unless groq_api_key.present?
       log "[GroqClusterService] API key not configured, skipping clustering"
       return nil
     end
@@ -66,33 +53,25 @@ class GroqClusterService
     log "[GroqClusterService] clustering #{articles.size} articles for query=#{query.to_s.truncate(60)}"
 
     prompt = build_clustering_prompt(query, articles)
-    tools = [build_openai_tool_schema]
 
-    attempt = 0
-    begin
-      attempt += 1
-      start_time = Time.current
-      response = call_groq_api(prompt, tools)
-      duration = Time.current - start_time
+    body = {
+      model: MODEL,
+      max_tokens: MAX_TOKENS,
+      messages: [{ role: "user", content: prompt }],
+      tools: [build_openai_tool_schema],
+      tool_choice: { type: "function", function: { name: "produce_briefing" } }
+    }
 
-      clusters = parse_response(response, articles)
+    start_time = Time.current
+    response = groq_request_with_retry(body, timeout: TIMEOUT, max_retries: MAX_RETRIES)
+    duration = Time.current - start_time
 
-      log "[GroqClusterService] #{clusters&.size || 0} clusters in #{(duration * 1000).round}ms"
-      clusters
-    rescue RateLimitError => e
-      log "[GroqClusterService] rate limited, skipping: #{e.message}"
-      nil
-    rescue ParseError => e
-      log "[GroqClusterService] parse error, skipping: #{e.message}"
-      nil
-    rescue *TRANSIENT_ERRORS, Error => e
-      if attempt <= MAX_RETRIES
-        log "[GroqClusterService] attempt #{attempt} failed: #{e.class}. Retrying..."
-        retry
-      end
-      log "[GroqClusterService] FAILED after #{attempt} attempts: #{e.class}: #{e.message}"
-      nil
-    end
+    return nil unless response
+
+    clusters = parse_response(response, articles)
+
+    log "[GroqClusterService] #{clusters&.size || 0} clusters in #{(duration * 1000).round}ms"
+    clusters
   end
 
   private
@@ -156,44 +135,6 @@ class GroqClusterService
         parameters: anthropic_schema[:input_schema]
       }
     }
-  end
-
-  def call_groq_api(prompt, tools)
-    uri = URI(API_URL)
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = true
-    http.read_timeout = TIMEOUT
-    http.open_timeout = 5
-
-    request = Net::HTTP::Post.new(uri)
-    request["Content-Type"] = "application/json"
-    request["Authorization"] = "Bearer #{@api_key}"
-
-    body = {
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      messages: [{ role: "user", content: prompt }],
-      tools: tools,
-      tool_choice: { type: "function", function: { name: "produce_briefing" } }
-    }
-
-    request.body = body.to_json
-    response = http.request(request)
-
-    case response.code.to_i
-    when 200
-      JSON.parse(response.body)
-    when 429
-      raise RateLimitError, "Groq API rate limited (429)"
-    when 400..499
-      raise Error, "Groq API client error (#{response.code}): #{response.body.to_s.truncate(200)}"
-    when 500..599
-      raise Error, "Groq API server error (#{response.code})"
-    else
-      raise Error, "Groq API unexpected response (#{response.code})"
-    end
-  rescue JSON::ParserError => e
-    raise ParseError, "Groq response not valid JSON: #{e.message}"
   end
 
   def parse_response(response, articles)

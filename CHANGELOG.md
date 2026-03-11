@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.19.3.0] - 2026-03-11
+
+### Added
+- **Groq LLM query simplification for Captain searches** — Captain (newspaper archive search) now uses Groq Llama 3.3 70B to simplify verbose queries into broad topical terms (2-6 words). Two-phase pipeline: deterministic cleanup → LLM simplification for queries >5 words or with statistical markers. Falls back to deterministic result if Groq is unavailable. Applied to all 5 Captain callers: FactCheck, NewsScan, PostSourceFinder, PostResearch, Chat NewsArticleTool.
+- **GroqApiClient shared concern** — Extracted common Groq HTTP POST, error classification, and retry logic from `GroqClusterService` into reusable `GroqApiClient` concern. Used by both `GroqClusterService` and new `GroqQuerySimplifier`.
+- **Pre-optimization query metadata** — All Captain API logs now record `pre_optimization_query` in the JSONB metadata column, enabling future comparison of LLM vs deterministic query performance.
+- **Admin Captain playground 3-way optimizer** — Query playground now offers three modes: No optimization, Deterministic, and LLM (Groq). Response shows both deterministic and LLM-simplified query variants for comparison.
+
 ## [1.19.2.0] - 2026-03-11
 
 ### Fixed

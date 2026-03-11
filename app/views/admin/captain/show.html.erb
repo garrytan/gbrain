@@ -145,10 +145,11 @@
       <div class="flex flex-col sm:flex-row gap-3 mb-3">
         <input type="text" data-captain-playground-target="query" placeholder="Enter search query..."
                class="flex-1 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-bridge">
-        <label class="flex items-center gap-2 text-sm text-muted shrink-0">
-          <input type="checkbox" data-captain-playground-target="optimize" checked class="rounded">
-          Optimize query
-        </label>
+        <select data-captain-playground-target="optimize" class="px-3 py-2 bg-slate-800 border border-slate-600 rounded text-sm text-white shrink-0">
+          <option value="off">No optimization</option>
+          <option value="deterministic">Deterministic</option>
+          <option value="llm" selected>LLM (Groq)</option>
+        </select>
         <button data-action="click->captain-playground#search" data-captain-playground-target="searchBtn"
                 class="btn btn-primary shrink-0 px-4 py-2">
           Search
@@ -242,7 +243,7 @@
         const query = document.querySelector('[data-captain-playground-target="query"]').value.trim();
         if (!query) return;
 
-        const optimize = document.querySelector('[data-captain-playground-target="optimize"]').checked;
+        const optimize = document.querySelector('[data-captain-playground-target="optimize"]').value;
         const datasets = Array.from(document.querySelectorAll('[data-captain-playground-target="dataset"]:checked')).map(cb => cb.value);
         const btn = document.querySelector('[data-captain-playground-target="searchBtn"]');
         const resultsDiv = document.querySelector('[data-captain-playground-target="results"]');
@@ -260,7 +261,7 @@
           const resp = await fetch('<%= test_query_admin_captain_path %>', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-            body: JSON.stringify({ query, optimize: optimize ? '1' : '0', datasets })
+            body: JSON.stringify({ query, optimize, datasets })
           });
           const data = await resp.json();
 
@@ -271,7 +272,8 @@
           }
 
           let meta = `${data.result_count} results in ${data.response_time_ms}ms`;
-          if (data.optimized_query) meta += ` | Optimized: "${data.optimized_query}"`;
+          if (data.deterministic_query) meta += ` | Deterministic: "${data.deterministic_query}"`;
+          if (data.llm_simplified_query) meta += ` | LLM: "${data.llm_simplified_query}"`;
           metaDiv.textContent = meta;
 
           outputDiv.innerHTML = data.results.map(r =>

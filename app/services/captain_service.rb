@@ -155,7 +155,7 @@ class CaptainService
 
     # Search a dataset by query.
     # Returns: { results: [{ title:, url:, snippet:, date:, source: }], total_results:, query: }
-    def search(dataset, query, limit: 10, caller_name:, caller_context: nil)
+    def search(dataset, query, limit: 10, caller_name:, caller_context: nil, metadata: {})
       unless DATASETS.values.include?(dataset)
         raise ClientError.new("Unknown dataset: #{dataset}", status_code: 400)
       end
@@ -166,7 +166,8 @@ class CaptainService
       if cached
         log_api_call(endpoint: "search", dataset: dataset, query: query,
                      caller_name: caller_name, caller_context: caller_context,
-                     result_count: cached[:results]&.size || 0, response_time_ms: 0, cache_hit: true)
+                     result_count: cached[:results]&.size || 0, response_time_ms: 0, cache_hit: true,
+                     metadata: metadata)
         return cached
       end
 
@@ -197,21 +198,22 @@ class CaptainService
 
       log_api_call(endpoint: "search", dataset: dataset, query: query,
                    caller_name: caller_name, caller_context: caller_context,
-                   result_count: results.size, response_time_ms: elapsed_ms, cache_hit: false)
+                   result_count: results.size, response_time_ms: elapsed_ms, cache_hit: false,
+                   metadata: metadata)
       result
     rescue Error => e
       elapsed_ms ||= 0
       log_api_call(endpoint: "search", dataset: dataset || "unknown", query: query,
                    caller_name: caller_name, caller_context: caller_context,
                    response_time_ms: elapsed_ms, cache_hit: false,
-                   error: true, error_message: e.message)
+                   error: true, error_message: e.message, metadata: metadata)
       raise
     end
 
     # Search specified datasets (or all) via batch API.
     # datasets: Array of dataset names, defaults to all DATASETS.values
     # Returns combined results across all publishers.
-    def search_all(query, limit_per_dataset: 5, datasets: nil, caller_name:, caller_context: nil)
+    def search_all(query, limit_per_dataset: 5, datasets: nil, caller_name:, caller_context: nil, metadata: {})
       target_datasets = datasets || DATASETS.values
       total_limit = [limit_per_dataset * target_datasets.size, 100].min
 
@@ -220,7 +222,8 @@ class CaptainService
       if cached
         log_api_call(endpoint: "batch_search", dataset: "batch",
                      query: query, caller_name: caller_name, caller_context: caller_context,
-                     result_count: cached[:results]&.size || 0, response_time_ms: 0, cache_hit: true)
+                     result_count: cached[:results]&.size || 0, response_time_ms: 0, cache_hit: true,
+                     metadata: metadata)
         return cached
       end
 
@@ -247,7 +250,8 @@ class CaptainService
 
       log_api_call(endpoint: "batch_search", dataset: "batch",
                    query: query, caller_name: caller_name, caller_context: caller_context,
-                   result_count: results.size, response_time_ms: elapsed_ms, cache_hit: false)
+                   result_count: results.size, response_time_ms: elapsed_ms, cache_hit: false,
+                   metadata: metadata)
 
       if results.empty? && errors.any?
         raise Error, "All datasets failed: #{errors.join('; ')}"
@@ -259,7 +263,7 @@ class CaptainService
       log_api_call(endpoint: "batch_search", dataset: "batch",
                    query: query, caller_name: caller_name, caller_context: caller_context,
                    response_time_ms: elapsed_ms, cache_hit: false,
-                   error: true, error_message: e.message)
+                   error: true, error_message: e.message, metadata: metadata)
       raise
     end
 
@@ -331,7 +335,7 @@ class CaptainService
     # Log an API call to CaptainApiLog. Never raises — logging failures are silent.
     def log_api_call(endpoint:, dataset:, caller_name:, caller_context: nil,
                      query: nil, url: nil, result_count: nil, response_time_ms: nil,
-                     cache_hit: false, error: false, error_message: nil)
+                     cache_hit: false, error: false, error_message: nil, metadata: {})
       CaptainApiLog.create!(
         endpoint: endpoint,
         dataset: dataset,
@@ -343,7 +347,8 @@ class CaptainService
         response_time_ms: response_time_ms,
         cache_hit: cache_hit,
         error: error,
-        error_message: error_message
+        error_message: error_message,
+        metadata: metadata
       )
     rescue => e
       Rails.logger.error("[CaptainService] Failed to log API call: #{e.message}")

@@ -475,12 +475,14 @@ class FactCheckService
         if CaptainService.available? && CaptainService.within_daily_limit? && captain_categories.include?(claim[:category].to_s)
           captain_searched = true
           begin
-            optimized_query = CaptainQueryOptimizer.optimize(build_search_query(claim))
+            raw_captain_query = build_search_query(claim)
+            optimized_query = CaptainQueryOptimizer.optimize_with_llm(raw_captain_query)
             captain_result = CaptainService.search_all(
               optimized_query,
               limit_per_dataset: 1,
               caller_name: "fact_check",
-              caller_context: "post_#{@post&.id}"
+              caller_context: "post_#{@post&.id}",
+              metadata: { pre_optimization_query: raw_captain_query }
             )
             captain_sources = (captain_result[:results] || []).map do |r|
               { title: r[:title], url: r[:url], content: r[:snippet], score: 0.0, source: "captain" }

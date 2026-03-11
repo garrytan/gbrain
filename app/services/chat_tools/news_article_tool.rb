@@ -132,20 +132,23 @@ module ChatTools
 
     def search_articles(query, source, limit)
       caller_ctx = "user_#{@user.id}"
+      optimized_query = CaptainQueryOptimizer.optimize_with_llm(query)
+      captain_metadata = { pre_optimization_query: query }
+
       if source.present?
-        result = CaptainService.search(source, query, limit: limit,
-          caller_name: "chat", caller_context: caller_ctx)
+        result = CaptainService.search(source, optimized_query, limit: limit,
+          caller_name: "chat", caller_context: caller_ctx, metadata: captain_metadata)
         if AppConstants.citations_enabled? && result[:results].any?
           return format_search_as_documents(result[:results])
         end
-        format_search_results(result[:results], query, source)
+        format_search_results(result[:results], optimized_query, source)
       else
-        result = CaptainService.search_all(query, limit_per_dataset: limit,
-          caller_name: "chat", caller_context: caller_ctx)
+        result = CaptainService.search_all(optimized_query, limit_per_dataset: limit,
+          caller_name: "chat", caller_context: caller_ctx, metadata: captain_metadata)
         if AppConstants.citations_enabled? && result[:results].any?
           return format_search_as_documents(result[:results])
         end
-        output = format_search_results(result[:results], query, "all publishers")
+        output = format_search_results(result[:results], optimized_query, "all publishers")
         if result[:errors].any?
           output += "\n\n(Some sources had errors: #{result[:errors].join('; ')})"
         end

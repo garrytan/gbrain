@@ -5,9 +5,31 @@
 # that return zero results. This optimizer strips noise and extracts the
 # most salient keywords without using an LLM.
 #
+# Two-phase pipeline:
+#
+#   raw query (verbose sentence, tweet text, etc.)
+#     │
+#     ▼
+#   Phase 1: optimize(query)           ← deterministic (always runs)
+#     │  strip URLs, stop words,
+#     │  boost nouns/numbers, 8 max
+#     ▼
+#   Gate: needs_llm_simplification?    ← heuristic (>5 words OR stat markers)
+#     │ no → return Phase 1 result
+#     │ yes ↓
+#     ▼
+#   Phase 2: GroqQuerySimplifier       ← LLM (~300ms, Llama 70B)
+#     │  returns String or nil
+#     │  nil → fallback to Phase 1
+#     ▼
+#   optimized query (2-6 words, topical)
+#
 # Usage:
 #   CaptainQueryOptimizer.optimize("site:washingtonpost.com Departing billionaires took $1.1 trillion in wealth")
 #   # => "Departing billionaires $1.1 trillion wealth"
+#
+#   CaptainQueryOptimizer.optimize_with_llm("Menlo Ventures' 2025 State of Generative AI report Anthropic earns 40% of LLM spend")
+#   # => "Anthropic enterprise AI spending"  (via Groq LLM)
 #
 class CaptainQueryOptimizer
   STOP_WORDS = Set.new(%w[
@@ -65,5 +87,27 @@ class CaptainQueryOptimizer
     end
 
     result.presence || query.to_s.truncate(100)
+  end
+
+  # Two-phase optimization: deterministic cleanup + optional LLM simplification.
+  # Falls back to deterministic result if Groq is unavailable or returns nil.
+  def self.optimize_with_llm(query, verbose: false)
+    cleaned = optimize(query)
+    if needs_llm_simplification?(cleaned)
+      simplified = GroqQuerySimplifier.new(verbose: verbose).simplify(cleaned)
+      return simplified if simplified.present?
+    end
+    cleaned
+  end
+
+  # Heuristic gate: skip Groq for queries that are already short and simple.
+  # Triggers LLM when:
+  #   - Query has >5 words (still verbose after deterministic cleanup)
+  #   - Query contains statistical markers (percentages, dollar amounts, large numbers)
+  def self.needs_llm_simplification?(query)
+    return false if query.blank?
+
+    words = query.to_s.split(/\s+/)
+    words.length > 5 || query.to_s.match?(/\d+%|\$\d|#\d|\d+\s*(point|percent|billion|million|trillion)/i)
   end
 end

@@ -122,4 +122,81 @@ class CaptainQueryOptimizerTest < ActiveSupport::TestCase
     # Falls back to truncated original
     assert result.present?
   end
+
+  # ─────────────────────────────────────────────────────────
+  # optimize_with_llm
+  # ─────────────────────────────────────────────────────────
+  test "optimize_with_llm calls Groq for verbose queries" do
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+    GroqQuerySimplifier.any_instance.expects(:simplify).returns("Anthropic AI spending")
+
+    result = CaptainQueryOptimizer.optimize_with_llm(
+      "Menlo Ventures' 2025 State of Generative AI Enterprise report Anthropic earns 40% of enterprise LLM spend versus OpenAI at 27%"
+    )
+
+    assert_equal "Anthropic AI spending", result
+  end
+
+  test "optimize_with_llm falls back to deterministic on Groq nil" do
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+    GroqQuerySimplifier.any_instance.stubs(:simplify).returns(nil)
+
+    result = CaptainQueryOptimizer.optimize_with_llm(
+      "Menlo Ventures' 2025 State of Generative AI Enterprise report Anthropic earns 40% of enterprise LLM spend versus OpenAI at 27%"
+    )
+
+    # Should get deterministic result, not nil
+    assert result.present?
+    assert_not_equal "Anthropic AI spending", result
+  end
+
+  test "optimize_with_llm skips Groq for short queries" do
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+    GroqQuerySimplifier.any_instance.expects(:simplify).never
+
+    result = CaptainQueryOptimizer.optimize_with_llm("housing crisis California")
+
+    assert_includes result, "housing"
+    assert_includes result, "California"
+  end
+
+  test "optimize_with_llm calls Groq when stat markers present even in short query" do
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+    GroqQuerySimplifier.any_instance.expects(:simplify).returns("inflation rate")
+
+    result = CaptainQueryOptimizer.optimize_with_llm("inflation 40% increase")
+
+    assert_equal "inflation rate", result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # needs_llm_simplification? heuristic
+  # ─────────────────────────────────────────────────────────
+  test "needs_llm_simplification? returns false for blank" do
+    refute CaptainQueryOptimizer.needs_llm_simplification?(nil)
+    refute CaptainQueryOptimizer.needs_llm_simplification?("")
+  end
+
+  test "needs_llm_simplification? returns false for short queries" do
+    refute CaptainQueryOptimizer.needs_llm_simplification?("housing crisis California")
+    refute CaptainQueryOptimizer.needs_llm_simplification?("SF mayor election")
+  end
+
+  test "needs_llm_simplification? returns true for >5 words" do
+    assert CaptainQueryOptimizer.needs_llm_simplification?("San Francisco Board Supervisors housing reform initiative")
+  end
+
+  test "needs_llm_simplification? returns true for percentage markers" do
+    assert CaptainQueryOptimizer.needs_llm_simplification?("Anthropic 40% spend")
+  end
+
+  test "needs_llm_simplification? returns true for dollar markers" do
+    assert CaptainQueryOptimizer.needs_llm_simplification?("housing $1.2 billion bond")
+  end
+
+  test "needs_llm_simplification? returns true for large number markers" do
+    assert CaptainQueryOptimizer.needs_llm_simplification?("won 35 point margin")
+    assert CaptainQueryOptimizer.needs_llm_simplification?("5 billion investment")
+    assert CaptainQueryOptimizer.needs_llm_simplification?("lost 20 percent votes")
+  end
 end

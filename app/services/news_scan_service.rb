@@ -189,12 +189,13 @@ class NewsScanService
     captain_added = 0
     if CaptainService.available? && CaptainService.within_daily_limit?
       begin
-        optimized_query = CaptainQueryOptimizer.optimize(query)
+        optimized_query = CaptainQueryOptimizer.optimize_with_llm(query)
         captain_result = CaptainService.search_all(
           optimized_query,
           limit_per_dataset: (AppConstants.captain[:news_scan_limit_per_dataset] || 2),
           caller_name: "news_scan",
-          caller_context: "news_scan_#{scan.id}/#{channel.slug}"
+          caller_context: "news_scan_#{scan.id}/#{channel.slug}",
+          metadata: { pre_optimization_query: query }
         )
         captain_result[:results].each do |r|
           next if r[:url].blank?

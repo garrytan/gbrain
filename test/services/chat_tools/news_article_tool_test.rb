@@ -180,6 +180,13 @@ class ChatTools::NewsArticleToolTest < ActiveSupport::TestCase
     assert_includes result, "2 article(s)"
   end
 
+  test "search uses optimize_with_llm for Captain queries" do
+    CaptainService.stubs(:search_all).returns({ results: [], errors: [] })
+    CaptainQueryOptimizer.expects(:optimize_with_llm).returns("optimized")
+
+    @tool.call({ "query" => "verbose query about housing" })
+  end
+
   test "shows partial error note when some sources fail" do
     CaptainService.stubs(:search_all).returns({
       results: [

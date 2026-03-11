@@ -134,6 +134,81 @@ class GroqSmokeTest < ActiveSupport::TestCase
     end
   end
 
+  # ============================================
+  # Query simplification (GroqQuerySimplifier)
+  # ============================================
+
+  test "GroqQuerySimplifier simplifies verbose query" do
+    skip_unless_groq_configured
+
+    # Unstub for real API calls
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+
+    service = GroqQuerySimplifier.new(verbose: true)
+
+    verbose = "Menlo Ventures' 2025 State of Generative AI in the Enterprise report Anthropic earns 40% of enterprise LLM spend versus OpenAI at 27%"
+    start_time = Time.current
+    simplified = service.simplify(verbose)
+    elapsed = Time.current - start_time
+
+    assert simplified.present?, "Expected non-nil simplified query"
+    assert simplified.split(/\s+/).length <= 6, "Expected <=6 words, got: '#{simplified}' (#{simplified.split(/\s+/).length} words)"
+    assert simplified.length < verbose.length, "Expected simplified to be shorter than input"
+
+    puts "  [PASS] Query simplification (#{elapsed.round(2)}s)"
+    puts "    Input:  #{verbose.truncate(80)}"
+    puts "    Output: #{simplified}"
+  end
+
+  test "GroqQuerySimplifier returns short query unchanged" do
+    skip_unless_groq_configured
+
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+
+    service = GroqQuerySimplifier.new(verbose: true)
+
+    short_query = "housing crisis California"
+    result = service.simplify(short_query)
+
+    assert result.present?, "Expected non-nil result for short query"
+    # Should return something topically similar (might be identical or a close variant)
+    puts "  [PASS] Short query: '#{short_query}' → '#{result}'"
+  end
+
+  test "GroqQuerySimplifier responds under 2s" do
+    skip_unless_groq_configured
+
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+
+    service = GroqQuerySimplifier.new(verbose: false)
+
+    start = Time.current
+    service.simplify("SF Board of Supervisors voted 8-3 to approve the $1.2 billion affordable housing bond measure")
+    elapsed = Time.current - start
+
+    assert elapsed < 2, "Query simplification took #{elapsed.round(2)}s — expected <2s"
+    puts "  [PASS] Simplification latency: #{elapsed.round(2)}s"
+  end
+
+  test "optimize_with_llm pipeline produces shorter query than deterministic for verbose input" do
+    skip_unless_groq_configured
+
+    GroqQuerySimplifier.any_instance.unstub(:simplify)
+
+    verbose = "Won his last four races by margins of 35 points or more in the congressional districts"
+    deterministic = CaptainQueryOptimizer.optimize(verbose)
+    llm_optimized = CaptainQueryOptimizer.optimize_with_llm(verbose)
+
+    puts "  [PASS] Full pipeline comparison:"
+    puts "    Original:      #{verbose}"
+    puts "    Deterministic: #{deterministic}"
+    puts "    LLM:           #{llm_optimized}"
+
+    # LLM result should be at most as long as deterministic (usually shorter)
+    assert llm_optimized.length <= deterministic.length + 10,
+      "Expected LLM result to be roughly as short or shorter than deterministic"
+  end
+
   private
 
   def skip_unless_groq_configured

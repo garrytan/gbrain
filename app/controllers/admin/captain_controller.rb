@@ -33,24 +33,43 @@ class Admin::CaptainController < Admin::BaseController
     end
 
     datasets = params[:datasets].present? ? Array(params[:datasets]) : nil
-    optimize = params[:optimize] == "1" || params[:optimize] == "true"
+    optimize_mode = params[:optimize].to_s # "off", "deterministic", "llm", or legacy "1"/"true"/"0"
 
     original_query = query
-    optimized_query = optimize ? CaptainQueryOptimizer.optimize(query) : query
+    deterministic_query = nil
+    llm_simplified_query = nil
+
+    search_query = case optimize_mode
+    when "llm"
+      deterministic_query = CaptainQueryOptimizer.optimize(query)
+      simplified = GroqQuerySimplifier.new.simplify(deterministic_query) if CaptainQueryOptimizer.needs_llm_simplification?(deterministic_query)
+      llm_simplified_query = simplified.presence || deterministic_query
+      llm_simplified_query
+    when "deterministic", "1", "true"
+      deterministic_query = CaptainQueryOptimizer.optimize(query)
+      deterministic_query
+    else
+      query
+    end
+
+    captain_metadata = optimize_mode != "off" ? { pre_optimization_query: original_query } : {}
 
     start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     result = CaptainService.search_all(
-      optimized_query,
+      search_query,
       limit_per_dataset: 3,
       datasets: datasets,
       caller_name: "admin_playground",
-      caller_context: "admin_#{current_user.id}"
+      caller_context: "admin_#{current_user.id}",
+      metadata: captain_metadata
     )
     elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
 
     render json: {
       original_query: original_query,
-      optimized_query: optimize ? optimized_query : nil,
+      deterministic_query: deterministic_query,
+      llm_simplified_query: llm_simplified_query,
+      optimized_query: search_query != original_query ? search_query : nil,
       results: result[:results],
       errors: result[:errors],
       result_count: result[:results].size,
