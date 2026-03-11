@@ -966,10 +966,42 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       const freshData = await apiFetch(detUrl, csrfToken).then(r => r.json()).catch(() => null);
       if (freshData) {
         setDetail(freshData);
+
+        // Re-derive tabs from fresh data and auto-switch to the "next" tab
+        const newTabs = deriveTabStates(
+          freshData.outreach?.drafts || [],
+          freshData.outreach?.conversation_thread || [],
+          freshData.outreach?.score_history,
+        );
+        const nextTab = newTabs.find(t => t.key === 'next');
+        const nextStep = nextTab?.generatesStep || null;
+        if (nextTab && nextTab.state !== 'disabled' && nextStep) {
+          setActiveOutreachTab('next');
+          setEditSubject('');
+          setEditBody('');
+
+          // Auto-trigger generation of the next step
+          const genUrl = reviewUrl.replace('/review.json', `/${current.id}/generate_outreach.json`);
+          showToast(`Generating ${nextStep.replace('_', ' ')}...`);
+          apiFetch(genUrl, csrfToken, {
+            method: 'POST',
+            body: JSON.stringify({ step: nextStep }),
+          }).then(async (res) => {
+            if (res.ok) {
+              // Refetch to pick up generating status (triggers draft polling useEffect)
+              const genData = await apiFetch(detUrl, csrfToken).then(r => r.json()).catch(() => null);
+              if (genData) setDetail(genData);
+            }
+          }).catch(() => {});
+        } else {
+          // No next tab available — suggest best tab from fresh data
+          const suggested = suggestActiveTab(newTabs);
+          setActiveOutreachTab(suggested);
+        }
+
         // Start polling for async job results (extracted_profile_data, memories, score_history)
         // These are populated by background jobs that take ~5-10s after simulate_reply
         if (simulatePollRef.current) clearInterval(simulatePollRef.current);
-        const memberId = current.id;
         simulatePollBaselineRef.current = {
           profile: JSON.stringify(freshData.outreach?.extracted_profile_data || null),
           memories: JSON.stringify(freshData.memories || []),
