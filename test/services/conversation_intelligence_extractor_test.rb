@@ -1,0 +1,135 @@
+require "test_helper"
+
+class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
+  setup do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+
+    @user = users(:regular_user)
+    @user.membership&.destroy
+    @user.reload
+    @user.create_membership!(
+      status: "applied",
+      applied_at: Time.current,
+      extracted_profile_data: {}
+    )
+
+    @user.applicant_screening&.destroy
+    @user.reload
+    @user.create_applicant_screening!(
+      screening_status: "completed",
+      affinity_score: 72,
+      profile_snapshot: {}
+    )
+
+    # Set up conversation
+    @sent_email = UserEmail.create!(
+      user: @user,
+      email_type: "outreach",
+      outreach_step: "step_1",
+      status: "sent",
+      generated_body: "What issues matter to you in the Bay Area?"
+    )
+    @user.membership.update_columns(outreach_conversation_id: @sent_email.conversation_id)
+
+    UserReply.create!(
+      user: @user,
+      user_email: @sent_email,
+      raw_body: "I'm a software engineer in Oakland. I grew up in Fremont. Housing permitting is completely broken here.",
+      conversation_id: @sent_email.conversation_id
+    )
+  end
+
+  test "extracts profile data from conversation" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        name: "extract_profile_data",
+        input: {
+          extracted_fields: {
+            "occupation" => "Software engineer",
+            "location" => "Oakland",
+            "grew_up" => "Fremont",
+            "most_broken" => "Housing permitting is completely broken",
+            "civic_issues" => "Housing"
+          }
+        }
+      }],
+      usage: { input_tokens: 1000, output_tokens: 200 }
+    })
+
+    ConversationIntelligenceExtractor.new(@user).extract!
+
+    @user.membership.reload
+    epd = @user.membership.extracted_profile_data
+    assert_equal "Software engineer", epd["occupation"]
+    assert_equal "Oakland", epd["location"]
+    assert_equal "Fremont", epd["grew_up"]
+    assert_equal "Housing permitting is completely broken", epd["most_broken"]
+  end
+
+  test "merges with existing extracted data" do
+    @user.membership.update!(extracted_profile_data: { "why_join" => "Existing reason" })
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        name: "extract_profile_data",
+        input: {
+          extracted_fields: { "occupation" => "Engineer" }
+        }
+      }],
+      usage: { input_tokens: 500, output_tokens: 100 }
+    })
+
+    ConversationIntelligenceExtractor.new(@user).extract!
+
+    @user.membership.reload
+    epd = @user.membership.extracted_profile_data
+    assert_equal "Existing reason", epd["why_join"]
+    assert_equal "Engineer", epd["occupation"]
+  end
+
+  test "skips blank extracted fields" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        name: "extract_profile_data",
+        input: {
+          extracted_fields: {
+            "occupation" => "Engineer",
+            "location" => "",
+            "grew_up" => nil
+          }
+        }
+      }],
+      usage: { input_tokens: 500, output_tokens: 100 }
+    })
+
+    ConversationIntelligenceExtractor.new(@user).extract!
+
+    @user.membership.reload
+    epd = @user.membership.extracted_profile_data
+    assert_equal "Engineer", epd["occupation"]
+    assert_nil epd["location"]
+    assert_nil epd["grew_up"]
+  end
+
+  test "handles LLM error gracefully" do
+    AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError, "API error")
+
+    result = ConversationIntelligenceExtractor.new(@user).extract!
+
+    # call_email_llm catches the error and returns {error: ...}
+    # extract! sees no extracted_fields and doesn't update membership
+    @user.membership.reload
+    assert_equal({}, @user.membership.extracted_profile_data)
+  end
+
+  test "skips if no conversation" do
+    @user.membership.update_columns(outreach_conversation_id: nil)
+
+    result = ConversationIntelligenceExtractor.new(@user).extract!
+
+    assert_nil result
+  end
+end
