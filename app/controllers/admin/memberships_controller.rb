@@ -111,7 +111,8 @@ class Admin::MembershipsController < Admin::BaseController
     end
 
     # Outreach data
-    outreach_email = membership.user.user_emails.outreach.order(created_at: :desc).first
+    outreach_emails = membership.user.user_emails.outreach.order(created_at: :desc)
+    outreach_email = outreach_emails.first
     conversation_thread = load_outreach_thread(membership) if membership.outreach_conversation_id.present?
 
     render json: serialize_for_review(membership, welcome_email, delivery_events, address_bounces).merge(
@@ -130,7 +131,21 @@ class Admin::MembershipsController < Admin::BaseController
           body: outreach_email.body,
           generated_subject: outreach_email.generated_subject,
           generated_body: outreach_email.generated_body
-        } : nil
+        } : nil,
+        drafts: outreach_emails.map { |e|
+          {
+            id: e.id,
+            step: e.outreach_step,
+            status: e.status,
+            subject: e.subject,
+            body: e.body,
+            generated_subject: e.generated_subject,
+            generated_body: e.generated_body,
+            final_subject: e.final_subject,
+            final_body: e.final_body,
+            sent_at: e.sent_at&.iso8601
+          }
+        }
       }
     )
   end
@@ -254,13 +269,24 @@ class Admin::MembershipsController < Admin::BaseController
     memberships = Membership.applied.includes(:user)
     user_ids = memberships.map(&:user_id)
     existing_user_ids = UserEmail.welcomes.where(user_id: user_ids).pluck(:user_id)
-    missing = memberships.reject { |m|
-      existing_user_ids.include?(m.user_id) || m.outreach_conversation_id.present?
-    }
+    missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }
 
     missing.each do |m|
       UserEmail.create!(user: m.user, email_type: "welcome", status: "generating")
       WelcomeEmailGenerationJob.perform_later(m.user_id)
+    end
+    render json: { queued: missing.size }
+  end
+
+  def batch_generate_outreach
+    memberships = Membership.applied.includes(:user)
+      .where(outreach_conversation_id: nil)
+    user_ids = memberships.map(&:user_id)
+    existing_user_ids = UserEmail.outreach.where(user_id: user_ids, outreach_step: "step_1").pluck(:user_id)
+    missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }
+
+    missing.each do |m|
+      OutreachEmailGenerationJob.perform_later(m.user_id, step: "step_1")
     end
     render json: { queued: missing.size }
   end
@@ -401,6 +427,14 @@ class Admin::MembershipsController < Admin::BaseController
     welcome.update!(final_subject: params[:final_subject], final_body: params[:final_body])
     welcome.compute_diff!
     render json: { saved: true, edited: welcome.edited? }
+  end
+
+  def save_outreach_edits
+    membership = Membership.find(params[:id])
+    email = membership.user.user_emails.outreach.find(params[:outreach_email_id])
+    email.update!(final_subject: params[:final_subject], final_body: params[:final_body])
+    email.compute_diff! if email.respond_to?(:compute_diff!)
+    render json: { saved: true }
   end
 
   def rescore
