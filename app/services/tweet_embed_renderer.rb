@@ -1,3 +1,7 @@
+# Web-only rendering: tweet card styles depend on CSS classes defined in
+# app/assets/tailwind/application.css. If tweet cards ever need to render
+# in emails, inline styles must be added back (email clients ignore CSS classes).
+#
 # Renders tweet embeds with three-tier strategy based on tweet length:
 #
 #   Tier 1 (<=280 chars): Twitter widget embed (unchanged)
@@ -60,8 +64,13 @@ class TweetEmbedRenderer
   # X uses -apple-system stack. We match it for tweet cards.
   CARD_FONT_FAMILY = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'.freeze
 
-  # Verified badge (blue checkmark matching X's style)
-  VERIFIED_BADGE_SVG = '<svg viewBox="0 0 22 22" style="width: 18px; height: 18px; flex-shrink: 0;"><g><linearGradient gradientUnits="userSpaceOnUse" id="vb" x1="4.411" x2="18.083" y1="2.495" y2="21.508"><stop offset="0" stop-color="#f4e72a"/><stop offset=".539" stop-color="#cd8105"/><stop offset=".68" stop-color="#cb7b00"/><stop offset="1" stop-color="#f4ec26"/><stop offset="1" stop-color="#f4e72a"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="vc" x1="5.355" x2="16.361" y1="3.395" y2="19.133"><stop offset="0" stop-color="#f9e87f"/><stop offset=".406" stop-color="#e2b719"/><stop offset=".989" stop-color="#e2b719"/></linearGradient><g clip-rule="evenodd" fill-rule="evenodd"><path d="M13.324 3.848L11 1.6 8.676 3.848l-3.201-.453-.559 3.184L2.06 8.095 3.48 11l-1.42 2.904 2.856 1.516.559 3.184 3.201-.452L11 20.4l2.324-2.248 3.201.452.559-3.184 2.856-1.516L18.52 11l1.42-2.905-2.856-1.516-.559-3.184zm-7.09 7.575l3.428 3.428 5.683-6.206-1.347-1.247-4.4 4.81-2.072-2.072z" fill="url(#vb)"/><path d="M13.101 4.533L11 2.5 8.899 4.533l-2.895-.41-.505 2.88-2.583 1.37L4.2 11l-1.284 2.627 2.583 1.37.505 2.88 2.895-.41L11 19.5l2.101-2.033 2.895.41.505-2.88 2.583-1.37L17.8 11l1.284-2.627-2.583-1.37-.505-2.88zm-6.868 6.89l3.429 3.428 5.683-6.206-1.347-1.247-4.4 4.81-2.072-2.072z" fill="url(#vc)"/><path d="M6.233 11.423l3.429 3.428 5.65-6.17.038-.033-.005 0 .006.006-1.347-1.247-4.4 4.81-2.072-2.072z" fill="#d18800"/></g></g></svg>'.freeze
+  # Verified badge (gold checkmark matching X's style).
+  # Uses unique gradient IDs per call to avoid SVG ID collisions when
+  # multiple tweet cards render on the same page.
+  def self.verified_badge_svg
+    uid = SecureRandom.hex(4)
+    %(<svg viewBox="0 0 22 22" style="width: 18px; height: 18px; flex-shrink: 0;"><g><linearGradient gradientUnits="userSpaceOnUse" id="vb_#{uid}" x1="4.411" x2="18.083" y1="2.495" y2="21.508"><stop offset="0" stop-color="#f4e72a"/><stop offset=".539" stop-color="#cd8105"/><stop offset=".68" stop-color="#cb7b00"/><stop offset="1" stop-color="#f4ec26"/><stop offset="1" stop-color="#f4e72a"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="vc_#{uid}" x1="5.355" x2="16.361" y1="3.395" y2="19.133"><stop offset="0" stop-color="#f9e87f"/><stop offset=".406" stop-color="#e2b719"/><stop offset=".989" stop-color="#e2b719"/></linearGradient><g clip-rule="evenodd" fill-rule="evenodd"><path d="M13.324 3.848L11 1.6 8.676 3.848l-3.201-.453-.559 3.184L2.06 8.095 3.48 11l-1.42 2.904 2.856 1.516.559 3.184 3.201-.452L11 20.4l2.324-2.248 3.201.452.559-3.184 2.856-1.516L18.52 11l1.42-2.905-2.856-1.516-.559-3.184zm-7.09 7.575l3.428 3.428 5.683-6.206-1.347-1.247-4.4 4.81-2.072-2.072z" fill="url(#vb_#{uid})"/><path d="M13.101 4.533L11 2.5 8.899 4.533l-2.895-.41-.505 2.88-2.583 1.37L4.2 11l-1.284 2.627 2.583 1.37.505 2.88 2.895-.41L11 19.5l2.101-2.033 2.895.41.505-2.88 2.583-1.37L17.8 11l1.284-2.627-2.583-1.37-.505-2.88zm-6.868 6.89l3.429 3.428 5.683-6.206-1.347-1.247-4.4 4.81-2.072-2.072z" fill="url(#vc_#{uid})"/><path d="M6.233 11.423l3.429 3.428 5.65-6.17.038-.033-.005 0 .006.006-1.347-1.247-4.4 4.81-2.072-2.072z" fill="#d18800"/></g></g></svg>)
+  end
 
   # Engagement icons (16px, matching X's gray style)
   REPLY_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M1.751 10c0-4.42 3.584-8 8.005-8h4.366c4.49 0 8.129 3.64 8.129 8.13 0 2.96-1.607 5.68-4.196 7.11l-8.054 4.46v-3.69h-.067c-4.49.1-8.183-3.51-8.183-8.01zm8.005-6c-3.317 0-6.005 2.69-6.005 6 0 3.37 2.77 6.08 6.138 6.01l.351-.01h1.761v2.3l5.087-2.81c1.951-1.08 3.163-3.13 3.163-5.36 0-3.39-2.744-6.13-6.129-6.13H9.756z"/></svg>'.freeze
@@ -123,16 +132,14 @@ class TweetEmbedRenderer
 
       if truncated
         line_count = [((TWEET_FULL_BLOCKQUOTE_THRESHOLD / 80.0).ceil), 20].min
-        body = <<~BODY
-          <p class="tweet-card-body" style="white-space: pre-wrap; -webkit-line-clamp: #{line_count}; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden;" data-text-clamp-target="text">#{linkified_text}</p>
-          #{quote_html}
+        body = <<~BODY.strip
+          <p class="tweet-card-body" style="-webkit-line-clamp: #{line_count}; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden;" data-text-clamp-target="text">#{linkified_text}</p>
           <button class="tweet-card-link hidden" style="margin-top: 4px;" data-text-clamp-target="toggle" data-action="text-clamp#toggle">Show more</button>
         BODY
-        render_card_shell(tweet_data, url, body.strip, truncated: true, line_count: line_count)
+        render_card_shell(tweet_data, url, body, quote_html: quote_html, truncated: true, line_count: line_count)
       else
-        body = %(<p class="tweet-card-body" style="white-space: pre-wrap;">#{linkified_text}</p>)
-        body += "\n#{quote_html}" if quote_html
-        render_card_shell(tweet_data, url, body)
+        body = %(<p class="tweet-card-body">#{linkified_text}</p>)
+        render_card_shell(tweet_data, url, body, quote_html: quote_html)
       end
     end
 
@@ -247,7 +254,7 @@ class TweetEmbedRenderer
         <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
           <span class="tweet-card-secondary" style="font-size: 13px;">Archived tweet</span>
         </div>
-        <p class="tweet-card-body" style="white-space: pre-wrap;">#{text}</p>
+        <p class="tweet-card-body">#{text}</p>
       BODY
       render_card_shell(tweet_data, url, body)
     end
@@ -310,7 +317,7 @@ class TweetEmbedRenderer
 
         placeholder = "TWEETLINK#{counter}PLACEHOLDER"
         counter += 1
-        placeholders[placeholder] = %(<a href="#{escaped_expanded}" target="_blank" rel="noopener" style="color: #1d9bf0; text-decoration: none;">#{escaped_display}</a>)
+        placeholders[placeholder] = %(<a href="#{escaped_expanded}" target="_blank" rel="noopener" class="tweet-link">#{escaped_display}</a>)
         working.gsub!(tco_url, placeholder)
       end
 
@@ -326,7 +333,7 @@ class TweetEmbedRenderer
         placeholder = "TWEETMENTION#{counter}PLACEHOLDER"
         counter += 1
         escaped_username = ERB::Util.html_escape(username)
-        placeholders[placeholder] = %(<a href="https://x.com/#{escaped_username}" target="_blank" rel="noopener" style="color: #1d9bf0; text-decoration: none;">@#{escaped_username}</a>)
+        placeholders[placeholder] = %(<a href="https://x.com/#{escaped_username}" target="_blank" rel="noopener" class="tweet-link">@#{escaped_username}</a>)
         working.gsub!(mention_pattern, placeholder)
       end
 
@@ -352,15 +359,8 @@ class TweetEmbedRenderer
       quoted_tweet_id = quoted_ref["id"]
       entities_urls = tweet_data[:entities_urls] || []
 
-      # Find the entity whose expanded_url contains the quoted tweet's ID
-      entities_urls.each do |entity|
-        expanded = entity["expanded_url"].to_s
-        if expanded.include?("/status/#{quoted_tweet_id}")
-          return entity["url"] # the t.co URL
-        end
-      end
-
-      nil
+      match = entities_urls.find { |entity| entity["expanded_url"].to_s.include?("/status/#{quoted_tweet_id}") }
+      match&.dig("url")
     end
 
     # Extract [Quoting @username]: text from tweet body and render as nested card.
@@ -384,11 +384,11 @@ class TweetEmbedRenderer
 
       # Try to find the quoted tweet's URL, date, and avatar from referenced_tweets metadata
       quoted_url, quoted_date, quoted_avatar_cdn_url, quoted_verified, quoted_media,
-        quoted_entities_urls, quoted_entities_mentions = if depth == 0
+        quoted_entities_urls, quoted_entities_mentions, quoted_public_metrics = if depth == 0
         find_quoted_tweet_info(quoted_username, tweet_data)
-                                                         else
-        [nil, nil, nil, nil, nil, nil, nil]
-                                                         end
+                                                                                else
+        [nil, nil, nil, nil, nil, nil, nil, nil]
+                                                                                end
 
       quote_card = render_quote_card(
         quoted_username, inner_main_text,
@@ -398,7 +398,8 @@ class TweetEmbedRenderer
         inner_quote_html: inner_quote_html,
         media: quoted_media,
         entities_urls: quoted_entities_urls,
-        entities_mentions: quoted_entities_mentions
+        entities_mentions: quoted_entities_mentions,
+        public_metrics: quoted_public_metrics
       )
       [main_text, quote_card]
     end
@@ -436,9 +437,10 @@ class TweetEmbedRenderer
 
       quoted_entities_urls = quoted_cs&.metadata&.dig("entities_urls")
       quoted_entities_mentions = quoted_cs&.metadata&.dig("entities_mentions")
+      quoted_public_metrics = quoted_cs&.metadata&.dig("public_metrics")
 
       [quoted_url, quoted_date, quoted_avatar_cdn_url, quoted_verified, quoted_media,
-       quoted_entities_urls, quoted_entities_mentions]
+       quoted_entities_urls, quoted_entities_mentions, quoted_public_metrics]
     end
 
     # Find media (photos/videos) for a quoted tweet's ContentSource
@@ -452,43 +454,42 @@ class TweetEmbedRenderer
     end
 
     # Render a nested quote tweet card (smaller, inside the parent card).
-    def render_quote_card(username, text, url: nil, date: nil, avatar_cdn_url: nil, verified: nil, inner_quote_html: nil, media: nil, entities_urls: nil, entities_mentions: nil)
+    def render_quote_card(username, text, url: nil, date: nil, avatar_cdn_url: nil, verified: nil, inner_quote_html: nil, media: nil, entities_urls: nil, entities_mentions: nil, public_metrics: nil)
       escaped_username = ERB::Util.html_escape(username)
       escaped_text = linkify_tweet_text(text, entities_urls: entities_urls, entities_mentions: entities_mentions)
 
       avatar = render_avatar(size: 20, cdn_url: avatar_cdn_url, username: username, name: username)
 
-      verified_html = verified ? %( #{VERIFIED_BADGE_SVG}) : ""
+      verified_html = verified ? %( #{verified_badge_svg}) : ""
 
       # Media for quote card (photos/videos)
       media_html = render_tweet_media(media, in_quote: true) if media&.any?
 
-      date_html = if date
-        formatted = date.strftime("%b %d, %Y")
-        if url
-          %(<div style="margin-top: 8px; font-size: 12px; color: #536471;"><a href="#{ERB::Util.html_escape(url)}" target="_blank" rel="noopener" style="color: #536471; text-decoration: none;">#{formatted}</a></div>)
-        else
-          %(<div style="margin-top: 8px; font-size: 12px; color: #536471;">#{formatted}</div>)
-        end
-      else
-        ""
+      # Footer: date + time (local via tweet-time) + engagement metrics
+      footer_parts = []
+      if date
+        iso = date.utc.iso8601
+        fallback = date.strftime("%b %-d, %Y")
+        footer_parts << %(<time datetime="#{iso}" data-controller="tweet-time">#{fallback}</time>)
       end
+      footer_parts << render_engagement_bar(public_metrics) if public_metrics.present?
+      footer_html = footer_parts.any? ? %(<div class="tweet-quote-footer">#{footer_parts.join}</div>) : ""
 
       link_wrapper_open = url ? %(<a href="#{ERB::Util.html_escape(url)}" target="_blank" rel="noopener" style="text-decoration: none; color: inherit; display: block;">) : ""
       link_wrapper_close = url ? "</a>" : ""
 
       <<~HTML
-        <div class="tweet-quote-card" style="border: 1px solid #cfd9de; border-radius: 16px; margin-top: 12px; overflow: hidden;">
-          #{link_wrapper_open}<div style="padding: 12px 16px;">
-            <div style="display: flex; align-items: center; gap: 4px; margin-bottom: 4px;">
+        <div class="tweet-quote-card">
+          #{link_wrapper_open}<div class="tweet-quote-content">
+            <div>
               #{avatar}
-              <span style="font-weight: 700; font-size: 13px; color: #0f1419;">@#{escaped_username}</span>
+              <span>@#{escaped_username}</span>
               #{verified_html}
             </div>
-            <p style="margin: 0; font-size: 15px; line-height: 20px; color: #0f1419; white-space: pre-wrap;">#{escaped_text}</p>
+            <p>#{escaped_text}</p>
             #{inner_quote_html}
             #{media_html}
-            #{date_html}
+            #{footer_html}
           </div>#{link_wrapper_close}
         </div>
       HTML
@@ -513,9 +514,10 @@ class TweetEmbedRenderer
       parts.join("\n")
     end
 
-    # Shared card wrapper — header (avatar, name, verified badge, X logo) + body + media + footer (engagement bar).
+    # Shared card wrapper — header + body + media + quote + footer.
+    # Rendering order matches X: text → media → quote tweet → date/engagement.
     # Used by render_tweet_aside and render_fallback_card for DRY card rendering.
-    def render_card_shell(tweet_data, url, body_html, truncated: false, line_count: nil)
+    def render_card_shell(tweet_data, url, body_html, quote_html: nil, truncated: false, line_count: nil)
       username = ERB::Util.html_escape(tweet_data[:author_username] || "")
       author_name = ERB::Util.html_escape(tweet_data[:author_name].presence || username)
       date = tweet_data[:tweeted_at]&.strftime("%b %d, %Y") || ""
@@ -528,13 +530,19 @@ class TweetEmbedRenderer
         name: tweet_data[:author_name].presence || tweet_data[:author_username] || ""
       )
 
-      verified_html = tweet_data[:author_verified] ? %( #{VERIFIED_BADGE_SVG}) : ""
+      verified_html = tweet_data[:author_verified] ? %( #{verified_badge_svg}) : ""
 
       # Media rendering (photos/videos)
       media_html = render_tweet_media_for_card(tweet_data)
 
-      # Footer: date on first line, engagement bar on second
-      date_html = date.present? ? %(<a href="#{escaped_url}" target="_blank" rel="noopener" style="color: #536471; text-decoration: none;">#{date}</a>) : ""
+      # Footer: date + local time (via tweet-time controller) + engagement inline
+      if tweet_data[:tweeted_at]
+        iso = tweet_data[:tweeted_at].utc.iso8601
+        fallback = tweet_data[:tweeted_at].strftime("%b %-d, %Y")
+        date_html = %(<a href="#{escaped_url}" target="_blank" rel="noopener"><time datetime="#{iso}" data-controller="tweet-time">#{fallback}</time></a>)
+      else
+        date_html = ""
+      end
       engagement_html = render_engagement_bar(tweet_data[:public_metrics])
 
       # Card wrapper — truncated cards get text-clamp controller
@@ -548,25 +556,26 @@ class TweetEmbedRenderer
       lightbox_attr = %( data-controller="#{controller_names}")
 
       <<~HTML
-        <div class="tweet-card not-prose" style="font-family: #{CARD_FONT_FAMILY}; max-width: 48rem; border: 1px solid #cfd9de; border-radius: 16px; background: #fff; overflow: hidden;"#{clamp_attrs}#{lightbox_attr}>
-          <div style="display: flex; align-items: start; justify-content: space-between; padding: 12px 16px 0 16px;">
-            <div style="display: flex; align-items: center; gap: 12px;">
+        <div class="tweet-card not-prose"#{clamp_attrs}#{lightbox_attr}>
+          <div class="tweet-card-header">
+            <div>
               #{avatar}
-              <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
-                <span style="font-weight: 700; font-size: 15px; color: #0f1419; line-height: 20px;">#{author_name}</span>
+              <div>
+                <span>#{author_name}</span>
                 #{verified_html}
-                <div style="font-size: 15px; color: #536471; line-height: 20px; width: 100%;">@#{username}</div>
+                <div>@#{username}</div>
               </div>
             </div>
-            <a href="#{escaped_url}" target="_blank" rel="noopener" style="color: #536471; flex-shrink: 0; text-decoration: none;">
+            <a href="#{escaped_url}" target="_blank" rel="noopener">
               #{X_ICON_SVG}
             </a>
           </div>
-          <div style="padding: 12px 16px;">
+          <div>
             #{body_html}
           </div>
           #{media_html}
-          <div style="padding: 0 16px 12px 16px; font-size: 13px; color: #536471;">
+          #{quote_html ? %(<div style="padding: 0 16px;">#{quote_html}</div>) : ""}
+          <div class="tweet-card-footer">
             #{date_html}
             #{engagement_html}
           </div>
@@ -604,8 +613,8 @@ class TweetEmbedRenderer
 
       return "" if parts.all?(&:blank?)
 
-      padding = in_quote ? "padding: 8px 0 0;" : "padding: 0 16px 8px;"
-      %(<div style="#{padding}">#{parts.join}</div>)
+      css_class = in_quote ? "tweet-quote-media" : "tweet-card-media"
+      %(<div class="#{css_class}">#{parts.join}</div>)
     rescue => e
       Rails.logger.warn "[TweetEmbedRenderer] Error rendering media: #{e.message}"
       ""
@@ -703,11 +712,11 @@ class TweetEmbedRenderer
         count = public_metrics[key].to_i
         next if count == 0
         formatted = format_count(count)
-        items << %(<span style="display: inline-flex; align-items: center; gap: 4px; color: #536471;">#{icon} #{formatted}</span>)
+        items << %(<span>#{icon} #{formatted}</span>)
       end
 
       return "" if items.empty?
-      %(<div style="display: flex; gap: 16px; margin-top: 4px;">#{items.join}</div>)
+      %(<div class="tweet-card-engagement">#{items.join}</div>)
     end
 
     # Tier 2/3: Render long tweet as X-style card (not Twitter widget)

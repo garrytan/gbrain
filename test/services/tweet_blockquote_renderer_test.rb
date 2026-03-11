@@ -10,7 +10,7 @@ class TweetBlockquoteRendererTest < ActiveSupport::TestCase
     result = TweetBlockquoteRenderer.render("The key insight here", url: @url, bundle: @bundle)
 
     assert_includes result, "tweet-card"
-    assert_includes result, "border-radius: 16px"
+    assert_includes result, "tweet-card-header"
     assert_includes result, "The key insight here"
   end
 
@@ -49,10 +49,10 @@ class TweetBlockquoteRendererTest < ActiveSupport::TestCase
   test "uses render_tweet_aside for consistent X-style card design" do
     result = TweetBlockquoteRenderer.render("Test", url: @url, bundle: @bundle)
 
-    # X-style card — white bg, rounded border, system font, not amber/serif
+    # X-style card — CSS class-based, not amber/serif
     assert_includes result, "tweet-card"
-    assert_includes result, "#cfd9de"
-    assert_includes result, "border-radius: 16px"
+    assert_includes result, "tweet-card-header"
+    assert_includes result, "tweet-card-footer"
     refute_includes result, "bg-amber"
     refute_includes result, "font-serif"
   end

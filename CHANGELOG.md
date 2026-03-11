@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.19.1.0] - 2026-03-10
+
+### Fixed
+- **Media/quote tweet ordering** — Tweet cards now render media before quote cards, matching X's actual layout order (text → photos → quote → footer).
+- **Verified badge gradient ID collisions** — Multiple tweet cards on the same page no longer share SVG gradient IDs; each badge now generates unique IDs via `SecureRandom.hex(4)`.
+
+### Changed
+- **Tweet card styles extracted to CSS** — ~50 inline style attributes replaced with CSS classes and compound selectors (`tweet-card-header`, `tweet-card-footer`, `tweet-card-engagement`, `tweet-quote-content`, `tweet-link`). Reduces HTML payload and enables easier theming.
+- **Lightbox loading spinner** — Tweet image lightbox now shows a CSS spinner while the full-resolution image loads, with a 10-second timeout fallback.
+- **Simplified `find_quote_tweet_tco`** — Replaced manual `.each` loop with `.find` for cleaner code.
+
 ## [1.19.0.0] - 2026-03-10
 
 ### Added

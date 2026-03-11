@@ -156,7 +156,8 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     assert_includes result, "Jan 15, 2024"
     assert_includes result, "Archived tweet"
     assert_includes result, "tweet-card"
-    assert_includes result, "border-radius: 16px"
+    assert_includes result, "tweet-card-header"
+    assert_includes result, "tweet-card-footer"
   end
 
   test "render_fallback_card handles missing author_name" do
@@ -230,8 +231,7 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
 
     # Tier 2: X-style card, NOT a Twitter widget
     assert_includes result, "tweet-card"
-    assert_includes result, "border-radius: 16px"
-    assert_includes result, "border: 1px solid #cfd9de"
+    assert_includes result, "tweet-card-header"
     refute_includes result, "twitter-tweet"
     # Should show full text
     assert_includes result, medium_text
@@ -281,7 +281,8 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
 
     result = TweetEmbedRenderer.render("https://x.com/testuser/status/555")
 
-    assert_includes result, "white-space: pre-wrap"
+    # white-space: pre-wrap is now in CSS via .tweet-card-body class
+    assert_includes result, "tweet-card-body"
   end
 
   test "nil cached data falls to Twitter widget" do
@@ -441,8 +442,9 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     assert_includes result, "Garry Tan"
     assert_includes result, "@garrytan"
     assert_includes result, "Jun 15, 2024"
-    # Date should be a link to the tweet
-    assert_match(/href="https:\/\/x\.com\/garrytan\/status\/123"[^>]*>Jun 15, 2024<\/a>/, result)
+    # Date should be inside a <time> element with ISO datetime, wrapped in a link
+    assert_match(/href="https:\/\/x\.com\/garrytan\/status\/123"[^>]*><time datetime="2024-06-15T00:00:00Z"/, result)
+    assert_match(/>Jun 15, 2024<\/time><\/a>/, result)
   end
 
   test "render_tweet_aside with truncated flag adds text-clamp controller" do
@@ -556,6 +558,32 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     # Quote card should have a small 20px avatar
     assert_includes result, "width: 20px"
     assert_includes result, ">S</div>"
+  end
+
+  test "media renders before quote card (matching X layout order)" do
+    text = "Check this out\n\n[Quoting @sebkrier]:\nQuoted text here."
+    tweet_data = {
+      author_username: "garrytan",
+      author_name: "Garry Tan",
+      likes: nil,
+      content_source_id: nil,
+      preloaded_media: [
+        stub(
+          photo?: true, media_type: "photo", metadata: {},
+          display_image_url: "https://cdn.example.com/photo.jpg",
+          public_url: "https://cdn.example.com/photo_full.jpg"
+        )
+      ]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    # Media should appear BEFORE the quote card in the HTML
+    media_pos = result.index("photo.jpg")
+    quote_pos = result.index("tweet-quote-card")
+    assert media_pos, "Expected media to be present"
+    assert quote_pos, "Expected quote card to be present"
+    assert media_pos < quote_pos, "Media should render before quote card (X layout order)"
   end
 
   test "tweet without quote has no nested card" do
@@ -702,24 +730,15 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
   # X-faithful styling
   # ─────────────────────────────────────────────────────────
 
-  test "card uses X system font stack" do
-    tweet_data = { author_username: "user", likes: nil }
-    result = TweetEmbedRenderer.render_tweet_aside("Text", tweet_data, "https://x.com/user/status/1")
-
-    assert_includes result, "-apple-system"
-    assert_includes result, "BlinkMacSystemFont"
-  end
-
-  test "card uses X color palette" do
+  test "card uses CSS classes for X-faithful styling" do
     tweet_data = { author_username: "user", author_name: "User", tweeted_at: Time.zone.now, likes: 100 }
     result = TweetEmbedRenderer.render_tweet_aside("Text", tweet_data, "https://x.com/user/status/1")
 
-    # X primary text color
-    assert_includes result, "#0f1419"
-    # X secondary text color
-    assert_includes result, "#536471"
-    # X border color
-    assert_includes result, "#cfd9de"
+    # Font stack, colors, borders are in CSS (application.css .tweet-card rules)
+    # Verify the anchor classes are applied so CSS takes effect
+    assert_includes result, "tweet-card"
+    assert_includes result, "tweet-card-header"
+    assert_includes result, "tweet-card-footer"
   end
 
   test "format_count formats thousands" do
@@ -828,8 +847,9 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
 
     result = TweetEmbedRenderer.render("https://x.com/testuser/status/5550")
 
-    # Should contain the verified badge SVG
-    assert_includes result, "vb" # gradient ID in verified badge SVG
+    # Should contain the verified badge SVG with unique gradient IDs
+    assert_match(/id="vb_[0-9a-f]{8}"/, result)
+    assert_match(/id="vc_[0-9a-f]{8}"/, result)
   end
 
   test "verified badge not shown when author_verified is nil" do
@@ -846,7 +866,22 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
 
     result = TweetEmbedRenderer.render("https://x.com/testuser/status/5551")
 
-    refute_includes result, "vb" # gradient ID in verified badge
+    refute_match(/id="vb_[0-9a-f]{8}"/, result)
+  end
+
+  test "verified badge SVG has self-consistent gradient IDs" do
+    svg = TweetEmbedRenderer.verified_badge_svg
+
+    # Extract the linearGradient IDs and the fill url(#...) references
+    gradient_ids = svg.scan(/id="(v[bc]_[0-9a-f]+)"/).flatten
+    fill_refs = svg.scan(/url\(#(v[bc]_[0-9a-f]+)\)/).flatten
+
+    assert_equal 2, gradient_ids.length, "Expected 2 gradient definitions (vb_ and vc_)"
+    assert_equal 2, fill_refs.length, "Expected 2 fill references"
+    # Every fill reference must match a defined gradient ID
+    fill_refs.each do |ref|
+      assert_includes gradient_ids, ref, "fill url(##{ref}) has no matching linearGradient id"
+    end
   end
 
   # ─────────────────────────────────────────────────────────
