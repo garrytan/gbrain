@@ -28,9 +28,13 @@ export function ScoreSparkline({ scoreHistory, currentScore }: ScoreSparklinePro
   const width = 80;
   const height = 24;
   const padding = 2;
-  const min = Math.min(...scores, 0);
-  const max = Math.max(...scores, 100);
-  const range = max - min || 1;
+  const dataMin = Math.min(...scores);
+  const dataMax = Math.max(...scores);
+  const dataRange = dataMax - dataMin || 1;
+  const pad = dataRange * 0.15;
+  const min = dataMin - pad;
+  const max = dataMax + pad;
+  const range = max - min;
 
   const points = scores.map((s, i) => {
     const x = padding + (i / (scores.length - 1)) * (width - padding * 2);
