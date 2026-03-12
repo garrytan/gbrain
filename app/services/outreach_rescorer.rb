@@ -30,7 +30,7 @@ class OutreachRescorer
     ApplicantScreeningService.new(@user).rescore!
     @screening.reload
 
-    append_score_history(old_score, @screening.affinity_score)
+    append_score_history(old_score, @screening.affinity_score, last_outbound_step)
 
     # Chain conversation intelligence extraction
     ConversationIntelligenceJob.perform_later(@user.id) if defined?(ConversationIntelligenceJob)
@@ -71,15 +71,48 @@ class OutreachRescorer
     end
   end
 
-  def append_score_history(old_score, new_score)
+  # Find the step key of the last sent outbound email (e.g., "step_1").
+  # The reply that triggered rescoring came after this outbound.
+  def last_outbound_step
+    return nil unless @membership.outreach_conversation_id
+
+    last_sent = @user.user_emails
+      .where(conversation_id: @membership.outreach_conversation_id, status: "sent")
+      .where.not(outreach_step: nil)
+      .order(created_at: :desc)
+      .pick(:outreach_step)
+
+    last_sent
+  end
+
+  def append_score_history(old_score, new_score, trigger_step = nil)
+    effective_trigger = trigger_step || "outreach_reply"
+
     @screening.with_lock do
       history = @screening.score_history || []
+
+      # Dedup: skip if last entry has same trigger and score (idempotent rerun)
+      if history.last && history.last["trigger"] == effective_trigger && history.last["score"] == new_score
+        return
+      end
+
+      # Seed initial score if this is the first entry
+      if history.empty? && old_score
+        history << {
+          "score" => old_score,
+          "previous_score" => nil,
+          "delta" => nil,
+          "scored_at" => (@screening.created_at || Time.current).iso8601,
+          "trigger" => "initial"
+        }
+      end
+
       history << {
         "score" => new_score,
         "previous_score" => old_score,
         "delta" => new_score && old_score ? new_score - old_score : nil,
         "scored_at" => Time.current.iso8601,
-        "trigger" => "outreach_reply"
+        "trigger" => effective_trigger
       }
       @screening.update!(score_history: history)
     end

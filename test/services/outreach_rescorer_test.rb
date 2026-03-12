@@ -60,15 +60,23 @@ class OutreachRescorerTest < ActiveSupport::TestCase
     assert_equal 1, snapshot["conversation"]["reply_count"]
   end
 
-  test "appends to score_history" do
+  test "appends to score_history with initial seed and step trigger" do
     OutreachRescorer.new(@user).rescore!
 
     @screening.reload
     history = @screening.score_history
-    assert_equal 1, history.length
+
+    # First entry: initial score seed
+    assert_equal 2, history.length
+    assert_equal 65, history.first["score"]
+    assert_nil history.first["previous_score"]
+    assert_equal "initial", history.first["trigger"]
+
+    # Second entry: rescore after reply, trigger is the step key
     assert_equal 72, history.last["score"]
     assert_equal 65, history.last["previous_score"]
-    assert_equal "outreach_reply", history.last["trigger"]
+    assert_equal 7, history.last["delta"]
+    assert_equal "step_1", history.last["trigger"]
   end
 
   test "preserves existing profile_snapshot data" do
@@ -96,7 +104,18 @@ class OutreachRescorerTest < ActiveSupport::TestCase
     @screening.reload
     # Should still rescore, just without conversation enrichment
     history = @screening.score_history
-    assert_equal 1, history.length
+    assert_equal 2, history.length  # initial seed + rescore
+    assert_equal "outreach_reply", history.last["trigger"]  # no step available
+  end
+
+  test "deduplicates score_history on idempotent rerun" do
+    OutreachRescorer.new(@user).rescore!
+    OutreachRescorer.new(@user).rescore!
+
+    @screening.reload
+    history = @screening.score_history
+    # Second run should be deduped (same trigger + same score)
+    assert_equal 2, history.length  # initial + one rescore, not three
   end
 
   test "uses pessimistic locking for profile_snapshot write" do

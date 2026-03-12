@@ -610,6 +610,10 @@ class Admin::MembershipsController < Admin::BaseController
     # separate call needed (was previously double-firing).
     ProcessUserReplyJob.perform_now(reply.id) if defined?(ProcessUserReplyJob)
 
+    # Run rescoring synchronously in dev so score_history updates are visible
+    # immediately (ProcessUserReplyJob queues rescoring async via perform_later).
+    OutreachRescorerJob.perform_now(user.id) if defined?(OutreachRescorerJob)
+
     render json: { id: reply.id, conversation_id: conversation_id, status: "created" }
   end
 
