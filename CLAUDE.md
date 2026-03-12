@@ -30,6 +30,7 @@ Prompt changes that skip evals break production writing quality. This has happen
 | Doc | Read FIRST when... |
 |-----|--------------------|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | ANY work on models, services, controllers, views, or understanding codebase structure |
+| [docs/DATA.md](docs/DATA.md) | Adding columns, tables, or storage decisions (arrays vs join tables, JSONB, Redis) |
 | [docs/CONTENT_PIPELINE.md](docs/CONTENT_PIPELINE.md) | ANY work on X/Twitter ingestion, content processing, channels, bundles, or RAG |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | ANY `fly` command, S3/CloudFront code, email config, Dockerfile changes, or media URL work |
 | [docs/BATCH_PROCESSING.md](docs/BATCH_PROCESSING.md) | ANY rake task, batch job, or long-running background task — includes mandatory logging and thin-task rules |
