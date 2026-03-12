@@ -1,0 +1,98 @@
+# frozen_string_literal: true
+
+# AI Video Clip Generation Pipeline
+#
+# STATE MACHINE (idempotent transitions)
+# =======================================
+#
+# pending ──→ processing_urls ──→ transcribing ──→ researching ──→ scripting
+#                                                                      │
+#          ┌───────────────────────────────────────────────────────────┘
+#          ▼
+#   mosaic_queued ──→ mosaic_processing ──→ completed
+#          │                  │
+#          └── failed ◄───────┘    (any step can fail)
+#
+# All transitions check current state — skip if already past (idempotent).
+#
+class VideoGen < ApplicationRecord
+  include UrlExtraction
+
+  STATUSES = %w[
+    pending processing_urls transcribing researching scripting
+    mosaic_queued mosaic_processing completed failed
+  ].freeze
+
+  REVIEW_STATUSES = %w[pending approved rejected].freeze
+
+  # Ordered for pipeline progression checks
+  STATUS_ORDER = STATUSES.each_with_index.to_h.freeze
+
+  belongs_to :created_by, class_name: "User"
+  belongs_to :reviewed_by, class_name: "User", optional: true
+
+  has_many :video_gen_sources, dependent: :destroy
+  has_many :content_media, through: :video_gen_sources
+
+  has_many :input_sources, -> { where(role: "input") }, class_name: "VideoGenSource"
+  has_many :input_media, through: :input_sources, source: :content_media
+
+  has_many :output_sources, -> { where(role: "output") }, class_name: "VideoGenSource"
+  has_many :output_media, through: :output_sources, source: :content_media
+
+  validates :topic, presence: true
+  validates :instructions, presence: true
+  validates :status, inclusion: { in: STATUSES }
+  validates :review_status, inclusion: { in: REVIEW_STATUSES }
+
+  scope :active, -> { where.not(status: %w[completed failed]) }
+  scope :completed, -> { where(status: "completed") }
+  scope :failed, -> { where(status: "failed") }
+
+  # Extract URLs from instructions and store in source_urls
+  def extract_urls!
+    self.source_urls = extract_urls_from_text(instructions)
+    save!
+  end
+
+  # ─── Idempotent state transitions ──────────────────────────
+
+  def transition_to!(new_status)
+    return if status == new_status
+    return if past_status?(new_status) && new_status != "failed"
+
+    update!(status: new_status)
+  end
+
+  def fail!(error_message)
+    update!(
+      status: "failed",
+      last_error: error_message,
+      error_count: error_count + 1
+    )
+  end
+
+  def past_status?(target)
+    STATUS_ORDER.fetch(status, -1) >= STATUS_ORDER.fetch(target, 99)
+  end
+
+  # ─── Review ────────────────────────────────────────────────
+
+  def approve!(user)
+    update!(review_status: "approved", reviewed_by: user, reviewed_at: Time.current)
+  end
+
+  def reject!(user)
+    update!(review_status: "rejected", reviewed_by: user, reviewed_at: Time.current)
+  end
+
+  # ─── Query helpers ─────────────────────────────────────────
+
+  def processing?
+    !%w[pending completed failed].include?(status)
+  end
+
+  def retryable?
+    status == "failed"
+  end
+end
