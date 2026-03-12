@@ -8,7 +8,7 @@ class Admin::DashboardController < Admin::BaseController
     @recent_users = User.includes(:membership).order(created_at: :desc).limit(5)
 
     # Outreach pipeline counts (conversational onboarding)
-    applied = Membership.where(status: "applied").where(skipped_at: nil)
+    applied = Membership.where(status: "applied", membership_version: Membership::VERSION_CONVERSATIONAL).where(skipped_at: nil)
     @outreach_new = applied.where(outreach_step: nil).count
     @outreach_awaiting = applied.where.not(outreach_step: nil).count
     @outreach_accepted_today = Membership.where(status: "approved")

@@ -101,6 +101,7 @@ class OutreachStepServiceTest < ActiveSupport::TestCase
 
     # With no sent emails, suggests step_1
     assert_equal "step_1", result
+    assert_equal "step_1", @membership.reload.outreach_step
   end
 
   test "suggest_next_step is dynamic based on sent emails" do

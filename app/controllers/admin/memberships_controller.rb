@@ -283,6 +283,7 @@ class Admin::MembershipsController < Admin::BaseController
   def batch_generate_outreach
     memberships = Membership.applied.includes(:user)
       .where(outreach_conversation_id: nil)
+      .where(membership_version: Membership::VERSION_CONVERSATIONAL)
     user_ids = memberships.map(&:user_id)
     existing_user_ids = UserEmail.outreach.where(user_id: user_ids, outreach_step: "step_1").pluck(:user_id)
     missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }

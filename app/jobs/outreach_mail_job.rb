@@ -14,7 +14,7 @@ class OutreachMailJob < ApplicationJob
     user_email.mark_sent!
 
     # Track that personal example was shared (for "radicalized me" conceit — max once)
-    if user_email.outreach_step == "step_1"
+    if user_email.outreach_step&.start_with?("step_")
       membership = user_email.user&.membership
       membership&.update!(shared_personal_example: true) unless membership&.shared_personal_example?
     end

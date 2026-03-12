@@ -63,7 +63,9 @@ class OutreachStepService
     # NOTE: Rescoring is handled by the caller (ProcessUserReplyJob queues
     # OutreachRescorerJob). Do NOT queue it here to avoid double-rescoring.
     def on_reply_received!(membership, reply)
-      suggest_next_step(membership)
+      next_step = suggest_next_step(membership)
+      membership.update_column(:outreach_step, next_step)
+      next_step
     end
 
     # Transition a generated email to approved and queue for delivery.
