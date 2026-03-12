@@ -23,7 +23,7 @@
           when 'failed' then 'admin-badge--danger'
           else 'admin-badge--neutral'
         end
-        "<span class='admin-badge #{badge_class}'>#{status.titleize}</span>".html_safe
+        "<span class='admin-badge #{badge_class}'>#{ERB::Util.html_escape(status.titleize)}</span>".html_safe
       }
 
       review_badge = ->(review_status) {
@@ -32,7 +32,7 @@
           when 'rejected' then 'admin-badge--danger'
           else 'admin-badge--neutral'
         end
-        "<span class='admin-badge #{badge_class}'>#{review_status.titleize}</span>".html_safe
+        "<span class='admin-badge #{badge_class}'>#{ERB::Util.html_escape(review_status.titleize)}</span>".html_safe
       }
     %>
 

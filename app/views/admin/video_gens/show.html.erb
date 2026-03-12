@@ -8,7 +8,7 @@
       when 'failed' then 'admin-badge--danger'
       else 'admin-badge--neutral'
     end
-    "<span class='admin-badge #{badge_class}'>#{status.titleize}</span>".html_safe
+    "<span class='admin-badge #{badge_class}'>#{ERB::Util.html_escape(status.titleize)}</span>".html_safe
   }
 
   pipeline_steps = %w[pending processing_urls transcribing researching scripting mosaic_queued mosaic_processing completed]
