@@ -595,12 +595,14 @@
 <% end %>
 
 <%# Application answers %>
+<% epd = membership.safe_extracted_profile_data %>
+<% is_v2 = membership.v2? %>
 <div class="card" style="padding: 16px 16px 20px;">
   <h2 class="text-lg font-semibold mb-4">Application</h2>
 
   <div class="mb-5">
     <h3 class="text-sm font-semibold mb-1">Location</h3>
-    <p><%= membership.location %></p>
+    <p><%= membership.location.presence || epd["location"] || "Not provided" %></p>
   </div>
 
   <div class="mb-5">
@@ -611,6 +613,9 @@
           <span class="inline-block px-2 py-0.5 rounded-full text-xs font-medium" style="background: #e0e7ff; color: #3730a3;"><%= issue %></span>
         <% end %>
       </div>
+    <% elsif epd["civic_issues"].present? %>
+      <p class="text-sm"><%= epd["civic_issues"] %>
+        <span class="text-xs text-gray-400 ml-1">extracted from conversation</span></p>
     <% end %>
   </div>
 
@@ -625,32 +630,84 @@
     <% end %>
   </div>
 
-  <% if membership.why_join.present? %>
+  <% if is_v2 && epd["occupation"].present? %>
     <div class="mb-5">
-      <h3 class="text-sm font-semibold mb-1">Why Join Garry's List</h3>
-      <%= safe_simple_format(membership.why_join) %>
+      <h3 class="text-sm font-semibold mb-1">Occupation</h3>
+      <p class="text-sm"><%= epd["occupation"] %>
+        <span class="text-xs text-gray-400 ml-1">extracted from conversation</span></p>
     </div>
   <% end %>
 
+  <% why_join_val = membership.why_join.presence || epd["why_join"] %>
+  <% if why_join_val.present? %>
+    <div class="mb-5">
+      <h3 class="text-sm font-semibold mb-1">Why Join Garry's List</h3>
+      <%= safe_simple_format(why_join_val) %>
+      <% if membership.why_join.blank? && epd["why_join"].present? %>
+        <span class="text-xs text-gray-400">extracted from conversation</span>
+      <% end %>
+    </div>
+  <% end %>
+
+  <% grew_up_val = membership.grew_up.presence || epd["grew_up"] %>
   <div class="mb-5">
     <h3 class="text-sm font-semibold mb-1">Where did you grow up / where do you live now?</h3>
-    <%= safe_simple_format(membership.grew_up) %>
+    <% if grew_up_val.present? %>
+      <%= safe_simple_format(grew_up_val) %>
+      <% if membership.grew_up.blank? %>
+        <span class="text-xs text-gray-400">extracted from conversation</span>
+      <% end %>
+    <% else %>
+      <p class="text-gray-400">Not provided</p>
+    <% end %>
   </div>
 
+  <% civic_anger_val = membership.civic_anger_story.presence || epd["civic_anger_story"] %>
   <div class="mb-5">
     <h3 class="text-sm font-semibold mb-1">A time something made you angry enough to act</h3>
-    <%= safe_simple_format(membership.civic_anger_story) %>
+    <% if civic_anger_val.present? %>
+      <%= safe_simple_format(civic_anger_val) %>
+      <% if membership.civic_anger_story.blank? %>
+        <span class="text-xs text-gray-400">extracted from conversation</span>
+      <% end %>
+    <% else %>
+      <p class="text-gray-400">Not provided</p>
+    <% end %>
   </div>
 
+  <% most_broken_val = membership.most_broken.presence || epd["most_broken"] %>
   <div class="mb-5">
     <h3 class="text-sm font-semibold mb-1">Most broken thing about where you live</h3>
-    <%= safe_simple_format(membership.most_broken) %>
+    <% if most_broken_val.present? %>
+      <%= safe_simple_format(most_broken_val) %>
+      <% if membership.most_broken.blank? %>
+        <span class="text-xs text-gray-400">extracted from conversation</span>
+      <% end %>
+    <% else %>
+      <p class="text-gray-400">Not provided</p>
+    <% end %>
   </div>
 
+  <% leader_val = membership.influential_leader.presence || epd["influential_leader"] %>
   <div class="mb-5">
     <h3 class="text-sm font-semibold mb-1">Politician or civic leader who left a mark on you</h3>
-    <%= safe_simple_format(membership.influential_leader) %>
+    <% if leader_val.present? %>
+      <%= safe_simple_format(leader_val) %>
+      <% if membership.influential_leader.blank? %>
+        <span class="text-xs text-gray-400">extracted from conversation</span>
+      <% end %>
+    <% else %>
+      <p class="text-gray-400">Not provided</p>
+    <% end %>
   </div>
+
+  <% if is_v2 && epd["conversation_tone"].present? %>
+    <div class="mb-5">
+      <h3 class="text-sm font-semibold mb-1">Conversation Tone</h3>
+      <p class="text-sm"><%= epd["conversation_tone"] %>
+        <span class="text-xs text-gray-400 ml-1">extracted from conversation</span></p>
+    </div>
+  <% end %>
 </div>
 
 <%# Full screening snapshot (debug, collapsible) %>

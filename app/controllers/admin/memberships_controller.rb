@@ -498,6 +498,22 @@ class Admin::MembershipsController < Admin::BaseController
       return
     end
 
+    # Clear existing unsent drafts for this step so regeneration produces fresh content,
+    # then create a "generating" placeholder so the frontend can poll for completion.
+    # (matches the regenerate_welcome pattern)
+    membership.user.user_emails
+      .where(email_type: "outreach", outreach_step: step)
+      .where.not(status: "sent")
+      .destroy_all
+
+    UserEmail.create!(
+      user: membership.user,
+      email_type: "outreach",
+      outreach_step: step,
+      status: "generating",
+      conversation_id: membership.outreach_conversation_id
+    )
+
     OutreachEmailGenerationJob.perform_later(membership.user_id, step: step, corrections: params[:corrections])
     AdminAuditEvent.log!(action: "generate_outreach", target: membership, metadata: { step: step })
     render json: { status: "generating", step: step }
@@ -605,14 +621,25 @@ class Admin::MembershipsController < Admin::BaseController
       received_at: Time.current
     )
 
-    # Process synchronously in dev for immediate feedback. ProcessUserReplyJob
-    # already calls OutreachStepService.on_reply_received! internally, so no
-    # separate call needed (was previously double-firing).
-    ProcessUserReplyJob.perform_now(reply.id) if defined?(ProcessUserReplyJob)
-
-    # Run rescoring synchronously in dev so score_history updates are visible
-    # immediately (ProcessUserReplyJob queues rescoring async via perform_later).
-    OutreachRescorerJob.perform_now(user.id) if defined?(OutreachRescorerJob)
+    # Run the same pipeline as production (ProcessUserReplyJob → OutreachRescorerJob
+    # → ConversationIntelligenceJob → AutoDraftJob), but synchronously for dev feedback.
+    #
+    # Suppress perform_later during the chain to prevent double execution:
+    # ProcessUserReplyJob internally queues OutreachRescorerJob.perform_later, and
+    # OutreachRescorer chains ConversationIntelligenceJob.perform_later, etc.
+    # Without suppression, each job runs TWICE (once from perform_now, once from SolidQueue).
+    original_adapter = ActiveJob::Base.queue_adapter
+    begin
+      ActiveJob::Base.queue_adapter = :test
+      ProcessUserReplyJob.perform_now(reply.id)
+      if user.applicant_screening
+        OutreachRescorerJob.perform_now(user.id)
+        ConversationIntelligenceJob.perform_now(user.id) if defined?(ConversationIntelligenceJob)
+        AutoDraftJob.perform_now(user.id) if defined?(AutoDraftJob)
+      end
+    ensure
+      ActiveJob::Base.queue_adapter = original_adapter
+    end
 
     render json: { id: reply.id, conversation_id: conversation_id, status: "created" }
   end
@@ -729,6 +756,7 @@ class Admin::MembershipsController < Admin::BaseController
         civic_anger_story: membership.civic_anger_story
       },
       status: membership.status,
+      membership_version: membership.membership_version,
       skipped_at: membership.skipped_at&.iso8601,
       applied_at: membership.applied_at&.iso8601,
       approved_at: membership.approved_at&.iso8601,
@@ -787,7 +815,9 @@ class Admin::MembershipsController < Admin::BaseController
     conversation_id = membership.outreach_conversation_id
     return [] unless conversation_id
 
-    emails = UserEmail.where(conversation_id: conversation_id).order(:created_at)
+    # Only show approved/sent emails in the conversation thread.
+    # "generated" drafts are shown separately in the draft editor (ChatDraftBubble).
+    emails = UserEmail.where(conversation_id: conversation_id, status: %w[approved sent]).order(:created_at)
     replies = UserReply.where(conversation_id: conversation_id).order(:created_at)
 
     thread = emails.map { |e|
