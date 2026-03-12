@@ -1583,6 +1583,41 @@ ALTER SEQUENCE public.cron_logs_id_seq OWNED BY public.cron_logs.id;
 
 
 --
+-- Name: device_blocks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.device_blocks (
+    id bigint NOT NULL,
+    device_id uuid NOT NULL,
+    block_type integer DEFAULT 0 NOT NULL,
+    reason text,
+    blocked_by_id bigint NOT NULL,
+    expires_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: device_blocks_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.device_blocks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: device_blocks_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.device_blocks_id_seq OWNED BY public.device_blocks.id;
+
+
+--
 -- Name: device_fingerprints; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4818,6 +4853,13 @@ ALTER TABLE ONLY public.cron_logs ALTER COLUMN id SET DEFAULT nextval('public.cr
 
 
 --
+-- Name: device_blocks id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_blocks ALTER COLUMN id SET DEFAULT nextval('public.device_blocks_id_seq'::regclass);
+
+
+--
 -- Name: device_fingerprints id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5613,6 +5655,14 @@ ALTER TABLE ONLY public.crawl_runs
 
 ALTER TABLE ONLY public.cron_logs
     ADD CONSTRAINT cron_logs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: device_blocks device_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_blocks
+    ADD CONSTRAINT device_blocks_pkey PRIMARY KEY (id);
 
 
 --
@@ -7256,6 +7306,13 @@ CREATE INDEX index_cron_logs_on_task_key ON public.cron_logs USING btree (task_k
 --
 
 CREATE INDEX index_cron_logs_on_task_key_and_started_at ON public.cron_logs USING btree (task_key, started_at);
+
+
+--
+-- Name: index_device_blocks_on_device_id_and_block_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_device_blocks_on_device_id_and_block_type ON public.device_blocks USING btree (device_id, block_type);
 
 
 --
@@ -10079,6 +10136,14 @@ ALTER TABLE ONLY public.x_threads
 
 
 --
+-- Name: device_blocks fk_rails_8c8823d4ec; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.device_blocks
+    ADD CONSTRAINT fk_rails_8c8823d4ec FOREIGN KEY (blocked_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: user_emails fk_rails_8e47553f4e; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10749,6 +10814,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260312194913'),
 ('20260311120001'),
 ('20260311120000'),
 ('20260311020000'),

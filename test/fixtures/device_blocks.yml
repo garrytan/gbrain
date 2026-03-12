@@ -1,0 +1,27 @@
+# Blocklist entries
+blocked_device:
+  device_id: "deadbeef-1234-5678-9abc-def012345678"
+  block_type: 0
+  reason: "Spam"
+  blocked_by: admin_user
+
+expiring_device_block:
+  device_id: "aaaabbbb-cccc-dddd-eeee-ffff00001111"
+  block_type: 0
+  reason: "Temporary block"
+  blocked_by: admin_user
+  expires_at: <%= 1.day.from_now %>
+
+expired_device_block:
+  device_id: "11112222-3333-4444-5555-666677778888"
+  block_type: 0
+  reason: "Already expired"
+  blocked_by: admin_user
+  expires_at: <%= 1.day.ago %>
+
+# Allowlist entries
+allowed_device:
+  device_id: "99998888-7777-6666-5555-444433332222"
+  block_type: 1
+  reason: "Known safe device"
+  blocked_by: admin_user

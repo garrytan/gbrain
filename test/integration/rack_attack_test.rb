@@ -9,6 +9,7 @@ class RackAttackTest < ActionDispatch::IntegrationTest
     Rack::Attack.enabled = true
     Rack::Attack.cache.store = ActiveSupport::Cache::MemoryStore.new
     IpBlock.bust_cache!
+    DeviceBlock.bust_cache!
   end
 
   teardown do
@@ -16,6 +17,7 @@ class RackAttackTest < ActionDispatch::IntegrationTest
     Rack::Attack.cache.store = @original_store
     Rack::Attack.reset!
     IpBlock.bust_cache!
+    DeviceBlock.bust_cache!
   end
 
   # ─── Blocklist ─────────────────────────────────────────────
@@ -56,6 +58,47 @@ class RackAttackTest < ActionDispatch::IntegrationTest
     assert_not_equal "", response.body
   end
 
+  # ─── Device Blocklist ──────────────────────────────────────
+
+  test "blocked device cookie gets stealth 200 with empty body" do
+    admin = users(:admin_user)
+    blocked_device_id = "aabbccdd-eeff-0011-2233-445566778899"
+    DeviceBlock.create!(
+      device_id: blocked_device_id,
+      block_type: :block,
+      reason: "test device block",
+      blocked_by: admin
+    )
+    DeviceBlock.bust_cache!
+
+    set_signed_device_cookie(blocked_device_id)
+
+    get root_path
+    assert_response :ok
+    assert_equal "", response.body
+  end
+
+  test "request without device cookie passes through device blocklist" do
+    # Even with device blocks in DB, no cookie means pass-through
+    get root_path
+    assert_response :ok
+    assert_not_equal "", response.body
+  end
+
+  test "allowed device bypasses device blocklist" do
+    admin = users(:admin_user)
+    device_id = "11223344-5566-7788-99aa-bbccddeeff00"
+    DeviceBlock.create!(device_id: device_id, block_type: :block, reason: "block", blocked_by: admin)
+    DeviceBlock.create!(device_id: device_id, block_type: :allow, reason: "allow", blocked_by: admin)
+    DeviceBlock.bust_cache!
+
+    set_signed_device_cookie(device_id)
+
+    get root_path
+    # Should NOT be blocked — allowlist overrides
+    assert_not_equal "", response.body
+  end
+
   # ─── Throttling ────────────────────────────────────────────
 
   test "throttled IP gets 429 with Retry-After header" do
@@ -68,5 +111,17 @@ class RackAttackTest < ActionDispatch::IntegrationTest
 
     assert_equal 429, response.status
     assert response.headers["Retry-After"].present?
+  end
+
+  private
+
+  # Set a signed device cookie the same way ApplicationController does.
+  # Uses ActionDispatch::TestRequest cookie jar to produce the signed value,
+  # then sets the raw cookie so it's sent on subsequent requests.
+  def set_signed_device_cookie(device_id)
+    ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
+      cookie_jar.signed[CookieNames.device_id] = device_id
+      cookies[CookieNames.device_id.to_s] = cookie_jar[CookieNames.device_id]
+    end
   end
 end
