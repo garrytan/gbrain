@@ -10,7 +10,7 @@ class DevEmailControllerTest < ActionDispatch::IntegrationTest
       to: ["alice@example.com"],
       reply_to: ["email-42@reply.garryslist.org"],
       subject: "Welcome to Garry's List",
-      html: "<p>Hey Alice</p>",
+      html: '<p>Hey Alice</p><a href="http://localhost:3000/auth/magic_link/abc123">Sign in</a>',
       text: "Hey Alice"
     )
     @email_id = @result[:id]
@@ -44,7 +44,7 @@ class DevEmailControllerTest < ActionDispatch::IntegrationTest
     get dev_email_preview_path(@email_id)
     assert_response :success
     assert_select "iframe" # HTML preview
-    assert_includes response.body, "Robot Letter"
+    assert_includes response.body, "Resend Robot"
     assert_includes response.body, "alice@example.com"
     assert_includes response.body, "Simulate Reply"
   end
@@ -56,10 +56,12 @@ class DevEmailControllerTest < ActionDispatch::IntegrationTest
 
   # ─── HTML Body ───
 
-  test "html_body returns raw email HTML" do
+  test "html_body returns raw email HTML with links retargeted to _top" do
     get dev_email_html_body_path(@email_id)
     assert_response :success
     assert_includes response.body, "Hey Alice"
+    assert_includes response.body, 'target="_top"'
+    assert_includes response.body, "magic_link"
   end
 
   test "html_body returns 404 for missing email" do
