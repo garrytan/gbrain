@@ -24,7 +24,7 @@ class AutoDraftJob < ApplicationJob
 
     # Check unfilled fields — if all filled, no need for more exchanges
     filled = membership.safe_extracted_profile_data.count { |_, v| v.present? }
-    if filled >= ConversationIntelligenceExtractor::EXTRACTABLE_FIELDS.size
+    if filled >= ConversationIntelligenceExtractor::CIVIC_FIELDS.size
       Rails.logger.info "[AutoDraftJob] All fields filled for membership #{membership.id}, skipping"
       return
     end

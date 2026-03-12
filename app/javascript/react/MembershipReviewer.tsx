@@ -82,6 +82,26 @@ function ExtractedProfileSection({ data }: { data: Record<string, { value: strin
           </div>
         );
       })}
+      <ToneBadge tone={data.conversation_tone?.value} />
+    </div>
+  );
+}
+
+/** Renders conversation tone with sentiment-aware styling, separate from the civic progress bar. */
+function ToneBadge({ tone }: { tone?: string | null }) {
+  if (!tone) return null;
+  const lower = tone.toLowerCase();
+  const isHostile = /hostile|abusive|profanity|dismissive|threatening|insult|vulgar|aggressive|fuck|shit/.test(lower);
+  const isFriendly = /friendly|enthusiastic|warm|positive|engaged|eager|polite|respectful/.test(lower);
+
+  let bgClass = 'bg-gray-100 text-gray-600';
+  if (isHostile) bgClass = 'bg-red-50 text-red-700 border border-red-200';
+  else if (isFriendly) bgClass = 'bg-green-50 text-green-700 border border-green-200';
+
+  return (
+    <div className="mt-1.5">
+      <div className="text-[10px] font-semibold text-gray-400 uppercase mb-0.5">Tone</div>
+      <div className={`text-xs px-2 py-1 rounded inline-block ${bgClass}`}>{tone}</div>
     </div>
   );
 }
