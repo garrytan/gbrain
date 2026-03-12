@@ -85,11 +85,16 @@ module InboxConversationQuery
   end
 
   # Latest display status per conversation, memoized per request.
+  # Excludes outreach conversations — those are managed in the membership review UI.
   def latest_conversation_statuses
     @latest_conversation_statuses ||= begin
+      # Outreach conversations belong in membership review, not the inbox
+      outreach_conv_ids = Membership.where.not(outreach_conversation_id: nil).select(:outreach_conversation_id)
+
       latest_replies = UserReply.select(
         "DISTINCT ON (conversation_id) conversation_id, inbox_status"
       ).where.not(conversation_id: nil)
+       .where.not(conversation_id: outreach_conv_ids)
        .order(Arel.sql("conversation_id, COALESCE(received_at, created_at) DESC"))
 
       latest_drafts = UserEmail.select(
