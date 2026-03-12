@@ -15,7 +15,7 @@ class CiceroDistrictService
   end
 
   # Main entry point - geocode address and get all districts
-  # Returns: { lat:, lng:, districts:, county:, raw_response: }
+  # Returns: { lat:, lng:, districts:, ocd_ids:, county:, raw_response: }
   def lookup_address(address, city: nil, state: nil, country: "US")
     search_loc = [address, city, state, country].compact.join(", ")
 
@@ -117,18 +117,26 @@ class CiceroDistrictService
 
   def parse_response(response, hint_state)
     data = response[:data]
-    results = data.dig("response", "results")
 
-    return nil if results.nil? || results["districts"].blank?
+    # Cicero nests districts under candidates[0].districts (address lookup)
+    # or under results.districts (coordinate lookup)
+    candidates = data.dig("response", "results", "candidates")
+    raw_districts = data.dig("response", "results", "districts") ||
+                    candidates&.first&.dig("districts")
+
+    return nil if raw_districts.blank?
 
     districts = {}
+    ocd_ids = []
     county = nil
 
-    results["districts"].each do |d|
+    raw_districts.each do |d|
+      # Legacy key format (for backward compat during transition)
       key = normalize_district_type(d["district_type"], d["state"] || hint_state)
-      next if key.nil?
+      districts[key] = d["district_id"] if key
 
-      districts[key] = d["district_id"]
+      # OCD ID — the canonical identifier going forward
+      ocd_ids << d["ocd_id"] if d["ocd_id"].present?
 
       # Extract county from COUNTY district type
       if d["district_type"] == "COUNTY"
@@ -136,14 +144,16 @@ class CiceroDistrictService
       end
     end
 
-    # Try to get coordinates from the response (if geocoded)
-    # Cicero returns these in the candidates array for address searches
+    ocd_ids.uniq!
+
+    # Coordinates from the geocoded candidates array
     lat = nil
     lng = nil
-    candidates = data.dig("response", "results", "candidates")
     if candidates&.any?
       lat = candidates.first["y"]
       lng = candidates.first["x"]
+      # match_subregion is more reliable for county than the COUNTY district label
+      county ||= candidates.first["match_subregion"]&.gsub(/ County$/i, "")
     end
 
     {
@@ -151,6 +161,7 @@ class CiceroDistrictService
       lng: lng,
       county: county,
       districts: districts,
+      ocd_ids: ocd_ids,
       credit_balance: response[:credit_balance],
       raw_response: data
     }

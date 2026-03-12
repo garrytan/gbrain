@@ -58,13 +58,13 @@ class AddressGeocodeService
     return nil unless coords
 
     # Now look up districts using the coordinates
-    districts = lookup_districts_for_coords(coords[:lat], coords[:lng])
+    district_result = lookup_districts_for_coords(coords[:lat], coords[:lng])
 
     # Determine if US address
     is_us = coords[:country_code] == "US"
 
     # Determine primary district
-    primary = determine_primary_district(districts, city: coords[:city], county: coords[:county])
+    primary = determine_primary_district(district_result[:districts], city: coords[:city], county: coords[:county])
 
     {
       lat: coords[:lat],
@@ -74,7 +74,8 @@ class AddressGeocodeService
       state: coords[:state],
       country: coords[:country_code] || "US",
       county: coords[:county],
-      districts: districts,
+      districts: district_result[:districts],
+      ocd_ids: district_result[:ocd_ids],
       primary_district_type: primary[:type],
       primary_district_code: primary[:code],
       source: "google_maps",
@@ -146,14 +147,19 @@ class AddressGeocodeService
   end
 
   # Look up districts for coordinates using Cicero or local GIS
+  # Returns: { districts: Hash, ocd_ids: Array<String> }
   def lookup_districts_for_coords(lat, lng)
     districts = {}
+    ocd_ids = []
 
     # Try Cicero first for comprehensive district lookup
     begin
       service = CiceroDistrictService.new
       cicero_result = service.lookup_coordinates(lat: lat, lng: lng)
-      districts = cicero_result[:districts] if cicero_result
+      if cicero_result
+        districts = cicero_result[:districts]
+        ocd_ids = cicero_result[:ocd_ids] || []
+      end
     rescue => e
       Rails.logger.warn("AddressGeocodeService: Cicero coord lookup failed: #{e.message}")
     end
@@ -169,7 +175,22 @@ class AddressGeocodeService
       districts.merge!(local_districts.stringify_keys.compact) if local_districts
     end
 
-    districts
+    # Supplement with PostGIS for districts Cicero doesn't cover (e.g. BART)
+    supplement_ocd_ids_from_postgis(ocd_ids, lat, lng)
+
+    { districts: districts, ocd_ids: ocd_ids }
+  end
+
+  # Add OCD IDs from local PostGIS boundary data for district types
+  # that Cicero doesn't return (e.g. BART, school boards)
+  def supplement_ocd_ids_from_postgis(ocd_ids, lat, lng)
+    District.where(district_type: %w[bart school_board]).containing_point(lat, lng).each do |d|
+      ocd_id = d.ocd_id.presence ||
+        "ocd-division/country:us/state:ca/special_district:#{d.district_type}/district:#{d.code}"
+      ocd_ids << ocd_id unless ocd_ids.include?(ocd_id)
+    end
+  rescue => e
+    Rails.logger.warn("AddressGeocodeService: PostGIS supplement failed: #{e.message}")
   end
 
   def determine_primary_district(districts, city:, county:)
@@ -211,6 +232,7 @@ class AddressGeocodeService
       country: "US",
       county: result[:county],
       districts: result[:districts],
+      ocd_ids: result[:ocd_ids] || [],
       primary_district_type: primary[:type],
       primary_district_code: primary[:code],
       credit_balance: result[:credit_balance],
@@ -243,6 +265,7 @@ class AddressGeocodeService
       country: "US",
       county: "San Francisco",
       districts: districts,
+      ocd_ids: [],
       primary_district_type: "sf_supervisor",
       primary_district_code: sf_result[:district].to_s,
       supervisor_name: sf_result[:supervisor],
@@ -267,6 +290,7 @@ class AddressGeocodeService
       country: country,
       county: coords[:county],
       districts: {},
+      ocd_ids: [],
       primary_district_type: nil,
       primary_district_code: nil,
       source: "basic_geocoding",
