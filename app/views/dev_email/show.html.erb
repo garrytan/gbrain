@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title><%= @email[:subject] %> — Robot Letter</title>
+  <title><%= @email[:subject] %> — Resend Robot</title>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
@@ -48,6 +48,16 @@
       padding: 2px 7px;
       border-radius: 3px;
     }
+    .identity-bar .all-link {
+      font-size: 12px;
+      font-weight: 500;
+      color: #94a3b8;
+      background: rgba(255,255,255,0.08);
+      padding: 4px 10px;
+      border-radius: 4px;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    .identity-bar .all-link:hover { color: #fff; background: rgba(255,255,255,0.15); text-decoration: none; }
     .identity-bar .id-text {
       margin-left: auto;
       font-size: 12px;
@@ -134,34 +144,20 @@
       margin: 4px 0;
     }
 
-    /* ── Email body ── */
-    .body-container {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      max-width: 860px;
-      width: 100%;
-      margin: 0 auto;
-      padding: 20px 24px 0;
+    /* ── Email body — full width, no card ── */
+    .body-section {
+      border-top: 1px solid #e2e0db;
     }
-    .body-frame {
-      flex: 1;
-      background: #fff;
-      border-radius: 6px;
-      border: 1px solid #e2e0db;
-      overflow: hidden;
-      min-height: 400px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
-    }
-    .body-frame iframe {
+    .body-section iframe {
       width: 100%;
-      height: 100%;
-      min-height: 400px;
       border: none;
       display: block;
+      background: #fff;
     }
-    .body-frame pre {
+    .body-section pre {
       padding: 24px;
+      max-width: 860px;
+      margin: 0 auto;
       white-space: pre-wrap;
       word-wrap: break-word;
       font-family: ui-monospace, 'SF Mono', Monaco, monospace;
@@ -169,19 +165,23 @@
       line-height: 1.7;
       color: #334155;
     }
-    .body-frame .empty {
+    .body-section .empty {
       padding: 40px 24px;
       text-align: center;
       color: #94a3b8;
       font-style: italic;
     }
 
-    /* ── Reply form ── */
-    .reply-section {
-      max-width: 860px;
-      width: 100%;
-      margin: 16px auto 40px;
-      padding: 0 24px;
+    /* ── Sidebar (reply + nav) — fixed right panel ── */
+    .sidebar {
+      position: fixed;
+      top: 46px; /* below identity bar */
+      right: 24px;
+      width: 280px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-top: 20px;
     }
     .reply-card {
       background: #fff;
@@ -246,23 +246,22 @@
       font-style: italic;
       padding: 8px 0;
     }
-
     /* ── Responsive ── */
-    @media (max-width: 640px) {
+    @media (max-width: 768px) {
       .metadata { padding: 16px; }
       .subject-line { font-size: 18px; }
       .fields { grid-template-columns: 1fr; gap: 2px 0; }
       .field-label { text-align: left; }
-      .body-container { padding: 12px 12px 0; }
-      .reply-section { padding: 0 12px; }
+      .sidebar { position: static; width: 100%; padding: 12px; }
     }
   </style>
 </head>
 <body>
   <%# ── Identity bar ── %>
   <div class="identity-bar">
-    <a href="<%= dev_email_index_path %>" class="logo">Robot Letter</a>
+    <a href="<%= dev_email_index_path %>" class="logo">Resend Robot</a>
     <span class="env-badge">Dev</span>
+    <a href="<%= dev_email_index_path %>" class="all-link">&larr; All Emails</a>
     <span class="id-text"><%= @email[:id] %></span>
   </div>
 
@@ -344,30 +343,28 @@
     </div>
   </div>
 
-  <%# ── Email body ── %>
-  <div class="body-container">
-    <div class="body-frame">
-      <% if @email[:html].present? || @email[:text].present? %>
-        <iframe src="<%= dev_email_html_body_path(@email[:id]) %>" sandbox></iframe>
-      <% else %>
-        <div class="empty">No email body</div>
-      <% end %>
-    </div>
+  <%# ── Email body — full width, unconstrained ── %>
+  <div class="body-section">
+    <% if @email[:html].present? || @email[:text].present? %>
+      <iframe src="<%= dev_email_html_body_path(@email[:id]) %>" sandbox="allow-same-origin allow-top-navigation"></iframe>
+    <% else %>
+      <div class="empty">No email body</div>
+    <% end %>
   </div>
 
-  <%# ── Reply form ── %>
-  <div class="reply-section">
+  <%# ── Sidebar (fixed right) ── %>
+  <div class="sidebar">
     <div class="reply-card">
       <h3>Simulate Reply</h3>
       <% reply_to = Array(@email[:reply_to]).first %>
       <% if reply_to.present? %>
         <div class="reply-hint">
-          Sends through the real webhook pipeline (InboundEmailHandler &rarr; ProcessUserReplyJob).
+          Sends through the real webhook pipeline.
           Reply-to: <strong><%= reply_to %></strong>
         </div>
         <form action="<%= dev_email_reply_path(@email[:id]) %>" method="post">
           <input type="hidden" name="authenticity_token" value="<%= form_authenticity_token %>">
-          <textarea name="body" rows="3" placeholder="Type a reply..."></textarea>
+          <textarea name="body" rows="4" placeholder="Type a reply..."></textarea>
           <div class="reply-actions">
             <button type="submit" class="btn-reply">Send Reply</button>
           </div>
@@ -379,12 +376,12 @@
   </div>
 
   <script>
-    // Auto-resize iframe to fit content
+    // Auto-resize iframe to fit content (no height cap)
     document.querySelectorAll('iframe').forEach(function(iframe) {
       iframe.addEventListener('load', function() {
         try {
           var h = iframe.contentDocument.documentElement.scrollHeight;
-          if (h > 0) iframe.style.height = Math.max(h + 32, 200) + 'px';
+          if (h > 0) iframe.style.height = (h + 32) + 'px';
         } catch(e) {}
       });
     });
