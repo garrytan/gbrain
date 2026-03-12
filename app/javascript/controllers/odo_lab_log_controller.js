@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import { createConsumer } from "@rails/actioncable"
+import { copyWithFeedback } from "utils/copy_feedback"
 
 // Log streaming controller for Voice Lab.
 // Handles ActionCable subscription + HTTP polling for eval subprocess output.
@@ -106,7 +107,7 @@ export default class extends Controller {
 
   copyLog(event) {
     if (!this.hasLogContentTarget) return
-    this._copyWithFeedback(this.logContentTarget.textContent, event.currentTarget)
+    copyWithFeedback(this.logContentTarget.textContent, event.currentTarget)
   }
 
   // Called by parent controller via outlet when run completes —
@@ -120,12 +121,4 @@ export default class extends Controller {
     }
   }
 
-  _copyWithFeedback(text, btn) {
-    navigator.clipboard.writeText(text).then(() => {
-      if (!btn) return
-      const original = btn.textContent
-      btn.textContent = "Copied!"
-      setTimeout(() => { btn.textContent = original }, 1500)
-    })
-  }
 }

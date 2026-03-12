@@ -98,26 +98,6 @@ describe("OdoLabCompareController", () => {
     })
   })
 
-  describe("shortModelName", () => {
-    it("shortens claude model names", () => {
-      const instance = new CompareController()
-      expect(instance.shortModelName("claude-haiku-4-5-20251001")).toBe("Haiku 4.5")
-      expect(instance.shortModelName("claude-sonnet-4-6")).toBe("Sonnet 4.6")
-      expect(instance.shortModelName("claude-opus-4-6")).toBe("Opus 4.6")
-    })
-
-    it("returns original for non-matching models", () => {
-      const instance = new CompareController()
-      expect(instance.shortModelName("gpt-4")).toBe("gpt-4")
-    })
-
-    it("handles empty/null", () => {
-      const instance = new CompareController()
-      expect(instance.shortModelName("")).toBe("")
-      expect(instance.shortModelName(null)).toBe("")
-    })
-  })
-
   describe("keyboard navigation", () => {
     it("skips when typing in input fields", () => {
       const { instance } = createCompareController()
@@ -153,6 +133,36 @@ describe("OdoLabCompareController", () => {
       instance.focusedSidebarIndex = 0
       instance._navigateSidebar(-1) // try to go before start
       expect(instance.focusedSidebarIndex).toBe(0)
+    })
+  })
+
+  describe("disconnect", () => {
+    it("resets compare state", () => {
+      const { instance } = createCompareController()
+      instance.compareMode = true
+      instance.compareRunA = 1
+      instance.compareRunB = 2
+      instance.focusedSidebarIndex = 3
+      instance._handleKeydown = vi.fn()
+
+      instance.disconnect()
+
+      expect(instance.compareMode).toBe(false)
+      expect(instance.compareRunA).toBeNull()
+      expect(instance.compareRunB).toBeNull()
+      expect(instance.focusedSidebarIndex).toBe(-1)
+    })
+
+    it("removes keydown listener", () => {
+      const spy = vi.spyOn(document, "removeEventListener")
+      const { instance } = createCompareController()
+      const handler = vi.fn()
+      instance._handleKeydown = handler
+
+      instance.disconnect()
+
+      expect(spy).toHaveBeenCalledWith("keydown", handler)
+      spy.mockRestore()
     })
   })
 })

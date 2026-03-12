@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.1.1] - 2026-03-12
+
+### Changed
+- **Extract shared Voice Lab utilities** — `copyWithFeedback` and `shortModelName` extracted from duplicated controller methods into `utils/copy_feedback.js` and `utils/model_name.js` with co-located tests. Added `.catch(console.warn)` to clipboard copy for debuggability.
+- **Compare controller disconnect cleanup** — `disconnect()` now resets `compareMode`, `compareRunA`, `compareRunB`, and `focusedSidebarIndex` to prevent stale state on Turbo reconnection.
+- **Add main controller test coverage** — New `odo_lab_controller.test.js` covering `statusLabel`, `formatElapsed`, `isInProgress`, and `disconnect` — the last of the 5 split controllers to get Vitest coverage.
+
 ## [1.20.1.0] - 2026-03-12
 
 ### Changed

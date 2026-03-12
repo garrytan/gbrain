@@ -1,5 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 import { escapeHtml } from "utils/escape_html"
+import { copyWithFeedback } from "utils/copy_feedback"
+import { shortModelName } from "utils/model_name"
 
 // Voice Lab coordinator controller — polls for Quick Sample and Eval Run status.
 // Delegates to child controllers via Stimulus outlets:
@@ -126,7 +128,7 @@ export default class extends Controller {
       : (data.est_minutes ? `~${data.est_minutes}min` : "")
 
     const modelDisplay = data.model_name
-      ? this.shortModelName(data.model_name)
+      ? shortModelName(data.model_name)
       : (data.model_tier_label || data.model_tier || "")
 
     this.statusCardTarget.innerHTML = `
@@ -203,16 +205,6 @@ export default class extends Controller {
       failed: "Failed"
     }
     return labels[status] || status
-  }
-
-  shortModelName(model) {
-    if (!model) return ""
-    const match = model.match(/claude-(\w+)-(\d+)-(\d+)/)
-    if (match) {
-      const name = match[1].charAt(0).toUpperCase() + match[1].slice(1)
-      return `${name} ${match[2]}.${match[3]}`
-    }
-    return model
   }
 
   updateElapsed() {
@@ -432,22 +424,14 @@ export default class extends Controller {
     const title = this._sampleTitle || this.outputCardTarget?.querySelector("[style*='font-size: 18px']")?.textContent || ""
     const body = this._sampleBody || this.outputCardTarget?.querySelector("[style*='white-space: pre-wrap']")?.textContent || ""
     const text = title ? `${title}\n\n${body}` : body
-    this._copyWithFeedback(text, event?.currentTarget)
+    copyWithFeedback(text, event?.currentTarget)
   }
 
   copySampleMarkdown(event) {
     const title = this._sampleTitle || this.outputCardTarget?.querySelector("[style*='font-size: 18px']")?.textContent || ""
     const body = this._sampleBody || this.outputCardTarget?.querySelector("[style*='white-space: pre-wrap']")?.textContent || ""
     const md = title ? `# ${title}\n\n${body}` : body
-    this._copyWithFeedback(md, event?.currentTarget)
+    copyWithFeedback(md, event?.currentTarget)
   }
 
-  _copyWithFeedback(text, btn) {
-    navigator.clipboard.writeText(text).then(() => {
-      if (!btn) return
-      const original = btn.textContent
-      btn.textContent = "Copied!"
-      setTimeout(() => { btn.textContent = original }, 1500)
-    })
-  }
 }

@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import { escapeHtml } from "utils/escape_html"
+import { shortModelName } from "utils/model_name"
 
 // A/B comparison and keyboard navigation controller for Voice Lab.
 // Handles shift+click compare mode, side-by-side rendering,
@@ -19,6 +20,10 @@ export default class extends Controller {
 
   disconnect() {
     if (this._handleKeydown) document.removeEventListener("keydown", this._handleKeydown)
+    this.compareMode = false
+    this.compareRunA = null
+    this.compareRunB = null
+    this.focusedSidebarIndex = -1
   }
 
   // ── Keyboard navigation ──
@@ -199,7 +204,7 @@ export default class extends Controller {
         </div>`
         const meta = [
           data.generation_time_ms ? `${(data.generation_time_ms / 1000).toFixed(1)}s` : null,
-          data.model_id ? this.shortModelName(data.model_id) : null,
+          data.model_id ? shortModelName(data.model_id) : null,
           data.estimated_cost ? `$${data.estimated_cost}` : null
         ].filter(Boolean).join(" · ")
         html += `<div style="font-size: 11px; color: var(--hills); font-family: monospace;">${meta}</div>`
@@ -291,13 +296,4 @@ export default class extends Controller {
     }).join("")
   }
 
-  shortModelName(model) {
-    if (!model) return ""
-    const match = model.match(/claude-(\w+)-(\d+)-(\d+)/)
-    if (match) {
-      const name = match[1].charAt(0).toUpperCase() + match[1].slice(1)
-      return `${name} ${match[2]}.${match[3]}`
-    }
-    return model
-  }
 }

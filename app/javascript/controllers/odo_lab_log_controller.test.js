@@ -63,25 +63,6 @@ describe("OdoLabLogController", () => {
     })
   })
 
-  describe("_copyWithFeedback", () => {
-    it("copies text to clipboard and shows feedback", async () => {
-      const { instance } = createLogController()
-      const writeText = vi.fn().mockResolvedValue(undefined)
-      Object.assign(navigator, { clipboard: { writeText } })
-
-      const btn = document.createElement("button")
-      btn.textContent = "Copy"
-
-      instance._copyWithFeedback("test text", btn)
-      expect(writeText).toHaveBeenCalledWith("test text")
-
-      // Wait for promise
-      await vi.waitFor(() => {
-        expect(btn.textContent).toBe("Copied!")
-      })
-    })
-  })
-
   describe("pollLog", () => {
     it("fetches log content and appends it", async () => {
       const { instance, logContent } = createLogController()
