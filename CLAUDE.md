@@ -297,6 +297,10 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 - `/browse` — Fast headless Chromium browsing
 - `/retro` — Weekly engineering retrospective
 
+**Local dev URL:** Read `PORT` from `.env` → `http://localhost:$PORT`. Example: if `.env` says `PORT=55020`, browse to `http://localhost:55020`. The port is workspace-specific and set by Conductor.
+
+**Dev login (local only):** The dev toolbar at the top of every page has a dropdown to switch users. To log in as admin via `/browse`, POST to `/dev/login` with `role=admin&email=<admin_email>`. Example: `$B goto http://localhost:$PORT`, then use `snapshot -i` to find the admin dropdown and select an admin user — it auto-submits on change. Quick-role buttons (Member, Unapproved, 1-Star, Blocked) are also available. Routes: `POST /dev/login` (params: `role`, `email`), `DELETE /dev/logout`.
+
 **If gstack skills aren't working**, run `cd .claude/skills/gstack && ./setup` to build the binary and register skills.
 
 ## Test Commands

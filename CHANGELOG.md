@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.2.1] - 2026-03-12
+
+### Added
+- **CLAUDE.md agent browsing instructions** — added local dev URL discovery (read `PORT` from `.env`) and dev toolbar login instructions (admin dropdown, quick-role buttons, route details) to the gstack section so `/browse` knows how to find and authenticate against the local dev server.
+
 ## [1.20.2.0] - 2026-03-12
 
 ### Added
