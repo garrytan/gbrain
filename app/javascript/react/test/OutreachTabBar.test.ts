@@ -76,6 +76,24 @@ describe('deriveTabStates', () => {
     expect(nextTab!.generatesStep).toBe('step_2');
   });
 
+  it('labels "Ping" when last sent email has no reply', () => {
+    const drafts = [makeDraft('step_1', 'sent')];
+    const thread = [makeOutbound('step_1', 2)];
+    const tabs = deriveTabStates(drafts, thread, null);
+
+    const nextTab = tabs.find(t => t.key === 'next');
+    expect(nextTab!.label).toBe('Ping');
+  });
+
+  it('labels "Next" when last sent email has a reply', () => {
+    const drafts = [makeDraft('step_1', 'sent')];
+    const thread = [makeOutbound('step_1', 2), makeInbound(1)];
+    const tabs = deriveTabStates(drafts, thread, null);
+
+    const nextTab = tabs.find(t => t.key === 'next');
+    expect(nextTab!.label).toBe('Next');
+  });
+
   it('shows waiting state for sent email with no reply', () => {
     const drafts = [makeDraft('step_1', 'sent')];
     const thread = [makeOutbound('step_1', 2)];
@@ -228,14 +246,33 @@ describe('suggestActiveTab', () => {
     expect(suggestActiveTab(tabs)).toBe('step_1');
   });
 
-  it('selects furthest non-disabled tab when all sent', () => {
+  it('selects farthest-along email step when all sent', () => {
     const drafts = [
       makeDraft('step_1', 'sent'),
       makeDraft('step_2', 'sent'),
     ];
     const tabs = deriveTabStates(drafts, [], null);
-    // "next" is the furthest non-disabled tab (step_2 is sent, next is available)
-    expect(suggestActiveTab(tabs)).toBe('next');
+    // Farthest-along sent email is step_2, not "next"
+    expect(suggestActiveTab(tabs)).toBe('step_2');
+  });
+
+  it('selects farthest email (step_4) not first reply (step_1) with 4 sent emails', () => {
+    const drafts = [
+      makeDraft('step_1', 'sent'),
+      makeDraft('step_2', 'sent'),
+      makeDraft('step_3', 'sent'),
+      makeDraft('step_4', 'sent'),
+    ];
+    const thread = [
+      makeOutbound('step_1', 10),
+      makeInbound(9, 'Ok well fuck you very much too.'),
+      makeOutbound('step_2', 7),
+      makeOutbound('step_3', 5),
+      makeOutbound('step_4', 3),
+    ];
+    const tabs = deriveTabStates(drafts, thread, null);
+    // Should select step_4 (farthest-along), not step_1 (has_reply)
+    expect(suggestActiveTab(tabs)).toBe('step_4');
   });
 
   it('falls back to first tab for empty state', () => {

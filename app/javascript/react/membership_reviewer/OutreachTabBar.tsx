@@ -186,7 +186,9 @@ export function deriveTabStates(
     }
   }
 
-  // "Next" tab: always present when there are existing steps with the last one sent+replied
+  // "Next" / "Ping" tab: always present when there are existing steps
+  // "Ping" = last sent email got no reply (follow-up nudge)
+  // "Next" = last sent email got a reply (continue conversation)
   const maxStep = sortedSteps.length > 0 ? sortedSteps[sortedSteps.length - 1] : 0;
   if (maxStep > 0) {
     const nextStepKey = `step_${maxStep + 1}`;
@@ -203,9 +205,13 @@ export function deriveTabStates(
       else if (nextDraft.status === 'generated') nextState = 'has_draft';
     }
 
+    // Label: "Ping" if last step is sent but has no reply (follow-up nudge)
+    // "Next" if last step has a reply (continue conversation) or isn't sent yet (draft pending)
+    const nextLabel = (sentSteps.has(lastActualStep) && !repliesAfterStep[lastActualStep]) ? 'Ping' : 'Next';
+
     tabs.push({
       key: 'next',
-      label: 'Next',
+      label: nextLabel,
       generatesStep: nextStepKey,
       state: nextState,
       scoreDelta: null,
@@ -228,22 +234,28 @@ export function deriveTabStates(
 
 /**
  * Suggest which tab to auto-select on applicant load.
- * Priority: pending draft > unread reply > furthest reached > 'new'/'next'
+ * Priority: pending draft > generating > farthest-along email step > 'next'/'new'
+ *
+ * "Farthest-along" = the last email step (step_N) that has been sent or replied to.
+ * This shows where the conversation actually is, not the first reply.
  */
 export function suggestActiveTab(tabs: TabDefinition[]): TabKey {
-  // 1. Tab with a generated draft waiting for review
+  // 1. Tab with a generated draft waiting for review (admin action needed)
   const hasDraft = tabs.find(t => t.state === 'has_draft');
   if (hasDraft) return hasDraft.key;
 
-  // 2. Tab with an unread reply
-  const hasReply = tabs.find(t => t.state === 'has_reply');
-  if (hasReply) return hasReply.key;
-
-  // 3. Tab currently generating
+  // 2. Tab currently generating (show progress)
   const generating = tabs.find(t => t.state === 'generating');
   if (generating) return generating.key;
 
-  // 4. Furthest reached tab (last non-disabled, excluding decision)
+  // 3. Farthest-along email step (last step_N that is sent/waiting/has_reply)
+  const emailTabs = tabs.filter(t =>
+    t.key !== 'new' && t.key !== 'next' && t.key !== 'decision' &&
+    (t.state === 'waiting' || t.state === 'has_reply' || t.state === 'sent')
+  );
+  if (emailTabs.length > 0) return emailTabs[emailTabs.length - 1].key;
+
+  // 4. Any non-disabled, non-decision tab (includes 'next')
   const reachable = tabs.filter(t => t.state !== 'disabled' && t.key !== 'decision');
   if (reachable.length > 0) return reachable[reachable.length - 1].key;
 
