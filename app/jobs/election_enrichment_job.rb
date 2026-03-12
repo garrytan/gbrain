@@ -48,19 +48,22 @@ class ElectionEnrichmentJob < ApplicationJob
       update_progress(nil, "Generating #{label}...")
       log "  #{label}..."
 
-      # Vote Smart structured data (if ID available from discovery)
-      if candidacy.person.vote_smart_id.present?
+      # Fetch Vote Smart and Ballotpedia in parallel
+      vote_smart_id = candidacy.vote_smart_id || candidacy.person.vote_smart_id
+      vs_thread = nil
+      if vote_smart_id.present?
         log "    fetching Vote Smart data..."
-        enrich_from_vote_smart(candidacy.person)
+        vs_thread = Thread.new { enrich_from_vote_smart(candidacy, vote_smart_id) }
       end
 
       log "    scraping Ballotpedia..."
       result = Timeout.timeout(60) do
+        vs_thread&.join # Wait for Vote Smart before bio generation
         service.enrich_person(candidacy.person, candidacy: candidacy, force: @force)
       end
 
       if result[:status] == :enriched
-        reject_if_low_quality!(candidacy.person, :bio)
+        reject_if_low_quality!(candidacy, :bio)
       end
 
       case result[:status]
@@ -132,8 +135,8 @@ class ElectionEnrichmentJob < ApplicationJob
     if @candidacy_id
       return Candidacy.where(id: @candidacy_id).includes(:person).to_a
     end
-    scope = Candidacy.joins(:race, :person).where(races: { verified: true }).includes(:person)
-    scope = scope.where("people.bio IS NULL OR people.bio = ''") unless @force
+    scope = Candidacy.joins(:race).where(races: { verified: true }).includes(:person)
+    scope = scope.where("candidacies.bio IS NULL OR candidacies.bio = ''") unless @force
     scope = scope.where(races: { election_id: @election.id }) if @election
     scope.to_a
   end
@@ -155,27 +158,27 @@ class ElectionEnrichmentJob < ApplicationJob
     @election.update_columns(updates)
   end
 
-  def enrich_from_vote_smart(person)
+  def enrich_from_vote_smart(candidacy, vote_smart_id)
     vs = VoteSmartService.new
-    bio_data = vs.fetch_candidate_bio(person.vote_smart_id)
+    bio_data = vs.fetch_candidate_bio(vote_smart_id)
     if bio_data
-      person.update!(
-        interest_group_ratings: person.interest_group_ratings.merge("vote_smart_bio" => bio_data),
-        data_sources: person.data_sources.merge("vote_smart_bio" => { "enriched_at" => Time.current.iso8601 })
+      candidacy.update!(
+        vote_smart_data: candidacy.vote_smart_data.merge("vote_smart_bio" => bio_data),
+        data_sources: candidacy.data_sources.merge("vote_smart_bio" => { "enriched_at" => Time.current.iso8601 })
       )
     end
 
-    ratings = vs.fetch_candidate_ratings(person.vote_smart_id)
+    ratings = vs.fetch_candidate_ratings(vote_smart_id)
     if ratings.present?
-      person.update!(
-        interest_group_ratings: person.interest_group_ratings.merge("ratings" => ratings),
-        data_sources: person.data_sources.merge("vote_smart_ratings" => { "enriched_at" => Time.current.iso8601 })
+      candidacy.update!(
+        vote_smart_data: candidacy.vote_smart_data.merge("ratings" => ratings),
+        data_sources: candidacy.data_sources.merge("vote_smart_ratings" => { "enriched_at" => Time.current.iso8601 })
       )
     end
   rescue VoteSmartService::VoteSmartNotFoundError
     # No data available — not an error
   rescue VoteSmartService::VoteSmartError => e
-    Rails.logger.warn("[ElectionEnrichmentJob] Vote Smart enrichment failed for #{person.name}: #{e.message}")
+    Rails.logger.warn("[ElectionEnrichmentJob] Vote Smart enrichment failed for #{candidacy.person.name}: #{e.message}")
   end
 
   def reject_if_low_quality!(record, field)

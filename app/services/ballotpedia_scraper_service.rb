@@ -21,26 +21,37 @@ class BallotpediaScraperService
   # @param candidacy [Candidacy, nil] optional candidacy to enrich with endorsements/funding
   # @return [Hash] { status: :enriched/:skipped/:no_ballotpedia/:error, ... }
   def enrich_person(person, candidacy: nil, force: false)
-    return { status: :skipped, message: "Bio already present" } if person.bio.present? && !force
+    # Check bio on candidacy if available, fall back to person
+    bio_target = candidacy || person
+    return { status: :skipped, message: "Bio already present" } if bio_target.bio.present? && !force
 
-    url = person.ballotpedia_url.presence || find_ballotpedia_url("#{person.name} ballotpedia")
+    existing_url = candidacy&.ballotpedia_url || person.ballotpedia_url
+    url = existing_url.presence || find_ballotpedia_url("#{person.name} ballotpedia")
     return { status: :no_ballotpedia, message: "No Ballotpedia page found for #{person.name}" } unless url
 
     # Scrape and extract
     scraped = scrape_with_retry(url)
     candidate_data = extract_candidate_via_haiku(scraped[:content], url)
 
-    enriched_fields = apply_enrichment(person, candidacy, candidate_data)
+    enriched_fields = apply_enrichment(candidacy, person, candidate_data)
 
     # Generate bio from full page content + structured data + Vote Smart (if available)
-    bio = generate_bio(scraped[:content], person, candidate_data)
+    vote_smart_data = candidacy&.vote_smart_data || person.interest_group_ratings
+    bio = generate_bio(scraped[:content], person, candidate_data, vote_smart_data: vote_smart_data)
     if bio.present?
-      person.update!(bio: bio)
+      if candidacy
+        candidacy.update!(bio: bio)
+      else
+        person.update!(bio: bio)
+      end
       enriched_fields << "bio"
     end
 
     # Save ballotpedia_url
-    unless person.ballotpedia_url.present?
+    if candidacy && !candidacy.ballotpedia_url.present?
+      candidacy.update!(ballotpedia_url: url)
+      enriched_fields << "ballotpedia_url"
+    elsif !person.ballotpedia_url.present?
       person.update!(ballotpedia_url: url)
       enriched_fields << "ballotpedia_url"
     end
@@ -513,19 +524,20 @@ class BallotpediaScraperService
 
       candidacies.each do |candidacy|
         person = candidacy.person
-        next if person.bio.present?
-        next if person.ballotpedia_url.blank?
+        bp_url = candidacy.ballotpedia_url || person.ballotpedia_url
+        next if candidacy.bio.present?
+        next if bp_url.blank?
 
         begin
           sleep 1 # Throttle to avoid Ballotpedia CDN 503s
-          scraped = scrape_with_retry(person.ballotpedia_url)
-          candidate_data = extract_candidate_via_haiku(scraped[:content], person.ballotpedia_url)
+          scraped = scrape_with_retry(bp_url)
+          candidate_data = extract_candidate_via_haiku(scraped[:content], bp_url)
 
-          enriched_fields = apply_enrichment(person, candidacy, candidate_data)
+          enriched_fields = apply_enrichment(candidacy, person, candidate_data)
 
           bio = generate_bio(scraped[:content], person, candidate_data)
           if bio.present?
-            person.update!(bio: bio)
+            candidacy.update!(bio: bio)
             enriched_fields << "bio"
           end
 
@@ -615,51 +627,40 @@ class BallotpediaScraperService
     summary
   end
 
-  # Apply extracted candidate data to person and candidacy records.
+  # Apply extracted candidate data to candidacy (preferred) or person (fallback).
   # Returns array of enriched field names.
-  def apply_enrichment(person, candidacy, candidate_data)
+  def apply_enrichment(candidacy, person, candidate_data)
     enriched_fields = []
+    updates = {}
 
-    # Update Person fields
-    person_updates = {}
     if candidate_data["photo_url"].present?
-      person_updates[:photo_url] = candidate_data["photo_url"]
+      updates[:photo_url] = candidate_data["photo_url"]
       enriched_fields << "photo_url"
     end
     if candidate_data["social_links"].present? && candidate_data["social_links"].values.any?(&:present?)
-      person_updates[:social_links] = candidate_data["social_links"]
+      updates[:social_links] = candidate_data["social_links"]
       enriched_fields << "social_links"
     end
     if candidate_data["campaign_website"].present?
-      person_updates[:website] = candidate_data["campaign_website"]
-      enriched_fields << "website"
+      updates[:campaign_website] = candidate_data["campaign_website"]
+      enriched_fields << "campaign_website"
     end
     if candidate_data["previous_offices"].present? && candidate_data["previous_offices"].any?
-      person_updates[:previous_offices] = candidate_data["previous_offices"]
+      updates[:previous_offices] = candidate_data["previous_offices"]
       enriched_fields << "previous_offices"
     end
-    person.update!(person_updates) if person_updates.any?
+    if candidate_data["education"].present? && candidate_data["education"].any?
+      updates[:education] = candidate_data["education"]
+      enriched_fields << "education"
+    end
 
-    # Update Candidacy fields (if provided)
-    if candidacy
-      candidacy_updates = {}
-      if candidate_data["endorsements"].present? && candidate_data["endorsements"].any?
-        candidacy_updates[:endorsements] = candidate_data["endorsements"]
-        enriched_fields << "endorsements"
-      end
-      if candidate_data["funding_raised_cents"].present?
-        candidacy_updates[:funding_raised_cents] = candidate_data["funding_raised_cents"]
-        enriched_fields << "funding_raised_cents"
-      end
-      if candidate_data["funding_spent_cents"].present?
-        candidacy_updates[:funding_spent_cents] = candidate_data["funding_spent_cents"]
-        enriched_fields << "funding_spent_cents"
-      end
-      if candidate_data["policy_positions"].present? && candidate_data["policy_positions"].any?
-        candidacy_updates[:policy_positions] = candidate_data["policy_positions"]
-        enriched_fields << "policy_positions"
-      end
-      candidacy.update!(candidacy_updates) if candidacy_updates.any?
+    if candidacy && updates.any?
+      candidacy.update!(updates)
+    elsif updates.any?
+      # Fallback: save what we can to person (photo_url, social_links)
+      person_updates = updates.slice(:photo_url, :social_links)
+      person_updates[:website] = updates[:campaign_website] if updates[:campaign_website]
+      person.update!(person_updates) if person_updates.any?
     end
 
     enriched_fields
@@ -693,21 +694,10 @@ class BallotpediaScraperService
             }
           },
           campaign_website: { type: ["string", "null"], description: "Campaign website URL" },
-          endorsements: {
+          education: {
             type: "array",
-            items: {
-              type: "object",
-              properties: {
-                org: { type: "string", description: "Name of endorsing organization or person" },
-                date: { type: ["string", "null"], description: "Date of endorsement in YYYY-MM-DD format" }
-              }
-            }
-          },
-          funding_raised_cents: { type: ["integer", "null"], description: "Total campaign funding raised in cents" },
-          funding_spent_cents: { type: ["integer", "null"], description: "Total campaign funding spent in cents" },
-          policy_positions: {
-            type: "object",
-            description: "Key policy positions as topic → stance mappings"
+            items: { type: "string" },
+            description: "Education history, e.g. ['Stanford University (B.A.)', 'Harvard University (M.B.A.)']"
           },
           previous_offices: {
             type: "array",
@@ -734,7 +724,7 @@ class BallotpediaScraperService
     extracted
   end
 
-  def generate_bio(markdown, person, candidate_data)
+  def generate_bio(markdown, person, candidate_data, vote_smart_data: nil)
     adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
 
     # Build context from all available sources
@@ -745,9 +735,9 @@ class BallotpediaScraperService
       context_parts << "Extracted structured data:\n#{candidate_data.to_json}"
     end
 
-    # Include Vote Smart data if available on the person record
-    if person.interest_group_ratings.present?
-      context_parts << "Vote Smart data:\n#{person.interest_group_ratings.to_json}"
+    # Include Vote Smart data if available
+    if vote_smart_data.present?
+      context_parts << "Vote Smart data:\n#{vote_smart_data.to_json}"
     end
 
     system_prompt = <<~SYSTEM

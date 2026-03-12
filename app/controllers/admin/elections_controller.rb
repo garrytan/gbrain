@@ -22,7 +22,7 @@ class Admin::ElectionsController < Admin::BaseController
 
   def generate_all_bios
     @election = Election.find(params[:id])
-    missing_count = @election.candidacies.includes(:person).count { |c| c.person.bio.blank? }
+    missing_count = @election.candidacies.includes(:person).count { |c| c.bio.blank? }
 
     if missing_count > 0
       @election.update_columns(

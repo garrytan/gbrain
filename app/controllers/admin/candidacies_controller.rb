@@ -26,11 +26,6 @@ class Admin::CandidaciesController < Admin::BaseController
     @election = Election.find(params[:election_id])
     @candidacy = @election.candidacies.find(params[:id])
 
-    # Handle bio edit (stored on person, not candidacy)
-    if params[:candidacy][:person_bio].present? || params[:candidacy].key?(:person_bio)
-      @candidacy.person.update!(bio: params[:candidacy][:person_bio])
-    end
-
     if @candidacy.update(candidacy_params)
       respond_to do |format|
         format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy, election: @election }) }
@@ -87,6 +82,6 @@ class Admin::CandidaciesController < Admin::BaseController
   private
 
   def candidacy_params
-    params.require(:candidacy).permit(:gl_endorsement, :gl_reasoning)
+    params.require(:candidacy).permit(:gl_endorsement, :gl_reasoning, :bio)
   end
 end
