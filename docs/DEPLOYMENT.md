@@ -115,7 +115,7 @@ Views use pattern:
 
 **Production:** Resend API (`:resend` delivery method). Webhook at `/webhooks/resend` receives events (sent/delivered/opened/clicked/bounced/complained) and creates `EmailEvent` records. `BounceInterceptor` suppresses delivery to bounced addresses. All outgoing emails tagged with mailer class via `ApplicationMailer#tag_for_resend`.
 
-**Development (default):** Robot Letter shim intercepts all Resend API calls and stores emails as JSON in `tmp/robot_letter/`. Browse at `/admin/robot_letter`, or use `/email-read` and `/email-send` skills. `OPEN_EMAILS=1 bin/dev` pops open each sent email in the browser (no login required — uses `/dev/email/:id`).
+**Development (default):** Robot Letter shim intercepts all Resend API calls and stores emails as JSON in `tmp/robot_letter/`. Every sent email auto-opens in the browser (like letter\_opener). Browse at `/dev/email`, or use `/email-read` and `/email-send` skills. `OPEN_EMAILS=0 bin/dev` disables the auto-open.
 
 **Development (Resend):** `RESEND_IN_DEV=1 bin/dev` bypasses Robot Letter and sends real emails via Resend API. `DevRedirectInterceptor` rewrites all recipients to `garry@garryslist.org` and prefixes subjects with `dev debug [PORT] -`. Use this to test Resend delivery + webhook integration end-to-end.
 

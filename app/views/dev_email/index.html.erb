@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Robot Letter — Dev Mailbox</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=DM+Sans:wght@400;500;600&display=swap');
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #f8f6f3;
+      color: #334155;
+      min-height: 100vh;
+    }
+
+    a { color: #334155; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* ── Top identity bar ── */
+    .identity-bar {
+      background: #1e293b;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 2px solid #be123c;
+    }
+    .identity-bar .logo {
+      font-family: 'Source Serif 4', Georgia, serif;
+      font-weight: 600;
+      font-size: 15px;
+      color: #fbbf24;
+      letter-spacing: -0.01em;
+    }
+    .identity-bar .logo:hover { text-decoration: none; color: #fde68a; }
+    .identity-bar .env-badge {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #1e293b;
+      background: #fbbf24;
+      padding: 2px 7px;
+      border-radius: 3px;
+    }
+    .identity-bar .count {
+      margin-left: auto;
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    /* ── Flash messages ── */
+    .flash {
+      padding: 10px 24px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .flash-notice { background: #ecfdf5; color: #065f46; border-bottom: 1px solid #a7f3d0; }
+
+    /* ── Content ── */
+    .content {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 20px 24px 40px;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .toolbar h1 {
+      font-family: 'Source Serif 4', Georgia, serif;
+      font-size: 20px;
+      font-weight: 600;
+      color: #1e293b;
+    }
+    .btn-clear {
+      background: #fff;
+      color: #64748b;
+      border: 1px solid #d1d5db;
+      padding: 6px 14px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn-clear:hover { background: #f1f5f9; color: #334155; }
+
+    /* ── Email list ── */
+    .email-list {
+      background: #fff;
+      border: 1px solid #e2e0db;
+      border-radius: 6px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+    .email-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      padding: 12px 16px;
+      border-bottom: 1px solid #f1f0ed;
+      transition: background 0.1s;
+      cursor: pointer;
+    }
+    .email-row:last-child { border-bottom: none; }
+    .email-row:hover { background: #fefdfb; }
+    .email-row .subject {
+      font-weight: 500;
+      font-size: 14px;
+      color: #1e293b;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .email-row .to-line {
+      font-size: 12px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+    .email-row .to-line .addr {
+      font-family: ui-monospace, 'SF Mono', Monaco, monospace;
+      font-size: 11px;
+      background: #f1f5f9;
+      padding: 0 5px;
+      border-radius: 3px;
+    }
+    .email-row .reply-to-hint {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+    .email-row .time {
+      font-size: 12px;
+      color: #94a3b8;
+      white-space: nowrap;
+      font-family: ui-monospace, 'SF Mono', Monaco, monospace;
+      align-self: start;
+      padding-top: 2px;
+    }
+
+    /* ── Empty state ── */
+    .empty-state {
+      text-align: center;
+      padding: 48px 24px;
+    }
+    .empty-state p {
+      color: #94a3b8;
+      font-size: 14px;
+    }
+    .empty-state .hint {
+      font-size: 12px;
+      margin-top: 8px;
+    }
+
+    @media (max-width: 640px) {
+      .content { padding: 12px; }
+      .email-row { grid-template-columns: 1fr; }
+      .email-row .time { font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="identity-bar">
+    <span class="logo">Robot Letter</span>
+    <span class="env-badge">Dev</span>
+    <span class="count"><%= @emails.size %> email<%= @emails.size == 1 ? '' : 's' %></span>
+  </div>
+
+  <% if flash[:notice] %>
+    <div class="flash flash-notice"><%= flash[:notice] %></div>
+  <% end %>
+
+  <div class="content">
+    <div class="toolbar">
+      <h1>Outbox</h1>
+      <% if @emails.any? %>
+        <form action="<%= dev_email_clear_path %>" method="post" onsubmit="return confirm('Clear all stored emails?')">
+          <input type="hidden" name="_method" value="delete">
+          <input type="hidden" name="authenticity_token" value="<%= form_authenticity_token %>">
+          <button type="submit" class="btn-clear">Clear All</button>
+        </form>
+      <% end %>
+    </div>
+
+    <% if @emails.empty? %>
+      <div class="email-list">
+        <div class="empty-state">
+          <p>No emails yet</p>
+          <p class="hint">Emails sent via ActionMailer are intercepted by Robot Letter and stored locally.</p>
+        </div>
+      </div>
+    <% else %>
+      <div class="email-list">
+        <% @emails.each do |email| %>
+          <a href="<%= dev_email_preview_path(email[:id]) %>" class="email-row">
+            <div>
+              <div class="subject"><%= email[:subject] %></div>
+              <div class="to-line">
+                To: <% Array(email[:to]).each do |addr| %><span class="addr"><%= addr %></span> <% end %>
+              </div>
+              <% if Array(email[:reply_to]).any? %>
+                <div class="reply-to-hint">Reply-To: <%= Array(email[:reply_to]).first %></div>
+              <% end %>
+            </div>
+            <div class="time"><%= Time.parse(email[:sent_at]).strftime("%H:%M:%S") rescue email[:sent_at] %></div>
+          </a>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+</body>
+</html>

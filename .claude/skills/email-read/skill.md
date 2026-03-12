@@ -61,4 +61,4 @@ bin/rails runner "r = UserReply.order(created_at: :desc).first; puts({id: r.id, 
 - Emails are stored as JSON in `tmp/robot_letter/outbound/`
 - Each file has: id, from, to, cc, reply_to, subject, html, text, tags, headers
 - Files are named `{timestamp}_{id}.json` — newest files sort last alphabetically
-- The admin UI at `/admin/robot_letter` shows the same data with HTML preview
+- The dev UI at `/dev/email` shows the same data with HTML preview and reply form

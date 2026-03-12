@@ -187,16 +187,18 @@ Rails.application.routes.draw do
     end
   end
 
-  # Dev-only email preview (no auth, used by OPEN_EMAILS=1)
-  get "dev/email/:id", to: "dev_email#show", as: :dev_email_preview, constraints: ->(_) { Rails.env.local? }
+  # Dev-only email UI (no auth required — browse, preview, reply)
+  constraints ->(_) { Rails.env.local? } do
+    get  "dev/email",            to: "dev_email#index", as: :dev_email_index
+    get  "dev/email/:id",        to: "dev_email#show",  as: :dev_email_preview
+    get  "dev/email/:id/html_body", to: "dev_email#html_body", as: :dev_email_html_body
+    post "dev/email/:id/reply",  to: "dev_email#reply", as: :dev_email_reply
+    delete "dev/email/clear",    to: "dev_email#clear", as: :dev_email_clear
+  end
 
   # Admin panel
   namespace :admin do
     root "dashboard#index"
-    resources :robot_letter, only: [:index, :show] do
-      post :reply, on: :member
-      delete :clear, on: :collection
-    end
     resources :stuck_jobs, only: [:index] do
       post :clear, on: :member
     end
