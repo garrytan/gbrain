@@ -3,6 +3,7 @@ import {
   deriveTabStates,
   suggestActiveTab,
   getNextStep,
+  deriveConversationState,
 } from '../membership_reviewer/OutreachTabBar';
 import type { OutreachDraftByStep, OutreachThreadMessage, ScoreHistoryEntry } from '../membership_reviewer/OutreachTypes';
 
@@ -13,11 +14,13 @@ function makeDraft(step: string, status: string): OutreachDraftByStep {
     id: Math.random() * 10000 | 0,
     step,
     status,
+    subject: null,
+    body: null,
     generated_subject: `Subject for ${step}`,
     generated_body: `Body for ${step}`,
     final_subject: null,
     final_body: null,
-    created_at: new Date().toISOString(),
+    sent_at: null,
   };
 }
 
@@ -206,7 +209,7 @@ describe('score deltas', () => {
   it('attaches score delta from history to correct tab', () => {
     const drafts = [makeDraft('step_1', 'sent')];
     const history: ScoreHistoryEntry[] = [
-      { trigger: 'step_1', score: 55, previous_score: 40, delta: 15, created_at: new Date().toISOString() },
+      { trigger: 'step_1', score: 55, previous_score: 40, delta: 15, scored_at: new Date().toISOString() },
     ];
     const tabs = deriveTabStates(drafts, [], history);
     const step1 = tabs.find(t => t.key === 'step_1');
@@ -308,5 +311,61 @@ describe('getNextStep', () => {
       makeDraft('step_2b', 'sent'), // maps to step 3
     ];
     expect(getNextStep(drafts)).toBe('step_4');
+  });
+});
+
+// ─── deriveConversationState ─────────────────────────────────
+
+describe('deriveConversationState', () => {
+  it('returns "Draft ready" when a draft exists', () => {
+    const drafts = [makeDraft('step_1', 'generated')];
+    const tabs = deriveTabStates(drafts, [], null);
+    const state = deriveConversationState(tabs);
+    expect(state.label).toBe('Draft ready');
+    expect(state.color).toContain('blue');
+  });
+
+  it('returns "Generating..." when generating', () => {
+    const drafts = [makeDraft('step_1', 'generating')];
+    const tabs = deriveTabStates(drafts, [], null);
+    const state = deriveConversationState(tabs);
+    expect(state.label).toBe('Generating...');
+    expect(state.color).toContain('amber');
+  });
+
+  it('returns "Reply received" when reply exists', () => {
+    const drafts = [makeDraft('step_1', 'sent')];
+    const thread = [makeOutbound('step_1', 2), makeInbound(1)];
+    const tabs = deriveTabStates(drafts, thread, null);
+    const state = deriveConversationState(tabs);
+    expect(state.label).toBe('Reply received');
+    expect(state.color).toContain('orange');
+  });
+
+  it('returns "N sent" for sent emails awaiting reply', () => {
+    const drafts = [
+      makeDraft('step_1', 'sent'),
+      makeDraft('step_2', 'sent'),
+    ];
+    const thread = [makeOutbound('step_1', 3), makeOutbound('step_2', 1)];
+    const tabs = deriveTabStates(drafts, thread, null);
+    const state = deriveConversationState(tabs);
+    expect(state.label).toBe('2 sent');
+  });
+
+  it('returns empty label for no outreach', () => {
+    const tabs = deriveTabStates([], [], null);
+    const state = deriveConversationState(tabs);
+    expect(state.label).toBe('');
+  });
+
+  it('prioritizes draft over sent count', () => {
+    const drafts = [
+      makeDraft('step_1', 'sent'),
+      makeDraft('step_2', 'generated'),
+    ];
+    const tabs = deriveTabStates(drafts, [], null);
+    const state = deriveConversationState(tabs);
+    expect(state.label).toBe('Draft ready');
   });
 });
