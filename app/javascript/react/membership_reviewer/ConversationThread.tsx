@@ -1,9 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type { OutreachThreadMessage, ScoreHistoryEntry } from './OutreachTypes';
 
 interface ConversationThreadProps {
   messages: OutreachThreadMessage[];
   scoreHistory?: ScoreHistoryEntry[] | null;
+  onSimulateReply?: (body: string) => void;
+  loadingAction?: string | null;
   children?: React.ReactNode;
 }
 
@@ -40,8 +42,60 @@ function buildScoreDeltaMap(scoreHistory: ScoreHistoryEntry[] | null | undefined
   return map;
 }
 
-export function ConversationThread({ messages, scoreHistory, children }: ConversationThreadProps) {
+/** Dev-only inline simulate reply — appears after outbound emails */
+function SimulateReplyButton({
+  onSimulateReply, loadingAction,
+}: { onSimulateReply: (body: string) => void; loadingAction?: string | null }) {
+  const [showForm, setShowForm] = useState(false);
+  const [body, setBody] = useState('');
+
+  if (!showForm) {
+    return (
+      <button
+        onClick={() => { setShowForm(true); setBody(''); }}
+        disabled={loadingAction === 'simulate_reply'}
+        className="mt-1 px-2 py-0.5 text-[11px] border border-dashed border-orange-300 rounded bg-orange-50 text-orange-600 cursor-pointer"
+      >
+        {loadingAction === 'simulate_reply' ? 'Simulating...' : 'Simulate Reply'}
+      </button>
+    );
+  }
+
+  return (
+    <div className="mt-1 p-2 border border-dashed border-orange-300 rounded bg-orange-50/50">
+      <textarea
+        value={body}
+        onChange={e => setBody(e.target.value)}
+        placeholder="Type a simulated reply from the applicant..."
+        className="w-full p-2 border border-orange-200 rounded text-sm bg-white resize-none min-h-[60px]"
+        autoFocus
+      />
+      <div className="flex gap-1.5 mt-1">
+        <button
+          onClick={() => {
+            onSimulateReply(body || 'Thanks for reaching out! This is a simulated reply.');
+            setShowForm(false);
+            setBody('');
+          }}
+          disabled={loadingAction === 'simulate_reply'}
+          className="px-2 py-0.5 text-xs rounded border-0 bg-orange-500 text-white font-medium cursor-pointer"
+        >
+          Send Simulated Reply
+        </button>
+        <button
+          onClick={() => { setShowForm(false); setBody(''); }}
+          className="px-2 py-0.5 text-xs rounded border border-gray-300 bg-white text-gray-500 cursor-pointer"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ConversationThread({ messages, scoreHistory, onSimulateReply, loadingAction, children }: ConversationThreadProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const isDev = typeof window !== 'undefined' && window.location?.hostname === 'localhost';
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -73,11 +127,9 @@ export function ConversationThread({ messages, scoreHistory, children }: Convers
     <div className="flex flex-col gap-3 py-3">
       {messages.map((msg, i) => (
         <React.Fragment key={`${msg.at}-${i}`}>
-          <div
-            className={`flex ${msg.type === 'outbound' ? 'justify-end' : 'justify-start'}`}
-          >
+          <div>
             <div
-              className={`max-w-[85%] rounded-lg px-3 py-2 text-sm ${
+              className={`rounded-lg px-3 py-2 text-sm ${
                 msg.type === 'outbound'
                   ? 'bg-gray-100 text-gray-800'
                   : 'bg-blue-50 text-gray-800 border border-blue-100'
@@ -101,6 +153,10 @@ export function ConversationThread({ messages, scoreHistory, children }: Convers
               )}
               {/* Body */}
               <div className="whitespace-pre-wrap leading-relaxed">{msg.body}</div>
+              {/* Dev-only: simulate reply after outbound emails */}
+              {msg.type === 'outbound' && isDev && onSimulateReply && (
+                <SimulateReplyButton onSimulateReply={onSimulateReply} loadingAction={loadingAction} />
+              )}
             </div>
           </div>
           {/* Score delta badge after inbound messages */}

@@ -14,6 +14,8 @@ function renderBubble(overrides: Partial<Parameters<typeof ChatDraftBubble>[0]> 
     onEditSubject: vi.fn(),
     onEditBody: vi.fn(),
     onGenerateWithCorrections: vi.fn(),
+    onGenerate: vi.fn(),
+    onSend: vi.fn(),
     loadingAction: null,
     autosaveStatus: 'idle' as const,
   };
@@ -131,6 +133,44 @@ describe('ChatDraftBubble', () => {
       renderBubble({ state: 'reply_received' });
       fireEvent.click(screen.getByText('Add instructions'));
       expect(screen.getByPlaceholderText(/Ask about their housing/)).toBeDefined();
+    });
+  });
+
+  // ── Inline action buttons ──
+  describe('inline action buttons', () => {
+    it('shows Generate button in no_outreach state', () => {
+      renderBubble({ state: 'no_outreach', stepLabel: 'Email 1' });
+      expect(screen.getByText('Generate Email 1')).toBeDefined();
+    });
+
+    it('calls onGenerate when Generate clicked', () => {
+      const onGenerate = vi.fn();
+      renderBubble({ state: 'no_outreach', onGenerate });
+      fireEvent.click(screen.getByText('Generate Email 1'));
+      expect(onGenerate).toHaveBeenCalled();
+    });
+
+    it('shows Send Now and Regenerate in draft_ready state', () => {
+      renderBubble({ state: 'draft_ready' });
+      expect(screen.getByText('Send Now')).toBeDefined();
+      expect(screen.getByText('Regenerate')).toBeDefined();
+    });
+
+    it('calls onSend when Send Now clicked', () => {
+      const onSend = vi.fn();
+      renderBubble({ state: 'draft_ready', onSend });
+      fireEvent.click(screen.getByText('Send Now'));
+      expect(onSend).toHaveBeenCalled();
+    });
+
+    it('shows Follow Up button in awaiting_reply state', () => {
+      renderBubble({ state: 'awaiting_reply' });
+      expect(screen.getByText('Follow Up')).toBeDefined();
+    });
+
+    it('shows Generate button in reply_received state', () => {
+      renderBubble({ state: 'reply_received', stepLabel: 'Email 3' });
+      expect(screen.getByText('Generate Email 3')).toBeDefined();
     });
   });
 

@@ -27,6 +27,8 @@ interface ChatDraftBubbleProps {
   onEditSubject: (val: string) => void;
   onEditBody: (val: string) => void;
   onGenerateWithCorrections: (corrections: string) => void;
+  onGenerate: () => void;
+  onSend: () => void;
   onSimulateReply?: (body: string) => void;
   loadingAction: string | null;
   autosaveStatus: 'idle' | 'saving' | 'saved';
@@ -138,20 +140,25 @@ function SimulateReplyInline({
 export function ChatDraftBubble({
   state, stepLabel: label, lastSentAt,
   editSubject, editBody, onEditSubject, onEditBody,
-  onGenerateWithCorrections, onSimulateReply,
+  onGenerateWithCorrections, onGenerate, onSend, onSimulateReply,
   loadingAction, autosaveStatus,
 }: ChatDraftBubbleProps) {
   const [showInstructions, setShowInstructions] = useState(false);
   const [generatingElapsed, setGeneratingElapsed] = useState(0);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
 
+  // Treat as generating when the generate action is in-flight, even if backend
+  // hasn't updated the draft status yet. This gives instant visual feedback.
+  const effectiveState = (loadingAction === 'generate_outreach' && state !== 'generating')
+    ? 'generating' : state;
+
   // Elapsed timer for generating state
   useEffect(() => {
-    if (state !== 'generating') { setGeneratingElapsed(0); return; }
+    if (effectiveState !== 'generating') { setGeneratingElapsed(0); return; }
     setGeneratingElapsed(0);
     const timer = window.setInterval(() => setGeneratingElapsed(prev => prev + 1), 1000);
     return () => clearInterval(timer);
-  }, [state]);
+  }, [effectiveState]);
 
   // Auto-resize body textarea
   useEffect(() => {
@@ -164,19 +171,29 @@ export function ChatDraftBubble({
   const isDev = typeof window !== 'undefined' && window.location?.hostname === 'localhost';
 
   // ── NO_OUTREACH ──
-  if (state === 'no_outreach') {
+  if (effectiveState === 'no_outreach') {
     return (
-      <div className="flex justify-end" data-testid="chat-draft-bubble">
-        <div className="max-w-[85%] rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
+      <div data-testid="chat-draft-bubble">
+        <div className="rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
           <div className="text-sm text-gray-500">Ready to start outreach</div>
-          {!showInstructions ? (
+          <div className="flex items-center gap-2 mt-2">
             <button
-              onClick={() => setShowInstructions(true)}
-              className="mt-1.5 text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
+              onClick={onGenerate}
+              disabled={!!loadingAction}
+              className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-blue-600 cursor-pointer"
             >
-              Add instructions
+              {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${label}`}
             </button>
-          ) : (
+            {!showInstructions && (
+              <button
+                onClick={() => setShowInstructions(true)}
+                className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
+              >
+                Add instructions
+              </button>
+            )}
+          </div>
+          {showInstructions && (
             <CorrectionsArea onSubmit={onGenerateWithCorrections} loadingAction={loadingAction} />
           )}
         </div>
@@ -185,10 +202,10 @@ export function ChatDraftBubble({
   }
 
   // ── GENERATING ──
-  if (state === 'generating') {
+  if (effectiveState === 'generating') {
     return (
-      <div className="flex justify-end" data-testid="chat-draft-bubble">
-        <div className="max-w-[85%] rounded-lg px-3 py-3 border-2 border-amber-300 bg-amber-50/30">
+      <div data-testid="chat-draft-bubble">
+        <div className="rounded-lg px-3 py-3 border-2 border-amber-300 bg-amber-50/30">
           <div className="flex items-center gap-2">
             <div className="w-4 h-4 border-2 border-gray-200 border-t-amber-600 rounded-full animate-spin" />
             <span className="text-sm text-amber-700">Generating {label}...</span>
@@ -202,10 +219,10 @@ export function ChatDraftBubble({
   }
 
   // ── DRAFT_READY ──
-  if (state === 'draft_ready') {
+  if (effectiveState === 'draft_ready') {
     return (
-      <div className="flex justify-end" data-testid="chat-draft-bubble">
-        <div className="max-w-[85%] rounded-lg px-3 py-3 border-2 border-dashed border-blue-300 bg-blue-50/30">
+      <div data-testid="chat-draft-bubble">
+        <div className="rounded-lg px-3 py-3 border-2 border-dashed border-blue-300 bg-blue-50/30">
           <div className="flex items-center gap-2 mb-2">
             <span className="bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase">
               Draft: {label}
@@ -233,15 +250,32 @@ export function ChatDraftBubble({
               className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm bg-white resize-none leading-relaxed min-h-[120px]"
             />
           </div>
-          {!showInstructions ? (
+          <div className="flex items-center gap-2 mt-2">
             <button
-              onClick={() => setShowInstructions(true)}
-              className="mt-1.5 text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
-              title="Regenerate with corrections (c)"
+              onClick={onSend}
+              disabled={!!loadingAction}
+              className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-emerald-600 cursor-pointer"
             >
-              Corrections
+              {loadingAction === 'send_outreach' ? 'Sending...' : 'Send Now'}
             </button>
-          ) : (
+            <button
+              onClick={onGenerate}
+              disabled={!!loadingAction}
+              className="px-3 py-1.5 text-xs rounded border border-gray-300 bg-white font-medium cursor-pointer"
+            >
+              {loadingAction === 'generate_outreach' ? 'Regenerating...' : 'Regenerate'}
+            </button>
+            {!showInstructions && (
+              <button
+                onClick={() => setShowInstructions(true)}
+                className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
+                title="Regenerate with corrections (c)"
+              >
+                Corrections
+              </button>
+            )}
+          </div>
+          {showInstructions && (
             <CorrectionsArea onSubmit={onGenerateWithCorrections} loadingAction={loadingAction} />
           )}
         </div>
@@ -250,15 +284,24 @@ export function ChatDraftBubble({
   }
 
   // ── AWAITING_REPLY ──
-  if (state === 'awaiting_reply') {
+  if (effectiveState === 'awaiting_reply') {
     const staleThreshold = 3 * 24 * 60 * 60 * 1000; // 3 days
     const isStale = lastSentAt && (Date.now() - new Date(lastSentAt).getTime()) > staleThreshold;
 
     return (
-      <div className="flex justify-end" data-testid="chat-draft-bubble">
-        <div className="max-w-[85%] rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
+      <div data-testid="chat-draft-bubble">
+        <div className="rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
           <div className={`text-sm ${isStale ? 'text-amber-600' : 'text-gray-500'}`}>
             Awaiting reply{lastSentAt && ` \u00B7 ${timeAgo(lastSentAt)}`}
+          </div>
+          <div className="flex items-center gap-2 mt-2">
+            <button
+              onClick={onGenerate}
+              disabled={!!loadingAction}
+              className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-blue-600 cursor-pointer"
+            >
+              {loadingAction === 'generate_outreach' ? 'Generating...' : 'Follow Up'}
+            </button>
           </div>
           {isDev && onSimulateReply && (
             <SimulateReplyInline onSimulateReply={onSimulateReply} loadingAction={loadingAction} />
@@ -270,17 +313,27 @@ export function ChatDraftBubble({
 
   // ── REPLY_RECEIVED ──
   return (
-    <div className="flex justify-end" data-testid="chat-draft-bubble">
-      <div className="max-w-[85%] rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
+    <div data-testid="chat-draft-bubble">
+      <div className="rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
         <div className="text-sm text-gray-500">New reply received</div>
-        {!showInstructions ? (
+        <div className="flex items-center gap-2 mt-2">
           <button
-            onClick={() => setShowInstructions(true)}
-            className="mt-1.5 text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
+            onClick={onGenerate}
+            disabled={!!loadingAction}
+            className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-blue-600 cursor-pointer"
           >
-            Add instructions
+            {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${label}`}
           </button>
-        ) : (
+          {!showInstructions && (
+            <button
+              onClick={() => setShowInstructions(true)}
+              className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
+            >
+              Add instructions
+            </button>
+          )}
+        </div>
+        {showInstructions && (
           <CorrectionsArea onSubmit={onGenerateWithCorrections} loadingAction={loadingAction} />
         )}
       </div>
