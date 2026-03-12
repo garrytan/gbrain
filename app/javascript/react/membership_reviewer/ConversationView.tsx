@@ -71,10 +71,12 @@ interface ConversationViewProps {
   onReject: () => void;
   onUnreject: () => void;
   onSwitchToDecision: () => void;
+  onRetryDecisionEmail: (step: string) => void;
   loadingAction: string | null;
   processing?: boolean;
   isMobile: boolean;
   isRejected: boolean;
+  isApproved: boolean;
   activeOutreachDraft: OutreachDraftByStep | null;
 }
 
@@ -101,14 +103,19 @@ export function ConversationView({
   activeOutreachStep, activeTabState,
   editSubject, editBody, onEditSubject, onEditBody, autosaveStatus,
   onGenerateOutreach, onSendOutreach, onSimulateReply,
-  onReject, onUnreject, onSwitchToDecision,
-  loadingAction, processing, isMobile, isRejected,
+  onReject, onUnreject, onSwitchToDecision, onRetryDecisionEmail,
+  loadingAction, processing, isMobile, isRejected, isApproved,
   activeOutreachDraft,
 }: ConversationViewProps) {
   const chatDraftState = TAB_STATE_TO_DRAFT_STATE[activeTabState] || 'no_outreach';
   const stepLabel = stepToLabel(activeOutreachStep);
   const lastSentAt = findLastSentAt(drafts);
   const btnSize = isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]';
+
+  // Detect failed accept/reject email for retry UI
+  const failedDecisionEmail = drafts.find(
+    d => (d.step === 'accept' || d.step === 'reject') && d.status === 'failed'
+  );
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -138,6 +145,17 @@ export function ConversationView({
 
       {/* Action bar */}
       <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
+        {/* Failed decision email retry */}
+        {failedDecisionEmail && (
+          <button
+            onClick={() => onRetryDecisionEmail(failedDecisionEmail.step!)}
+            disabled={!!loadingAction}
+            className={`${btnSize} rounded border-0 text-white font-medium bg-amber-600 ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+          >
+            {loadingAction === 'generate_outreach' ? 'Retrying...' : `Retry ${failedDecisionEmail.step === 'accept' ? 'Accept' : 'Reject'} Email`}
+          </button>
+        )}
+
         {isRejected ? (
           <button
             onClick={onUnreject}

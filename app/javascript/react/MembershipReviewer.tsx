@@ -850,6 +850,31 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
   }, [current, loadingAction, activeOutreachStep, reviewUrl, detailUrl, csrfToken]);
 
+  // Retry a failed accept/reject email generation
+  const handleRetryDecisionEmail = useCallback(async (step: string) => {
+    if (!current || loadingAction) return;
+    setLoadingAction('generate_outreach');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${current.id}/generate_outreach.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ step }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Error retrying email');
+        return;
+      }
+      showToast(`Retrying ${step} email...`);
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+    } catch {
+      showToast('Error retrying email');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [current, loadingAction, reviewUrl, detailUrl, csrfToken]);
+
   const handleSendOutreach = useCallback(async () => {
     if (!current || !activeOutreachDraft || loadingAction) return;
     if (activeOutreachDraft.status !== 'generated') {
@@ -1374,10 +1399,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                       onReject={handleReject}
                       onUnreject={handleUnreject}
                       onSwitchToDecision={() => handleOutreachTabChange('decision')}
+                      onRetryDecisionEmail={handleRetryDecisionEmail}
                       loadingAction={loadingAction}
                       processing={simulateProcessing}
                       isMobile={isMobile}
                       isRejected={current?.status === 'rejected'}
+                      isApproved={current?.status === 'approved'}
                       activeOutreachDraft={activeOutreachDraft}
                     />
                   )}
