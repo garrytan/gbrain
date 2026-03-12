@@ -33,8 +33,8 @@ class AutoDraftJob < ApplicationJob
     email = OutreachEmailGenerator.new(user, step: next_step).generate!
     Rails.logger.info "[AutoDraftJob] Auto-generated #{next_step} draft for user #{user_id}"
 
-    # Broadcast to admin UI via ActionCable
-    if defined?(MembershipOutreachChannel)
+    # Broadcast to admin UI via ActionCable (only on successful generation)
+    if email&.status == "generated" && defined?(MembershipOutreachChannel)
       MembershipOutreachChannel.broadcast_to(
         membership,
         { type: "draft_ready", step: next_step, email_id: email.id }
