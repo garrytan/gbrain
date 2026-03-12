@@ -166,6 +166,35 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Behavioral signal extraction
+  # ─────────────────────────────────────────────────────────
+
+  test "extracts hostile behavior from abusive text" do
+    mock_response = {
+      content: '[{"content":"Used profanity directed at Garry","category":"behavior","confidence":85}]'
+    }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    result = MemoryExtractionService.extract(
+      text: "Ok well fuck you very much too.",
+      context: "outreach reply",
+      sender_name: "Foreland James"
+    )
+
+    assert_equal 1, result.size
+    assert_equal "behavior", result.first["category"]
+    assert_equal "Used profanity directed at Garry", result.first["content"]
+  end
+
+  test "system prompt includes behavioral signal extraction instruction" do
+    AnthropicAdapter.any_instance.expects(:chat).with(
+      has_entries(system: includes("hostile"))
+    ).returns(content: "[]")
+
+    MemoryExtractionService.extract(text: "test", context: "comment")
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Error handling
   # ─────────────────────────────────────────────────────────
 

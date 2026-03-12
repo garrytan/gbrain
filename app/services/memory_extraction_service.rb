@@ -62,6 +62,9 @@ class MemoryExtractionService
       - "confidence": 40-90 (how confident you are this is a real preference)
 
       Only extract clear, specific facts. Skip generic pleasantries.
+      However, DO extract hostile, abusive, dismissive, or threatening behavior using category "behavior".
+      Examples: profanity directed at the sender, refusal to engage, threats, insults.
+      These behavioral signals are important for applicant screening.
       If there's nothing substantial to extract, return an empty array [].
     SYSTEM
   end
