@@ -326,7 +326,6 @@ Rails.application.routes.draw do
         post :generate_outreach
         post :send_outreach
         post :decide
-        post :send_ping
         post :simulate_reply
       end
     end
