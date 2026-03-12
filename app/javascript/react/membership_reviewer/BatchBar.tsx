@@ -10,10 +10,8 @@ interface BatchBarProps {
   sentCount: number;
   ungeneratedCount: number;
   failedCount: number;
-  allCount: number;
   loadingAction: string | null;
   onBatchGenerate: () => void;
-  onBatchRegenerate: () => void;
   onRetryStuckSending: () => void;
   onSendQueued: () => void;
   onRetryFailed: () => void;
@@ -22,8 +20,8 @@ interface BatchBarProps {
 
 export function BatchBar({
   isMobile, approvedCount, skippedCount, bouncedCount, toReviewCount,
-  sendingCount, sentCount, ungeneratedCount, failedCount, allCount,
-  loadingAction, onBatchGenerate, onBatchRegenerate, onRetryStuckSending,
+  sendingCount, sentCount, ungeneratedCount, failedCount,
+  loadingAction, onBatchGenerate, onRetryStuckSending,
   onSendQueued, onRetryFailed, onBatchGenerateOutreach,
 }: BatchBarProps) {
   const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
@@ -44,13 +42,6 @@ export function BatchBar({
             {loadingAction === 'batch_generate' ? 'Generating...' : `Generate (${ungeneratedCount})`}
           </button>
         )}
-        <button
-          onClick={onBatchRegenerate}
-          disabled={!!loadingAction}
-          className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_regenerate' ? 'opacity-60' : ''}`}
-        >
-          {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regen All (${allCount})`}
-        </button>
         {sendingCount > 0 && (
           <button
             onClick={onRetryStuckSending}

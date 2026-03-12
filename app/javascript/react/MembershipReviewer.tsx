@@ -9,7 +9,7 @@ import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import { UserContextPanel } from './shared/UserContextPanel';
 import { useInFlightActions } from './shared/useInFlightActions';
-import { OutreachTabBar, deriveTabStates, suggestActiveTab } from './membership_reviewer/OutreachTabBar';
+import { OutreachTabBar, deriveTabStates, suggestActiveTab, getNextStep } from './membership_reviewer/OutreachTabBar';
 import type { TabKey } from './membership_reviewer/OutreachTabBar';
 import { OutreachResponsePane } from './membership_reviewer/OutreachResponsePane';
 import { ConversationView } from './membership_reviewer/ConversationView';
@@ -819,25 +819,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
   }, [loadingAction, ungeneratedCount, reviewUrl, csrfToken, refreshList]);
 
-  const handleBatchRegenerate = useCallback(async () => {
-    if (loadingAction) return;
-    const total = counts.all || 0;
-    if (!confirm(`Regenerate ALL ${total} welcome emails? This will replace any existing drafts.`)) return;
-    setLoadingAction('batch_regenerate');
-    try {
-      const url = reviewUrl.replace('/review.json', '/batch_regenerate_welcome.json');
-      const res = await apiFetch(url, csrfToken, { method: 'POST' });
-      const data = await res.json();
-      showToast(`Queued ${data.queued} welcome emails`);
-      refreshList();
-      setEditSubject('');
-      setEditBody('');
-    } catch {
-      showToast('Error starting batch regenerate');
-    } finally {
-      setLoadingAction(null);
-    }
-  }, [loadingAction, counts.all, reviewUrl, csrfToken, refreshList]);
+
 
   // ─── Outreach handlers ──────────────────────────────────────
 
@@ -923,25 +905,25 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       if (freshData) {
         setDetail(freshData);
 
-        // Re-derive tabs from fresh data and auto-switch to the "next" tab
-        const newTabs = deriveTabStates(
-          freshData.outreach?.drafts || [],
-          freshData.outreach?.conversation_thread || [],
-          freshData.outreach?.score_history,
+        // Stay on conversation tab — suggestActiveTab will re-derive the right step
+        setActiveOutreachTab('conversation');
+
+        // Auto-regenerate: if there's an unsent draft, it's now stale (was written
+        // before the reply). Regenerate the SAME step so the new draft accounts for
+        // the reply. Otherwise generate the next step.
+        const freshDrafts = freshData.outreach?.drafts || [];
+        const unsentDraft = freshDrafts.find((d: OutreachDraftByStep) =>
+          d.status === 'generated' || d.status === 'generating'
         );
-        const nextTab = newTabs.find(t => t.key === 'next');
-        const nextStep = nextTab?.generatesStep || null;
-        if (nextTab && nextTab.state !== 'disabled' && nextStep) {
-          setActiveOutreachTab('next');
+        const stepToGenerate = unsentDraft ? unsentDraft.step : getNextStep(freshDrafts);
+        if (stepToGenerate) {
           setEditSubject('');
           setEditBody('');
-
-          // Auto-trigger generation of the next step
           const genUrl = reviewUrl.replace('/review.json', `/${current.id}/generate_outreach.json`);
-          showToast(`Generating ${nextStep.replace('_', ' ')}...`);
+          showToast(`Generating ${stepToGenerate.replace('_', ' ')}...`);
           apiFetch(genUrl, csrfToken, {
             method: 'POST',
-            body: JSON.stringify({ step: nextStep }),
+            body: JSON.stringify({ step: stepToGenerate }),
           }).then(async (res) => {
             if (res.ok) {
               // Refetch to pick up generating status (triggers draft polling useEffect)
@@ -949,10 +931,6 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
               if (genData) setDetail(genData);
             }
           }).catch(() => {});
-        } else {
-          // No next tab available — suggest best tab from fresh data
-          const suggested = suggestActiveTab(newTabs);
-          setActiveOutreachTab(suggested);
         }
 
         // Start polling for async job results (extracted_profile_data, memories, score_history, screening)
@@ -1261,25 +1239,24 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {current ? (
             <>
-              <BatchBar
-                isMobile={isMobile}
-                approvedCount={approvedCount}
-                skippedCount={skippedCount}
-                bouncedCount={bouncedCount}
-                toReviewCount={toReviewCount}
-                sendingCount={sendingCount}
-                sentCount={sentCount}
-                ungeneratedCount={ungeneratedCount}
-                failedCount={failedCount}
-                allCount={counts.all || 0}
-                loadingAction={loadingAction}
-                onBatchGenerate={handleBatchGenerate}
-                onBatchRegenerate={handleBatchRegenerate}
-                onRetryStuckSending={handleRetryStuckSending}
-                onSendQueued={handleSendQueued}
-                onRetryFailed={handleRetryFailed}
-                onBatchGenerateOutreach={isV2 ? handleBatchGenerateOutreach : undefined}
-              />
+              {!isV2 && (
+                <BatchBar
+                  isMobile={isMobile}
+                  approvedCount={approvedCount}
+                  skippedCount={skippedCount}
+                  bouncedCount={bouncedCount}
+                  toReviewCount={toReviewCount}
+                  sendingCount={sendingCount}
+                  sentCount={sentCount}
+                  ungeneratedCount={ungeneratedCount}
+                  failedCount={failedCount}
+                  loadingAction={loadingAction}
+                  onBatchGenerate={handleBatchGenerate}
+                  onRetryStuckSending={handleRetryStuckSending}
+                  onSendQueued={handleSendQueued}
+                  onRetryFailed={handleRetryFailed}
+                />
+              )}
 
               {isV2 ? (
                 <>
@@ -1382,14 +1359,11 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                       onGenerateOutreach={handleGenerateOutreach}
                       onSendOutreach={handleSendOutreach}
                       onSimulateReply={handleSimulateReply}
-                      onSkipOrUnskip={handleSkipOrUnskip}
                       onReject={handleReject}
                       onUnreject={handleUnreject}
                       onSwitchToDecision={() => handleOutreachTabChange('decision')}
                       loadingAction={loadingAction}
                       isMobile={isMobile}
-                      canSkip={canSkip}
-                      canUnskip={canUnskip}
                       isRejected={current?.status === 'rejected'}
                       activeOutreachDraft={activeOutreachDraft}
                     />

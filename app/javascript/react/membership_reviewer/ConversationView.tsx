@@ -68,14 +68,11 @@ interface ConversationViewProps {
   onGenerateOutreach: (corrections?: string) => void;
   onSendOutreach: () => void;
   onSimulateReply: (body: string) => void;
-  onSkipOrUnskip: () => void;
   onReject: () => void;
   onUnreject: () => void;
   onSwitchToDecision: () => void;
   loadingAction: string | null;
   isMobile: boolean;
-  canSkip: boolean;
-  canUnskip: boolean;
   isRejected: boolean;
   activeOutreachDraft: OutreachDraftByStep | null;
 }
@@ -103,8 +100,8 @@ export function ConversationView({
   activeOutreachStep, activeTabState,
   editSubject, editBody, onEditSubject, onEditBody, autosaveStatus,
   onGenerateOutreach, onSendOutreach, onSimulateReply,
-  onSkipOrUnskip, onReject, onUnreject, onSwitchToDecision,
-  loadingAction, isMobile, canSkip, canUnskip, isRejected,
+  onReject, onUnreject, onSwitchToDecision,
+  loadingAction, isMobile, isRejected,
   activeOutreachDraft,
 }: ConversationViewProps) {
   const chatDraftState = TAB_STATE_TO_DRAFT_STATE[activeTabState] || 'no_outreach';
@@ -119,7 +116,7 @@ export function ConversationView({
 
       {/* Conversation thread + draft bubble */}
       <div className="flex-1 overflow-y-auto px-3">
-        <ConversationThread messages={thread} scoreHistory={scoreHistory}>
+        <ConversationThread messages={thread} scoreHistory={scoreHistory} onSimulateReply={onSimulateReply} loadingAction={loadingAction}>
           <ChatDraftBubble
             state={chatDraftState}
             stepLabel={stepLabel}
@@ -129,6 +126,8 @@ export function ConversationView({
             onEditSubject={onEditSubject}
             onEditBody={onEditBody}
             onGenerateWithCorrections={(corrections) => onGenerateOutreach(corrections || undefined)}
+            onGenerate={() => onGenerateOutreach()}
+            onSend={onSendOutreach}
             onSimulateReply={onSimulateReply}
             loadingAction={loadingAction}
             autosaveStatus={autosaveStatus}
@@ -148,68 +147,6 @@ export function ConversationView({
           </button>
         ) : (
           <>
-            {/* Primary action: changes per state */}
-            {chatDraftState === 'no_outreach' && (
-              <button
-                onClick={() => onGenerateOutreach()}
-                disabled={!!loadingAction}
-                className={`${btnSize} rounded border-0 font-medium text-white bg-blue-600 ${loadingAction ? 'cursor-default opacity-60' : 'cursor-pointer'}`}
-              >
-                {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${stepLabel}`}
-              </button>
-            )}
-
-            {chatDraftState === 'draft_ready' && (
-              <button
-                onClick={onSendOutreach}
-                disabled={!!loadingAction}
-                className={`${btnSize} rounded border-0 font-medium text-white bg-emerald-600 ${loadingAction ? 'cursor-default opacity-60' : 'cursor-pointer'}`}
-              >
-                {loadingAction === 'send_outreach' ? 'Sending...' : 'Send Now'}
-              </button>
-            )}
-
-            {chatDraftState === 'awaiting_reply' && (
-              <button
-                onClick={() => onGenerateOutreach()}
-                disabled={!!loadingAction}
-                className={`${btnSize} rounded border-0 font-medium text-white bg-blue-600 ${loadingAction ? 'cursor-default opacity-60' : 'cursor-pointer'}`}
-              >
-                {loadingAction === 'generate_outreach' ? 'Generating...' : 'Follow Up'}
-              </button>
-            )}
-
-            {chatDraftState === 'reply_received' && (
-              <button
-                onClick={() => onGenerateOutreach()}
-                disabled={!!loadingAction}
-                className={`${btnSize} rounded border-0 font-medium text-white bg-blue-600 ${loadingAction ? 'cursor-default opacity-60' : 'cursor-pointer'}`}
-              >
-                {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${stepLabel}`}
-              </button>
-            )}
-
-            {/* Regenerate (if draft exists and not sent) */}
-            {activeOutreachDraft && activeOutreachDraft.status !== 'sent' && activeOutreachDraft.status !== 'sending' && chatDraftState === 'draft_ready' && (
-              <button
-                onClick={() => onGenerateOutreach()}
-                disabled={!!loadingAction}
-                className={`${btnSize} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-              >
-                {loadingAction === 'generate_outreach' ? 'Regenerating...' : 'Regenerate'}
-              </button>
-            )}
-
-            {/* Skip */}
-            <button
-              onClick={onSkipOrUnskip}
-              disabled={(!canSkip && !canUnskip) || !!loadingAction}
-              className={`${btnSize} border border-gray-300 rounded bg-white font-medium`}
-              style={{ cursor: (!canSkip && !canUnskip) || loadingAction ? 'default' : 'pointer', opacity: (!canSkip && !canUnskip) ? 0.4 : 1 }}
-            >
-              {membership.skipped_at ? `${isMobile ? '' : '[x] '}Unskip` : `${isMobile ? '' : '[x] '}Skip`}
-            </button>
-
             {/* Reject */}
             <button
               onClick={onReject}
