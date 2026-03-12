@@ -7,7 +7,9 @@
 #   3. Enrich profile_snapshot with conversation data (pessimistic lock)
 #   4. Call ApplicantScreeningService#rescore!
 #   5. Append to score_history for sparkline
-#   6. Chain ConversationIntelligenceJob if defined
+#
+# Note: ConversationIntelligenceJob chaining is handled by OutreachRescorerJob,
+# NOT here — so the chain runs even when rescore! returns early (no screening).
 #
 # Usage:
 #   OutreachRescorer.new(user).rescore!
@@ -31,9 +33,6 @@ class OutreachRescorer
     @screening.reload
 
     append_score_history(old_score, @screening.affinity_score, last_outbound_step)
-
-    # Chain conversation intelligence extraction
-    ConversationIntelligenceJob.perform_later(@user.id) if defined?(ConversationIntelligenceJob)
 
     Rails.logger.info("[OutreachRescorer] User #{@user.id}: #{old_score} → #{@screening.affinity_score}")
     @screening

@@ -292,6 +292,23 @@ class V2ConversationalOnboardingTest < ActionDispatch::IntegrationTest
     assert_equal "generated", step_2_emails.first.status, "Auto-draft should be generated, not sent"
   end
 
+  test "simulate_reply chains to auto-draft even without screening" do
+    user = create_v2_applicant(name: "No Screen Draft", email: "noscreendraft@example.com")
+    membership = user.membership
+    # No screening created — this is the scenario where the chain previously broke
+
+    email = generate_and_send_outreach(membership)
+
+    assert_difference "UserReply.count", 1 do
+      simulate_reply_for(membership, body: "Housing is broken, I want to help fix it")
+    end
+
+    # Auto-draft should still be generated despite no screening
+    step_2 = user.user_emails.outreach.where(outreach_step: "step_2").last
+    assert_not_nil step_2, "Auto-draft should be generated even without screening"
+    assert_equal "generated", step_2.status
+  end
+
   test "simulate_reply requires a sent outreach email" do
     user = create_v2_applicant(name: "No Sent", email: "nosent@example.com")
     membership = user.membership
