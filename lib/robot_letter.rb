@@ -79,6 +79,7 @@ module RobotLetter
 
     # Fetch a stored inbound email. Called by the shim replacing Receiving.get.
     def fetch_inbound(email_id)
+      return nil unless email_id.to_s.match?(/\Arl_inbound_[0-9a-f]+\z/)
       path = inbound_dir.join("#{email_id}.json")
       return nil unless path.exist?
 
@@ -94,6 +95,7 @@ module RobotLetter
 
     # Find a single outbound email by its rl_xxx ID.
     def find_outbound(id)
+      return nil unless id.to_s.match?(/\Arl_[0-9a-f]+\z/)
       ensure_dir(outbound_dir)
       pattern = outbound_dir.join("*_#{id}.json")
       file = Dir.glob(pattern).first
