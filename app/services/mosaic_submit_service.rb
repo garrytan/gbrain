@@ -23,7 +23,7 @@ class MosaicSubmitService
     video_urls = collect_video_urls
     raise "No video URLs to submit" if video_urls.empty?
 
-    agent_id = credentials(:default_agent_id)
+    agent_id = mosaic_config(:default_agent_id)
     callback_url = build_callback_url
 
     update_params = build_update_params
@@ -84,7 +84,7 @@ class MosaicSubmitService
     params = {}
 
     # Clips tile (always runs)
-    clips_node_id = credentials(:clips_node_id)
+    clips_node_id = mosaic_config(:clips_node_id)
     if clips_node_id
       params[clips_node_id] = {
         prompt: video_gen.script_prompt,
@@ -95,7 +95,7 @@ class MosaicSubmitService
 
     # Rough Cut tile (only if enabled)
     if video_gen.use_rough_cut
-      rough_cut_node_id = credentials(:rough_cut_node_id)
+      rough_cut_node_id = mosaic_config(:rough_cut_node_id)
       if rough_cut_node_id
         params[rough_cut_node_id] = {
           prompt: script["rough_cut_prompt"] || script[:rough_cut_prompt] || video_gen.script_prompt,
@@ -106,7 +106,7 @@ class MosaicSubmitService
 
     # Captions tile (only if enabled)
     if video_gen.use_captions
-      captions_node_id = credentials(:captions_node_id)
+      captions_node_id = mosaic_config(:captions_node_id)
       params[captions_node_id] = {} if captions_node_id
     end
 
@@ -115,12 +115,12 @@ class MosaicSubmitService
 
   def build_ignore_nodes
     nodes = []
-    nodes << credentials(:rough_cut_node_id) unless video_gen.use_rough_cut
-    nodes << credentials(:captions_node_id) unless video_gen.use_captions
+    nodes << mosaic_config(:rough_cut_node_id) unless video_gen.use_rough_cut
+    nodes << mosaic_config(:captions_node_id) unless video_gen.use_captions
     nodes.compact
   end
 
-  def credentials(key)
-    Rails.application.credentials.dig(:mosaic, key)
+  def mosaic_config(key)
+    AppConstants.mosaic[key]
   end
 end

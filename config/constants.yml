@@ -305,6 +305,22 @@ default: &default
     max_prompt_tokens: 160000
     min_publish_date: "2026-01-01"
 
+  # ===========================================================================
+  # MOSAIC - Video editing API agent and node configuration
+  # ===========================================================================
+  # Used by: MosaicSubmitService
+  #
+  # default_agent_id: UUID of the Mosaic agent (from editor URL)
+  # clips_node_id: Clips tile node ID (from tile API info panel)
+  # rough_cut_node_id: Rough Cut tile node ID
+  # captions_node_id: Captions tile node ID
+  #
+  mosaic:
+    default_agent_id: "ea30dffb-4458-4ca5-9f25-a988b3567cd0"
+    clips_node_id: "8e9d9630-f6aa-4106-a5c3-bb90f1e2680f"
+    rough_cut_node_id: "07a7297a-1b2e-4df2-a425-d8e8cb2fd045"
+    captions_node_id: "b7466107-0375-4ad8-a609-eff4b4629ad2"
+
 staging:
   <<: *default
   site:

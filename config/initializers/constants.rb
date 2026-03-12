@@ -178,4 +178,9 @@ module AppConstants
   def self.overall_timeout_minutes
     post_generation[:overall_timeout_minutes]
   end
+
+  # Mosaic video editing API
+  def self.mosaic
+    CONFIG[:mosaic]
+  end
 end
