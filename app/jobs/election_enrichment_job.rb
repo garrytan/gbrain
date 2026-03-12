@@ -41,6 +41,7 @@ class ElectionEnrichmentJob < ApplicationJob
     candidacies = verified_candidacies_missing_bios
     results = { enriched: 0, failed: 0, skipped: 0 }
 
+    update_enrichment_counters(total: candidacies.size, completed: 0)
     log "Generating bios for #{candidacies.size} candidates..."
 
     candidacies.each_with_index do |candidacy, i|
@@ -81,6 +82,8 @@ class ElectionEnrichmentJob < ApplicationJob
       results[:failed] += 1
       log "    ✗ #{e.class}: #{e.message}"
       Rails.logger.warn("[ElectionEnrichmentJob] Failed to enrich bio for #{candidacy.person.name}: #{e.message}")
+    ensure
+      increment_enrichment_counter
     end
 
     summary = "Bios: #{results[:enriched]} enriched, #{results[:failed]} failed, #{results[:skipped]} skipped"
@@ -156,6 +159,16 @@ class ElectionEnrichmentJob < ApplicationJob
     updates = { enrichment_progress: message }
     updates[:enrichment_status] = status if status
     @election.update_columns(updates)
+  end
+
+  def update_enrichment_counters(total:, completed:)
+    return unless @election
+    @election.update_columns(candidates_enrichment_total: total, candidates_enriched: completed)
+  end
+
+  def increment_enrichment_counter
+    return unless @election
+    Election.where(id: @election.id).update_all("candidates_enriched = candidates_enriched + 1")
   end
 
   def enrich_from_vote_smart(candidacy, vote_smart_id)

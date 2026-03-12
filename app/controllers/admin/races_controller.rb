@@ -34,11 +34,16 @@ class Admin::RacesController < Admin::BaseController
 
     respond_to do |format|
       format.turbo_stream do
+        races = @election.races.verified.includes(candidacies: :person).order(:name)
+        ballot_measures = @election.ballot_measures.verified.by_identifier
         render turbo_stream: [
           turbo_stream.remove("pending_race_#{@race.id}"),
           turbo_stream.append("verified_races",
             partial: "admin/elections/race_card",
-            locals: { race: @race, election: @election })
+            locals: { race: @race, election: @election }),
+          turbo_stream.update("enrichment-actions",
+            partial: "admin/elections/enrichment_buttons",
+            locals: { election: @election, races: races, ballot_measures: ballot_measures })
         ]
       end
       format.html { redirect_to admin_election_path(@election), notice: "Approved race: #{@race}." }

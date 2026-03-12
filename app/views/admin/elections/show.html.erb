@@ -61,25 +61,8 @@
         <%= @election.date.strftime("%B %-d, %Y") %>
       </p>
     </div>
-    <div style="display: flex; gap: 8px; flex-shrink: 0;">
-      <% missing_bio_count = @races.flat_map(&:candidacies).count { |c| (c.bio.presence || c.person.bio).blank? } %>
-      <% if missing_bio_count > 0 %>
-        <%= button_to "Generate Missing Bios (#{missing_bio_count})",
-              generate_all_bios_admin_election_path(@election),
-              method: :post,
-              class: "btn btn-primary",
-              style: "font-size: 12px; padding: 4px 12px;",
-              data: { turbo_submits_with: "Generating bios...", turbo_confirm: "Generate bios for #{missing_bio_count} candidates? This runs in the background." } %>
-      <% end %>
-      <% missing_summary_count = @ballot_measures.count { |m| m.plain_english_summary.blank? } %>
-      <% if missing_summary_count > 0 %>
-        <%= button_to "Generate Missing Summaries (#{missing_summary_count})",
-              generate_all_summaries_admin_election_path(@election),
-              method: :post,
-              class: "btn btn-primary",
-              style: "font-size: 12px; padding: 4px 12px;",
-              data: { turbo_submits_with: "Generating summaries...", turbo_confirm: "Generate summaries for #{missing_summary_count} measures? This runs in the background." } %>
-      <% end %>
+    <div id="enrichment-actions" style="display: flex; gap: 8px; flex-shrink: 0;">
+      <%= render "admin/elections/enrichment_buttons", election: @election, races: @races, ballot_measures: @ballot_measures %>
     </div>
   </div>
 
@@ -87,7 +70,9 @@
     <%= render "admin/shared/generation_polling",
         status_url: enrichment_status_admin_election_path(@election),
         active_statuses: %w[generating],
-        progress_message: @election.enrichment_progress || "Enrichment in progress..." %>
+        progress_message: @election.enrichment_progress || "Enrichment in progress...",
+        initial_total: @election.candidates_enrichment_total,
+        initial_completed: @election.candidates_enriched %>
   <% elsif @election.enrichment_status == "failed" %>
     <% retry_path = @election.enrichment_progress.to_s.match?(/summar/i) ?
          generate_all_summaries_admin_election_path(@election) :

@@ -22,13 +22,16 @@ class Admin::ElectionsController < Admin::BaseController
 
   def generate_all_bios
     @election = Election.find(params[:id])
-    missing_count = @election.candidacies.includes(:person).count { |c| c.bio.blank? }
+    missing_count = @election.candidacies.joins(:race).where(races: { verified: true })
+      .includes(:person).select { |c| c.bio.blank? }.size
 
     if missing_count > 0
       @election.update_columns(
         enrichment_status: "generating",
         enrichment_started_at: Time.current,
-        enrichment_progress: "Generating bios for #{missing_count} candidates..."
+        enrichment_progress: "Generating bios for #{missing_count} candidates...",
+        candidates_enrichment_total: missing_count,
+        candidates_enriched: 0
       )
       ElectionEnrichmentJob.perform_later(@election.id, "bios")
       flash[:notice] = "Bio generation started for #{missing_count} candidates."
@@ -75,9 +78,12 @@ class Admin::ElectionsController < Admin::BaseController
         @election.update_columns(enrichment_progress: "#{type_hint} generation timed out — please retry.")
       })
 
+    @election.reload
     render json: {
       status: @election.enrichment_status,
-      message: @election.enrichment_progress
+      message: @election.enrichment_progress,
+      total: @election.candidates_enrichment_total,
+      completed: @election.candidates_enriched
     }
   end
 
@@ -87,10 +93,14 @@ class Admin::ElectionsController < Admin::BaseController
     measure_count = @election.ballot_measures.pending_review.update_all(verified: true)
 
     if race_count > 0
+      candidate_count = @election.candidacies.joins(:race).where(races: { verified: true })
+        .where("candidacies.bio IS NULL OR candidacies.bio = ''").count
       @election.update_columns(
         enrichment_status: "generating",
         enrichment_started_at: Time.current,
-        enrichment_progress: "Generating content for #{race_count} approved races..."
+        enrichment_progress: "Generating content for #{race_count} approved races...",
+        candidates_enrichment_total: candidate_count,
+        candidates_enriched: 0
       )
       ElectionEnrichmentJob.perform_later(@election.id, "all")
     end
