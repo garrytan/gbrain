@@ -317,7 +317,7 @@ class UserMailerTest < ActionMailer::TestCase
     assert_includes mail.html_part.body.to_s, "What issues matter to you?"
   end
 
-  test "outreach includes In-Reply-To/References when conversation exists" do
+  test "outreach In-Reply-To references most recent message, References includes root" do
     outreach = UserEmail.create!(
       user: @user, email_type: "outreach", outreach_step: "step_2",
       status: "approved", generated_subject: "Re: Hey",
@@ -326,8 +326,11 @@ class UserMailerTest < ActionMailer::TestCase
     )
 
     mail = UserMailer.outreach(outreach)
-    assert_equal "<root-123@garryslist.org>", mail["In-Reply-To"].to_s
-    assert_equal "<root-123@garryslist.org>", mail["References"].to_s
+    # In-Reply-To: most recent message in thread (the inbound reply)
+    assert_equal "<reply-456@mail.example.com>", mail["In-Reply-To"].to_s
+    # References: root + most recent parent
+    assert_includes mail["References"].to_s, "<root-123@garryslist.org>"
+    assert_includes mail["References"].to_s, "<reply-456@mail.example.com>"
   end
 
   test "outreach omits threading headers when no conversation" do
