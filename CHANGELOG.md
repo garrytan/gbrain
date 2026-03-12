@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.2.2] - 2026-03-12
+
+### Changed
+- **Update gstack to v0.3.0** — browse tool gains dialog handling, file upload, element state assertions, cursor-interactive snapshots, responsive viewport testing, and expanded test coverage
+- **New QA skill** — `/qa` for systematic site testing with structured reports, health scores, screenshots, and repro steps
+
+### Added
+- `.gstack/qa-reports/` to `.gitignore` for QA report artifacts
+
 ## [1.20.2.1] - 2026-03-12
 
 ### Added
