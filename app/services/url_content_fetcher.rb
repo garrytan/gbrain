@@ -152,6 +152,9 @@ class UrlContentFetcher
       )
     end
 
+    # Download actual video via yt-dlp (TikTok, Instagram Reels, Threads)
+    download_social_media_video(platform)
+
     # Fetch video transcript for TikTok and Instagram Reels
     fetch_social_media_transcript(platform) if should_fetch_transcript?(platform)
 
@@ -196,6 +199,50 @@ class UrlContentFetcher
         stage: "transcript_fetch"
       })
     end
+  end
+
+  def download_social_media_video(platform)
+    return unless SocialMediaVideoDownloader.supported_url?(@url)
+
+    indent { log "[UrlContentFetcher].download_social_media_video - downloading via yt-dlp..." }
+
+    result = SocialMediaVideoDownloader.new(@url, verbose: @verbose).download!
+
+    # Create ContentMedia and attach the downloaded video
+    media = ContentMedia.create!(
+      content_source: @source,
+      media_type: :video,
+      source_url: @url,
+      position: @source.content_media.count,
+      processing_status: :pending
+    )
+
+    media.file.attach(
+      io: File.open(result[:path], "rb"),
+      filename: "#{platform}_video_#{media.id}.mp4",
+      content_type: result[:content_type]
+    )
+
+    indent { log "[UrlContentFetcher].download_social_media_video - attached as ContentMedia ##{media.id}" }
+  rescue SocialMediaVideoDownloader::BinaryMissingError => e
+    indent { log "[UrlContentFetcher].download_social_media_video - yt-dlp not installed, skipping video download" }
+  rescue SocialMediaVideoDownloader::DownloadError => e
+    indent { log "[UrlContentFetcher].download_social_media_video - download failed: #{e.message}" }
+    Sentry.capture_exception(e, level: :warning, extra: {
+      source_id: @source&.id,
+      platform: platform,
+      stage: "video_download"
+    })
+  rescue => e
+    indent { log "[UrlContentFetcher].download_social_media_video - unexpected error: #{e.message}" }
+    Sentry.capture_exception(e, level: :warning, extra: {
+      source_id: @source&.id,
+      platform: platform,
+      stage: "video_download"
+    })
+  ensure
+    # Clean up temp dir
+    FileUtils.rm_rf(result[:tmpdir]) if result.is_a?(Hash) && result[:tmpdir]
   end
 
   def process_social_media_thumbnail(platform)
