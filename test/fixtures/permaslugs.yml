@@ -31,3 +31,8 @@ published_post_old_permaslug:
   post: published_post
   slug: old-published-post-slug
   primary: false
+
+social_embeds_permaslug:
+  post: social_embeds_post
+  slug: social-media-embeds-test
+  primary: true

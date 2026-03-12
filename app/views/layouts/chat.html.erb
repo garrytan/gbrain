@@ -35,6 +35,45 @@
         return t;
       }(document, "script", "twitter-wjs"));
     </script>
+    <!-- Social media embed scripts (loaded on demand, with MutationObserver for SSE) -->
+    <!-- CSS hides processed blockquotes via .text-post-media-registered / .instagram-media-registered -->
+    <script>
+      (function() {
+        var reprocessInstgrm = function() { if (window.instgrm) window.instgrm.Embeds.process(); };
+        var embeds = [
+          { sel: '.instagram-media', id: 'instagram-embed-js', src: 'https://www.instagram.com/embed.js', reprocess: reprocessInstgrm },
+          { sel: '.tiktok-embed', id: 'tiktok-embed-js', src: 'https://www.tiktok.com/embed.js' },
+          { sel: '.text-post-media', id: 'threads-embed-js', src: 'https://www.threads.net/embed.js', reprocess: reprocessInstgrm }
+        ];
+        function loadEmbedScripts() {
+          embeds.forEach(function(e) {
+            if (document.querySelector(e.sel)) {
+              if (!document.getElementById(e.id)) {
+                var js = document.createElement('script');
+                js.id = e.id;
+                js.async = true;
+                js.src = e.src;
+                document.body.appendChild(js);
+              } else if (e.reprocess) {
+                e.reprocess();
+              }
+            }
+          });
+        }
+        document.addEventListener('DOMContentLoaded', loadEmbedScripts);
+        var embedDebounce = null;
+        var observer = new MutationObserver(function(mutations) {
+          for (var i = 0; i < mutations.length; i++) {
+            if (mutations[i].addedNodes.length) {
+              clearTimeout(embedDebounce);
+              embedDebounce = setTimeout(loadEmbedScripts, 200);
+              return;
+            }
+          }
+        });
+        observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+      })();
+    </script>
     <style data-turbo-track="reload">
       /* Force full viewport height - dvh handles mobile browser chrome */
       html, body {

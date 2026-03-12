@@ -62,3 +62,12 @@ multi_bundle_post:
   published_at: <%= 1.day.ago %>
   content_bundle: main_test_bundle
   structured_content: <%= { "body" => "This post tests multi-bundle article attribution.\n\nHere's a quote from the first article:\n\n{{excerpt:1|The core of being earnest is being intellectually honest.}}\n\nAnd from the second article (no author):\n\n{{excerpt:2|This is a test article that has no author attribution.}}\n\nAnd from the associated bundle (article 3, no title):\n\n{{excerpt:3|This is a test article that has no title but has an author.}}" }.to_json %>
+
+# Post with social media embeds for E2E testing
+social_embeds_post:
+  title: "Social Media Embeds Test"
+  author: admin_user
+  status: published
+  visibility: public
+  published_at: <%= 1.day.ago %>
+  structured_content: <%= { "body" => "Check out this YouTube video:\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n\nAnd this tweet:\n\nhttps://x.com/garryslist/status/1234567890123456789\n\nCheck out this Instagram post:\n\nhttps://www.instagram.com/p/DAk3pQ1O7Lm/\n\nAnd this TikTok:\n\nhttps://www.tiktok.com/@scout2015/video/6718335390845095173\n\nAnd this Threads post:\n\nhttps://www.threads.net/@zaborealme/post/DGFKpIhx1y8" }.to_json %>

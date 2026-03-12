@@ -377,4 +377,140 @@ class EmbedRegistryTest < ActiveSupport::TestCase
     EmbedRegistry.preload(extractions, bundle: nil)
     assert_equal media, extractions[0][:entry][:media]
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Social media handlers (Instagram, TikTok, Threads)
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_all extracts Instagram embed" do
+    text = "Check this out {{instagram:https://www.instagram.com/p/CxR7pNbO3Kw/}} wow"
+    protected, extractions = EmbedRegistry.extract_all(text)
+
+    assert_equal 1, extractions.length
+    assert_equal :instagram, extractions[0][:handler][:name]
+    assert_equal "https://www.instagram.com/p/CxR7pNbO3Kw/", extractions[0][:entry][:url]
+    assert_includes protected, "EMBED_PLACEHOLDER_0"
+  end
+
+  test "extract_all extracts TikTok embed" do
+    text = "{{tiktok:https://www.tiktok.com/@garrytan/video/7312345678901234567}}"
+    _, extractions = EmbedRegistry.extract_all(text)
+
+    assert_equal 1, extractions.length
+    assert_equal :tiktok, extractions[0][:handler][:name]
+    assert_equal "https://www.tiktok.com/@garrytan/video/7312345678901234567", extractions[0][:entry][:url]
+  end
+
+  test "extract_all extracts Threads embed" do
+    text = "{{threads:https://www.threads.net/@garrytan/post/CxR7pNbO3Kw}}"
+    _, extractions = EmbedRegistry.extract_all(text)
+
+    assert_equal 1, extractions.length
+    assert_equal :threads, extractions[0][:handler][:name]
+  end
+
+  test "extract_all extracts social media embed with caption" do
+    text = "{{instagram:https://www.instagram.com/p/CxR7pNbO3Kw/|My photo}}"
+    _, extractions = EmbedRegistry.extract_all(text)
+
+    assert_equal "My photo", extractions[0][:entry][:caption]
+  end
+
+  test "default_handlers includes all three social media platforms" do
+    handler_names = EmbedRegistry.handlers.map { |h| h[:name] }
+    assert_includes handler_names, :instagram
+    assert_includes handler_names, :tiktok
+    assert_includes handler_names, :threads
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # auto_expand_urls — bare URL to embed syntax conversion
+  # ─────────────────────────────────────────────────────────
+
+  test "auto_expand_urls wraps bare YouTube URL" do
+    text = "Check this out:\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\nNice!"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_includes result, "{{youtube:https://www.youtube.com/watch?v=dQw4w9WgXcQ}}"
+    assert_includes result, "Check this out:"  # Non-URL lines preserved
+    assert_includes result, "Nice!"
+  end
+
+  test "auto_expand_urls wraps bare X/Twitter URL" do
+    text = "https://x.com/garrytan/status/1234567890"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_includes result, "{{tweet:https://x.com/garrytan/status/1234567890}}"
+  end
+
+  test "auto_expand_urls wraps bare Instagram URL" do
+    text = "https://www.instagram.com/p/CxR7pNbO3Kw/"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_includes result, "{{instagram:https://www.instagram.com/p/CxR7pNbO3Kw/}}"
+  end
+
+  test "auto_expand_urls wraps bare TikTok URL" do
+    text = "https://www.tiktok.com/@garrytan/video/7312345678901234567"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_includes result, "{{tiktok:https://www.tiktok.com/@garrytan/video/7312345678901234567}}"
+  end
+
+  test "auto_expand_urls wraps bare Threads URL" do
+    text = "https://www.threads.net/@garrytan/post/CxR7pNbO3Kw"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_includes result, "{{threads:https://www.threads.net/@garrytan/post/CxR7pNbO3Kw}}"
+  end
+
+  test "auto_expand_urls wraps bare threads.com URL" do
+    text = "https://www.threads.com/@zuck/post/DVrwsE5EdSz?xmt=AQF0Nfygtfza"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_includes result, "{{threads:https://www.threads.com/@zuck/post/DVrwsE5EdSz?xmt=AQF0Nfygtfza}}"
+  end
+
+  test "auto_expand_urls does not wrap URLs in code blocks" do
+    text = "```\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n```"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    refute_includes result, "{{youtube:"
+  end
+
+  test "auto_expand_urls does not wrap already-embedded URLs" do
+    text = "{{youtube:https://www.youtube.com/watch?v=dQw4w9WgXcQ}}"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    # Should not double-wrap
+    assert_equal text, result
+  end
+
+  test "auto_expand_urls does not wrap URLs in middle of text" do
+    text = "Check out https://www.youtube.com/watch?v=dQw4w9WgXcQ for more info"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    refute_includes result, "{{youtube:"
+    assert_equal text, result
+  end
+
+  test "auto_expand_urls handles blank input" do
+    assert_nil EmbedRegistry.auto_expand_urls(nil)
+    assert_equal "", EmbedRegistry.auto_expand_urls("")
+  end
+
+  test "auto_expand_urls does not wrap non-matching URLs" do
+    text = "https://example.com/article"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_equal text, result
+  end
+
+  test "auto_expand_urls handles multiple URLs" do
+    text = "https://www.youtube.com/watch?v=abc123abc12\nhttps://www.instagram.com/p/CxR7pNbO3Kw/"
+    result = EmbedRegistry.auto_expand_urls(text)
+
+    assert_includes result, "{{youtube:"
+    assert_includes result, "{{instagram:"
+  end
 end

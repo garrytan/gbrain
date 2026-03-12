@@ -98,7 +98,11 @@ Quick ref: `bin/rails x:ingest`, `bin/rails "x:ingest[2026-01-01]"`, `skip_fetch
 | article | Web articles via Firecrawl |
 | blog_post | Our own published posts |
 | pdf_document | PDF documents via Mistral OCR |
+| youtube_video | YouTube videos with transcripts via Supadata |
 | uploaded_image | Manually uploaded images for posts |
+| instagram_post | Instagram posts/reels/IGTV via oEmbed |
+| tiktok_video | TikTok videos via oEmbed + Supadata transcript |
+| threads_post | Threads posts via oEmbed |
 
 ## Channel Classification (v0.10)
 

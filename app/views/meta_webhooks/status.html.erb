@@ -1,0 +1,25 @@
+<div class="max-w-lg mx-auto mt-16 px-4">
+  <h1 class="text-2xl font-semibold text-earth mb-6">Data Deletion Request</h1>
+
+  <% if @code.present? %>
+    <p class="text-earth-light mb-4">
+      Your data deletion request has been received and is being processed.
+    </p>
+    <p class="text-earth mb-4">
+      <strong>Confirmation code:</strong> <code class="bg-fog px-2 py-1 rounded text-sm"><%= @code %></code>
+    </p>
+    <p class="text-earth-light text-sm">
+      If you have questions about your request, please contact
+      <a href="mailto:hello@garryslist.org" class="text-earth underline">hello@garryslist.org</a>
+      and include your confirmation code.
+    </p>
+  <% else %>
+    <p class="text-earth-light mb-4">
+      Please provide your confirmation code to check the status of your data deletion request.
+    </p>
+    <p class="text-earth-light text-sm">
+      If you need help, contact
+      <a href="mailto:hello@garryslist.org" class="text-earth underline">hello@garryslist.org</a>.
+    </p>
+  <% end %>
+</div>

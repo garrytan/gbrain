@@ -154,11 +154,17 @@ module ApplicationHelper
   def markdown_with_embeds(text, post: nil, bundle: nil)
     return "" if text.blank?
 
+    # Auto-expand bare URLs on their own line to embed syntax (YouTube, tweets, Instagram, etc.)
+    text = EmbedRegistry.auto_expand_urls(text)
+
     protected, extractions = EmbedRegistry.extract_all(text)
     EmbedRegistry.preload(extractions, bundle: bundle)
     html = markdown(protected)
     html = EmbedRegistry.render_all(html, extractions, bundle: bundle, post: post, context: self)
     @needs_twitter_widgets = extractions.any? { |e| e[:handler][:needs_twitter_widgets] }
+    @needs_instagram_embed = extractions.any? { |e| e[:handler][:name] == :instagram }
+    @needs_tiktok_embed = extractions.any? { |e| e[:handler][:name] == :tiktok }
+    @needs_threads_embed = extractions.any? { |e| e[:handler][:name] == :threads }
     html.html_safe
   end
 
@@ -366,6 +372,18 @@ module ApplicationHelper
 
   def needs_twitter_widgets?
     @needs_twitter_widgets == true
+  end
+
+  def needs_instagram_embed?
+    @needs_instagram_embed == true
+  end
+
+  def needs_tiktok_embed?
+    @needs_tiktok_embed == true
+  end
+
+  def needs_threads_embed?
+    @needs_threads_embed == true
   end
 
   # Render markdown with embedded tweets, link cards, and citations for chat

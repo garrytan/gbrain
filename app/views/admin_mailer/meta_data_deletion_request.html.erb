@@ -1,0 +1,26 @@
+<h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #2F2C27;">Meta Data Deletion Request</h2>
+
+<p style="margin: 0 0 16px; color: #4A4640; font-size: 15px;">
+  A Facebook user has requested deletion of their data from our Meta app.
+</p>
+
+<table style="border-collapse: collapse; margin-bottom: 24px;">
+  <tr>
+    <td style="padding: 6px 16px 6px 0; color: #7A7570; font-size: 14px;">Meta User ID</td>
+    <td style="padding: 6px 0; font-family: monospace; font-size: 14px; color: #2F2C27;"><%= @user_id %></td>
+  </tr>
+  <tr>
+    <td style="padding: 6px 16px 6px 0; color: #7A7570; font-size: 14px;">Confirmation Code</td>
+    <td style="padding: 6px 0; font-family: monospace; font-size: 14px; color: #2F2C27;"><%= @confirmation_code %></td>
+  </tr>
+</table>
+
+<p style="margin: 0 0 16px; color: #4A4640; font-size: 14px;">
+  This user connected via our Meta app used for Instagram/Threads oEmbed. We don't store
+  Facebook user-specific data (oEmbed returns only public metadata like author name and thumbnails),
+  but please review and confirm that deletion is complete or not applicable.
+</p>
+
+<p style="margin: 0; color: #7A7570; font-size: 13px;">
+  The user can check the status of their request at the URL returned in the webhook response.
+</p>

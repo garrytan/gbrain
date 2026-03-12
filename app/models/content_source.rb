@@ -9,7 +9,7 @@ class ContentSource < ApplicationRecord
   DOCUMENT_TYPES = %w[pdf_document].freeze
 
   # Media content types (YouTube videos, etc.)
-  MEDIA_TYPES = %w[youtube_video].freeze
+  MEDIA_TYPES = %w[youtube_video tiktok_video].freeze
 
   belongs_to :publication, optional: true
   belongs_to :writer, optional: true
@@ -55,8 +55,13 @@ class ContentSource < ApplicationRecord
     youtube_video: "youtube_video", # YouTube videos with transcripts
     uploaded_image: "uploaded_image", # Manually uploaded images for posts
     ai_generated_image: "ai_generated_image", # AI-generated images (DALL-E 3)
-    writing_sample: "writing_sample" # Writing samples for voice extraction
+    writing_sample: "writing_sample", # Writing samples for voice extraction
+    instagram_post: "instagram_post", # Instagram posts/reels/IGTV
+    tiktok_video: "tiktok_video",     # TikTok videos
+    threads_post: "threads_post"      # Threads posts
   }
+
+  SOCIAL_MEDIA_TYPES = %w[instagram_post tiktok_video threads_post].freeze
 
   enum :crawl_status, {
     crawl_pending: "pending",
@@ -99,6 +104,10 @@ class ContentSource < ApplicationRecord
   scope :documents, -> { where(source_type: DOCUMENT_TYPES) }
   scope :youtube_videos, -> { where(source_type: :youtube_video) }
   scope :media_sources, -> { where(source_type: MEDIA_TYPES) }
+  scope :instagram_posts, -> { where(source_type: :instagram_post) }
+  scope :tiktok_videos, -> { where(source_type: :tiktok_video) }
+  scope :threads_posts, -> { where(source_type: :threads_post) }
+  scope :social_media, -> { where(source_type: SOCIAL_MEDIA_TYPES) }
   # Note: This scope uses word_count as a rough filter since we can't run TokenCounter
   # in SQL. The actual needs_summary? check uses token counting for accuracy.
   # Using word_count * 1.3 as rough estimate (tokens ≈ words * 1.3)
@@ -406,6 +415,9 @@ class ContentSource < ApplicationRecord
              when "blog_post" then "[Garry's List]"
              when "pdf_document" then "[PDF]"
              when "youtube_video" then "[YouTube]"
+             when "instagram_post" then "[Instagram]"
+             when "tiktok_video" then "[TikTok]"
+             when "threads_post" then "[Threads]"
              else "[#{source_type.humanize}]"
     end
     parts << "\"#{title.truncate(80)}\"" if title.present?

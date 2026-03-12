@@ -58,6 +58,12 @@
 | `SafeTextPatcher` | Exact-match safe text patching with unique-occurrence guard |
 | `UrlExtractor` | Extracts URLs from markdown body + related_links |
 | `LinkValidatorService` | Parallel HTTP HEAD link reachability checks |
+| `OembedService` | Unified oEmbed client for Instagram, TikTok, Threads |
+| `SupadataTranscriptService` | Extends YoutubeTranscriptService for all Supadata platforms (TikTok, Instagram, etc.) |
+| `SocialMediaEmbedRenderer` | Static card rendering for social media embeds (Instagram, TikTok, Threads) |
+| `InstagramUrlDetector` | Instagram URL detection + post ID extraction |
+| `TiktokUrlDetector` | TikTok URL detection + video ID extraction |
+| `ThreadsUrlDetector` | Threads URL detection + post ID extraction |
 
 ## Chat Tools
 

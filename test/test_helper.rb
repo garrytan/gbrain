@@ -173,6 +173,18 @@ module ActiveSupport
         # Stub URL metadata fetcher
         UrlMetadataService.stubs(:fetch).returns({})
 
+        # Stub oEmbed (Instagram, TikTok, Threads)
+        OembedService.any_instance.stubs(:fetch).returns({
+          success: true, html: "<blockquote>Stubbed embed</blockquote>",
+          title: "Stubbed Post", author_name: "testuser",
+          thumbnail_url: "https://example.com/thumb.jpg"
+        })
+
+        # Stub Supadata transcript (TikTok, Instagram reels — no API key in CI)
+        SupadataTranscriptService.any_instance.stubs(:fetch_url_transcript).returns(
+          { success: false, error: "stubbed — no API key in tests" }
+        )
+
         # Stub Groq clustering (source finder)
         GroqClusterService.any_instance.stubs(:cluster!).returns(nil)
 

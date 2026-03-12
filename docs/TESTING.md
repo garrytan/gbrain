@@ -211,6 +211,7 @@ No external API calls — all stubbed globally:
 | Firecrawl | `FirecrawlService.stubs(:scrape)` |
 | Anthropic | `AnthropicAdapter.any_instance.stubs(:chat)` |
 | OpenAI | `EmbeddingService.stubs(:embed)` |
+| oEmbed | `OembedService.any_instance.stubs(:fetch)` |
 | S3 | `:test` service (local disk) |
 
 ### Bypassing Stubs

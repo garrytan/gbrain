@@ -47,6 +47,15 @@ class AdminMailer < ApplicationMailer
     )
   end
 
+  def meta_data_deletion_request(user_id:, confirmation_code:)
+    @user_id = user_id
+    @confirmation_code = confirmation_code
+    mail(
+      to: ["garry@garryslist.org", "hello@garryslist.org"],
+      subject: "Meta Data Deletion Request — user #{user_id} (code: #{confirmation_code})"
+    )
+  end
+
   def weekly_knowledge_gaps(gaps, period_start:, period_end:)
     @gaps = gaps
     @period_start = period_start

@@ -372,6 +372,48 @@
   to { transform: rotate(360deg); }
 }
 
+/* Native social media embed blockquote isolation — prevent .prose blockquote styles from bleeding in */
+.prose .instagram-media,
+.prose .tiktok-embed,
+.prose .text-post-media {
+  border-left: 0 !important;
+  padding-left: 0 !important;
+  margin: 0 !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+  color: inherit !important;
+  font-style: normal !important;
+}
+
+/* Hide processed social media blockquotes — embed.js adds -registered class
+   after creating the iframe, but does NOT hide the original element */
+.text-post-media-registered,
+.instagram-media-registered {
+  display: none !important;
+}
+
+/* TikTok embed — no white bg bleed, left-align the iframe */
+.tiktok-embed-wrapper {
+  background: transparent !important;
+}
+.tiktok-embed-wrapper iframe {
+  margin: 0 !important;
+  display: block !important;
+}
+
+/* Social media card isolation — same pattern as tweet cards */
+.prose .social-media-card {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+  border: 1px solid #cfd9de !important;
+  border-radius: 16px !important;
+  background: #fff !important;
+  overflow: hidden !important;
+}
+.prose .social-media-card p { margin-bottom: 0 !important; }
+.prose .social-media-card .social-media-card-body { font-size: 15px !important; line-height: 20px !important; color: #0f1419 !important; margin: 0 !important; }
+.prose .social-media-card a { color: inherit !important; text-decoration: none !important; }
+.prose .social-media-card a:hover { color: inherit !important; }
+
 @layer components {
   /* ═══════════════════════════════════════════════════════════════
      Admin Panel Base Styles

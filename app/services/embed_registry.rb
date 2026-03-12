@@ -98,6 +98,50 @@ class EmbedRegistry
       html
     end
 
+    # Auto-wrap bare social media/YouTube/tweet URLs on their own line with embed syntax.
+    # Runs BEFORE extract_all so all existing handler/renderer logic is reused.
+    #
+    # Pipeline:
+    #   text → auto_expand_urls → extract_all → markdown → render_all → HTML
+    #
+    # Skips:
+    #   - Lines inside fenced code blocks (``` ... ```)
+    #   - Lines already wrapped in {{type:...}} syntax
+    #   - URLs that aren't alone on their line
+    #
+    def auto_expand_urls(text)
+      return text if text.blank?
+
+      in_code_block = false
+      text.lines.map do |line|
+        trimmed = line.strip
+        if trimmed.start_with?("```")
+          in_code_block = !in_code_block
+          line
+        elsif in_code_block
+          line
+        elsif trimmed.match?(/^\{\{(youtube|tweet|media|card|pdf|excerpt|blockquote|instagram|tiktok|threads):/)
+          line  # Already wrapped
+        elsif trimmed.match?(/^https?:\/\/\S+$/)
+          url = trimmed
+          expanded = if YoutubeUrlDetector.youtube_url?(url)
+            "{{youtube:#{url}}}"
+          elsif url.match?(%r{(?:twitter|x)\.com/\w+/status/\d+})
+            "{{tweet:#{url}}}"
+          elsif InstagramUrlDetector.instagram_url?(url)
+            "{{instagram:#{url}}}"
+          elsif TiktokUrlDetector.tiktok_url?(url)
+            "{{tiktok:#{url}}}"
+          elsif ThreadsUrlDetector.threads_url?(url)
+            "{{threads:#{url}}}"
+          end
+          expanded ? "#{expanded}\n" : line
+        else
+          line
+        end
+      end.join
+    end
+
     private
 
     def default_handlers
@@ -107,7 +151,10 @@ class EmbedRegistry
         media_handler,
         excerpt_handler,
         youtube_handler,
-        pdf_handler
+        pdf_handler,
+        social_media_handler(:instagram, InstagramUrlDetector, :instagram_posts),
+        social_media_handler(:tiktok, TiktokUrlDetector, :tiktok_videos),
+        social_media_handler(:threads, ThreadsUrlDetector, :threads_posts)
       ]
     end
 
@@ -256,6 +303,34 @@ class EmbedRegistry
         preload: nil,
         render: ->(entry, bundle:, post:, context:) {
           context&.render_pdf_card(entry[:url], caption: entry[:caption])
+        },
+        needs_twitter_widgets: false
+      }
+    end
+
+    # Factory: DRY handler for any social media platform.
+    # Adding a future platform (Reddit, BlueSky) is a one-liner in default_handlers.
+    def social_media_handler(platform, detector_class, scope_name)
+      {
+        name: platform,
+        pattern: /\{\{#{platform}:([^}|]+)(?:\|([^}]+))?\}\}/,
+        extract: ->(md) { { url: md[1].strip, caption: md[2] } },
+        preload: ->(entries, bundle:) {
+          urls = entries.filter_map { |e| detector_class.normalize_url(e[:entry][:url]) }
+          return if urls.empty?
+
+          preloaded = ContentSource.public_send(scope_name).where(source_url: urls).index_by(&:source_url)
+          entries.each do |ext|
+            canonical = detector_class.normalize_url(ext[:entry][:url])
+            ext[:entry][:preloaded_source] = preloaded[canonical]
+          end
+        },
+        render: ->(entry, bundle:, post:, context:) {
+          SocialMediaEmbedRenderer.render(
+            entry[:url],
+            platform: platform,
+            preloaded_source: entry[:preloaded_source]
+          )
         },
         needs_twitter_widgets: false
       }

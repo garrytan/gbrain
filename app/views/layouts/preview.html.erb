@@ -15,5 +15,21 @@
       <%= yield %>
     </article>
     <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
+    <script>
+      // CSS hides processed blockquotes via .text-post-media-registered / .instagram-media-registered
+      var embeds = [
+        { sel: '.instagram-media', src: 'https://www.instagram.com/embed.js' },
+        { sel: '.tiktok-embed', src: 'https://www.tiktok.com/embed.js' },
+        { sel: '.text-post-media', src: 'https://www.threads.net/embed.js' }
+      ];
+      embeds.forEach(function(e) {
+        if (document.querySelector(e.sel)) {
+          var js = document.createElement('script');
+          js.async = true;
+          js.src = e.src;
+          document.body.appendChild(js);
+        }
+      });
+    </script>
   </body>
 </html>

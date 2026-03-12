@@ -44,23 +44,167 @@ class UrlContentFetcher
   def fetch
     log "[UrlContentFetcher].fetch - #{@url.truncate(60)}"
 
-    # Check URL type and route appropriately
-    if PdfUrlDetector.pdf_url?(@url)
-      indent do
-        log "[UrlContentFetcher].fetch - detected PDF"
-      end
+    type, opts = detect_and_route(@url)
+    case type
+    when :pdf
+      indent { log "[UrlContentFetcher].fetch - detected PDF" }
       fetch_pdf
-    elsif YoutubeUrlDetector.youtube_url?(@url)
-      indent do
-        log "[UrlContentFetcher].fetch - detected YouTube"
-      end
+    when :youtube
+      indent { log "[UrlContentFetcher].fetch - detected YouTube" }
       fetch_youtube
+    when :social_media
+      indent { log "[UrlContentFetcher].fetch - detected #{opts[:platform]}" }
+      fetch_social_media(opts[:platform], opts[:source_type])
     else
       fetch_article
     end
   end
 
   private
+
+  # Unified URL type detection — used by both top-level routing AND redirect re-check.
+  # Returns [type_symbol, opts_hash] or [nil, nil] for articles.
+  #
+  #   detect_and_route("https://youtu.be/abc")
+  #   # => [:youtube, nil]
+  #
+  #   detect_and_route("https://www.instagram.com/reel/DAk3pQ1O7Lm/")
+  #   # => [:social_media, { platform: :instagram, source_type: :instagram_post }]
+  #
+  def detect_and_route(url)
+    if PdfUrlDetector.pdf_url?(url)
+      [:pdf, nil]
+    elsif YoutubeUrlDetector.youtube_url?(url)
+      [:youtube, nil]
+    elsif InstagramUrlDetector.instagram_url?(url)
+      [:social_media, { platform: :instagram, source_type: :instagram_post }]
+    elsif TiktokUrlDetector.tiktok_url?(url)
+      [:social_media, { platform: :tiktok, source_type: :tiktok_video }]
+    elsif ThreadsUrlDetector.threads_url?(url)
+      [:social_media, { platform: :threads, source_type: :threads_post }]
+    else
+      [nil, nil]
+    end
+  end
+
+  def fetch_social_media(platform, source_type)
+    log "[UrlContentFetcher].fetch_social_media - #{platform} #{@url.truncate(60)}"
+
+    # Normalize URL via platform detector
+    detector = { instagram: InstagramUrlDetector, tiktok: TiktokUrlDetector, threads: ThreadsUrlDetector }[platform]
+    canonical_url = detector.normalize_url(@url) || @url
+
+    ensure_source!(source_type: source_type)
+    @source.mark_crawling!
+
+    # Update to canonical URL for dedup consistency
+    @source.update!(source_url: canonical_url) if canonical_url != @source.source_url
+
+    # Fetch oEmbed metadata
+    begin
+      oembed_result = OembedService.new(verbose: @verbose).fetch(@url, platform: platform)
+
+      if oembed_result[:success]
+        caption = OembedService.extract_caption_from_html(oembed_result[:html])
+
+        @source.update!(
+          title: oembed_result[:title].presence || caption&.truncate(100) || "#{platform.to_s.titleize} post",
+          raw_content: caption,
+          word_count: caption&.split(/\s+/)&.count,
+          crawl_status: :crawl_complete,
+          last_fetched_at: Time.current,
+          metadata: (@source.metadata || {}).merge(
+            "platform" => platform.to_s,
+            "author_name" => oembed_result[:author_name],
+            "author_url" => oembed_result[:author_url],
+            "thumbnail_url" => oembed_result[:thumbnail_url],
+            "fetched_via" => "oembed"
+          )
+        )
+
+        indent { log "[UrlContentFetcher].fetch_social_media - oEmbed success, author=#{oembed_result[:author_name]}" }
+      else
+        indent { log "[UrlContentFetcher].fetch_social_media - oEmbed failed: #{oembed_result[:error]}" }
+        # Store URL-only (graceful degradation)
+        @source.update!(
+          title: "#{platform.to_s.titleize} post",
+          crawl_status: :crawl_complete,
+          last_fetched_at: Time.current,
+          metadata: (@source.metadata || {}).merge("platform" => platform.to_s, "oembed_error" => oembed_result[:error])
+        )
+      end
+    rescue OembedService::AuthError => e
+      indent { log "[UrlContentFetcher].fetch_social_media - auth error: #{e.message}" }
+      @source.update!(
+        title: "#{platform.to_s.titleize} post",
+        crawl_status: :crawl_complete,
+        last_fetched_at: Time.current,
+        metadata: (@source.metadata || {}).merge("platform" => platform.to_s, "auth_error" => e.message)
+      )
+    end
+
+    # Fetch video transcript for TikTok and Instagram Reels
+    fetch_social_media_transcript(platform) if should_fetch_transcript?(platform)
+
+    # Download thumbnail and process media (runs OCR on photos automatically)
+    process_social_media_thumbnail(platform)
+
+    @source
+  end
+
+  def should_fetch_transcript?(platform)
+    return true if platform == :tiktok
+    return true if platform == :instagram && InstagramUrlDetector.post_type(@url) == :reel
+    false
+  end
+
+  def fetch_social_media_transcript(platform)
+    begin
+      indent { log "[UrlContentFetcher].fetch_social_media - fetching transcript via Supadata..." }
+      result = SupadataTranscriptService.new(verbose: @verbose).fetch_url_transcript(@url)
+
+      if result[:success] && result[:transcript].present?
+        # Append transcript to existing caption
+        existing = @source.raw_content.to_s
+        combined = [existing, "\n\n[Transcript]\n#{result[:transcript]}"].reject(&:blank?).join
+        @source.update!(
+          raw_content: combined,
+          word_count: combined.split(/\s+/).count,
+          metadata: (@source.metadata || {}).merge("transcript_source" => result[:source])
+        )
+
+        indent { log "[UrlContentFetcher].fetch_social_media - transcript: #{result[:transcript]&.length || 0} chars" }
+
+        @source.summarize_if_needed!(verbose: @verbose)
+      else
+        indent { log "[UrlContentFetcher].fetch_social_media - no transcript: #{result[:error]}" }
+      end
+    rescue => e
+      indent { log "[UrlContentFetcher].fetch_social_media - transcript error: #{e.message}" }
+      Sentry.capture_exception(e, level: :warning, extra: {
+        source_id: @source.id,
+        platform: platform,
+        stage: "transcript_fetch"
+      })
+    end
+  end
+
+  def process_social_media_thumbnail(platform)
+    thumbnail_url = @source.metadata&.dig("thumbnail_url")
+    return unless thumbnail_url.present?
+
+    begin
+      indent { log "[UrlContentFetcher].fetch_social_media - processing thumbnail..." }
+      ContentMediaProcessor.process(@source, verbose: @verbose)
+    rescue => e
+      indent { log "[UrlContentFetcher].fetch_social_media - thumbnail error: #{e.message}" }
+      Sentry.capture_exception(e, level: :warning, extra: {
+        source_id: @source.id,
+        platform: platform,
+        stage: "thumbnail_processing"
+      })
+    end
+  end
 
   def fetch_pdf
     ensure_source!(source_type: :pdf_document)
@@ -218,21 +362,24 @@ class UrlContentFetcher
     begin
       result = FirecrawlService.scrape(@url)
 
-      # Check for redirects to PDF or YouTube
+      # Re-check URL type after redirect (handles t.co, bit.ly → social media/PDF/YouTube)
       final_url = result[:final_url] || result[:source_url] || @url
       if final_url != @url
-        indent do
-          log "[UrlContentFetcher].fetch_article - redirected to #{final_url.truncate(60)}"
-        end
+        indent { log "[UrlContentFetcher].fetch_article - redirected to #{final_url.truncate(60)}" }
 
-        # Re-check URL type after redirect
-        if YoutubeUrlDetector.youtube_url?(final_url)
+        redirect_type, redirect_opts = detect_and_route(final_url)
+        if redirect_type
           @url = final_url
-          return fetch_youtube
-        elsif PdfUrlDetector.pdf_url?(final_url)
-          @url = final_url
-          @source.update!(source_url: final_url, source_type: :pdf_document)
-          return fetch_pdf
+          case redirect_type
+          when :youtube
+            return fetch_youtube
+          when :pdf
+            @source.update!(source_url: final_url, source_type: :pdf_document)
+            return fetch_pdf
+          when :social_media
+            @source.update!(source_url: final_url, source_type: redirect_opts[:source_type])
+            return fetch_social_media(redirect_opts[:platform], redirect_opts[:source_type])
+          end
         end
       end
 

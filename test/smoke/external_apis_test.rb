@@ -591,6 +591,121 @@ class ExternalApisTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # oEmbed APIs (TikTok, Threads, Instagram)
+  # ============================================
+
+  test "tiktok oembed api fetches video metadata" do
+    OembedService.any_instance.unstub(:fetch)
+
+    # Well-known TikTok pet video — stable and popular
+    url = "https://www.tiktok.com/@scout2015/video/6718335390845095173"
+    result = OembedService.new(verbose: true).fetch(url, platform: :tiktok)
+
+    assert result[:success], "Expected success, got: #{result[:error]}"
+    assert result[:author_name].present?, "Expected author_name"
+    assert result[:title].present?, "Expected title (caption)"
+    assert result[:thumbnail_url].present?, "Expected thumbnail_url"
+
+    puts "  [PASS] TikTok oEmbed: @#{result[:author_name]} - #{result[:title].truncate(50)}"
+    puts "  [DATA] thumbnail: #{result[:thumbnail_url].truncate(80)}"
+  end
+
+  test "tiktok oembed handles invalid url" do
+    OembedService.any_instance.unstub(:fetch)
+
+    url = "https://www.tiktok.com/@nobody/video/0000000000000000000"
+    result = OembedService.new(verbose: true).fetch(url, platform: :tiktok)
+
+    refute result[:success], "Expected failure for invalid TikTok URL"
+    assert result[:error].present?, "Expected error message"
+
+    puts "  [PASS] TikTok oEmbed invalid: #{result[:error].truncate(60)}"
+  end
+
+  test "threads oembed api fetches post metadata" do
+    skip "META_APP_ID or META_CLIENT_TOKEN not configured" unless (
+      Rails.application.credentials.dig(:meta, :app_id) || ENV["META_APP_ID"]
+    )&.present? && (
+      Rails.application.credentials.dig(:meta, :client_token) || ENV["META_CLIENT_TOKEN"]
+    )&.present?
+
+    OembedService.any_instance.unstub(:fetch)
+
+    # A known Threads post from Mark Zuckerberg
+    url = "https://www.threads.net/@zuck/post/CuXFPIeLvRu"
+    result = OembedService.new(verbose: true).fetch(url, platform: :threads)
+
+    assert result[:success], "Expected success, got: #{result[:error]}"
+    assert result[:author_name].present?, "Expected author_name"
+    assert result[:html].present?, "Expected HTML embed"
+
+    puts "  [PASS] Threads oEmbed: @#{result[:author_name]}"
+    puts "  [DATA] html length: #{result[:html]&.length} chars"
+  end
+
+  test "instagram oembed api fetches post metadata" do
+    skip "META_APP_ID or META_CLIENT_TOKEN not configured" unless (
+      Rails.application.credentials.dig(:meta, :app_id) || ENV["META_APP_ID"]
+    )&.present? && (
+      Rails.application.credentials.dig(:meta, :client_token) || ENV["META_CLIENT_TOKEN"]
+    )&.present?
+
+    OembedService.any_instance.unstub(:fetch)
+
+    # Instagram's own post — stable
+    url = "https://www.instagram.com/p/CxR7pNbO3Kw/"
+    result = OembedService.new(verbose: true).fetch(url, platform: :instagram)
+
+    assert result[:success], "Expected success, got: #{result[:error]}"
+    assert result[:author_name].present?, "Expected author_name"
+    assert result[:thumbnail_url].present?, "Expected thumbnail_url"
+
+    puts "  [PASS] Instagram oEmbed: @#{result[:author_name]}"
+    puts "  [DATA] thumbnail: #{result[:thumbnail_url].truncate(80)}"
+  end
+
+  # ============================================
+  # Supadata Transcript API (social media URLs)
+  # ============================================
+
+  test "supadata fetches tiktok video transcript" do
+    skip "SUPADATA_API_KEY not configured" unless Rails.application.credentials.dig(:supadata, :api_key)
+
+    SupadataTranscriptService.any_instance.unstub(:fetch_url_transcript)
+
+    service = SupadataTranscriptService.new(verbose: true)
+
+    # Well-known TikTok pet video
+    url = "https://www.tiktok.com/@scout2015/video/6718335390845095173"
+    result = service.fetch_url_transcript(url)
+
+    assert result[:success], "Expected success, got: #{result[:error]}"
+
+    if result[:transcript].present?
+      puts "  [PASS] Supadata TikTok transcript: #{result[:transcript].length} chars (source: #{result[:source]})"
+    else
+      # Some TikTok videos have no speech — API succeeds but returns empty transcript
+      puts "  [PASS] Supadata TikTok: API reachable, empty transcript (video may not have speech)"
+    end
+  end
+
+  test "supadata handles unsupported url" do
+    skip "SUPADATA_API_KEY not configured" unless Rails.application.credentials.dig(:supadata, :api_key)
+
+    SupadataTranscriptService.any_instance.unstub(:fetch_url_transcript)
+
+    service = SupadataTranscriptService.new(verbose: true)
+
+    # URL that Supadata can't transcribe
+    result = service.fetch_url_transcript("https://www.example.com/not-a-video")
+
+    refute result[:success], "Expected failure for non-video URL"
+    assert result[:error].present?, "Expected error message"
+
+    puts "  [PASS] Unsupported URL correctly #{result[:error].include?('not found') ? 'returns not found' : "errors: #{result[:error].truncate(50)}"}"
+  end
+
+  # ============================================
   # Grok / xAI x_search API
   # ============================================
 

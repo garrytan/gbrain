@@ -101,6 +101,31 @@
         }
       });
     </script>
+    <!-- Social media embed scripts (loaded on demand) -->
+    <!-- CSS hides processed blockquotes via .text-post-media-registered / .instagram-media-registered -->
+    <script>
+      document.addEventListener('turbo:load', function() {
+        var reprocessInstgrm = function() { if (window.instgrm) window.instgrm.Embeds.process(); };
+        var embeds = [
+          { sel: '.instagram-media', id: 'instagram-embed-js', src: 'https://www.instagram.com/embed.js', reprocess: reprocessInstgrm },
+          { sel: '.tiktok-embed', id: 'tiktok-embed-js', src: 'https://www.tiktok.com/embed.js' },
+          { sel: '.text-post-media', id: 'threads-embed-js', src: 'https://www.threads.net/embed.js', reprocess: reprocessInstgrm }
+        ];
+        embeds.forEach(function(e) {
+          if (document.querySelector(e.sel)) {
+            if (!document.getElementById(e.id)) {
+              var js = document.createElement('script');
+              js.id = e.id;
+              js.async = true;
+              js.src = e.src;
+              document.body.appendChild(js);
+            } else if (e.reprocess) {
+              e.reprocess();
+            }
+          }
+        });
+      });
+    </script>
     <style>
       /* Homepage widget uses smaller 14px font */
       .chat-message { font-size: 14px; line-height: 1.4; }

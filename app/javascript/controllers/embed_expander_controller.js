@@ -1,10 +1,11 @@
 import { Controller } from "@hotwired/stimulus"
 
-// Auto-expands pasted YouTube and X/Twitter URLs into embed syntax.
+// Auto-expands pasted social media URLs into embed syntax.
 //
 // Attached to the body textarea via `data-controller="embed-expander"`.
 // On paste, scans for URLs on their own lines and wraps them in
-// {{youtube:URL}} or {{tweet:URL}} syntax.
+// {{youtube:URL}}, {{tweet:URL}}, {{instagram:URL}}, {{tiktok:URL}},
+// or {{threads:URL}} syntax.
 //
 // Guards:
 // - Does NOT expand URLs mid-paragraph (must be on own line)
@@ -56,7 +57,7 @@ export default class extends Controller {
       if (!trimmed) continue
 
       // Skip if already wrapped in embed syntax
-      if (/^\{\{(youtube|tweet|media|card|pdf|excerpt):/.test(trimmed)) continue
+      if (/^\{\{(youtube|tweet|media|card|pdf|excerpt|instagram|tiktok|threads):/.test(trimmed)) continue
 
       // Check for YouTube URL
       const ytMatch = trimmed.match(/^(https?:\/\/)?(www\.|m\.)?(youtube\.com\/(watch\?v=|shorts\/)|youtu\.be\/)[\w\-]+(\S*)$/)
@@ -91,6 +92,42 @@ export default class extends Controller {
         if (lineStart + line.length < cursorPos) {
           cursorShift += lengthDiff
         }
+        continue
+      }
+
+      // Check for Instagram URL (post, reel, or IGTV — not profile URLs)
+      const igMatch = trimmed.match(/^https?:\/\/(www\.|m\.)?instagram\.com\/(p|reel|tv)\/[\w-]+/)
+      if (igMatch) {
+        const newLine = `{{instagram:${trimmed}}}`
+        const lengthDiff = newLine.length - line.trimStart().length
+        const leadingWs = line.match(/^(\s*)/)[1]
+        lines[i] = leadingWs + newLine
+        changed = true
+        if (lineStart + line.length < cursorPos) cursorShift += lengthDiff
+        continue
+      }
+
+      // Check for TikTok URL (video or short URL)
+      const ttMatch = trimmed.match(/^https?:\/\/(www\.|m\.)?(tiktok\.com\/@[^/]+\/video\/\d+|vm\.tiktok\.com\/\w+)/)
+      if (ttMatch) {
+        const newLine = `{{tiktok:${trimmed}}}`
+        const lengthDiff = newLine.length - line.trimStart().length
+        const leadingWs = line.match(/^(\s*)/)[1]
+        lines[i] = leadingWs + newLine
+        changed = true
+        if (lineStart + line.length < cursorPos) cursorShift += lengthDiff
+        continue
+      }
+
+      // Check for Threads URL (both threads.net and threads.com)
+      const threadsMatch = trimmed.match(/^https?:\/\/(www\.)?threads\.(net|com)\/(@[^/]+\/post\/[\w-]+|t\/[\w-]+)/)
+      if (threadsMatch) {
+        const newLine = `{{threads:${trimmed}}}`
+        const lengthDiff = newLine.length - line.trimStart().length
+        const leadingWs = line.match(/^(\s*)/)[1]
+        lines[i] = leadingWs + newLine
+        changed = true
+        if (lineStart + line.length < cursorPos) cursorShift += lengthDiff
         continue
       }
     }

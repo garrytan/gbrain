@@ -113,6 +113,10 @@ Rails.application.routes.draw do
   # Resend webhooks (email delivery events)
   post "webhooks/resend", to: "resend_webhooks#create"
 
+  # Meta webhooks (data deletion callback required by Meta Platform Terms)
+  post "webhooks/meta", to: "meta_webhooks#create"
+  get "webhooks/meta/status", to: "meta_webhooks#status", as: :webhooks_meta_status
+
   # OG image redirect (for social crawlers that need .jpg extension)
   get "og/:id.jpg", to: "og_images#show", as: :og_image, constraints: { id: /\d+/ }
 
