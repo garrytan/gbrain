@@ -28,10 +28,16 @@ class MosaicWebhookHandler
     when "RUN_STARTED"
       video_gen.transition_to!("mosaic_processing")
     when "RUN_PROGRESS"
+      counts = payload["node_status_counts"] || {}
+      total = counts.values.sum.to_f
+      completed = (counts["completed"] || 0).to_f
+      progress_pct = total > 0 ? ((completed / total) * 100).round : nil
+
       video_gen.update!(
         mosaic_metadata: (video_gen.mosaic_metadata || {}).merge(
-          "progress" => payload["progress"],
-          "node_status_counts" => payload["node_status_counts"]
+          "progress" => progress_pct,
+          "node_status_counts" => counts,
+          "updated_nodes" => payload["updated_nodes"]
         )
       )
     when "RUN_FINISHED"

@@ -26,15 +26,17 @@ class MosaicPollStatusJob < ApplicationJob
     status = result["status"]
 
     case status
-    when "completed", "finished", "done"
+    when "completed", "partial_complete"
       # Same as RUN_FINISHED handler (idempotent)
       return if video_gen.output_sources.any?  # Dedup guard
 
       video_gen.update!(mosaic_metadata: result)
       video_gen.transition_to!("completed")
       ClipDownloadJob.perform_later(video_gen.id)
-    when "failed", "error"
-      video_gen.fail!("Mosaic run failed: #{result["error"] || status}")
+    when "failed"
+      video_gen.fail!("Mosaic run failed: #{result["status_message"] || status}")
+    when "cancelled"
+      video_gen.fail!("Mosaic run was cancelled")
     else
       # Still running — re-enqueue
       if attempt < MAX_POLL_ATTEMPTS

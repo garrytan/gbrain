@@ -37,12 +37,13 @@ class MosaicWebhookHandlerTest < ActiveSupport::TestCase
     @handler.handle({
       "run_id" => "run_test_2",
       "flag" => "RUN_PROGRESS",
-      "progress" => 50,
-      "node_status_counts" => { "completed" => 1, "running" => 1 }
+      "node_status_counts" => { "completed" => 2, "in_progress" => 2, "failed" => 0 },
+      "updated_nodes" => [{ "original_node_id" => "node_1", "status" => "completed" }]
     })
 
     vg.reload
     assert_equal 50, vg.mosaic_metadata["progress"]
+    assert_equal 2, vg.mosaic_metadata["node_status_counts"]["completed"]
   end
 
   test "handle RUN_FINISHED transitions to completed and enqueues download" do
@@ -55,7 +56,7 @@ class MosaicWebhookHandlerTest < ActiveSupport::TestCase
       @handler.handle({
         "run_id" => "run_test_3",
         "flag" => "RUN_FINISHED",
-        "outputs" => [{ "url" => "https://mosaic.so/clip1.mp4" }]
+        "outputs" => [{ "video_url" => "https://storage.googleapis.com/mosaic-outputs/clip1.mp4" }]
       })
     end
 
@@ -78,7 +79,7 @@ class MosaicWebhookHandlerTest < ActiveSupport::TestCase
       @handler.handle({
         "run_id" => "run_test_4",
         "flag" => "RUN_FINISHED",
-        "outputs" => [{ "url" => "https://mosaic.so/clip1.mp4" }]
+        "outputs" => [{ "video_url" => "https://storage.googleapis.com/mosaic-outputs/clip1.mp4" }]
       })
     end
   end

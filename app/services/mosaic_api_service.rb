@@ -19,7 +19,8 @@ class MosaicApiService
   OPEN_TIMEOUT = 10  # seconds
   READ_TIMEOUT = 30  # seconds
 
-  MOSAIC_ALLOWED_DOMAINS = %w[mosaic.so videos.mosaic.so cdn.mosaic.so].freeze
+  # Mosaic serves output videos from GCS signed URLs (storage.googleapis.com)
+  MOSAIC_ALLOWED_DOMAINS = %w[mosaic.so videos.mosaic.so cdn.mosaic.so storage.googleapis.com].freeze
 
   class MosaicApiError < StandardError
     attr_reader :status_code

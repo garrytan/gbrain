@@ -11,11 +11,11 @@ class MosaicWebhooksController < ApplicationController
     payload = request.body.read
     signature = request.headers["X-Mosaic-Signature"]
 
-    # Verify signature
+    # Verify signature — Mosaic sends the webhook secret as a plaintext string
+    # in X-Mosaic-Signature (direct comparison, not HMAC)
     webhook_secret = Rails.application.credentials.dig(:mosaic, :webhook_secret)
     if webhook_secret.present? && signature.present?
-      expected = OpenSSL::HMAC.hexdigest("SHA256", webhook_secret, payload)
-      unless ActiveSupport::SecurityUtils.secure_compare(expected, signature)
+      unless ActiveSupport::SecurityUtils.secure_compare(webhook_secret, signature)
         Rails.logger.warn "[MosaicWebhooksController] Signature verification failed"
         head :bad_request and return
       end

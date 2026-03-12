@@ -27,6 +27,7 @@ class MosaicApiServiceTest < ActiveSupport::TestCase
     assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://mosaic.so/file.mp4") }
     assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://videos.mosaic.so/clip.mp4") }
     assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://cdn.mosaic.so/output.mp4") }
+    assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://storage.googleapis.com/mosaic-outputs/clip.mp4") }
   end
 
   test "validate_mosaic_url! rejects non-mosaic domains" do

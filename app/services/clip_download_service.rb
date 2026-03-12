@@ -35,10 +35,10 @@ class ClipDownloadService
     downloaded = 0
     outputs.each_with_index do |output, idx|
       begin
-        url = output["url"] || output["download_url"]
+        url = output["video_url"]
         next unless url.present?
 
-        # SSRF protection: validate URL origin
+        # SSRF protection: validate URL scheme (Mosaic uses GCS signed URLs)
         MosaicApiService.validate_mosaic_url!(url)
 
         media = download_and_store(url, idx)
