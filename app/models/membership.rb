@@ -104,10 +104,13 @@ class Membership < ApplicationRecord
       .sort_by { |m| m[:at] }
   end
 
-  # Type-safe accessor — extracted_profile_data always returns Hash
+  # Type-safe accessor — returns Hash with dereferenced values.
+  # Rich format entries ({"value" => "x", "confidence" => "medium"}) → flat strings.
+  # Legacy flat strings pass through unchanged. Consumers get clean values.
   def safe_extracted_profile_data
     epd = extracted_profile_data
-    epd.is_a?(Hash) ? epd : {}
+    return {} unless epd.is_a?(Hash)
+    epd.transform_values { |v| v.is_a?(Hash) ? v["value"] : v }
   end
 
   def skip_essay_validation?

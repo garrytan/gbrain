@@ -249,6 +249,53 @@ class MembershipTest < ActiveSupport::TestCase
     assert membership.valid?, membership.errors.full_messages.join(", ")
   end
 
+  # ─── safe_extracted_profile_data ──────────────────────────
+
+  test "safe_extracted_profile_data dereferences rich format to flat strings" do
+    membership = @user.create_membership!(
+      status: "draft",
+      extracted_profile_data: {
+        "occupation" => { "value" => "Engineer", "confidence" => "medium", "extracted_at" => "2025-01-01T00:00:00Z" },
+        "location" => { "value" => "Oakland", "confidence" => "high", "extracted_at" => "2025-01-01T00:00:00Z" }
+      }
+    )
+    epd = membership.safe_extracted_profile_data
+    assert_equal "Engineer", epd["occupation"]
+    assert_equal "Oakland", epd["location"]
+  end
+
+  test "safe_extracted_profile_data passes through legacy flat strings" do
+    membership = @user.create_membership!(
+      status: "draft",
+      extracted_profile_data: { "occupation" => "Engineer", "location" => "Oakland" }
+    )
+    epd = membership.safe_extracted_profile_data
+    assert_equal "Engineer", epd["occupation"]
+    assert_equal "Oakland", epd["location"]
+  end
+
+  test "safe_extracted_profile_data handles nil and empty" do
+    membership = @user.create_membership!(status: "draft", extracted_profile_data: nil)
+    assert_equal({}, membership.safe_extracted_profile_data)
+
+    membership.update_columns(extracted_profile_data: {})
+    membership.reload
+    assert_equal({}, membership.safe_extracted_profile_data)
+  end
+
+  test "safe_extracted_profile_data handles mixed format" do
+    membership = @user.create_membership!(
+      status: "draft",
+      extracted_profile_data: {
+        "occupation" => { "value" => "Engineer", "confidence" => "medium", "extracted_at" => "2025-01-01T00:00:00Z" },
+        "location" => "Oakland"
+      }
+    )
+    epd = membership.safe_extracted_profile_data
+    assert_equal "Engineer", epd["occupation"]
+    assert_equal "Oakland", epd["location"]
+  end
+
   # ─── Status regression validation ─────────────────────────
 
   test "active membership cannot go back to applied" do

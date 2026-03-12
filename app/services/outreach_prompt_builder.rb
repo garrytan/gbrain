@@ -87,7 +87,7 @@ class OutreachPromptBuilder
 
   def unfilled_fields
     filled = @membership&.safe_extracted_profile_data&.select { |_k, v| v.present? }&.keys || []
-    ConversationIntelligenceExtractor::EXTRACTABLE_FIELDS - filled
+    ConversationIntelligenceExtractor::CIVIC_FIELDS - filled
   end
 
   def question_fields_for_exchange
@@ -328,9 +328,9 @@ class OutreachPromptBuilder
       parts << "Summary: #{@screening.admin_summary}" if @screening.admin_summary.present?
     end
 
-    # Extracted profile data from conversation intelligence
-    if @membership&.extracted_profile_data.present?
-      epd = @membership.extracted_profile_data
+    # Extracted profile data from conversation intelligence (dereferenced via safe_)
+    epd = @membership&.safe_extracted_profile_data
+    if epd.present?
       parts << "\n## Extracted from Conversation"
       epd.each do |key, value|
         parts << "#{key.humanize}: #{value}" if value.present?

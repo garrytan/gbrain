@@ -61,14 +61,19 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
 
     @user.membership.reload
     epd = @user.membership.extracted_profile_data
-    assert_equal "Software engineer", epd["occupation"]
-    assert_equal "Oakland", epd["location"]
-    assert_equal "Fremont", epd["grew_up"]
-    assert_equal "Housing permitting is completely broken", epd["most_broken"]
+    assert_equal "Software engineer", epd["occupation"]["value"]
+    assert_equal "medium", epd["occupation"]["confidence"]
+    assert epd["occupation"]["extracted_at"].present?
+    assert_equal "Oakland", epd["location"]["value"]
+    assert_equal "Fremont", epd["grew_up"]["value"]
+    assert_equal "Housing permitting is completely broken", epd["most_broken"]["value"]
   end
 
   test "merges with existing extracted data" do
-    @user.membership.update!(extracted_profile_data: { "why_join" => "Existing reason" })
+    # Existing data in rich format
+    @user.membership.update!(extracted_profile_data: {
+      "why_join" => { "value" => "Existing reason", "confidence" => "medium", "extracted_at" => "2025-01-01T00:00:00Z" }
+    })
 
     AnthropicAdapter.any_instance.stubs(:chat).returns({
       content: "",
@@ -85,8 +90,8 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
 
     @user.membership.reload
     epd = @user.membership.extracted_profile_data
-    assert_equal "Existing reason", epd["why_join"]
-    assert_equal "Engineer", epd["occupation"]
+    assert_equal "Existing reason", epd["why_join"]["value"]
+    assert_equal "Engineer", epd["occupation"]["value"]
   end
 
   test "skips blank extracted fields" do
@@ -109,7 +114,7 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
 
     @user.membership.reload
     epd = @user.membership.extracted_profile_data
-    assert_equal "Engineer", epd["occupation"]
+    assert_equal "Engineer", epd["occupation"]["value"]
     assert_nil epd["location"]
     assert_nil epd["grew_up"]
   end
@@ -123,6 +128,32 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
     # extract! sees no extracted_fields and doesn't update membership
     @user.membership.reload
     assert_equal({}, @user.membership.extracted_profile_data)
+  end
+
+  test "extracts conversation_tone for hostile reply" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        name: "extract_profile_data",
+        input: {
+          extracted_fields: {
+            "conversation_tone" => "Hostile and abusive. Used profanity directed at the sender."
+          }
+        }
+      }],
+      usage: { input_tokens: 500, output_tokens: 100 }
+    })
+
+    ConversationIntelligenceExtractor.new(@user).extract!
+
+    @user.membership.reload
+    epd = @user.membership.extracted_profile_data
+    assert_equal "Hostile and abusive. Used profanity directed at the sender.", epd["conversation_tone"]["value"]
+  end
+
+  test "conversation_tone is in EXTRACTABLE_FIELDS but not CIVIC_FIELDS" do
+    assert_includes ConversationIntelligenceExtractor::EXTRACTABLE_FIELDS, "conversation_tone"
+    assert_not_includes ConversationIntelligenceExtractor::CIVIC_FIELDS, "conversation_tone"
   end
 
   test "skips if no conversation" do

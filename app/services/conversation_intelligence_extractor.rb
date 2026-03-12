@@ -11,10 +11,14 @@ class ConversationIntelligenceExtractor
   include LlmEmailWriter
   include GarryVoiceConcern
 
-  EXTRACTABLE_FIELDS = %w[
+  # Civic fields are used for question selection in outreach emails.
+  # conversation_tone is observational — extracted from behavior, not elicited.
+  CIVIC_FIELDS = %w[
     civic_issues occupation location grew_up civic_anger_story
     most_broken influential_leader why_join
   ].freeze
+
+  EXTRACTABLE_FIELDS = (CIVIC_FIELDS + %w[conversation_tone]).freeze
 
   def initialize(user)
     @user = user
@@ -43,8 +47,11 @@ class ConversationIntelligenceExtractor
     )
 
     if result["extracted_fields"].is_a?(Hash)
-      # Only keep non-blank values
-      extracted = result["extracted_fields"].select { |_k, v| v.present? }
+      # Only keep non-blank values, wrap in rich format
+      raw = result["extracted_fields"].select { |_k, v| v.present? }
+      extracted = raw.transform_values { |v|
+        { "value" => v, "confidence" => "medium", "extracted_at" => Time.current.iso8601 }
+      }
       @membership.update!(extracted_profile_data: (@membership.extracted_profile_data || {}).merge(extracted))
       Rails.logger.info("[ConversationIntelligenceExtractor] User #{@user.id}: extracted #{extracted.keys.join(', ')}")
     end
@@ -81,6 +88,7 @@ class ConversationIntelligenceExtractor
       - most_broken: What they think is most broken in their city/state
       - influential_leader: A political leader they admire or find influential
       - why_join: Why they want to join Garry's List
+      - conversation_tone: The applicant's tone and demeanor (e.g. friendly, hostile, dismissive, enthusiastic, guarded). Note any profanity, insults, or abusive language directed at the sender.
 
       Leave fields empty if the conversation doesn't contain that information.
       Use their exact words when possible. Keep each field concise (1-3 sentences).
