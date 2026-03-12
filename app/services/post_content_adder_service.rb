@@ -10,6 +10,8 @@
 # Handles race conditions with RecordNotUnique rescue.
 #
 class PostContentAdderService
+  include UrlRoutingConcern
+
   def initialize(post, verbose: false)
     @post = post
     @bundle = post.content_bundle
@@ -258,40 +260,6 @@ class PostContentAdderService
   # ─────────────────────────────────────────────────────────
   # Helpers
   # ─────────────────────────────────────────────────────────
-
-  def tweet_url?(url)
-    url.match?(/(?:twitter\.com|x\.com)\/\w+\/status\/\d+/)
-  end
-
-  def social_media_url?(url)
-    InstagramUrlDetector.instagram_url?(url) ||
-      TiktokUrlDetector.tiktok_url?(url) ||
-      ThreadsUrlDetector.threads_url?(url)
-  end
-
-  # Resolve short/redirect URLs to canonical form for dedup lookups
-  def resolve_social_media_canonical(url)
-    if TiktokUrlDetector.short_url?(url)
-      TiktokUrlDetector.resolve_short_url(url)
-    elsif TiktokUrlDetector.tiktok_url?(url)
-      TiktokUrlDetector.normalize_url(url)
-    elsif InstagramUrlDetector.instagram_url?(url)
-      InstagramUrlDetector.normalize_url(url)
-    elsif ThreadsUrlDetector.threads_url?(url)
-      ThreadsUrlDetector.normalize_url(url)
-    end
-  rescue => e
-    Rails.logger.warn "[PostContentAdderService] resolve_social_media_canonical failed: #{e.message}"
-    nil
-  end
-
-  def media_url?(url)
-    url.match?(/\.(jpg|jpeg|png|gif|webp|mp4|mov|webm)(\?|$)/i)
-  end
-
-  def detect_media_type(url)
-    url.match?(/\.(mp4|mov|webm)/i) ? :video : :photo
-  end
 
   def normalize_tweet_url(url, tweet_id)
     # Extract username from URL
