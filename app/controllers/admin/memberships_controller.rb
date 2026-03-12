@@ -605,9 +605,10 @@ class Admin::MembershipsController < Admin::BaseController
       received_at: Time.current
     )
 
-    # Trigger memory extraction pipeline (same as real reply flow)
-    ProcessUserReplyJob.perform_later(reply.id) if defined?(ProcessUserReplyJob)
-    OutreachStepService.on_reply_received!(membership, reply)
+    # Process synchronously in dev for immediate feedback. ProcessUserReplyJob
+    # already calls OutreachStepService.on_reply_received! internally, so no
+    # separate call needed (was previously double-firing).
+    ProcessUserReplyJob.perform_now(reply.id) if defined?(ProcessUserReplyJob)
 
     render json: { id: reply.id, conversation_id: conversation_id, status: "created" }
   end
