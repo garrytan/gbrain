@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.21.0.0] - 2026-03-12
+
+### Added
+- **VideoGen v0.1 — AI video clip generation pipeline** — Admin creates VideoGen (topic + instructions with URLs) → 4-step pipeline processes URLs, transcribes with timestamps, AI researches content (agentic loop with RAG), AI writes video script → submits to Mosaic API → webhook/polling → downloads output clips as ContentMedia. Full admin UI at `/admin/video_gens` with pipeline progress, source videos, transcripts, research output, script, and output clips. Review workflow with approve/reject.
+- **Shared URL concerns** — `UrlExtraction` concern (extracts URLs from free-form text, handles trailing punctuation) and `UrlRoutingConcern` (URL type detection: youtube, tweet, social_media, pdf, media, article). Both DRY-extracted from existing Post and PostContentAdderService code.
+- **Timestamped transcripts** — `transcript_segments` JSONB column on ContentMedia stores per-segment timestamps from Whisper (`verbose_json` format) and Supadata. `VideoTranscriber#transcribe_with_timestamps` and `YoutubeTranscriptService#fetch_transcript_with_segments` preserve timecodes for video script generation.
+- **SocialMediaVideoDownloader** — yt-dlp integration for downloading TikTok, Instagram Reels, and Threads videos. Domain whitelist, Open3 array args (no shell injection), temp dir cleanup, 120s timeout. Integrated into UrlContentFetcher with graceful fallback.
+- **Mosaic API integration** — `MosaicApiService` (HTTP client with error hierarchy), `MosaicSubmitService` (optimistic run_id storage, ignore_nodes for tile control), `MosaicWebhookHandler` (RUN_STARTED/PROGRESS/FINISHED), `ClipDownloadService` (SSRF validation, expired URL handling, dedup guard). Webhook controller follows StripeWebhooksController pattern.
+
 ## [1.20.5.0] - 2026-03-13
 
 ### Fixed
@@ -22,7 +31,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - **Update gstack to v0.3.1** — cookie import from real browsers, QA testing skill, team-aware retro, dialog handling, file upload, element state assertions, cursor-interactive snapshots, setup-browser-cookies skill
-
 ## [1.20.4.2] - 2026-03-12
 
 ### Fixed
