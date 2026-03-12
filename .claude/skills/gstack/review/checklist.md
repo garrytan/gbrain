@@ -37,7 +37,6 @@ Be terse. For each issue: one line describing the problem, one line with the fix
 - TOCTOU races: check-then-set patterns that should be atomic `WHERE` + `update_all`
 - `update_column`/`update_columns` bypassing validations on fields that have or should have constraints
 - N+1 queries: `.includes()` missing for associations used in loops/views (especially avatar, attachments)
-- Loop queries: any `Model.where()`/`.find()`/`.find_by()`/`.count()`/`.pluck()` called inside `.map`/`.each`/`.select` — batch with `WHERE key IN(...)` + `.index_by`/`.group_by` outside the loop. Especially dangerous when the loop iterates over config/YAML (size invisible in code).
 
 #### Race Conditions & Concurrency
 - Read-check-write without uniqueness constraint or `rescue RecordNotUnique; retry` (e.g., `where(hash:).first` then `save!` without handling concurrent insert)
