@@ -3,9 +3,9 @@ import type { TabKey, TabState } from './OutreachTabBar';
 import type { OutreachThreadMessage, ScoreHistoryEntry } from './OutreachTypes';
 import { findTriggeringReply } from './OutreachTypes';
 import type { MembershipData } from './ReviewerTypes';
+import { ApplicationSnapshot } from './ApplicationSnapshot';
 import { ConversationThread } from './ConversationThread';
 import { ScoreSparkline } from './ScoreSparkline';
-import { SocialProfileCard } from './SocialProfileCard';
 
 // ─── Helpers ──────────────────────────────────────────────────
 
@@ -56,63 +56,9 @@ export function OutreachResponsePane({
 }: OutreachResponsePaneProps) {
   const [showThread, setShowThread] = useState(false);
 
-  // ── Shared: application snapshot (used by "new" tab and step_1) ──
-  function renderApplicationSnapshot() {
-    return (
-      <div className="px-4 py-3 border-b border-gray-200 bg-gray-50/50 max-h-[300px] overflow-y-auto">
-        <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
-          {membership.user.location && (
-            <>
-              <span className="text-gray-400">Location</span>
-              <span>{membership.user.location}</span>
-            </>
-          )}
-          {membership.user.civic_issues && (
-            <>
-              <span className="text-gray-400">Civic Issues</span>
-              <span className="line-clamp-3">{membership.user.civic_issues}</span>
-            </>
-          )}
-          {membership.user.why_join && (
-            <>
-              <span className="text-gray-400">Why Join</span>
-              <span className="line-clamp-3">{membership.user.why_join}</span>
-            </>
-          )}
-        </div>
-        {membership.screening && (
-          <div className="mt-3 flex items-center gap-2">
-            <span className="text-xs text-gray-400">Score:</span>
-            <ScoreSparkline
-              scoreHistory={scoreHistory || []}
-              currentScore={membership.screening.affinity_score}
-            />
-            {membership.screening.recommendation && (
-              <span className={`text-xs px-1.5 py-px rounded font-medium ${
-                membership.screening.recommendation === 'approve' ? 'bg-emerald-100 text-emerald-700' :
-                membership.screening.recommendation === 'reject' ? 'bg-red-100 text-red-700' :
-                'bg-gray-100 text-gray-600'
-              }`}>
-                {membership.screening.recommendation}
-              </span>
-            )}
-          </div>
-        )}
-        {membership.social_connections.length > 0 && (
-          <div className="mt-3">
-            <SocialProfileCard
-              snapshot={null}
-              socialConnections={membership.social_connections}
-            />
-          </div>
-        )}
-      </div>
-    );
-  }
-
   // ── New tab: application snapshot ──
   if (activeTab === 'new') {
-    return renderApplicationSnapshot();
+    return <ApplicationSnapshot membership={membership} scoreHistory={scoreHistory} />;
   }
 
   // ── Decision tab: summary ──
@@ -166,7 +112,7 @@ export function OutreachResponsePane({
 
   // Step 1 or no triggering reply: show application snapshot
   if (!triggeringReply) {
-    return renderApplicationSnapshot();
+    return <ApplicationSnapshot membership={membership} scoreHistory={scoreHistory} />;
   }
 
   // Earlier messages for inline thread toggle (messages before the triggering reply)
