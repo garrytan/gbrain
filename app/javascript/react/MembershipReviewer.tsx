@@ -53,14 +53,27 @@ const FIELD_LABELS: Record<string, string> = {
   most_broken: 'Most Broken', influential_leader: 'Influential Leader', why_join: 'Why Join',
 };
 
-function ExtractedProfileSection({ data }: { data: Record<string, { value: string; confidence: string; extracted_at: string }> }) {
-  const filledCount = EXTRACTABLE_FIELDS.filter(f => data[f]?.value).length;
+/** Get the display value from a field entry, handling both rich format {value: "x"} and legacy flat strings "x" */
+function fieldValue(entry: unknown): string | null {
+  if (!entry) return null;
+  if (typeof entry === 'string') return entry || null;
+  if (typeof entry === 'object' && entry !== null && 'value' in entry) return (entry as { value: string }).value || null;
+  return null;
+}
+
+function ExtractedProfileSection({ data }: { data: Record<string, unknown> | null }) {
+  const safeData = data || {};
+  const filledCount = EXTRACTABLE_FIELDS.filter(f => fieldValue(safeData[f])).length;
   const pct = Math.round((filledCount / EXTRACTABLE_FIELDS.length) * 100);
+
+  // Get conversation tone value (handles both formats)
+  const toneEntry = safeData.conversation_tone;
+  const toneValue = fieldValue(toneEntry);
 
   return (
     <div className="border-t border-gray-200 pt-2 mb-2.5">
       <div className="flex items-center gap-2 mb-1.5">
-        <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Profile</span>
+        <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Conversation Profile</span>
         <span className="text-[10px] text-gray-400">{filledCount}/{EXTRACTABLE_FIELDS.length}</span>
       </div>
       <div className="w-full h-1.5 bg-gray-200 rounded-full mb-2 overflow-hidden">
@@ -69,20 +82,23 @@ function ExtractedProfileSection({ data }: { data: Record<string, { value: strin
           style={{ width: `${pct}%`, background: pct >= 75 ? '#059669' : pct >= 50 ? '#d97706' : '#6b7280' }}
         />
       </div>
+      {filledCount === 0 && (
+        <div className="text-[11px] text-gray-400 italic mb-1.5">Awaiting conversation data</div>
+      )}
       {EXTRACTABLE_FIELDS.map(field => {
-        const entry = data[field];
-        if (!entry?.value) return null;
+        const val = fieldValue(safeData[field]);
+        if (!val) return null;
         return (
           <div key={field} className="mb-1.5">
             <div className="text-[10px] font-semibold text-gray-400 uppercase mb-0.5">{FIELD_LABELS[field] || field}</div>
             <div className="text-xs text-gray-700 leading-snug">
-              {entry.value}
+              {val}
               <span className="text-[9px] text-gray-300 ml-1 italic">from conversation</span>
             </div>
           </div>
         );
       })}
-      <ToneBadge tone={data.conversation_tone?.value} />
+      <ToneBadge tone={toneValue} />
     </div>
   );
 }
@@ -223,7 +239,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const [showCorrections, setShowCorrections] = useState(false);
   // Post-simulate-reply polling: polls for async job results (extracted_profile_data, memories, score_history)
   const simulatePollRef = useRef<number | null>(null);
-  const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string } | null>(null);
+  const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string; screening: string } | null>(null);
 
   // v2 outreach tab state
   const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('new');
@@ -1019,13 +1035,14 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           setActiveOutreachTab(suggested);
         }
 
-        // Start polling for async job results (extracted_profile_data, memories, score_history)
+        // Start polling for async job results (extracted_profile_data, memories, score_history, screening)
         // These are populated by background jobs that take ~5-10s after simulate_reply
         if (simulatePollRef.current) clearInterval(simulatePollRef.current);
         simulatePollBaselineRef.current = {
           profile: JSON.stringify(freshData.outreach?.extracted_profile_data || null),
           memories: JSON.stringify(freshData.memories || []),
           score: JSON.stringify(freshData.outreach?.score_history || null),
+          screening: JSON.stringify(freshData.screening || null),
         };
         let elapsed = 0;
         simulatePollRef.current = window.setInterval(async () => {
@@ -1037,13 +1054,14 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           }
           try {
             const pollData = await apiFetch(detUrl, csrfToken).then(r => r.json());
-            // Check if any of the three async fields changed
+            // Check if any async fields changed (profile, memories, score_history, screening)
             const baseline = simulatePollBaselineRef.current;
             if (!baseline) return;
             const newProfile = JSON.stringify(pollData.outreach?.extracted_profile_data || null);
             const newMemories = JSON.stringify(pollData.memories || []);
             const newScore = JSON.stringify(pollData.outreach?.score_history || null);
-            if (newProfile !== baseline.profile || newMemories !== baseline.memories || newScore !== baseline.score) {
+            const newScreening = JSON.stringify(pollData.screening || null);
+            if (newProfile !== baseline.profile || newMemories !== baseline.memories || newScore !== baseline.score || newScreening !== baseline.screening) {
               setDetail(pollData);
               if (simulatePollRef.current) clearInterval(simulatePollRef.current);
               simulatePollRef.current = null;
@@ -1310,8 +1328,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       memories={current.memories || []}
       csrfToken={csrfToken}
     >
-      {isV2 && current.outreach?.extracted_profile_data && (
-        <ExtractedProfileSection data={current.outreach.extracted_profile_data} />
+      {isV2 && (
+        <ExtractedProfileSection data={current.outreach?.extracted_profile_data || null} />
       )}
     </UserContextPanel>
   ) : (
