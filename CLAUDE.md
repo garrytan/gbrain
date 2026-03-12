@@ -282,6 +282,20 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 - Use command flags (`git log -n 10` not `git log | head -10`)
 - Avoid chained pipes that buffer indefinitely
 
+## gstack
+
+**Use the `/browse` skill from gstack for ALL web browsing.** Never use `mcp__claude-in-chrome__*` tools.
+
+**Available gstack skills:**
+- `/plan-ceo-review` — CEO-perspective plan review
+- `/plan-eng-review` — Engineering-perspective plan review
+- `/review` — Pre-landing PR review
+- `/ship` — Ship workflow (merge, test, review, bump, commit, push, PR)
+- `/browse` — Fast headless Chromium browsing
+- `/retro` — Weekly engineering retrospective
+
+**If gstack skills aren't working**, run `cd .claude/skills/gstack && ./setup` to build the binary and register skills.
+
 ## Test Commands
 
 **Writing or modifying tests?** Read [docs/TESTING.md](docs/TESTING.md) FIRST — it has stubbing rules that prevent production bugs.

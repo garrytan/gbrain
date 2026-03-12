@@ -1,10 +1,10 @@
 ---
-name: plan-exit-review
-version: 2.0.0
+name: plan-eng-review
+version: 1.0.0
 description: |
-  Review a plan thoroughly before implementation. Challenges scope, reviews
-  architecture/code quality/tests/performance, and walks through issues
-  interactively with opinionated recommendations.
+  Eng manager-mode plan review. Lock in the execution plan — architecture,
+  data flow, diagrams, edge cases, test coverage, performance. Walks through
+  issues interactively with opinionated recommendations.
 allowed-tools:
   - Read
   - Grep

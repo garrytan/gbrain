@@ -1,15 +1,11 @@
 ---
-name: plan-mega-review
-version: 2.0.0
+name: plan-ceo-review
+version: 1.0.0
 description: |
-  The most thorough plan review possible. Three modes: SCOPE EXPANSION (dream big,
-  build the cathedral), HOLD SCOPE (review what's here with maximum rigor), and
-  SCOPE REDUCTION (strip to essentials). Context-dependent defaults, but when the
-  user says EXPANSION — go full send. Challenges premises, maps every failure mode,
-  demands full observability, treats every edge case as a first-class citizen, and
-  calls out specific errors and rescue paths by name. If the standard plan review
-  is a 5, HOLD SCOPE is an 8, and EXPANSION is a 15. Boil the ocean. See around
-  corners. Leave nothing unquestioned.
+  CEO/founder-mode plan review. Rethink the problem, find the 10-star product,
+  challenge premises, expand scope when it creates a better product. Three modes:
+  SCOPE EXPANSION (dream big), HOLD SCOPE (maximum rigor), SCOPE REDUCTION
+  (strip to essentials).
 allowed-tools:
   - Read
   - Grep
