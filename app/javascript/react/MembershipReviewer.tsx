@@ -296,12 +296,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const currentStatus = current ? getStatus(current) : null;
   const emailStatus = current?.welcome_email?.status;
 
-  // v2 outreach detection and tab derivation
-  const isV2 = !!current?.outreach && (
-    (current.outreach.drafts && current.outreach.drafts.length > 0) ||
-    !!current.outreach.conversation_id ||
-    !!current.outreach.step
-  );
+  // v2 = conversational outreach (membership_version 2), v1 = welcome email flow (version 1)
+  const isV2 = current?.membership_version === 2;
   const outreachTabs = useMemo(() => {
     if (!isV2 || !current?.outreach) return [];
     return deriveTabStates(
@@ -353,9 +349,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   // Sync edit state when current applicant changes
   useEffect(() => {
     if (isV2) {
-      // For v2: derive active step via suggestActiveTab, always show 'conversation' tab
+      // For v2: always show conversation tab, derive active step from outreach tabs
+      setActiveOutreachTab('conversation');
       if (outreachTabs.length > 0) {
-        setActiveOutreachTab('conversation');
         const suggested = suggestActiveTab(outreachTabs);
         const suggestedTab = outreachTabs.find(t => t.key === suggested);
         const step = suggestedTab?.generatesStep || null;
@@ -367,6 +363,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           setEditSubject('');
           setEditBody('');
         }
+      } else {
+        setEditSubject('');
+        setEditBody('');
       }
     } else {
       // v1: populate from welcome email

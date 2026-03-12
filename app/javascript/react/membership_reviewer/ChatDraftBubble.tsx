@@ -168,7 +168,7 @@ export function ChatDraftBubble({
     }
   }, [editBody]);
 
-  const isDev = typeof window !== 'undefined' && window.location?.hostname === 'localhost';
+  const isDev = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location?.hostname);
 
   // ── NO_OUTREACH ──
   if (effectiveState === 'no_outreach') {

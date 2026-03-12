@@ -52,6 +52,7 @@ export interface ApplicantUser {
 export interface MembershipData {
   id: number;
   status: string;
+  membership_version: number;
   skipped_at: string | null;
   user: ApplicantUser;
   applied_at: string | null;

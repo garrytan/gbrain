@@ -95,7 +95,7 @@ function SimulateReplyButton({
 
 export function ConversationThread({ messages, scoreHistory, onSimulateReply, loadingAction, children }: ConversationThreadProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
-  const isDev = typeof window !== 'undefined' && window.location?.hostname === 'localhost';
+  const isDev = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location?.hostname);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -103,8 +103,12 @@ export function ConversationThread({ messages, scoreHistory, onSimulateReply, lo
 
   if (!messages.length) {
     return (
-      <div className="flex items-center justify-center py-8 text-gray-400 text-sm">
-        No conversation yet. Start outreach or accept/reject.
+      <div className="py-4">
+        <div className="text-center py-4 text-gray-400 text-sm">
+          No conversation yet. Start outreach or accept/reject.
+        </div>
+        {children}
+        <div ref={bottomRef} />
       </div>
     );
   }
