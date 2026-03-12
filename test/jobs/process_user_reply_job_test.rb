@@ -163,7 +163,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     )
     @user.membership&.destroy
     @user.reload
-    @user.create_membership!(status: "applied", applied_at: Time.current, outreach_conversation_id: outreach_email.conversation_id)
+    @user.create_membership!(status: "applied", applied_at: Time.current, membership_version: Membership::VERSION_CONVERSATIONAL, outreach_conversation_id: outreach_email.conversation_id)
 
     outreach_reply = UserReply.create!(
       user: @user, user_email: outreach_email,
@@ -197,7 +197,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     )
     @user.membership&.destroy
     @user.reload
-    @user.create_membership!(status: "applied", applied_at: Time.current, outreach_conversation_id: outreach_email.conversation_id)
+    @user.create_membership!(status: "applied", applied_at: Time.current, membership_version: Membership::VERSION_CONVERSATIONAL, outreach_conversation_id: outreach_email.conversation_id)
 
     # Cold inbound — no parent user_email, but same conversation_id
     cold_reply = UserReply.create!(

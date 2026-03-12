@@ -9,7 +9,8 @@ class OutreachRescorerTest < ActiveSupport::TestCase
     @user.reload
     @user.create_membership!(
       status: "applied",
-      applied_at: Time.current
+      applied_at: Time.current,
+      membership_version: Membership::VERSION_CONVERSATIONAL
     )
 
     @user.applicant_screening&.destroy

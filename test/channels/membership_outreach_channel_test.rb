@@ -12,7 +12,8 @@ class MembershipOutreachChannelTest < ActionCable::Channel::TestCase
     @user.reload
     @user.create_membership!(
       status: "applied",
-      applied_at: Time.current
+      applied_at: Time.current,
+      membership_version: Membership::VERSION_CONVERSATIONAL
     )
     @membership = @user.membership
   end

@@ -122,7 +122,7 @@ class Membership < ApplicationRecord
   end
 
   def skip_essay_validation?
-    draft? || activation_source.present? || conversational_onboarding? || FeatureFlag.enabled?(:conversational_onboarding)
+    draft? || activation_source.present? || conversational_onboarding?
   end
 
   def conversational_onboarding?

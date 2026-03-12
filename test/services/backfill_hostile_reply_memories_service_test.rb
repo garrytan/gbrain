@@ -13,6 +13,7 @@ class BackfillHostileReplyMemoriesServiceTest < ActiveSupport::TestCase
     @user.create_membership!(
       status: "applied",
       applied_at: Time.current,
+      membership_version: Membership::VERSION_CONVERSATIONAL,
       extracted_profile_data: {}
     )
 
