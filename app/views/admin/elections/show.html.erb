@@ -62,7 +62,7 @@
       </p>
     </div>
     <div style="display: flex; gap: 8px; flex-shrink: 0;">
-      <% missing_bio_count = @races.flat_map(&:candidacies).count { |c| c.person.bio.blank? } %>
+      <% missing_bio_count = @races.flat_map(&:candidacies).count { |c| (c.bio.presence || c.person.bio).blank? } %>
       <% if missing_bio_count > 0 %>
         <%= button_to "Generate Missing Bios (#{missing_bio_count})",
               generate_all_bios_admin_election_path(@election),
@@ -144,8 +144,9 @@
               <div style="padding: 4px 0 8px 20px;">
                 <% race.candidacies.sort_by { |c| c.person.name }.each do |candidacy| %>
                   <div style="font-size: 12px; padding: 2px 0; color: #44403c;">
-                    <% if candidacy.person.ballotpedia_url.present? %>
-                      <a href="<%= candidacy.person.ballotpedia_url %>" target="_blank" style="color: #44403c; text-decoration: none;"><%= candidacy.person.name %> <span style="font-size: 10px; color: #9ca3af;">&#8599;</span></a>
+                    <% bp_url = candidacy.ballotpedia_url.presence || candidacy.person.ballotpedia_url %>
+                    <% if bp_url.present? %>
+                      <a href="<%= bp_url %>" target="_blank" style="color: #44403c; text-decoration: none;"><%= candidacy.person.name %> <span style="font-size: 10px; color: #9ca3af;">&#8599;</span></a>
                     <% else %>
                       <span><%= candidacy.person.name %></span>
                     <% end %>

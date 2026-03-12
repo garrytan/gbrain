@@ -14,8 +14,9 @@
       <% end %>
     </div>
     <div onclick="event.stopPropagation();">
-      <% if candidacy.person.ballotpedia_url.present? %>
-        <a href="<%= candidacy.person.ballotpedia_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
+      <% bp_url = candidacy.ballotpedia_url.presence || candidacy.person.ballotpedia_url %>
+      <% if bp_url.present? %>
+        <a href="<%= bp_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
       <% end %>
     </div>
   </summary>
@@ -46,8 +47,9 @@
       <%# Bio %>
       <div style="margin-bottom: 10px;">
         <label class="form-label">Bio</label>
-        <% if candidacy.person.bio.present? %>
-          <textarea name="candidacy[person_bio]" rows="3" class="form-input" style="resize: vertical;"><%= candidacy.person.bio %></textarea>
+        <% bio = candidacy.bio.presence || candidacy.person.bio %>
+        <% if bio.present? %>
+          <textarea name="candidacy[bio]" rows="3" class="form-input" style="resize: vertical;"><%= bio %></textarea>
         <% else %>
           <div style="margin-bottom: 6px;">
             <% if local_assigns[:bio_result] && bio_result[:status] != :enriched %>
@@ -60,12 +62,12 @@
                   style: "font-size: 11px; padding: 2px 8px;",
                   data: { turbo_submits_with: "Generating..." } %>
           </div>
-          <textarea name="candidacy[person_bio]" rows="3" class="form-input" style="resize: vertical;" placeholder="Or write a bio manually..."></textarea>
+          <textarea name="candidacy[bio]" rows="3" class="form-input" style="resize: vertical;" placeholder="Or write a bio manually..."></textarea>
         <% end %>
       </div>
 
-      <%# Vote Smart Interest Group Ratings %>
-      <% ratings = candidacy.person.interest_group_ratings %>
+      <%# Vote Smart Data %>
+      <% ratings = candidacy.vote_smart_data.presence || candidacy.person.interest_group_ratings %>
       <% vs_ratings = ratings.is_a?(Hash) ? ratings["ratings"] : nil %>
       <% if vs_ratings.present? %>
         <div style="margin-bottom: 10px;">
