@@ -392,10 +392,11 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     })
 
     # Stub the Haiku calls in sequence:
-    # 1st: race extraction from election page, 2nd: candidate data extraction from candidate page
+    # 1st: race extraction from election page, 2nd: candidate data extraction, 3rd: bio generation
     chat_stub = sequence("chat_calls")
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls).once.in_sequence(chat_stub)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).in_sequence(chat_stub)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).once.in_sequence(chat_stub)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_bio_response).in_sequence(chat_stub)
 
     @service.process_import!(@import)
 
@@ -507,8 +508,10 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       url: "https://ballotpedia.org/Test_Candidate"
     })
 
-    # Stub Haiku extraction (single call — enrich_person uses extract_candidate_via_haiku only)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response)
+    # Stub Haiku calls in sequence: 1st = structured data extraction, 2nd = bio generation
+    chat_seq = sequence("enrich_chat")
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).once.in_sequence(chat_seq)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_bio_response).in_sequence(chat_seq)
 
     result = @service.enrich_person(person, candidacy: candidacy)
 
@@ -518,7 +521,8 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_equal "https://ballotpedia.org/Test_Candidate", result[:ballotpedia_url]
 
     person.reload
-    assert_equal "Stephen Sherrill is a San Francisco politician and community advocate.", person.bio
+    assert person.bio.present?, "Bio should be present"
+    assert person.bio.length > 50, "Bio should be a full paragraph"
     assert_equal "https://ballotpedia.org/Test_Candidate", person.ballotpedia_url
   end
 
@@ -577,12 +581,15 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       content: "Bio page", title: "Test", url: "https://ballotpedia.org/Candidacy_Test"
     })
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response)
+    chat_seq = sequence("enrich_chat")
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).once.in_sequence(chat_seq)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_bio_response).in_sequence(chat_seq)
 
     result = @service.enrich_person(person, candidacy: candidacy)
 
     assert_equal :enriched, result[:status]
     assert_includes result[:fields], "endorsements"
+    assert_includes result[:fields], "bio"
 
     candidacy.reload
     assert_equal [{ "org" => "Sierra Club", "date" => "2026-03-15" }], candidacy.endorsements
@@ -1088,7 +1095,6 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
         id: "toolu_cand_enrich",
         name: "extract_candidate_data",
         input: {
-          "bio" => "Stephen Sherrill is a San Francisco politician and community advocate.",
           "photo_url" => "https://ballotpedia.org/images/sherrill.jpg",
           "social_links" => { "twitter" => "https://twitter.com/sherrill", "facebook" => nil, "instagram" => nil, "linkedin" => nil, "youtube" => nil },
           "campaign_website" => "https://www.sherrillforsf.com",
@@ -1104,7 +1110,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     }
   end
 
-  def haiku_rich_bio_response(bio = "Stephen Sherrill is a San Francisco politician and community advocate who has served as an SF Planning Commissioner. He supports pro-development housing policies and has been endorsed by the Sierra Club. Sherrill is focused on increasing housing supply while preserving neighborhood character.")
+  def haiku_bio_response(bio = "Stephen Sherrill is a San Francisco politician and community advocate who has served as an SF Planning Commissioner. He supports pro-development housing policies and has been endorsed by the Sierra Club. Sherrill is focused on increasing housing supply while preserving neighborhood character.")
     {
       content: "",
       tool_use: [{

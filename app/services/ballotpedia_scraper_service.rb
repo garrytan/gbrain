@@ -32,6 +32,13 @@ class BallotpediaScraperService
 
     enriched_fields = apply_enrichment(person, candidacy, candidate_data)
 
+    # Generate bio from full page content + structured data + Vote Smart (if available)
+    bio = generate_bio(scraped[:content], person, candidate_data)
+    if bio.present?
+      person.update!(bio: bio)
+      enriched_fields << "bio"
+    end
+
     # Save ballotpedia_url
     unless person.ballotpedia_url.present?
       person.update!(ballotpedia_url: url)
@@ -516,6 +523,12 @@ class BallotpediaScraperService
 
           enriched_fields = apply_enrichment(person, candidacy, candidate_data)
 
+          bio = generate_bio(scraped[:content], person, candidate_data)
+          if bio.present?
+            person.update!(bio: bio)
+            enriched_fields << "bio"
+          end
+
           # Update results JSON for this candidate
           cand_result = race_result[:candidates]&.find { |c| c[:name] == person.name }
           if cand_result
@@ -609,10 +622,6 @@ class BallotpediaScraperService
 
     # Update Person fields
     person_updates = {}
-    if candidate_data["bio"].present?
-      person_updates[:bio] = candidate_data["bio"]
-      enriched_fields << "bio"
-    end
     if candidate_data["photo_url"].present?
       person_updates[:photo_url] = candidate_data["photo_url"]
       enriched_fields << "photo_url"
@@ -672,7 +681,6 @@ class BallotpediaScraperService
       input_schema: {
         type: "object",
         properties: {
-          bio: { type: ["string", "null"], description: "2-3 sentence biographical summary" },
           photo_url: { type: ["string", "null"], description: "URL of the candidate's photo" },
           social_links: {
             type: "object",
@@ -724,6 +732,58 @@ class BallotpediaScraperService
     extracted = tool_use[:input].deep_stringify_keys
     log "[BallotpediaScraperService].extract_candidate_via_haiku - extracted from #{url}"
     extracted
+  end
+
+  def generate_bio(markdown, person, candidate_data)
+    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
+
+    # Build context from all available sources
+    context_parts = []
+    context_parts << "Ballotpedia page content:\n#{markdown}"
+
+    if candidate_data.present?
+      context_parts << "Extracted structured data:\n#{candidate_data.to_json}"
+    end
+
+    # Include Vote Smart data if available on the person record
+    if person.interest_group_ratings.present?
+      context_parts << "Vote Smart data:\n#{person.interest_group_ratings.to_json}"
+    end
+
+    system_prompt = <<~SYSTEM
+      You are writing candidate biographies for a nonpartisan voter guide called Garry's List.
+      Write a single paragraph of 4-6 sentences. Be factual, balanced, and informative.
+      Include the candidate's background, key policy positions, notable endorsements, and previous offices held.
+      Use all available information from the sources provided.
+      Do not include any preamble or labels — just the biography paragraph.
+    SYSTEM
+
+    tool = {
+      name: "write_bio",
+      description: "Write a biographical paragraph for a candidate.",
+      input_schema: {
+        type: "object",
+        properties: {
+          bio: { type: "string", description: "4-6 sentence biographical paragraph" }
+        },
+        required: ["bio"]
+      }
+    }
+
+    response = adapter.chat(
+      system: system_prompt,
+      messages: [{ role: :user, content: "Write a bio for #{person.name}.\n\n#{context_parts.join("\n\n")}" }],
+      tools: [tool],
+      tool_choice: { type: "tool", name: "write_bio" },
+      max_tokens: 2048
+    )
+
+    tool_use = response[:tool_use]&.first
+    return nil unless tool_use
+
+    bio = tool_use[:input]["bio"]
+    log "[BallotpediaScraperService].generate_bio - generated #{bio&.length || 0} chars for #{person.name}"
+    bio
   end
 
   def build_election_name(date, jurisdiction_code)
