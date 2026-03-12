@@ -5,6 +5,14 @@ class Membership < ApplicationRecord
   STATUSES = %w[draft applied approved active expired rejected].freeze
   TYPES = %w[standard lifetime].freeze
 
+  # Membership version determines the onboarding/review flow:
+  #   v1 (default): welcome email flow — admin generates a welcome email, reviews in markdown editor
+  #   v2: conversational outreach — AI-driven back-and-forth with the applicant,
+  #       chat-based review UI with inline actions, score sparkline, and simulate reply
+  # Set at creation time based on the conversational_onboarding feature flag.
+  VERSION_WELCOME_EMAIL = 1
+  VERSION_CONVERSATIONAL = 2
+
   EXAMPLE_ANSWERS = {
     "grew_up" => "I grew up in Fremont, the child of working class Chinese American immigrants. They struggled and I wanted to give my parents and brother a home. I learned to make web pages, got a job, and helped my parents buy the home they live in now. It taught me tech is something that can create prosperity, and now I live in San Francisco, the city where I learned to code and started my first startup. I want prosperity for everyone.",
     "civic_anger_story" => "When Asian elders like Vicha Ratanapakdee were shoved, robbed, even killed on our streets, and DA Chesa Boudin's approach left our communities feeling unprotected, I was furious for our grandparents and our kids. At the same time, San Francisco removed algebra from middle schools, shutting our children out of opportunities in a city built on math and engineering. That's why we rolled up our sleeves and helped recall both the DA and school board — because our elders deserve safety and our children deserve a real education.",
@@ -93,7 +101,7 @@ class Membership < ApplicationRecord
     return [] unless outreach_conversation_id
 
     emails = user.user_emails.where(conversation_id: outreach_conversation_id)
-      .where(status: %w[generated approved sent])
+      .where(status: %w[approved sent])
       .order(:created_at)
     replies = UserReply.where(conversation_id: outreach_conversation_id).order(:created_at)
 
@@ -114,19 +122,36 @@ class Membership < ApplicationRecord
   end
 
   def skip_essay_validation?
-    draft? || activation_source.present? || conversational_onboarding?
+    draft? || activation_source.present? || conversational_onboarding? || FeatureFlag.enabled?(:conversational_onboarding)
   end
 
   def conversational_onboarding?
-    FeatureFlag.enabled?(:conversational_onboarding)
+    membership_version == VERSION_CONVERSATIONAL
+  end
+
+  def v2?
+    membership_version == VERSION_CONVERSATIONAL
+  end
+
+  # Determine the version for a new membership based on the current feature flag
+  def self.current_version
+    FeatureFlag.enabled?(:conversational_onboarding) ? VERSION_CONVERSATIONAL : VERSION_WELCOME_EMAIL
   end
 
   after_commit :check_auto_event_invites, if: -> { saved_change_to_status? && (active? || approved?) }
+  after_commit :auto_generate_first_outreach, if: -> { saved_change_to_status? && applied? && v2? }
 
   private
 
   def check_auto_event_invites
     EventAutoInviteJob.perform_later(user_id)
+  end
+
+  # v2 conversational onboarding: auto-generate step_1 outreach email
+  # when membership is submitted. Admin still reviews and sends manually.
+  def auto_generate_first_outreach
+    return if outreach_conversation_id.present? # already started
+    OutreachEmailGenerationJob.perform_later(user_id, step: "step_1")
   end
 
   # Valid forward transitions only — no going backward

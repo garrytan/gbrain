@@ -50,7 +50,7 @@ class Dev::SessionsController < ApplicationController
       password: "password",
       accepted_tos_at: Time.current
     )
-    user.membership || user.create_membership!(status: "active", membership_type: "standard", activation_source: "dev_toolbar")
+    user.membership || user.create_membership!(status: "active", membership_type: "standard", activation_source: "dev_toolbar", membership_version: Membership.current_version)
     admin = User.find_by(email_address: "garry@garryslist.org")
     user.user_notes.where(rating: 1).first_or_create!(
       body: "Dev toolbar: 1-star test user for negative tier testing",
@@ -85,6 +85,7 @@ class Dev::SessionsController < ApplicationController
     user.create_membership!(
       status: "applied",
       membership_type: "standard",
+      membership_version: Membership.current_version,
       location: "San Francisco, CA",
       civic_issues: "Housing, Transit",
       grew_up: "Dev toolbar auto-generated user for testing unapproved flows." * 3,

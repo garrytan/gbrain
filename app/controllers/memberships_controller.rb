@@ -214,6 +214,7 @@ class MembershipsController < ApplicationController
     @membership = current_user.membership || current_user.build_membership
     @membership.status = "applied"
     @membership.applied_at = Time.current
+    @membership.membership_version = Membership.current_version
     @membership.location = location
     @membership.civic_issues = params.dig(:membership, :civic_issues)
     @membership.civic_issues_selected = Array(params.dig(:membership, :civic_issues_list)).reject(&:blank?)

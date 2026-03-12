@@ -74,7 +74,7 @@ class ApplicationsController < ApplicationController
       if user.save
         user.update!(signup_metadata: build_signup_metadata(source: "direct", channel: "apply", extra: { action_group_id: params[:action_group] }.compact))
         # Create draft membership
-        user.create_membership!(status: "draft")
+        user.create_membership!(status: "draft", membership_version: Membership.current_version)
         token = user.generate_token_for(:magic_link)
         MagicLinkMailer.login_link(user, token, redirect_to: "/membership").deliver_later
       else
@@ -105,7 +105,7 @@ class ApplicationsController < ApplicationController
     user = User.new(email_address: email)
     if user.save
       user.update!(signup_metadata: build_signup_metadata(source: "article", channel: "email_grabber", extra: { source_url: source_url }.compact))
-      user.create_membership!(status: "draft", referral_source: build_referral_source(source_url))
+      user.create_membership!(status: "draft", referral_source: build_referral_source(source_url), membership_version: Membership.current_version)
       token = user.generate_token_for(:magic_link)
       MagicLinkMailer.login_link(user, token, redirect_to: "/membership?src=article").deliver_later
 
@@ -130,7 +130,7 @@ class ApplicationsController < ApplicationController
     if user.membership
       user.membership.update(referral_source: referral) if user.membership.referral_source.blank?
     else
-      user.create_membership!(status: "draft", referral_source: referral)
+      user.create_membership!(status: "draft", referral_source: referral, membership_version: Membership.current_version)
     end
   end
 
