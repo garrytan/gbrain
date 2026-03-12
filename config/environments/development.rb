@@ -40,7 +40,7 @@ Rails.application.configure do
   config.active_storage.service = :amazon
 
   # Always use :resend delivery method (same as production).
-  # Robot Letter shim intercepts Resend API calls in dev and stores locally.
+  # Resend Robot shim intercepts Resend API calls in dev and stores locally.
   # RESEND_IN_DEV=1 bin/dev → bypasses shim, sends real emails via Resend API.
   # OPEN_EMAILS=1 bin/dev → also opens HTML preview in browser (like letter_opener).
   config.action_mailer.delivery_method = :resend

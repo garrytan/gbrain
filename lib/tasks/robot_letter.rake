@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Robot Letter rake tasks — CLI for dev email interaction.
+# Resend Robot rake tasks — CLI for dev email interaction.
 # Business logic lives in lib/robot_letter.rb (tested, DRY).
 # These tasks are thin orchestration only.
 
@@ -45,7 +45,7 @@ namespace :robot_letter do
   desc "Reply to the Nth most recent outbound email (0 = most recent)"
   task :reply, [:index, :body] => :environment do |_t, args|
     index = (args[:index] || "0").to_i
-    body = args[:body] || "Simulated reply from Robot Letter"
+    body = args[:body] || "Simulated reply from Resend Robot"
 
     emails = RobotLetter.list_outbound(limit: index + 1)
     email = emails[index]
@@ -70,9 +70,9 @@ namespace :robot_letter do
     puts "Inbound email stored and webhook POSTed: #{email_id}"
   end
 
-  desc "Clear all Robot Letter emails"
+  desc "Clear all Resend Robot emails"
   task clear: :environment do
     RobotLetter.clear!
-    puts "Robot Letter mailbox cleared."
+    puts "Resend Robot mailbox cleared."
   end
 end

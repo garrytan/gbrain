@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Robot Letter: dev-mode Resend API shim.
+# Resend Robot: dev-mode Resend API shim.
 #
 # In development (without RESEND_IN_DEV=1), monkey-patches Resend gem methods
 # to store emails locally instead of calling the real API. Production code

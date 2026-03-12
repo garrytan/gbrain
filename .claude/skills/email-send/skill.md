@@ -3,7 +3,7 @@ name: email-send
 version: 1.0.0
 description: |
   Simulate receiving an inbound email in dev. Sends through the real Resend
-  webhook pipeline (InboundEmailHandler, ProcessUserReplyJob) via Robot Letter.
+  webhook pipeline (InboundEmailHandler, ProcessUserReplyJob) via Resend Robot.
 allowed-tools:
   - Bash
   - Read
@@ -13,7 +13,7 @@ allowed-tools:
 
 # Send Dev Email (Simulate Inbound)
 
-You are running the `/email-send` workflow. Use Robot Letter to simulate receiving an inbound email through the real webhook pipeline.
+You are running the `/email-send` workflow. Use Resend Robot to simulate receiving an inbound email through the real webhook pipeline.
 
 ## Commands
 
@@ -53,7 +53,7 @@ bin/rails "robot_letter:receive[stranger@gmail.com,,Question about membership,Is
 
 Arguments: `[from, to, subject, body]`
 
-- If `to` is empty, Robot Letter auto-generates a `cold-{hex}@reply.garryslist.org` address
+- If `to` is empty, Resend Robot auto-generates a `cold-{hex}@reply.garryslist.org` address
 - The `to` must be on the reply domain (`reply.garryslist.org`) for the webhook controller to accept it
 
 ### Check processing result

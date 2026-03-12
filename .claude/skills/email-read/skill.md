@@ -3,7 +3,7 @@ name: email-read
 version: 1.0.0
 description: |
   Read dev mailbox. Lists sent emails, shows email details, searches by
-  recipient or subject. Uses Robot Letter's local Resend shim.
+  recipient or subject. Uses Resend Robot's local Resend shim.
 allowed-tools:
   - Bash
   - Read
@@ -13,7 +13,7 @@ allowed-tools:
 
 # Read Dev Email
 
-You are running the `/email-read` workflow. Use Robot Letter to inspect emails sent in development.
+You are running the `/email-read` workflow. Use Resend Robot to inspect emails sent in development.
 
 ## Commands
 

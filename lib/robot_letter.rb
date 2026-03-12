@@ -5,7 +5,7 @@ require "json"
 require "securerandom"
 require "net/http"
 
-# Robot Letter — dev-mode Resend API shim
+# Resend Robot — dev-mode Resend API shim
 #
 # Intercepts outbound email (Resend::Emails.send) and stores as JSON.
 # Simulates inbound email by POSTing to the real webhook endpoint.
