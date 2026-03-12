@@ -202,10 +202,11 @@
         <% end %>
         <h3 class="font-display text-2xl text-earth-dark mb-2">What's your address or nearest cross street?</h3>
         <p class="text-sm text-hills mb-4">Garry's List will help you find your local, county and state representatives, and figure out who is most aligned with what you care about. To do that, we'll need to know where you vote.</p>
-        <%= form.text_field :location, required: true, placeholder: "e.g., 123 Main St, San Francisco", autocomplete: "off", data: { membership_form_target: "locationInput", action: "input->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
+        <div data-controller="places-autocomplete">
+          <%= form.text_field :location, required: true, placeholder: "e.g., 123 Main St, San Francisco", autocomplete: "off", data: { membership_form_target: "locationInput", places_autocomplete_target: "input", action: "input->membership-form#saveToStorage" }, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" %>
+        </div>
 
         <%= render "memberships/elected_official_fields" %>
-
         <% if current_user.accepted_tos_at.blank? %>
           <div class="mt-4">
             <label class="flex items-start gap-2 cursor-pointer">
@@ -454,9 +455,7 @@
       </div>
     <% end %>
 
-    <% if @google_maps_api_key.present? %>
-      <script async defer src="https://maps.googleapis.com/maps/api/js?key=<%= @google_maps_api_key %>&libraries=places&callback=initPlacesAutocomplete"></script>
-    <% end %>
+    <%= render "shared/google_places_script" %>
 
   <% elsif @membership.applied? && @membership.conversational_onboarding? %>
     <%# ═══ PENDING REVIEW (conversational onboarding) ═══ %>
