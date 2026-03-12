@@ -105,6 +105,63 @@ class BallotMeasureTest < ActiveSupport::TestCase
     assert_includes measures, state_measure
   end
 
+  # ── OCD ID matching ──
+
+  test "for_user_ballot matches measures by ocd_id" do
+    ca_measure = BallotMeasure.create!(
+      election: @election, identifier: "OCD Prop 1", title: "CA State",
+      ocd_id: "ocd-division/country:us/state:ca", verified: true
+    )
+    sf_measure = BallotMeasure.create!(
+      election: @election, identifier: "OCD Measure A", title: "SF Local",
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco", verified: true
+    )
+    oakland_measure = BallotMeasure.create!(
+      election: @election, identifier: "OCD Measure B", title: "Oakland Local",
+      ocd_id: "ocd-division/country:us/state:ca/place:oakland", verified: true
+    )
+
+    ocd_ids = [
+      "ocd-division/country:us/state:ca",
+      "ocd-division/country:us/state:ca/place:san_francisco"
+    ]
+    measures = BallotMeasure.for_user_ballot(@election, ocd_ids)
+
+    assert_includes measures, ca_measure
+    assert_includes measures, sf_measure
+    refute_includes measures, oakland_measure
+  end
+
+  test "for_user_ballot includes unscoped measures with ocd_id matching" do
+    unscoped = BallotMeasure.create!(
+      election: @election, identifier: "OCD Unscoped", title: "National",
+      ocd_id: nil, scope_key: nil, verified: true
+    )
+    scoped = BallotMeasure.create!(
+      election: @election, identifier: "OCD Scoped", title: "CA Only",
+      ocd_id: "ocd-division/country:us/state:ca", verified: true
+    )
+
+    ocd_ids = ["ocd-division/country:us/state:ca"]
+    measures = BallotMeasure.for_user_ballot(@election, ocd_ids)
+
+    assert_includes measures, unscoped
+    assert_includes measures, scoped
+  end
+
+  test "for_user_ballot with user ocd_ids" do
+    user = users(:admin_user)
+    user.update_columns(ocd_ids: ["ocd-division/country:us/state:ca"])
+
+    ca_measure = BallotMeasure.create!(
+      election: @election, identifier: "User OCD 1", title: "CA Measure",
+      ocd_id: "ocd-division/country:us/state:ca", verified: true
+    )
+
+    measures = BallotMeasure.for_user_ballot(@election, user)
+    assert_includes measures, ca_measure
+  end
+
   # ── display_identifier ──
 
   test "display_identifier returns nil when identifier equals title" do

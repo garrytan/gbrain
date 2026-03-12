@@ -49,6 +49,7 @@ sf_mayor_2026:
   jurisdiction: San Francisco
   district_type: citywide
   district_number:
+  ocd_id: "ocd-division/country:us/state:ca/place:san_francisco"
   status: filing_open
   verified: true
 
@@ -60,6 +61,7 @@ sf_d6_2026:
   jurisdiction: San Francisco
   district_type: supervisor
   district_number: 6
+  ocd_id: "ocd-division/country:us/state:ca/county:san_francisco/council_district:6"
   status: filing_open
   verified: true
 
@@ -71,5 +73,6 @@ sf_d8_2026:
   jurisdiction: San Francisco
   district_type: supervisor
   district_number: 8
+  ocd_id: "ocd-division/country:us/state:ca/county:san_francisco/council_district:8"
   status: filing_open
   verified: true

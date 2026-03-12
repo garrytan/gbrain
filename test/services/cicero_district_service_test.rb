@@ -133,6 +133,69 @@ class CiceroDistrictServiceTest < ActiveSupport::TestCase
     assert_nil result[:code]
   end
 
+  # parse_response OCD ID extraction
+  test "parse_response extracts ocd_ids from Cicero response" do
+    service = CiceroDistrictService.new
+    fake_response = {
+      data: {
+        "response" => {
+          "results" => {
+            "candidates" => [{
+              "districts" => [
+                { "district_type" => "NATIONAL_LOWER", "district_id" => "11", "state" => "CA",
+                  "ocd_id" => "ocd-division/country:us/state:ca/cd:11" },
+                { "district_type" => "STATE_LOWER", "district_id" => "17", "state" => "CA",
+                  "ocd_id" => "ocd-division/country:us/state:ca/sldl:17" },
+                { "district_type" => "LOCAL", "district_id" => "5", "state" => "CA",
+                  "ocd_id" => "ocd-division/country:us/state:ca/county:san_francisco/council_district:5" }
+              ],
+              "y" => 37.779, "x" => -122.419,
+              "match_subregion" => "San Francisco County"
+            }]
+          }
+        }
+      },
+      credit_balance: 100
+    }
+
+    result = service.send(:parse_response, fake_response, "CA")
+
+    assert_equal 3, result[:ocd_ids].length
+    assert_includes result[:ocd_ids], "ocd-division/country:us/state:ca/cd:11"
+    assert_includes result[:ocd_ids], "ocd-division/country:us/state:ca/sldl:17"
+    assert_includes result[:ocd_ids], "ocd-division/country:us/state:ca/county:san_francisco/council_district:5"
+    # Legacy keys still populated
+    assert_equal "11", result[:districts]["us_congress"]
+    assert_equal "17", result[:districts]["ca_assembly"]
+    assert_equal "San Francisco", result[:county]
+  end
+
+  test "parse_response deduplicates ocd_ids" do
+    service = CiceroDistrictService.new
+    fake_response = {
+      data: {
+        "response" => {
+          "results" => {
+            "candidates" => [{
+              "districts" => [
+                { "district_type" => "STATE_EXEC", "district_id" => "CA", "state" => "CA",
+                  "ocd_id" => "ocd-division/country:us/state:ca" },
+                { "district_type" => "NATIONAL_UPPER", "district_id" => "CA", "state" => "CA",
+                  "ocd_id" => "ocd-division/country:us/state:ca" }
+              ],
+              "y" => 37.779, "x" => -122.419
+            }]
+          }
+        }
+      },
+      credit_balance: 100
+    }
+
+    result = service.send(:parse_response, fake_response, "CA")
+    assert_equal 1, result[:ocd_ids].length
+    assert_equal "ocd-division/country:us/state:ca", result[:ocd_ids].first
+  end
+
   # Error class tests
   test "defines CiceroError base class" do
     assert_kind_of Class, CiceroDistrictService::CiceroError
