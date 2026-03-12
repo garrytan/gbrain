@@ -8,6 +8,7 @@ export default defineConfig({
     alias: {
       lib: path.resolve(__dirname, 'app/javascript/lib'),
       utils: path.resolve(__dirname, 'app/javascript/utils'),
+      '@rails/actioncable': path.resolve(__dirname, 'app/javascript/test_mocks/actioncable.js'),
     },
   },
   test: {

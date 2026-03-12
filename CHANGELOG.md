@@ -6,12 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.20.1.0] - 2026-03-12
 
+### Changed
+- **Voice Lab controller split** — Decomposed 1,155-line `odo_lab_controller.js` into 5 focused Stimulus controllers communicating via outlets: coordinator (polling, status, output), log (ActionCable + HTTP streaming), eval (rich results rendering), modal (open/close/prefill), compare (A/B mode + keyboard nav).
+- **Deduplicated cost estimation** — `VoiceLabService#estimate_cost` now delegates to `AnthropicAdapter.cost_estimate` instead of maintaining hardcoded rates that were out of sync (Haiku: $0.80/$4.00 → $1.00/$5.00, Opus: $15.00/$75.00 → $5.00/$25.00).
+- **Eval job global concurrency cap** — `VoiceEvalJob` now serializes globally (`to: 1`) instead of per-run, leaving 2 of 3 default queue threads free for other work.
+- **Extract CronScheduleHelper concern** — Deduplicated ~70 lines of cron schedule parsing and task-status loading logic shared between `Admin::CronDashboardController` and `CronHealthReportService` into a shared concern.
+
 ### Fixed
+- **Removed dead `onclick` hack** in compare view exit button — replaced with `addEventListener`.
+- **Merged duplicate `renderScoreBars` methods** — unified with optional baseline parameter in eval controller.
 - **Cost attribution gap** — ExaService, FirecrawlService, and GoogleVisionService now pass `correlation_id` and `caller_class` to `ApiUsageLog.track!`, enabling per-post cost attribution and cost-by-caller dashboard for all external API services.
 - **AnthropicAdapter caller_class_name perf** — Cached 20-frame stack walk result per adapter instance to avoid repeated allocation on every API call.
-
-### Changed
-- **Extract CronScheduleHelper concern** — Deduplicated ~70 lines of cron schedule parsing and task-status loading logic shared between `Admin::CronDashboardController` and `CronHealthReportService` into a shared concern.
 
 ## [1.20.0.0] - 2026-03-11
 

@@ -5,6 +5,7 @@
 %>
 <div class="lab-sidebar-item relative group"
      data-odo-lab-target="sidebarItem"
+     data-odo-lab-compare-target="sidebarItem"
      data-run-type="<%= run.run_type %>"
      data-run-id="<%= run.id %>"
      data-voice-id="<%= run.writing_voice_id %>"
@@ -50,7 +51,7 @@
   </a>
   <button class="lab-clone-btn absolute right-2 top-2 px-1.5 py-0.5 text-[10px] rounded cursor-pointer"
           style="display: none; border: 1px solid var(--fog-dark); background: white; color: var(--hills);"
-          data-action="click->odo-lab#cloneRun"
+          data-action="click->odo-lab-modal#cloneRun"
           title="Clone & Tweak">
     Clone
   </button>

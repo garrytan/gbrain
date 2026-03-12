@@ -1,7 +1,7 @@
-<dialog class="lab-dialog" data-odo-lab-target="sampleModal">
+<dialog class="lab-dialog" data-odo-lab-modal-target="sampleModal">
   <div class="lab-dialog-header">
     <h3>Quick Sample</h3>
-    <button class="lab-dialog-close" data-action="click->odo-lab#closeSampleModal">&times;</button>
+    <button class="lab-dialog-close" data-action="click->odo-lab-modal#closeSampleModal">&times;</button>
   </div>
   <div class="lab-dialog-body">
     <div style="font-size: 12px; color: var(--hills); margin-bottom: 16px;">Generate one piece of content with a forced voice.</div>
@@ -10,8 +10,8 @@
       <div style="margin-bottom: 12px;">
         <label class="form-label">Channel</label>
         <select name="channel" class="form-select" style="width: 100%;"
-                data-odo-lab-target="channelSelect"
-                data-action="change->odo-lab#channelChanged">
+                data-odo-lab-modal-target="channelSelect"
+                data-action="change->odo-lab-modal#channelChanged">
           <option value="post">Post</option>
           <option value="digest">Digest Email</option>
           <option value="reply">Reply Email</option>
@@ -38,7 +38,7 @@
         </select>
       </div>
 
-      <div style="margin-bottom: 12px; display: none;" data-odo-lab-target="targetUserRow">
+      <div style="margin-bottom: 12px; display: none;" data-odo-lab-modal-target="targetUserRow">
         <label class="form-label">Target User (for email channels)</label>
         <select name="target_user_id" class="form-select" style="width: 100%;">
           <option value="">— Select user —</option>

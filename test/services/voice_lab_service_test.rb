@@ -93,6 +93,24 @@ class VoiceLabServiceTest < ActiveSupport::TestCase
     assert run.completed_at.present?
   end
 
+  test "estimate_cost delegates to AnthropicAdapter.cost_estimate" do
+    run = VoiceLabRun.new(writing_voice: @voice)
+    service = VoiceLabService.new(run)
+
+    metadata = { input_tokens: 1000, output_tokens: 500 }
+    result = service.send(:estimate_cost, metadata, "claude-sonnet-4-6")
+    expected = AnthropicAdapter.cost_estimate("claude-sonnet-4-6", 1000, 500)
+
+    assert_equal expected, result
+  end
+
+  test "estimate_cost returns nil for nil metadata" do
+    run = VoiceLabRun.new(writing_voice: @voice)
+    service = VoiceLabService.new(run)
+
+    assert_nil service.send(:estimate_cost, nil, "claude-sonnet-4-6")
+  end
+
   test "inject_voice! overrides voice_source on builder" do
     run = VoiceLabRun.new(writing_voice: @voice)
     service = VoiceLabService.new(run)

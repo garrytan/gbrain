@@ -201,13 +201,6 @@ class VoiceLabService
     return nil unless metadata
     input = metadata[:input_tokens] || 0
     output = metadata[:output_tokens] || 0
-    # Approximate pricing per 1M tokens
-    rates = {
-      "claude-haiku-4-5-20251001" => { input: 0.80, output: 4.00 },
-      "claude-sonnet-4-6" => { input: 3.00, output: 15.00 },
-      "claude-opus-4-6" => { input: 15.00, output: 75.00 }
-    }
-    rate = rates[model] || rates["claude-sonnet-4-6"]
-    ((input * rate[:input] + output * rate[:output]) / 1_000_000.0).round(4)
+    AnthropicAdapter.cost_estimate(model, input, output)
   end
 end

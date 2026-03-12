@@ -7,7 +7,7 @@
 class VoiceEvalJob < ApplicationJob
   queue_as :default
 
-  limits_concurrency to: 1, key: ->(run_id) { "voice_eval_#{run_id}" }
+  limits_concurrency to: 1, key: ->(_run_id) { "voice_eval_global" }
 
   def perform(run_id)
     run = VoiceLabRun.find(run_id)

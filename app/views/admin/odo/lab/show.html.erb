@@ -80,7 +80,13 @@
 </style>
 
 <div class="h-full overflow-hidden flex"
-     data-controller="odo-lab"
+     id="voice-lab-root"
+     data-controller="odo-lab odo-lab-log odo-lab-eval odo-lab-modal odo-lab-compare"
+     data-odo-lab-odo-lab-log-outlet="#voice-lab-root"
+     data-odo-lab-odo-lab-eval-outlet="#voice-lab-root"
+     data-odo-lab-odo-lab-modal-outlet="#voice-lab-root"
+     data-odo-lab-odo-lab-compare-outlet="#voice-lab-root"
+     data-odo-lab-compare-odo-lab-modal-outlet="#voice-lab-root"
      <% if @selected_run %>
        data-odo-lab-status-url-value="<%= run_status_admin_odo_lab_path %>"
        data-odo-lab-log-url-value="<%= run_log_admin_odo_lab_path %>"
@@ -88,6 +94,10 @@
        data-odo-lab-run-type-value="<%= @selected_run.run_type %>"
        data-odo-lab-run-status-value="<%= @selected_run.status %>"
        data-odo-lab-started-at-value="<%= @selected_run.started_at&.iso8601 %>"
+       data-odo-lab-log-log-url-value="<%= run_log_admin_odo_lab_path %>"
+       data-odo-lab-log-run-id-value="<%= @selected_run.id %>"
+       data-odo-lab-compare-status-url-value="<%= run_status_admin_odo_lab_path %>"
+       data-odo-lab-compare-run-id-value="<%= @selected_run.id %>"
      <% end %>
      <% if @prefill_voice_id %>
        data-odo-lab-prefill-voice-id-value="<%= @prefill_voice_id %>"
@@ -98,12 +108,12 @@
     <%# Action buttons + filter tabs %>
     <div class="p-3" style="border-bottom: 1px solid var(--fog-dark);">
       <div class="flex gap-2 mb-2">
-        <button data-action="click->odo-lab#openSampleModal"
+        <button data-action="click->odo-lab-modal#openSampleModal"
                 class="flex-1 text-xs font-semibold px-3 py-1.5 rounded cursor-pointer"
                 style="border: 1px solid var(--fog-dark); background: white; color: var(--earth-dark);">
           + Sample
         </button>
-        <button data-action="click->odo-lab#openEvalModal"
+        <button data-action="click->odo-lab-modal#openEvalModal"
                 class="flex-1 text-xs font-semibold px-3 py-1.5 rounded cursor-pointer"
                 style="border: 1px solid var(--fog-dark); background: white; color: var(--earth-dark);">
           + Eval
@@ -114,6 +124,7 @@
           <button data-action="click->odo-lab#filterRuns"
                   data-filter="<%= key %>"
                   data-odo-lab-target="filterTab"
+                  data-odo-lab-compare-target="filterTab"
                   class="text-xs bg-transparent cursor-pointer px-0 pb-0.5"
                   style="border: none; border-bottom: <%= i == 0 ? '2px solid var(--earth-dark)' : 'none' %>; font-weight: <%= i == 0 ? '600' : '400' %>; color: <%= i == 0 ? 'var(--earth-dark)' : '#9ca3af' %>;">
             <%= label %>
@@ -123,7 +134,7 @@
     </div>
 
     <%# Run list %>
-    <div class="overflow-y-auto flex-1" data-odo-lab-target="runList" data-action="click->odo-lab#handleSidebarClick">
+    <div class="overflow-y-auto flex-1" data-odo-lab-target="runList" data-odo-lab-compare-target="runList" data-action="click->odo-lab-compare#handleSidebarClick">
       <% @recent_runs.each do |run| %>
         <%= render "admin/odo/lab/sidebar_item", run: run, selected: @selected_run&.id == run.id %>
       <% end %>
@@ -143,10 +154,10 @@
   <%# ── Center Pane ── %>
   <div class="flex-1 overflow-y-auto">
     <%# Compare view (JS-driven, hidden by default) %>
-    <div data-odo-lab-target="comparePanel" style="display: none; padding: 24px 32px;"></div>
+    <div data-odo-lab-compare-target="comparePanel" style="display: none; padding: 24px 32px;"></div>
 
     <%# Single-run view %>
-    <div data-odo-lab-target="singleRunView">
+    <div data-odo-lab-compare-target="singleRunView">
     <% if @selected_run %>
       <% is_in_progress = @selected_run.in_progress? %>
       <% initial_tab = is_in_progress ? "debug" : "results" %>
@@ -245,7 +256,7 @@
 
           <%# Eval results %>
           <% has_eval_data = @selected_run.run_type == 'eval' && %w[completed failed].include?(@selected_run.status) && @selected_run.scores.present? %>
-          <div class="lab-eval-results" data-odo-lab-target="evalResults"
+          <div class="lab-eval-results" data-odo-lab-eval-target="evalResults"
                style="<%= has_eval_data ? 'display: block;' : '' %>"
                <% if has_eval_data %>
                  data-eval-data="<%= {
@@ -275,7 +286,7 @@
         <div data-odo-lab-target="debugPanel" style="<%= initial_tab == 'debug' ? '' : 'display: none;' %>">
           <% has_stored_log = @selected_run.try(:generation_response).present? && !is_in_progress %>
           <% show_log = has_stored_log || is_in_progress %>
-          <div data-odo-lab-target="logPanel" style="<%= show_log ? '' : 'display: none;' %>">
+          <div data-odo-lab-log-target="logPanel" style="<%= show_log ? '' : 'display: none;' %>">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
               <span style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills);">
                 <%= is_in_progress ? 'Live Output' : 'Process Output' %>
@@ -287,10 +298,10 @@
                     streaming
                   </span>
                 <% end %>
-                <button data-action="click->odo-lab#copyLog" style="font-size: 11px; padding: 2px 10px; border: 1px solid #30363d; border-radius: 4px; background: #21262d; color: #c9d1d9; cursor: pointer;">Copy</button>
+                <button data-action="click->odo-lab-log#copyLog" style="font-size: 11px; padding: 2px 10px; border: 1px solid #30363d; border-radius: 4px; background: #21262d; color: #c9d1d9; cursor: pointer;">Copy</button>
               </div>
             </div>
-            <pre data-odo-lab-target="logContent" style="height: 50vh; overflow-y: auto; background: #0d1117; color: #c9d1d9; padding: 16px 20px; border-radius: 8px; font-size: 13px; font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace; line-height: 1.6; white-space: pre-wrap; word-break: break-word; margin: 0; border: 1px solid #30363d;"><%= @selected_run.generation_response if has_stored_log %></pre>
+            <pre data-odo-lab-log-target="logContent" style="height: 50vh; overflow-y: auto; background: #0d1117; color: #c9d1d9; padding: 16px 20px; border-radius: 8px; font-size: 13px; font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace; line-height: 1.6; white-space: pre-wrap; word-break: break-word; margin: 0; border: 1px solid #30363d;"><%= @selected_run.generation_response if has_stored_log %></pre>
           </div>
           <% unless show_log %>
             <div class="text-center py-8" style="color: var(--hills); font-size: 13px;">No debug output available for this run.</div>
