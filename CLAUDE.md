@@ -242,6 +242,9 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 - **Progress persistence** - Write progress to JSON so crashed jobs can report what completed
 - **No inline progress with `\r`** - Use regular `puts` so each line is visible in logs
 
+### Bug Fixes
+**Use `/bugfix` for all bug fixes.** Bugs are untested behavior — the skill enforces a red-green cycle: failing test first, then fix, then green. Never skip straight to the fix.
+
 ### Debugging
 - **Listen to Garry's hypotheses first** - he knows this codebase
 - **Instrument early, theorize late** - add debug logging before reading gem source
