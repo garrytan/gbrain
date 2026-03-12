@@ -607,41 +607,42 @@ class Admin::MembershipsController < Admin::BaseController
     body = params[:body].presence || "Thanks for reaching out! This is a simulated reply for testing."
     user = membership.user
 
-    reply = UserReply.create!(
-      user_email: last_email,
-      user: user,
-      conversation_id: conversation_id,
-      raw_body: body,
-      extracted_body: body,
-      from_email: user.email_address,
-      subject: "Re: #{last_email.subject}",
-      message_id: "<sim-#{SecureRandom.hex(8)}@dev.garryslist.org>",
-      in_reply_to: last_email.reply_to_address,
-      processing_status: "pending",
-      received_at: Time.current
-    )
-
-    # Run the same pipeline as production (ProcessUserReplyJob → OutreachRescorerJob
-    # → ConversationIntelligenceJob → AutoDraftJob), but synchronously for dev feedback.
-    #
-    # Suppress perform_later during the chain to prevent double execution:
-    # ProcessUserReplyJob internally queues OutreachRescorerJob.perform_later, and
-    # OutreachRescorer chains ConversationIntelligenceJob.perform_later, etc.
-    # Without suppression, each job runs TWICE (once from perform_now, once from SolidQueue).
-    original_adapter = ActiveJob::Base.queue_adapter
     begin
-      ActiveJob::Base.queue_adapter = :test
-      ProcessUserReplyJob.perform_now(reply.id)
-      if user.applicant_screening
-        OutreachRescorerJob.perform_now(user.id)
-        ConversationIntelligenceJob.perform_now(user.id) if defined?(ConversationIntelligenceJob)
-        AutoDraftJob.perform_now(user.id) if defined?(AutoDraftJob)
-      end
-    ensure
-      ActiveJob::Base.queue_adapter = original_adapter
+      reply = UserReply.create!(
+        user_email: last_email,
+        user: user,
+        conversation_id: conversation_id,
+        raw_body: body,
+        extracted_body: body,
+        from_email: user.email_address,
+        subject: "Re: #{last_email.subject}",
+        message_id: "<sim-#{SecureRandom.hex(8)}@dev.garryslist.org>",
+        in_reply_to: last_email.reply_to_address,
+        processing_status: "pending",
+        received_at: Time.current
+      )
+    rescue ActiveRecord::RecordInvalid => e
+      render json: { error: "Failed to create reply: #{e.message}" }, status: :unprocessable_entity
+      return
     end
 
-    render json: { id: reply.id, conversation_id: conversation_id, status: "created" }
+    # Same entry point as the real Resend webhook path:
+    #   Resend webhook → InboundEmailHandler → ProcessUserReplyJob.perform_later
+    # The job chain handles the rest: ProcessUserReply → Rescorer → Intelligence → AutoDraft
+    ProcessUserReplyJob.perform_later(reply.id)
+    Rails.logger.info("[simulate_reply] Queued ProcessUserReplyJob for reply ##{reply.id}, user #{user.id}")
+
+    render json: {
+      id: reply.id,
+      conversation_id: conversation_id,
+      status: "queued",
+      reply: {
+        type: "inbound",
+        at: reply.created_at.iso8601,
+        body: reply.extracted_body || reply.raw_body,
+        from: reply.from_email
+      }
+    }
   end
 
   private

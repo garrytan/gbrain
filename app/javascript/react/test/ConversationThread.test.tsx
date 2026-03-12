@@ -127,4 +127,25 @@ describe('ConversationThread', () => {
     render(<ConversationThread messages={messages} />);
     expect(screen.getByText('Email 3')).toBeDefined();
   });
+
+  // ── Processing indicator ──
+  describe('processing indicator', () => {
+    it('shows spinner when processing is true', () => {
+      const messages = [makeOutbound('step_1', 3), makeInbound(2)];
+      render(<ConversationThread messages={messages} processing={true} />);
+      expect(screen.getByText('Scoring & preparing next draft...')).toBeDefined();
+    });
+
+    it('hides spinner when processing is false', () => {
+      const messages = [makeOutbound('step_1', 3), makeInbound(2)];
+      render(<ConversationThread messages={messages} processing={false} />);
+      expect(screen.queryByText('Scoring & preparing next draft...')).toBeNull();
+    });
+
+    it('hides spinner when processing is undefined', () => {
+      const messages = [makeOutbound('step_1', 3)];
+      render(<ConversationThread messages={messages} />);
+      expect(screen.queryByText('Scoring & preparing next draft...')).toBeNull();
+    });
+  });
 });

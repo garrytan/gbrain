@@ -188,9 +188,10 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveAbortRef = useRef<AbortController | null>(null);
-  // Post-simulate-reply polling: polls for async job results (extracted_profile_data, memories, score_history)
+  // Post-simulate-reply: optimistic insert + polling for async pipeline results
+  const [simulateProcessing, setSimulateProcessing] = useState(false);
   const simulatePollRef = useRef<number | null>(null);
-  const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string; screening: string } | null>(null);
+  const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string; screening: string; drafts: string } | null>(null);
 
   // v2 outreach tab state: 'conversation' or 'decision'
   const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('conversation');
@@ -884,7 +885,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   }, [current, activeOutreachDraft, loadingAction, editSubject, editBody, reviewUrl, detailUrl, csrfToken, refreshList]);
 
   const handleSimulateReply = useCallback(async (body: string) => {
-    if (!current || loadingAction) return;
+    if (!current || loadingAction || simulateProcessing) return;
     setLoadingAction('simulate_reply');
     try {
       const url = reviewUrl.replace('/review.json', `/${current.id}/simulate_reply.json`);
@@ -897,81 +898,91 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         showToast(data.error || 'Error simulating reply');
         return;
       }
-      showToast('Simulated reply created');
-      // Refetch detail to show the new reply in conversation thread
-      const detUrl = detailUrl.replace(':id', String(current.id));
-      const freshData = await apiFetch(detUrl, csrfToken).then(r => r.json()).catch(() => null);
-      if (freshData) {
-        setDetail(freshData);
+      const data = await res.json();
 
-        // Stay on conversation tab — suggestActiveTab will re-derive the right step
-        setActiveOutreachTab('conversation');
-
-        // Auto-regenerate: if there's an unsent draft, it's now stale (was written
-        // before the reply). Regenerate the SAME step so the new draft accounts for
-        // the reply. Otherwise generate the next step.
-        const freshDrafts = freshData.outreach?.drafts || [];
-        const unsentDraft = freshDrafts.find((d: OutreachDraftByStep) =>
-          d.status === 'generated' || d.status === 'generating'
-        );
-        const stepToGenerate = unsentDraft ? unsentDraft.step : getNextStep(freshDrafts);
-        if (stepToGenerate) {
-          setEditSubject('');
-          setEditBody('');
-          const genUrl = reviewUrl.replace('/review.json', `/${current.id}/generate_outreach.json`);
-          showToast(`Generating ${stepToGenerate.replace('_', ' ')}...`);
-          apiFetch(genUrl, csrfToken, {
-            method: 'POST',
-            body: JSON.stringify({ step: stepToGenerate }),
-          }).then(async (res) => {
-            if (res.ok) {
-              // Refetch to pick up generating status (triggers draft polling useEffect)
-              const genData = await apiFetch(detUrl, csrfToken).then(r => r.json()).catch(() => null);
-              if (genData) setDetail(genData);
-            }
-          }).catch(() => {});
-        }
-
-        // Start polling for async job results (extracted_profile_data, memories, score_history, screening)
-        // These are populated by background jobs that take ~5-10s after simulate_reply
-        if (simulatePollRef.current) clearInterval(simulatePollRef.current);
-        simulatePollBaselineRef.current = {
-          profile: JSON.stringify(freshData.outreach?.extracted_profile_data || null),
-          memories: JSON.stringify(freshData.memories || []),
-          score: JSON.stringify(freshData.outreach?.score_history || null),
-          screening: JSON.stringify(freshData.screening || null),
-        };
-        let elapsed = 0;
-        simulatePollRef.current = window.setInterval(async () => {
-          elapsed += 3000;
-          if (elapsed > 30000) {
-            if (simulatePollRef.current) clearInterval(simulatePollRef.current);
-            simulatePollRef.current = null;
-            return;
-          }
-          try {
-            const pollData = await apiFetch(detUrl, csrfToken).then(r => r.json());
-            // Check if any async fields changed (profile, memories, score_history, screening)
-            const baseline = simulatePollBaselineRef.current;
-            if (!baseline) return;
-            const newProfile = JSON.stringify(pollData.outreach?.extracted_profile_data || null);
-            const newMemories = JSON.stringify(pollData.memories || []);
-            const newScore = JSON.stringify(pollData.outreach?.score_history || null);
-            const newScreening = JSON.stringify(pollData.screening || null);
-            if (newProfile !== baseline.profile || newMemories !== baseline.memories || newScore !== baseline.score || newScreening !== baseline.screening) {
-              setDetail(pollData);
-              if (simulatePollRef.current) clearInterval(simulatePollRef.current);
-              simulatePollRef.current = null;
-            }
-          } catch { /* ignore poll errors */ }
-        }, 3000);
+      // Optimistic insert: add the reply to the conversation thread immediately
+      if (data.reply?.body) {
+        setDetail(prev => {
+          if (!prev?.outreach) return prev;
+          return {
+            ...prev,
+            outreach: {
+              ...prev.outreach,
+              conversation_thread: [
+                ...prev.outreach.conversation_thread,
+                data.reply,
+              ],
+            },
+          };
+        });
       }
+
+      setActiveOutreachTab('conversation');
+      setSimulateProcessing(true);
+      showToast('Reply sent — processing...');
+
+      // Background pipeline (ProcessUserReply → Rescorer → Intelligence → AutoDraft)
+      // runs via SolidQueue. Poll every 3s for up to 60s to pick up incremental results.
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      if (simulatePollRef.current) clearInterval(simulatePollRef.current);
+      simulatePollBaselineRef.current = {
+        profile: JSON.stringify(current.outreach?.extracted_profile_data || null),
+        memories: JSON.stringify(current.memories || []),
+        score: JSON.stringify(current.outreach?.score_history || null),
+        screening: JSON.stringify(current.screening || null),
+        drafts: JSON.stringify((current.outreach?.drafts || []).map((d: OutreachDraftByStep) => `${d.id}:${d.status}`)),
+      };
+      let pollCount = 0;
+      simulatePollRef.current = window.setInterval(async () => {
+        pollCount++;
+        if (pollCount > 20) { // 60s at 3s intervals
+          if (simulatePollRef.current) clearInterval(simulatePollRef.current);
+          simulatePollRef.current = null;
+          setSimulateProcessing(false);
+          return;
+        }
+        try {
+          const pollData = await apiFetch(detUrl, csrfToken).then(r => r.json());
+          const baseline = simulatePollBaselineRef.current;
+          if (!baseline) return;
+
+          const newProfile = JSON.stringify(pollData.outreach?.extracted_profile_data || null);
+          const newMemories = JSON.stringify(pollData.memories || []);
+          const newScore = JSON.stringify(pollData.outreach?.score_history || null);
+          const newScreening = JSON.stringify(pollData.screening || null);
+          const newDrafts = JSON.stringify((pollData.outreach?.drafts || []).map((d: OutreachDraftByStep) => `${d.id}:${d.status}`));
+
+          const changed = newProfile !== baseline.profile ||
+            newMemories !== baseline.memories ||
+            newScore !== baseline.score ||
+            newScreening !== baseline.screening ||
+            newDrafts !== baseline.drafts;
+
+          if (changed) {
+            setDetail(pollData);
+            // Update baseline so next poll detects further changes
+            simulatePollBaselineRef.current = {
+              profile: newProfile,
+              memories: newMemories,
+              score: newScore,
+              screening: newScreening,
+              drafts: newDrafts,
+            };
+
+            // Clear processing spinner when a new draft appears (seamless handoff
+            // to ChatDraftBubble's generating state — no visual gap)
+            if (newDrafts !== baseline.drafts) {
+              setSimulateProcessing(false);
+            }
+          }
+        } catch { /* ignore poll errors */ }
+      }, 3000);
     } catch {
       showToast('Error simulating reply');
     } finally {
       setLoadingAction(null);
     }
-  }, [current, loadingAction, reviewUrl, detailUrl, csrfToken]);
+  }, [current, loadingAction, simulateProcessing, reviewUrl, detailUrl, csrfToken]);
 
   const handleBatchGenerateOutreach = useCallback(async () => {
     if (loadingAction) return;
@@ -1019,13 +1030,15 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     return () => { clearInterval(pollTimer); clearTimeout(timeout); };
   }, [isV2, activeOutreachDraft?.id, activeOutreachDraft?.status, activeOutreachStep, detailUrl, csrfToken]);
 
-  // Cleanup simulate-reply polling when applicant changes or component unmounts
+  // Cleanup simulate-reply polling + processing state when applicant changes or component unmounts
   useEffect(() => {
+    setSimulateProcessing(false);
     return () => {
       if (simulatePollRef.current) {
         clearInterval(simulatePollRef.current);
         simulatePollRef.current = null;
       }
+      setSimulateProcessing(false);
     };
   }, [selectedId]);
 
@@ -1362,6 +1375,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                       onUnreject={handleUnreject}
                       onSwitchToDecision={() => handleOutreachTabChange('decision')}
                       loadingAction={loadingAction}
+                      processing={simulateProcessing}
                       isMobile={isMobile}
                       isRejected={current?.status === 'rejected'}
                       activeOutreachDraft={activeOutreachDraft}

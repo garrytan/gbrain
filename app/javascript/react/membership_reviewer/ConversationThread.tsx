@@ -6,6 +6,7 @@ interface ConversationThreadProps {
   scoreHistory?: ScoreHistoryEntry[] | null;
   onSimulateReply?: (body: string) => void;
   loadingAction?: string | null;
+  processing?: boolean;
   children?: React.ReactNode;
 }
 
@@ -93,7 +94,7 @@ function SimulateReplyButton({
   );
 }
 
-export function ConversationThread({ messages, scoreHistory, onSimulateReply, loadingAction, children }: ConversationThreadProps) {
+export function ConversationThread({ messages, scoreHistory, onSimulateReply, loadingAction, processing, children }: ConversationThreadProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const isDev = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location?.hostname);
 
@@ -179,6 +180,12 @@ export function ConversationThread({ messages, scoreHistory, onSimulateReply, lo
           })()}
         </React.Fragment>
       ))}
+      {processing && (
+        <div className="flex items-center gap-2 px-3 py-2 text-xs text-gray-400">
+          <div className="w-3 h-3 border-2 border-gray-200 border-t-amber-500 rounded-full animate-spin" />
+          <span>Scoring & preparing next draft...</span>
+        </div>
+      )}
       {children}
       <div ref={bottomRef} />
     </div>

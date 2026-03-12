@@ -72,6 +72,7 @@ interface ConversationViewProps {
   onUnreject: () => void;
   onSwitchToDecision: () => void;
   loadingAction: string | null;
+  processing?: boolean;
   isMobile: boolean;
   isRejected: boolean;
   activeOutreachDraft: OutreachDraftByStep | null;
@@ -101,7 +102,7 @@ export function ConversationView({
   editSubject, editBody, onEditSubject, onEditBody, autosaveStatus,
   onGenerateOutreach, onSendOutreach, onSimulateReply,
   onReject, onUnreject, onSwitchToDecision,
-  loadingAction, isMobile, isRejected,
+  loadingAction, processing, isMobile, isRejected,
   activeOutreachDraft,
 }: ConversationViewProps) {
   const chatDraftState = TAB_STATE_TO_DRAFT_STATE[activeTabState] || 'no_outreach';
@@ -116,7 +117,7 @@ export function ConversationView({
 
       {/* Conversation thread + draft bubble */}
       <div className="flex-1 overflow-y-auto px-3">
-        <ConversationThread messages={thread} scoreHistory={scoreHistory} onSimulateReply={onSimulateReply} loadingAction={loadingAction}>
+        <ConversationThread messages={thread} scoreHistory={scoreHistory} onSimulateReply={onSimulateReply} loadingAction={loadingAction} processing={processing}>
           <ChatDraftBubble
             state={chatDraftState}
             stepLabel={stepLabel}

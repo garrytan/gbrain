@@ -103,7 +103,9 @@ class V2ConversationalOnboardingTest < ActionDispatch::IntegrationTest
   end
 
   def simulate_reply_for(membership, body: "Thanks for reaching out!")
-    post simulate_reply_admin_membership_path(membership), params: { body: body }, as: :json
+    perform_enqueued_jobs do
+      post simulate_reply_admin_membership_path(membership), params: { body: body }, as: :json
+    end
     assert_response :success
     JSON.parse(response.body)
   end
