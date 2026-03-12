@@ -388,6 +388,105 @@ class VideoTranscriberTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Timestamped Transcription
+  # ─────────────────────────────────────────────────────────
+
+  test "transcribe_with_timestamps skips YouTube videos" do
+    youtube_media = ContentMedia.new(
+      content_source: @content_source,
+      media_type: "youtube",
+      position: 0,
+      source_id: "youtube_ts_1"
+    )
+
+    result = @transcriber.transcribe_with_timestamps(youtube_media)
+    assert_equal :skipped, result
+  end
+
+  test "transcribe_with_timestamps skips animated GIFs" do
+    gif_media = ContentMedia.new(
+      content_source: @content_source,
+      media_type: "animated_gif",
+      position: 0,
+      source_id: "gif_ts_1"
+    )
+
+    result = @transcriber.transcribe_with_timestamps(gif_media)
+    assert_equal :skipped, result
+  end
+
+  test "transcribe_with_timestamps skips media with existing segments" do
+    media = ContentMedia.new(
+      content_source: @content_source,
+      media_type: "video",
+      position: 0,
+      source_id: "seg_ts_1",
+      transcript_segments: [{ "text" => "hello", "start" => 0.0, "end" => 1.0 }]
+    )
+
+    result = @transcriber.transcribe_with_timestamps(media)
+    assert_equal :skipped, result
+  end
+
+  test "transcribe_with_timestamps stores both text and segments" do
+    media = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "video",
+      position: 0,
+      source_id: "ts_store_test",
+      processing_status: :pending
+    )
+
+    # Stub the internal method to return verbose_json-style result
+    @transcriber.stubs(:transcribe_file_with_timestamps).returns({
+      text: "Hello world. How are you?",
+      segments: [
+        { "text" => "Hello world.", "start" => 0.0, "end" => 1.5 },
+        { "text" => "How are you?", "start" => 1.5, "end" => 3.0 }
+      ]
+    })
+
+    # Stub file check
+    media.stubs(:attached_file).returns(stub(attached?: true))
+
+    result = @transcriber.transcribe_with_timestamps(media)
+
+    assert_equal :success, result
+    media.reload
+    assert_equal "Hello world. How are you?", media.extracted_text
+    assert_equal 2, media.transcript_segments.length
+    assert_equal "Hello world.", media.transcript_segments[0]["text"]
+    assert_equal 0.0, media.transcript_segments[0]["start"]
+    assert_equal 1.5, media.transcript_segments[0]["end"]
+    assert_not_nil media.ocr_completed_at
+    assert_equal "complete", media.processing_status
+  end
+
+  test "transcribe_with_timestamps handles silent video" do
+    media = ContentMedia.create!(
+      content_source: @content_source,
+      media_type: "video",
+      position: 0,
+      source_id: "ts_silent_test",
+      processing_status: :pending
+    )
+
+    @transcriber.stubs(:transcribe_file_with_timestamps).returns({
+      text: nil,
+      segments: nil
+    })
+    media.stubs(:attached_file).returns(stub(attached?: true))
+
+    result = @transcriber.transcribe_with_timestamps(media)
+
+    assert_equal :skipped, result
+    media.reload
+    assert_nil media.extracted_text
+    assert_nil media.transcript_segments
+    assert_equal "complete", media.processing_status
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Progressive Bitrate Extraction
   # ─────────────────────────────────────────────────────────
 

@@ -147,6 +147,55 @@ class VideoTranscriber
     end
   end
 
+  # Transcribe a single ContentMedia with timestamped segments.
+  # Stores both extracted_text (plain) and transcript_segments (JSONB).
+  # Returns :success, :skipped
+  # Raises on error (caller should catch and handle)
+  def transcribe_with_timestamps(media)
+    # Same skip logic as transcribe_single
+    if media.youtube?
+      log "  Skipping YouTube video (no local file)" if @verbose
+      @stats[:skipped] += 1
+      return :skipped
+    end
+
+    if media.animated_gif?
+      log "  Skipping animated GIF (no audio)" if @verbose
+      @stats[:skipped] += 1
+      return :skipped
+    end
+
+    if media.transcript_segments.present?
+      log "  Skipping (already has timestamped transcript)" if @verbose
+      @stats[:skipped] += 1
+      return :skipped
+    end
+
+    unless media.attached_file.attached?
+      raise "No file attached to ContentMedia ##{media.id}"
+    end
+
+    result = transcribe_file_with_timestamps(media)
+    if result && result[:text].present?
+      media.update!(
+        extracted_text: result[:text],
+        transcript_segments: result[:segments],
+        ocr_completed_at: Time.current,
+        processing_status: :complete
+      )
+      @stats[:processed] += 1
+      :success
+    else
+      log "  No transcript returned (silent video?)" if @verbose
+      media.update!(
+        ocr_completed_at: Time.current,
+        processing_status: :complete
+      )
+      @stats[:skipped] += 1
+      :skipped
+    end
+  end
+
   # Transcribe a single media, catching errors for batch processing
   # Returns :success, :skipped, or :error
   def transcribe_single_safe(media)
@@ -185,6 +234,45 @@ class VideoTranscriber
   end
 
   private
+
+  # Like transcribe_file but returns { text:, segments: } with timestamps
+  def transcribe_file_with_timestamps(media)
+    Tempfile.create(["video", ".mp4"], binmode: true) do |tempfile|
+      tempfile.write(media.attached_file.download)
+      tempfile.rewind
+
+      video_size = File.size(tempfile.path)
+      log "  Extracting audio (#{(video_size / 1.megabyte.to_f).round(1)}MB video)..." if @verbose
+      audio_path = extract_audio(tempfile.path)
+      audio_size = File.size(audio_path)
+      log "  Audio: #{(audio_size / 1.megabyte.to_f).round(2)}MB" if @verbose
+
+      response = call_whisper_verbose_with_retry(audio_path)
+
+      File.delete(audio_path) if audio_path != tempfile.path && File.exist?(audio_path)
+
+      text = response&.dig("text").to_s.strip.presence
+      segments = response&.dig("segments")&.map do |seg|
+        { "text" => seg["text"]&.strip, "start" => seg["start"]&.to_f, "end" => seg["end"]&.to_f }
+      end
+
+      if text
+        log "  Transcript: #{text.truncate(100)}" if @verbose
+        log "  Segments: #{segments&.length || 0}" if @verbose
+        Rails.logger.info "[VideoTranscriber] Media ##{media.id}: transcribed #{text.length} chars, #{segments&.length || 0} segments"
+      else
+        Rails.logger.info "[VideoTranscriber] Media ##{media.id}: no transcript (silent video?)"
+      end
+
+      { text: text, segments: segments }
+    rescue Faraday::BadRequestError => e
+      status = e.response&.dig(:status) || 400
+      error_body = e.response&.dig(:body) rescue nil
+      log "  HTTP #{status}: Bad request - #{e.message}"
+      log "  Response: #{error_body}" if error_body
+      raise
+    end
+  end
 
   def transcribe_file(media)
     Tempfile.create(["video", ".mp4"], binmode: true) do |tempfile|
@@ -299,6 +387,56 @@ class VideoTranscriber
       else
         log_error "HTTP #{status}: Server error persisted after #{MAX_RETRIES} retries"
         log_error "Response body: #{error_body}" if error_body
+        raise
+      end
+    end
+  end
+
+  # Like call_whisper_with_retry but requests verbose_json to get segments with timestamps
+  def call_whisper_verbose_with_retry(file_path)
+    retries = 0
+    begin
+      start_time = Time.current
+      result = groq_client.audio.transcribe(
+        parameters: {
+          model: WHISPER_MODEL,
+          file: File.open(file_path, "rb"),
+          response_format: "verbose_json"
+        }
+      )
+      elapsed = Time.current - start_time
+      log "  Groq API (verbose_json): 200 OK (#{elapsed.round(2)}s)" if @verbose
+      result
+    rescue Faraday::UnauthorizedError => e
+      status = e.response&.dig(:status) || 401
+      log_error "HTTP #{status}: Invalid or missing Groq API key"
+      raise
+    rescue Faraday::TooManyRequestsError => e
+      retries += 1
+      if retries <= MAX_RETRIES
+        headers = begin
+          e.response&.dig(:headers)
+        rescue StandardError
+          {}
+        end
+        retry_after = headers&.dig("retry-after")&.to_i
+        delay = retry_after.present? && retry_after > 0 ? retry_after : BASE_RETRY_DELAY * (2 ** (retries - 1))
+        delay = [delay, 120].min
+        log "  HTTP 429: Rate limited. Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES}..."
+        sleep(delay)
+        retry
+      else
+        raise
+      end
+    rescue Faraday::ServerError => e
+      retries += 1
+      if retries <= MAX_RETRIES
+        delay = BASE_RETRY_DELAY * (2 ** (retries - 1))
+        delay = [delay, 120].min
+        log "  HTTP 5xx: Server error. Waiting #{delay}s before retry #{retries}/#{MAX_RETRIES}..."
+        sleep(delay)
+        retry
+      else
         raise
       end
     end

@@ -1464,7 +1464,8 @@ CREATE TABLE public.content_media (
     analysis_completed_at timestamp(6) without time zone,
     research_instructions text,
     analysis_status character varying DEFAULT 'idle'::character varying,
-    analysis_started_at timestamp(6) without time zone
+    analysis_started_at timestamp(6) without time zone,
+    transcript_segments jsonb
 );
 
 
@@ -4285,6 +4286,90 @@ ALTER SEQUENCE public.versions_id_seq OWNED BY public.versions.id;
 
 
 --
+-- Name: video_gen_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.video_gen_sources (
+    id bigint NOT NULL,
+    video_gen_id bigint NOT NULL,
+    content_media_id bigint NOT NULL,
+    content_source_id bigint,
+    role character varying DEFAULT 'input'::character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: video_gen_sources_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.video_gen_sources_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: video_gen_sources_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.video_gen_sources_id_seq OWNED BY public.video_gen_sources.id;
+
+
+--
+-- Name: video_gens; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.video_gens (
+    id bigint NOT NULL,
+    topic character varying NOT NULL,
+    instructions text NOT NULL,
+    source_urls text[] DEFAULT '{}'::text[],
+    created_by_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    use_rough_cut boolean DEFAULT false NOT NULL,
+    use_captions boolean DEFAULT false NOT NULL,
+    research_output jsonb DEFAULT '{}'::jsonb,
+    video_script jsonb DEFAULT '{}'::jsonb,
+    script_prompt text,
+    mosaic_agent_id character varying,
+    mosaic_run_id character varying,
+    mosaic_metadata jsonb DEFAULT '{}'::jsonb,
+    review_status character varying DEFAULT 'pending'::character varying NOT NULL,
+    reviewed_by_id bigint,
+    reviewed_at timestamp(6) without time zone,
+    last_error text,
+    error_count integer DEFAULT 0 NOT NULL,
+    async_job_type character varying,
+    async_job_started_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: video_gens_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.video_gens_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: video_gens_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.video_gens_id_seq OWNED BY public.video_gens.id;
+
+
+--
 -- Name: voice_lab_runs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5339,6 +5424,20 @@ ALTER TABLE ONLY public.versions ALTER COLUMN id SET DEFAULT nextval('public.ver
 
 
 --
+-- Name: video_gen_sources id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gen_sources ALTER COLUMN id SET DEFAULT nextval('public.video_gen_sources_id_seq'::regclass);
+
+
+--
+-- Name: video_gens id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gens ALTER COLUMN id SET DEFAULT nextval('public.video_gens_id_seq'::regclass);
+
+
+--
 -- Name: voice_lab_runs id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -6220,6 +6319,22 @@ ALTER TABLE ONLY public.versions
 
 
 --
+-- Name: video_gen_sources video_gen_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gen_sources
+    ADD CONSTRAINT video_gen_sources_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: video_gens video_gens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gens
+    ADD CONSTRAINT video_gens_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: voice_lab_runs voice_lab_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6420,6 +6535,13 @@ CREATE INDEX idx_user_emails_on_event_email_run_and_status ON public.user_emails
 --
 
 CREATE UNIQUE INDEX idx_user_emails_on_event_email_run_and_user ON public.user_emails USING btree (event_email_run_id, user_id) WHERE (event_email_run_id IS NOT NULL);
+
+
+--
+-- Name: idx_vgs_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_vgs_unique ON public.video_gen_sources USING btree (video_gen_id, content_media_id, role);
 
 
 --
@@ -9055,6 +9177,55 @@ CREATE INDEX index_versions_on_item_type_and_item_id ON public.versions USING bt
 
 
 --
+-- Name: index_video_gen_sources_on_content_media_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_video_gen_sources_on_content_media_id ON public.video_gen_sources USING btree (content_media_id);
+
+
+--
+-- Name: index_video_gen_sources_on_content_source_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_video_gen_sources_on_content_source_id ON public.video_gen_sources USING btree (content_source_id);
+
+
+--
+-- Name: index_video_gen_sources_on_video_gen_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_video_gen_sources_on_video_gen_id ON public.video_gen_sources USING btree (video_gen_id);
+
+
+--
+-- Name: index_video_gens_on_created_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_video_gens_on_created_by_id ON public.video_gens USING btree (created_by_id);
+
+
+--
+-- Name: index_video_gens_on_mosaic_run_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_video_gens_on_mosaic_run_id ON public.video_gens USING btree (mosaic_run_id) WHERE (mosaic_run_id IS NOT NULL);
+
+
+--
+-- Name: index_video_gens_on_reviewed_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_video_gens_on_reviewed_by_id ON public.video_gens USING btree (reviewed_by_id);
+
+
+--
+-- Name: index_video_gens_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_video_gens_on_status ON public.video_gens USING btree (status);
+
+
+--
 -- Name: index_voice_lab_runs_on_content_bundle_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9758,6 +9929,14 @@ ALTER TABLE ONLY public.x_posts
 
 
 --
+-- Name: video_gen_sources fk_rails_379316abd7; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gen_sources
+    ADD CONSTRAINT fk_rails_379316abd7 FOREIGN KEY (video_gen_id) REFERENCES public.video_gens(id);
+
+
+--
 -- Name: publications fk_rails_39139e7f52; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10102,6 +10281,14 @@ ALTER TABLE ONLY public.draft_comments
 
 
 --
+-- Name: video_gen_sources fk_rails_804cb581ea; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gen_sources
+    ADD CONSTRAINT fk_rails_804cb581ea FOREIGN KEY (content_media_id) REFERENCES public.content_media(id);
+
+
+--
 -- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10302,6 +10489,14 @@ ALTER TABLE ONLY public.user_emails
 
 
 --
+-- Name: video_gen_sources fk_rails_a308300f97; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gen_sources
+    ADD CONSTRAINT fk_rails_a308300f97 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
 -- Name: content_sources fk_rails_a45f8190c7; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10414,6 +10609,14 @@ ALTER TABLE ONLY public.content_bundle_items
 
 
 --
+-- Name: video_gens fk_rails_be2bf6436d; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gens
+    ADD CONSTRAINT fk_rails_be2bf6436d FOREIGN KEY (created_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: content_bundles fk_rails_be967f39b8; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10427,6 +10630,14 @@ ALTER TABLE ONLY public.content_bundles
 
 ALTER TABLE ONLY public.voice_lab_runs
     ADD CONSTRAINT fk_rails_bff6e2fbfa FOREIGN KEY (writing_context_id) REFERENCES public.writing_contexts(id);
+
+
+--
+-- Name: video_gens fk_rails_c23047c684; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gens
+    ADD CONSTRAINT fk_rails_c23047c684 FOREIGN KEY (reviewed_by_id) REFERENCES public.users(id);
 
 
 --
@@ -10855,6 +11066,8 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260313075047'),
 ('20260313031727'),
 ('20260312194913'),
+('20260312120001'),
+('20260312120000'),
 ('20260312082345'),
 ('20260312022157'),
 ('20260311120001'),
