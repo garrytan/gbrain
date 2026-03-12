@@ -16,12 +16,11 @@
 #   │ Tweet text with @mentions and URLs linkified │
 #   │                                              │
 #   │ ┌────────────────────────────────────────┐   │
-#   │ │ [avatar] Quoted Author  ✓              │   │
-#   │ │          @quoted_user                  │   │
-#   │ │ Quoted tweet text...                   │   │
-#   │ │ ┌──────────────────────────────┐       │   │
-#   │ │ │ [avatar] Inner Quote Author  │       │   │
-#   │ │ │ Inner quote text...          │       │   │
+#   │ │ [avatar] Quoted Author ✓ @quoted_user │   │
+#   │ │ Quoted tweet text...                  │   │
+#   │ │ ┌──────────────────────────────┐      │   │
+#   │ │ │ [avatar] Inner Quote Author  │      │   │
+#   │ │ │ Inner quote text...          │      │   │
 #   │ │ └──────────────────────────────┘       │   │
 #   │ │ [photo grid / video]                   │   │
 #   │ │ Jan 15, 2026                           │   │
@@ -409,11 +408,12 @@ class TweetEmbedRenderer
 
       # Try to find the quoted tweet's URL, date, and avatar from referenced_tweets metadata
       quoted_url, quoted_date, quoted_avatar_cdn_url, quoted_verified, quoted_media,
-        quoted_entities_urls, quoted_entities_mentions, quoted_public_metrics = if depth == 0
+        quoted_entities_urls, quoted_entities_mentions, quoted_public_metrics,
+        quoted_author_name = if depth == 0
         find_quoted_tweet_info(quoted_username, tweet_data)
-                                                                                else
-        [nil, nil, nil, nil, nil, nil, nil, nil]
-                                                                                end
+                             else
+        [nil, nil, nil, nil, nil, nil, nil, nil, nil]
+                             end
 
       quote_card = render_quote_card(
         quoted_username, inner_main_text,
@@ -424,7 +424,8 @@ class TweetEmbedRenderer
         media: quoted_media,
         entities_urls: quoted_entities_urls,
         entities_mentions: quoted_entities_mentions,
-        public_metrics: quoted_public_metrics
+        public_metrics: quoted_public_metrics,
+        name: quoted_author_name
       )
       [main_text, quote_card]
     end
@@ -434,7 +435,7 @@ class TweetEmbedRenderer
     def find_quoted_tweet_info(quoted_username, tweet_data)
       refs = tweet_data[:referenced_tweets] || []
       quoted_ref = refs.find { |r| r["type"] == "quoted" }
-      return [nil, nil, nil, nil, nil, nil, nil] unless quoted_ref
+      return [nil, nil, nil, nil, nil, nil, nil, nil] unless quoted_ref
 
       quoted_tweet_id = quoted_ref["id"]
       quoted_url = "https://x.com/#{quoted_username}/status/#{quoted_tweet_id}"
@@ -463,9 +464,10 @@ class TweetEmbedRenderer
       quoted_entities_urls = quoted_cs&.metadata&.dig("entities_urls")
       quoted_entities_mentions = quoted_cs&.metadata&.dig("entities_mentions")
       quoted_public_metrics = quoted_cs&.metadata&.dig("public_metrics")
+      quoted_author_name = quoted_cs&.metadata&.dig("author_name")
 
       [quoted_url, quoted_date, quoted_avatar_cdn_url, quoted_verified, quoted_media,
-       quoted_entities_urls, quoted_entities_mentions, quoted_public_metrics]
+       quoted_entities_urls, quoted_entities_mentions, quoted_public_metrics, quoted_author_name]
     end
 
     # Find media (photos/videos) for a quoted tweet's ContentSource
@@ -478,44 +480,69 @@ class TweetEmbedRenderer
       nil
     end
 
-    # Render a nested quote tweet card (smaller, inside the parent card).
-    def render_quote_card(username, text, url: nil, date: nil, avatar_cdn_url: nil, verified: nil, inner_quote_html: nil, media: nil, entities_urls: nil, entities_mentions: nil, public_metrics: nil)
+    # Render a nested quote tweet card — matches parent card header layout
+    # (avatar + name/handle stacked two-line) for visual consistency.
+    def render_quote_card(username, text, url: nil, date: nil, avatar_cdn_url: nil, verified: nil, inner_quote_html: nil, media: nil, entities_urls: nil, entities_mentions: nil, public_metrics: nil, name: nil)
       escaped_username = ERB::Util.html_escape(username)
       escaped_text = linkify_tweet_text(text, entities_urls: entities_urls, entities_mentions: entities_mentions)
 
-      avatar = render_avatar(size: 20, cdn_url: avatar_cdn_url, username: username, name: username)
+      avatar = render_avatar(size: 40, cdn_url: avatar_cdn_url, username: username, name: name.presence || username)
 
       verified_html = verified ? %( #{verified_badge_svg}) : ""
+
+      # Display name (falls back to handle if no distinct name)
+      display_name = if name.present? && name != username
+        ERB::Util.html_escape(name)
+      else
+        ERB::Util.html_escape(username)
+      end
+
+      handle_html = %(<a href="https://x.com/#{escaped_username}" target="_blank" rel="noopener" class="tweet-quote-handle">@#{escaped_username}</a>)
 
       # Media for quote card (photos/videos)
       media_html = render_tweet_media(media, in_quote: true) if media&.any?
 
       # Footer: date + time (local via tweet-time) + engagement metrics
+      escaped_url = url ? ERB::Util.html_escape(url) : nil
       footer_parts = []
       if date
         iso = date.utc.iso8601
         fallback = date.strftime("%b %-d, %Y")
-        footer_parts << %(<time datetime="#{iso}" data-controller="tweet-time">#{fallback}</time>)
+        time_html = %(<time datetime="#{iso}" data-controller="tweet-time">#{fallback}</time>)
+        footer_parts << if escaped_url
+          %(<a href="#{escaped_url}" target="_blank" rel="noopener">#{time_html}</a>)
+        else
+          time_html
+        end
       end
-      footer_parts << render_engagement_bar(public_metrics) if public_metrics.present?
+      footer_parts << render_engagement_bar(public_metrics, url: url) if public_metrics.present?
       footer_html = footer_parts.any? ? %(<div class="tweet-quote-footer">#{footer_parts.join}</div>) : ""
 
-      link_wrapper_open = url ? %(<a href="#{ERB::Util.html_escape(url)}" target="_blank" rel="noopener" style="text-decoration: none; color: inherit; display: block;">) : ""
-      link_wrapper_close = url ? "</a>" : ""
+      # Wrap text in a link only when it has no inner <a> tags (from linkified
+      # @mentions or URLs) — nesting <a> inside <a> is invalid HTML and browsers
+      # will break the outer link at the first inner one.
+      text_body = if escaped_url && entities_urls.blank? && entities_mentions.blank?
+        %(<a href="#{escaped_url}" target="_blank" rel="noopener" class="tweet-quote-text-link">#{escaped_text}</a>)
+      else
+        escaped_text
+      end
 
       <<~HTML
         <div class="tweet-quote-card">
-          #{link_wrapper_open}<div class="tweet-quote-content">
-            <div>
+          <div class="tweet-quote-content">
+            <div class="tweet-quote-header">
               #{avatar}
-              <span>@#{escaped_username}</span>
-              #{verified_html}
+              <div>
+                <span>#{display_name}</span>
+                #{verified_html}
+                <div>#{handle_html}</div>
+              </div>
             </div>
-            <p>#{escaped_text}</p>
+            <p>#{text_body}</p>
             #{inner_quote_html}
             #{media_html}
             #{footer_html}
-          </div>#{link_wrapper_close}
+          </div>
         </div>
       HTML
     end
@@ -568,7 +595,7 @@ class TweetEmbedRenderer
       else
         date_html = ""
       end
-      engagement_html = render_engagement_bar(tweet_data[:public_metrics])
+      engagement_html = render_engagement_bar(tweet_data[:public_metrics], url: url)
 
       # Card wrapper — truncated cards get text-clamp controller
       clamp_attrs = if truncated && line_count
@@ -588,7 +615,7 @@ class TweetEmbedRenderer
               <div>
                 <span>#{author_name}</span>
                 #{verified_html}
-                <div>@#{username}</div>
+                <div><a href="https://x.com/#{username}" target="_blank" rel="noopener" style="color: inherit; text-decoration: none;">@#{username}</a></div>
               </div>
             </div>
             <a href="#{escaped_url}" target="_blank" rel="noopener">
@@ -687,6 +714,7 @@ class TweetEmbedRenderer
           <div style="flex: 1; display: flex; flex-direction: column; gap: 2px;">#{right.join}</div>
         </div>)
       when 4
+        grid_height = "480px"
         rows = photos.each_slice(2).map { |pair|
           cells = pair.map { |img|
             img_url = img.display_image_url
@@ -696,7 +724,7 @@ class TweetEmbedRenderer
           }
           %(<div style="display: flex; gap: 2px; flex: 1;">#{cells.join}</div>)
         }
-        %(<div style="display: flex; flex-direction: column; gap: 2px; border-radius: #{border_radius}; overflow: hidden; height: 286px;">#{rows.join}</div>)
+        %(<div style="display: flex; flex-direction: column; gap: 2px; border-radius: #{border_radius}; overflow: hidden; height: #{grid_height};">#{rows.join}</div>)
       else
         ""
       end
@@ -724,9 +752,10 @@ class TweetEmbedRenderer
     end
 
     # Render the engagement bar (reply, retweet, like, views)
-    def render_engagement_bar(public_metrics)
+    def render_engagement_bar(public_metrics, url: nil)
       return "" if public_metrics.blank?
 
+      escaped_url = url ? ERB::Util.html_escape(url) : nil
       items = []
       [
         ["reply_count", REPLY_ICON],
@@ -737,7 +766,12 @@ class TweetEmbedRenderer
         count = public_metrics[key].to_i
         next if count == 0
         formatted = format_count(count)
-        items << %(<span>#{icon} #{formatted}</span>)
+        item_html = %(<span>#{icon} #{formatted}</span>)
+        items << if escaped_url
+          %(<a href="#{escaped_url}" target="_blank" rel="noopener">#{item_html}</a>)
+        else
+          item_html
+        end
       end
 
       return "" if items.empty?

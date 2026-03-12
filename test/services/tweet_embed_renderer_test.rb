@@ -549,15 +549,18 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     assert_includes result, "Check this out"
   end
 
-  test "quote tweet card has smaller avatar with initial" do
+  test "quote tweet card has 40px avatar matching parent card" do
     text = "Great thread\n\n[Quoting @someuser]:\nSome quoted content."
     tweet_data = { author_username: "garrytan", likes: nil }
 
     result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
 
-    # Quote card should have a small 20px avatar
-    assert_includes result, "width: 20px"
-    assert_includes result, ">S</div>"
+    # Quote card uses same 40px avatar as parent for visual consistency
+    quote_card = result[result.index("tweet-quote-card")..]
+    assert_includes quote_card, "width: 40px"
+    assert_includes quote_card, ">S</div>"
+    # Two-line header structure
+    assert_includes quote_card, "tweet-quote-header"
   end
 
   test "media renders before quote card (matching X layout order)" do
@@ -666,6 +669,215 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     assert_includes result, "@someone"
     # No date or link when no referenced_tweets
     refute_match(/someone\/status/, result)
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Quote card: display name + handle + linking
+  # ─────────────────────────────────────────────────────────
+
+  test "quote card shows display name and handle when author_name differs from username" do
+    quoted_cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/sf_safetynews/status/99999",
+      raw_content: "Breaking news about safety.",
+      published_at: Time.zone.parse("2026-01-20"),
+      metadata: { "tweet_id" => "99999", "author_username" => "sf_safetynews", "author_name" => "SF Safety News" }
+    )
+
+    text = "Look at this\n\n[Quoting @sf_safetynews]:\nBreaking news about safety."
+    tweet_data = {
+      author_username: "garrytan", likes: nil,
+      referenced_tweets: [{ "id" => "99999", "type" => "quoted" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    # Display name should appear in a <span>
+    assert_includes result, "SF Safety News"
+    # Handle should also appear
+    assert_includes result, "@sf_safetynews"
+  ensure
+    quoted_cs&.destroy
+  end
+
+  test "quote card shows username as display name when author_name is nil" do
+    text = "Parent tweet\n\n[Quoting @someone]:\nQuoted text."
+    tweet_data = { author_username: "garrytan", likes: nil }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    assert_includes result, "@someone"
+    # Username appears as display name in two-line header
+    quote_card = result[result.index("tweet-quote-card")..]
+    assert_match(/<span>someone<\/span>/, quote_card)
+    assert_includes quote_card, "tweet-quote-header"
+  end
+
+  test "quote card shows username as display name when author_name matches username" do
+    quoted_cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/someone/status/11111",
+      raw_content: "Some text.",
+      published_at: Time.zone.parse("2026-01-20"),
+      metadata: { "tweet_id" => "11111", "author_username" => "someone", "author_name" => "someone" }
+    )
+
+    text = "Parent tweet\n\n[Quoting @someone]:\nSome text."
+    tweet_data = {
+      author_username: "garrytan", likes: nil,
+      referenced_tweets: [{ "id" => "11111", "type" => "quoted" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    assert_includes result, "@someone"
+    # Username used as display name (matching parent card behavior)
+    quote_card = result[result.index("tweet-quote-card")..]
+    assert_match(/<span>someone<\/span>/, quote_card)
+    assert_includes quote_card, "tweet-quote-header"
+  ensure
+    quoted_cs&.destroy
+  end
+
+  test "quote card handle links to X profile" do
+    text = "Parent tweet\n\n[Quoting @testuser]:\nSome quoted text."
+    tweet_data = { author_username: "garrytan", likes: nil }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    assert_includes result, 'href="https://x.com/testuser"'
+    assert_includes result, "tweet-quote-handle"
+  end
+
+  test "quote card date links to X post URL when url is available" do
+    quoted_cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/quoteduser/status/55555",
+      raw_content: "Dated text.",
+      published_at: Time.zone.parse("2026-03-01"),
+      metadata: { "tweet_id" => "55555", "author_username" => "quoteduser" }
+    )
+
+    text = "Parent tweet\n\n[Quoting @quoteduser]:\nDated text."
+    tweet_data = {
+      author_username: "garrytan", likes: nil,
+      referenced_tweets: [{ "id" => "55555", "type" => "quoted" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    # The date in the quote footer should be wrapped in a link to the quoted tweet
+    quote_footer = result[result.index("tweet-quote-footer")..]
+    assert_match(/href="https:\/\/x\.com\/quoteduser\/status\/55555"/, quote_footer)
+    assert_includes quote_footer, "Mar 1, 2026"
+  ensure
+    quoted_cs&.destroy
+  end
+
+  test "quote card date is not linked when url is nil" do
+    text = "Parent tweet\n\n[Quoting @someone]:\nQuoted text."
+    tweet_data = {
+      author_username: "garrytan", likes: nil,
+      quoted_tweet_dates: { "no_match" => Time.zone.parse("2026-01-01") }
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    # No date footer at all when no referenced_tweets and no matching date
+    refute_includes result, "tweet-quote-footer"
+  end
+
+  test "parent card handle links to X profile" do
+    tweet_data = {
+      text: "Just a normal tweet.",
+      author_username: "garrytan",
+      author_name: "Garry Tan",
+      tweeted_at: Time.zone.parse("2026-02-15"),
+      likes: 42
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside("Just a normal tweet.", tweet_data, "https://x.com/garrytan/status/1")
+
+    assert_includes result, 'href="https://x.com/garrytan"'
+    assert_includes result, "@garrytan</a>"
+  end
+
+  test "quote card has no outer link wrapper (avoids nested <a> bug)" do
+    quoted_cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/someone/status/44444",
+      raw_content: "Some text.",
+      published_at: Time.zone.parse("2026-01-20"),
+      metadata: { "tweet_id" => "44444", "author_username" => "someone", "author_name" => "Someone" }
+    )
+
+    text = "Parent tweet\n\n[Quoting @someone]:\nSome text."
+    tweet_data = {
+      author_username: "garrytan", likes: nil,
+      referenced_tweets: [{ "id" => "44444", "type" => "quoted" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+
+    # The quote card should NOT have a wrapping <a> immediately around tweet-quote-content
+    # (that causes nested <a> tags which break browser DOM/flex layout)
+    quote_section = result[result.index("tweet-quote-card")..]
+    refute_match(/<a[^>]*>\s*<div class="tweet-quote-content">/m, quote_section)
+    # But the text body SHOULD be linked
+    assert_includes quote_section, "tweet-quote-text-link"
+  ensure
+    quoted_cs&.destroy
+  end
+
+  test "quote card skips text-link wrapper when entities have links (avoids nested <a>)" do
+    quoted_cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/someone/status/55555",
+      raw_content: "Check out @friend and https://example.com",
+      published_at: Time.zone.parse("2026-01-20"),
+      metadata: {
+        "tweet_id" => "55555", "author_username" => "someone", "author_name" => "Someone",
+        "entities_mentions" => [{ "username" => "friend", "start" => 10, "end" => 17 }],
+        "entities_urls" => [{ "url" => "https://t.co/abc", "expanded_url" => "https://example.com", "display_url" => "example.com", "start" => 22, "end" => 42 }]
+      }
+    )
+
+    text = "Parent tweet\n\n[Quoting @someone]:\nCheck out @friend and https://example.com"
+    tweet_data = {
+      author_username: "garrytan", likes: nil,
+      referenced_tweets: [{ "id" => "55555", "type" => "quoted" }]
+    }
+
+    result = TweetEmbedRenderer.render_tweet_aside(text, tweet_data, "https://x.com/garrytan/status/1")
+    quote_section = result[result.index("tweet-quote-card")..]
+
+    # Text must NOT be wrapped in tweet-quote-text-link (would nest <a> inside <a>)
+    refute_includes quote_section, "tweet-quote-text-link"
+  ensure
+    quoted_cs&.destroy
+  end
+
+  test "engagement bar items link to tweet url when url provided" do
+    result = TweetEmbedRenderer.send(:render_engagement_bar,
+      { "reply_count" => 5, "like_count" => 100 },
+      url: "https://x.com/user/status/123")
+
+    assert_includes result, 'href="https://x.com/user/status/123"'
+    assert_includes result, "<a "
+    assert_includes result, "5"
+    assert_includes result, "100"
+  end
+
+  test "engagement bar items are plain spans when url is nil" do
+    result = TweetEmbedRenderer.send(:render_engagement_bar,
+      { "reply_count" => 5, "like_count" => 100 },
+      url: nil)
+
+    refute_includes result, "<a "
+    refute_includes result, "href="
+    assert_includes result, "<span>"
+    assert_includes result, "5"
+    assert_includes result, "100"
   end
 
   test "multi-paragraph quote tweet: ALL paragraphs go into quote card, not parent" do

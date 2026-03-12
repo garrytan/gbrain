@@ -244,7 +244,7 @@
   display: flex !important; align-items: center !important; gap: 12px !important;
 }
 .prose .tweet-card .tweet-card-header > div:first-child > div:last-of-type {
-  display: flex !important; align-items: center !important; gap: 4px !important; flex-wrap: wrap !important;
+  display: flex !important; align-items: center !important; gap: 0px !important; flex-wrap: wrap !important;
 }
 .prose .tweet-card .tweet-card-header > div:first-child > div:last-of-type > span:first-child {
   font-weight: 700 !important; font-size: 15px !important;
@@ -261,24 +261,32 @@
 /* Card content area */
 .prose .tweet-card > div:nth-child(2) { padding: 12px 16px !important; }
 
-/* Card footer: date + engagement on one line */
+/* Card footer: date above engagement, thin separator — matches native X embed */
 .prose .tweet-card .tweet-card-footer {
-  display: flex !important; align-items: center !important; flex-wrap: wrap !important;
-  gap: 4px 16px !important;
-  margin-top: 16px !important;
-  padding: 0 16px !important; font-size: 13px !important; color: #536471 !important;
+  display: flex !important; flex-direction: column !important;
+  gap: 12px !important;
+  margin-top: 0 !important;
+  padding: 12px 16px 0 !important;
+  border-top: 1px solid #eff3f4 !important;
+  font-size: 13px !important; color: #536471 !important;
 }
 .prose .tweet-card .tweet-card-footer > a {
   color: #536471 !important; text-decoration: none !important;
 }
 
-/* Engagement bar (inline with date in footer) */
+/* Engagement bar (below date, matches native X spacing) */
 .prose .tweet-card .tweet-card-engagement {
-  display: inline-flex !important; align-items: center !important; gap: 16px !important;
+  display: inline-flex !important; align-items: center !important;
+  gap: 24px !important;
 }
-.prose .tweet-card .tweet-card-engagement > span {
+.prose .tweet-card .tweet-card-engagement > span,
+.prose .tweet-card .tweet-card-engagement > a > span {
   display: inline-flex !important; align-items: center !important;
   gap: 4px !important; color: #536471 !important;
+}
+.prose .tweet-card .tweet-card-engagement > a {
+  color: inherit !important; text-decoration: none !important;
+  display: inline-flex !important; align-items: center !important;
 }
 
 /* Quote card */
@@ -289,16 +297,33 @@
   overflow: hidden !important;
 }
 .prose .tweet-card .tweet-quote-content { padding: 12px 16px 16px !important; }
-.prose .tweet-card .tweet-quote-content > div:first-child {
+/* Quote header: two-line layout matching parent (avatar + name/handle stacked) */
+.prose .tweet-card .tweet-quote-header {
   display: flex !important; align-items: center !important;
-  gap: 4px !important; margin-bottom: 4px !important;
+  gap: 8px !important; margin-bottom: 10px !important;
 }
-.prose .tweet-card .tweet-quote-content > div:first-child > span {
-  font-weight: 700 !important; font-size: 13px !important; color: #0f1419 !important;
+.prose .tweet-card .tweet-quote-header > div:last-of-type {
+  display: flex !important; align-items: center !important;
+  gap: 8px !important; flex-wrap: wrap !important;
+}
+.prose .tweet-card .tweet-quote-header > div:last-of-type > span:first-child {
+  font-weight: 700 !important; font-size: 15px !important;
+  color: #0f1419 !important; line-height: 20px !important;
+}
+.prose .tweet-card .tweet-quote-header > div:last-of-type > div {
+  font-size: 15px !important; color: #536471 !important;
+  line-height: 20px !important; width: 100% !important;
+}
+.prose .tweet-card .tweet-quote-handle {
+  font-weight: 400 !important; font-size: 15px !important; color: #536471 !important;
+  text-decoration: none !important;
 }
 .prose .tweet-card .tweet-quote-content > p {
   margin: 0 !important; font-size: 15px !important; line-height: 20px !important;
   color: #0f1419 !important; white-space: pre-wrap !important;
+}
+.prose .tweet-card .tweet-quote-text-link {
+  color: inherit !important; text-decoration: none !important;
 }
 .prose .tweet-card .tweet-quote-footer {
   display: flex !important; align-items: center !important; flex-wrap: wrap !important;
