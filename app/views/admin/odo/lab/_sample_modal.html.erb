@@ -1,0 +1,77 @@
+<dialog class="lab-dialog" data-odo-lab-target="sampleModal">
+  <div class="lab-dialog-header">
+    <h3>Quick Sample</h3>
+    <button class="lab-dialog-close" data-action="click->odo-lab#closeSampleModal">&times;</button>
+  </div>
+  <div class="lab-dialog-body">
+    <div style="font-size: 12px; color: var(--hills); margin-bottom: 16px;">Generate one piece of content with a forced voice.</div>
+
+    <%= form_with url: generate_admin_odo_lab_path, method: :post do |f| %>
+      <div style="margin-bottom: 12px;">
+        <label class="form-label">Channel</label>
+        <select name="channel" class="form-select" style="width: 100%;"
+                data-odo-lab-target="channelSelect"
+                data-action="change->odo-lab#channelChanged">
+          <option value="post">Post</option>
+          <option value="digest">Digest Email</option>
+          <option value="reply">Reply Email</option>
+          <option value="welcome">Welcome Email</option>
+        </select>
+      </div>
+
+      <div style="margin-bottom: 12px;">
+        <label class="form-label">Voice</label>
+        <select name="voice_id" class="form-select" style="width: 100%;">
+          <% @voices.each do |voice| %>
+            <option value="<%= voice.id %>"><%= voice.name %> (<%= voice.user.display_name %>)</option>
+          <% end %>
+        </select>
+      </div>
+
+      <div style="margin-bottom: 12px;">
+        <label class="form-label">Context</label>
+        <select name="context_id" class="form-select" style="width: 100%;">
+          <option value="">— No context —</option>
+          <% @contexts.each do |ctx| %>
+            <option value="<%= ctx.id %>"><%= ctx.name %> (<%= ctx.global? ? 'Global' : 'Personal' %>)</option>
+          <% end %>
+        </select>
+      </div>
+
+      <div style="margin-bottom: 12px; display: none;" data-odo-lab-target="targetUserRow">
+        <label class="form-label">Target User (for email channels)</label>
+        <select name="target_user_id" class="form-select" style="width: 100%;">
+          <option value="">— Select user —</option>
+          <% @target_users.each do |u| %>
+            <option value="<%= u.id %>"><%= u.display_name %> (<%= u.email_address %>)</option>
+          <% end %>
+        </select>
+      </div>
+
+      <div style="margin-bottom: 12px;">
+        <label class="form-label">Concept</label>
+        <textarea name="concept" rows="3" class="form-textarea" style="width: 100%; background: white;" placeholder="Describe what to write about..."></textarea>
+      </div>
+
+      <div style="margin-bottom: 16px;">
+        <label class="form-label" style="margin-bottom: 6px;">Model Tier</label>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <% VoiceLabRun::MODEL_TIERS.each do |tier, config| %>
+            <label class="lab-tier-card">
+              <input type="radio" name="model_tier" value="<%= tier %>" <%= tier == "standard" ? "checked" : "" %>>
+              <div>
+                <div style="font-weight: 600;"><%= config[:label] %></div>
+                <div style="font-size: 11px; color: var(--hills);">~<%= config[:est_seconds] %>s &middot; ~$<%= format('%.2f', config[:est_cost]) %></div>
+              </div>
+            </label>
+          <% end %>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-primary" style="width: 100%;"
+              data-turbo-submits-with="Generating...">
+        Generate
+      </button>
+    <% end %>
+  </div>
+</dialog>

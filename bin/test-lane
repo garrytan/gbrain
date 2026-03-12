@@ -62,6 +62,7 @@ kill_test_pid() {
 }
 
 cleanup() {
+  [ -n "$HEARTBEAT_PID" ] && kill "$HEARTBEAT_PID" 2>/dev/null
   kill_test_pid "$TEST_PID"
   if [ -n "$CLAIMED_LANE" ]; then
     rm -rf "$LOCK_DIR/$CLAIMED_LANE"
@@ -147,6 +148,16 @@ RAILS_ENV=test bin/rails db:migrate:queue 2>/dev/null
 export TEST_LANE_HEARTBEAT="$LOCK_DIR/$CLAIMED_LANE/heartbeat"
 touch "$TEST_LANE_HEARTBEAT"
 
+# Eval tests can take 5-10 min per test case (waiting on LLM APIs).
+# The stale heartbeat threshold is 5 min, so a single long eval test
+# would cause another bin/test-lane to reclaim the lane and kill us.
+# Keep the heartbeat alive in a background loop during eval runs.
+HEARTBEAT_PID=""
+if [ "$EVAL_MODE" = "1" ]; then
+  (while true; do sleep 30; touch "$TEST_LANE_HEARTBEAT" 2>/dev/null || break; done) &
+  HEARTBEAT_PID=$!
+fi
+
 # Run tests in background so we can track the PID for cleanup
 set +e
 bin/rails test "$@" &
@@ -155,6 +166,9 @@ echo "$TEST_PID" > "$LOCK_DIR/$CLAIMED_LANE/test_pid"
 wait $TEST_PID
 exit_code=$?
 set -e
+
+# Stop heartbeat loop
+[ -n "$HEARTBEAT_PID" ] && kill "$HEARTBEAT_PID" 2>/dev/null
 
 # cleanup runs via EXIT trap
 exit $exit_code

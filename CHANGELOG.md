@@ -7,10 +7,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.19.3.0] - 2026-03-11
 
 ### Added
+- **Voice Lab workbench** — Complete redesign from flat two-form page to inbox-style two-panel layout with sidebar (filter tabs, run list, clone buttons), center pane (Results/Debug tabs), A/B compare mode (shift+click), per-voice score trend sparklines, keyboard navigation, and session cost tracking
+- **Auto-eval pipeline** — Every Quick Sample automatically gets PG Approval + Berkeley Reader persona judge scores (~$0.20/sample). `PersonaJudgeService` as single source of truth, `VoiceLabAutoEvaluator` with parallel threads and per-judge error isolation, `VoiceLabAutoEvalJob` chained from generation
+- **Source Manager UI** — Replaces extraction wizard with always-visible source management panel: toggle sources on/off, upload zip files, discover articles via Perplexity/Exa search, re-synthesize voice from selected sources
+- **Smart article discovery** — 6-phase pipeline: Perplexity sonar-pro search, Groq Llama 70B URL classification, Firecrawl enrichment, confidence scoring, venue grouping, one-click add to voice sources
+- **Voice Lab eval workbench** — Rich eval results with test case details, baseline comparison, critique summaries, failure analysis with root cause and 5 fixes per failure, live log streaming via ActionCable with HTTP polling fallback
+- **Test in Lab button** — Voice detail page links directly to Voice Lab with voice pre-selected in Quick Sample modal
+- **Live log streaming** — ActionCable + Solid Cable for cross-process real-time log output during eval and generation runs
 - **Groq LLM query simplification for Captain searches** — Captain (newspaper archive search) now uses Groq Llama 3.3 70B to simplify verbose queries into broad topical terms (2-6 words). Two-phase pipeline: deterministic cleanup → LLM simplification for queries >5 words or with statistical markers. Falls back to deterministic result if Groq is unavailable. Applied to all 5 Captain callers: FactCheck, NewsScan, PostSourceFinder, PostResearch, Chat NewsArticleTool.
 - **GroqApiClient shared concern** — Extracted common Groq HTTP POST, error classification, and retry logic from `GroqClusterService` into reusable `GroqApiClient` concern. Used by both `GroqClusterService` and new `GroqQuerySimplifier`.
 - **Pre-optimization query metadata** — All Captain API logs now record `pre_optimization_query` in the JSONB metadata column, enabling future comparison of LLM vs deterministic query performance.
 - **Admin Captain playground 3-way optimizer** — Query playground now offers three modes: No optimization, Deterministic, and LLM (Groq). Response shows both deterministic and LLM-simplified query variants for comparison.
+
+### Changed
+- **Voice Lab sidebar** shows auto-eval scores (PG/BR percentages) inline for completed samples
+- **Voice Lab modals** use native `<dialog>` element with proper centering and styled form controls
+
+### Fixed
+- **Missing voice routes** — Added `toggle_source`, `discover_articles`, `add_discovered`, `upload_zip`, `resynthesize` routes lost during rebase
+- **Eval results not rendering** — `j()` in data attributes produced invalid HTML; switched to Rails auto-escape
+- **Empty recommendations box** — Guard against rendering when critique_summary exists but all sub-arrays empty
+- **Dialog positioning** — Added `margin: auto` for native `<dialog>` centering
+- **Form styling** — Added border, padding, border-radius, focus ring styles for dialog form controls
+- **TOCTOU on JSONB merge** — Added `@run.reload` before each `scores` merge in auto-evaluator to prevent stale overwrites
+- **ApplicationCable::Channel** — Created missing base class that VoiceLabLogChannel inherits from
+- **VoiceEvalJob reliability** — File-based output instead of pipes (prevents DRb socket deletion), heartbeat loop prevents stale lane reclamation
 
 ## [1.19.2.0] - 2026-03-11
 
@@ -53,6 +74,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Member cross-reference scan** — Background job matches GL members against block list by X handle (high confidence) and name (medium confidence). Results cached in `block_list_matches` table.
 - **Daily sync pipeline** — BlocklistSyncJob now enqueues enrich → classify → scan after daily block list sync.
 - **Per-account detail page** — Profile card, diarized summary, classification with override, notes, and member matches.
+- **Smart Article Discovery Pipeline** — 6-phase discovery: Search → URL heuristic filter → Firecrawl enrich → Groq Maverick classify + venue identify → Venue crawl → Merge/dedup (cap 30 results). Replaces the basic Exa + Perplexity search with intelligent filtering that removes listing pages, author profiles, and homepages.
+- **Perplexity sonar-pro** — Upgraded from `sonar` to `sonar-pro` for writer article discovery with `search_context_size: "high"`. New `WRITER_DISCOVERY_PROMPT` system prompt tuned for finding individual articles/essays by a specific writer.
+- **ArticleUrlClassifierService** — Groq Maverick (Llama 4) classifier with two methods: `filter_articles` (classify URLs as article vs non-article, returns classification reasons) and `identify_venues` (find writer's publishing platforms). Graceful degradation on all failure paths.
+- **GroqApiClient concern** — Extracted shared Groq API client from GroqClusterService (Net::HTTP + JSON + retry + error classes). Both GroqClusterService and ArticleUrlClassifierService include it.
+- **Venue crawl pipeline** — Discovers writer's publishing venues, crawls each (max 3) via `FirecrawlService.discover_urls`, classifies found URLs, scrapes top articles per venue. Smart URL ranking prefers URLs with dates and long slugs.
+- **Progressive discovery status** — Discovery job now reports phase-by-phase status ("searching", "enriching", "classifying", "crawling_venues", "complete") via callback. UI shows contextual spinner text per phase.
+- **Discovery UI enhancements** — "Why this article" purple badges (Groq classification reason), attribution confidence border colors (green=byline match, yellow=no byline, red=different author), venue result grouping ("Found N more articles at domain.com").
+- **RAG ingestion for writing samples** — `AnalyzeWritingSampleJob` now ingests writing samples into RAG via `ContentIngestionService` after voice analysis. Writing samples marked `garrylist_worthy: true` for eligibility.
+- **writing_samples:backfill_rag rake task** — Backfills RAG embeddings for existing writing samples with content but no chunks.
+
+### Changed
+- **WriterArticleDiscoveryService** — Complete rewrite with smart pipeline. URL heuristic pre-filter removes homepages, tag/category/author/search pages. Perplexity answer text parsed for per-article descriptions.
+- **GroqClusterService** — Refactored to include GroqApiClient concern, removing duplicated API client code. Error class now `GroqApiClient::Error` (was `GroqClusterService::Error`).
+- **VoiceSampleIngester** — Sets `garrylist_worthy: true` on writing sample ContentSources.
 
 ## [1.18.3.1] - 2026-03-10
 
@@ -75,6 +110,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 - **`NewsScanCluster#article_urls` method** — No longer needed after switching to `evidence_preview` URLs. All callers (Story Finder, Stories show page) updated.
+
+### Added
+- **Voice Lab Eval Workbench** — Transforms the Voice Lab from a stub into a real testing tool with two modes: **Quick Sample** (generate one piece of content with a forced WritingVoice via real prompt builders, ~15-45s) and **Voice Eval Run** (trigger full PostGenerationEvalRunner suite as a background job via `bin/test-lane --eval`, 5-40min, full per-criterion scores). Two-pane UI with channel picker, model tier cards, target user selection for email channels, and real-time polling for status updates.
+- **WRITING_VOICE_ID env var** — New voice override mechanism in VoicePromptConcern for eval subprocesses. Complements the in-process `define_singleton_method(:voice_source)` override for Quick Sample.
+- **Source Manager** — Replaces the one-shot extraction wizard with an always-visible source management panel on the voice show page. Features: source inclusion checkboxes (toggle which samples feed into synthesis), re-synthesis with confirmation modal, writer identity fields (name, aliases, X username), article discovery via Exa + Perplexity (background DiscoverArticlesJob with polling), zip upload for bulk text files (10MB limit), special instructions textarea appended to synthesis prompt.
+- **WriterArticleDiscoveryService** — Searches for articles by a specific writer using Exa and Perplexity. Heuristic byline attribution (match/no match/uncertain badges).
+- **VoiceLabService** — Multi-channel generation through real prompt builder pipelines (PostPromptBuilder, DigestPromptBuilder, ResponsePromptBuilder, WelcomePromptBuilder) with forced voice injection via `define_singleton_method`.
+- **VoiceLabGenerationJob + VoiceEvalJob** — Background jobs for Quick Sample generation and eval suite execution.
+- **DiscoverArticlesJob** — Background article discovery with polling via extraction_status endpoint.
+
+### Changed
+- **VoiceExtractionService** — Now filters by `content_bundle_items.included` and appends `synthesis_instructions` to synthesis prompt.
+- **VoiceSampleIngester** — Added `ingest_zip!` method and extracted `create_text_source` private method. Constructor now accepts optional `raw_input`.
+- **extraction_status endpoint** — Extended to return `discovery_status`, `discovery_results`, `included` flag per source, and `included_count`.
 
 ## [1.18.2.0] - 2026-03-10
 

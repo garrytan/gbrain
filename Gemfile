@@ -37,6 +37,9 @@ gem "ruby-openai"           # For embeddings (text-embedding-3-large)
 gem "tiktoken_ruby"         # Token counting for budget management
 gem "pg_query"              # SQL AST parsing for admin query_database tool (safety validation)
 
+# File processing
+gem "rubyzip"               # Zip file extraction for bulk writing sample upload
+
 # X/Twitter
 gem "twitter-text"          # Weighted character counting (URL=23, emoji=2, CJK=2)
 

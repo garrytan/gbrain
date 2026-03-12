@@ -12,6 +12,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 **Rake tasks:** THIN ORCHESTRATION ONLY — all business logic MUST live in services with test coverage. See [docs/BATCH_PROCESSING.md](docs/BATCH_PROCESSING.md).
 
+**NEVER take destructive actions without explicit confirmation.** Do NOT kill processes, mark jobs as failed, delete records, or mutate running system state without first describing the action and getting an explicit "yes" from Garry in text. This includes: `kill`, `pkill`, updating job statuses via `rails runner`, clearing queues, and any action that stops or alters running work. Always use AskUserQuestion or a text prompt to confirm — NEVER assume permission from prior context.
+
 **Prompt/LLM changes — read [docs/EVALS.md](docs/EVALS.md) FIRST if you are modifying ANY of these:**
 - `app/services/*_prompt_builder.rb` — all prompt builders
 - `app/services/*_generation_service.rb`, `*_writer_service.rb`, `*_designer_service.rb` — LLM generation services

@@ -548,6 +548,11 @@ Rails.application.routes.draw do
             get :extraction_status
             post :synthesize
             delete :remove_source
+            post :toggle_source
+            post :discover_articles
+            post :add_discovered
+            post :upload_zip
+            post :resynthesize
           end
         end
         resources :contexts, controller: "contexts" do
@@ -556,6 +561,11 @@ Rails.application.routes.draw do
       end
       resource :lab, only: [:show], controller: "lab" do
         post :generate
+        post :run_eval
+        post :auto_eval
+        get :run_status
+        get :run_log
+        get :runs_list
       end
     end
 

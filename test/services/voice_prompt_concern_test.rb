@@ -45,6 +45,24 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     ENV.delete("DISABLE_WRITING_VOICES")
   end
 
+  test "WRITING_VOICE_ID overrides resolve_voice" do
+    voice = writing_voices(:garry_voice)
+    ENV["WRITING_VOICE_ID"] = voice.id.to_s
+    builder = TestBuilder.new
+    assert_equal voice, builder.voice_source
+  ensure
+    ENV.delete("WRITING_VOICE_ID")
+  end
+
+  test "WRITING_VOICE_ID with invalid ID falls through to normal resolution" do
+    ENV["WRITING_VOICE_ID"] = "999999"
+    builder = TestBuilder.new
+    # Should fall through to primary_for(author) which returns garry_voice
+    assert_equal writing_voices(:garry_voice), builder.voice_source
+  ensure
+    ENV.delete("WRITING_VOICE_ID")
+  end
+
   test "resolved_voice_dna uses WritingVoice when available" do
     result = @builder.resolved_voice_dna
     assert_includes result, "How Garry Actually Sounds"

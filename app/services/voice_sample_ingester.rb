@@ -9,8 +9,10 @@ class VoiceSampleIngester
   class IngestError < StandardError; end
 
   MAX_SOURCES_PER_VOICE = 20
+  MAX_ZIP_SIZE = 10.megabytes
+  MAX_ENTRY_SIZE = 1.megabyte
 
-  def initialize(voice, raw_input)
+  def initialize(voice, raw_input = nil)
     @voice = voice
     @raw_input = raw_input
   end
@@ -36,15 +38,7 @@ class VoiceSampleIngester
 
     # Create text source (concatenated non-URL lines)
     if text_lines.any?
-      text_content = text_lines.join("\n")
-      source = ContentSource.create!(
-        source_type: :writing_sample,
-        source_url: "garrylist://writing-sample/#{SecureRandom.uuid}",
-        raw_content: text_content,
-        title: "Pasted text sample",
-        crawl_status: :crawl_complete,
-        word_count: text_content.split(/\s+/).length
-      )
+      source = create_text_source(text_lines.join("\n"), "Pasted text sample")
       add_to_bundle!(source)
       sources << source
     end
@@ -58,6 +52,7 @@ class VoiceSampleIngester
         slug = uri ? "#{uri.host}#{uri.path}".truncate(80) : canonical.truncate(80)
         s.title = slug
         s.crawl_status = :crawl_pending
+        s.garrylist_worthy = true # Admin-curated content — always worthy for RAG
       end
       add_to_bundle!(source)
       sources << source
@@ -69,6 +64,45 @@ class VoiceSampleIngester
     # Update voice status
     @voice.update!(status: "extracting") if @voice.draft?
 
+    sources
+  end
+
+  # Ingest a zip file of text/markdown/HTML files as writing samples.
+  def ingest_zip!(file)
+    raise IngestError, "Zip file too large (max 10MB)" if file.size > MAX_ZIP_SIZE
+
+    require "zip"
+    existing_count = @voice.extraction_bundle&.content_bundle_items&.count.to_i
+    ensure_bundle!
+    sources = []
+
+    Zip::File.open(file.path) do |zip|
+      zip.each do |entry|
+        next unless entry.name.match?(/\.(txt|md|html|htm)$/i)
+        next if entry.directory?
+
+        if existing_count + sources.size >= MAX_SOURCES_PER_VOICE
+          Rails.logger.info "[VoiceSampleIngester] Hit #{MAX_SOURCES_PER_VOICE} source cap, skipping remaining zip entries"
+          break
+        end
+
+        next if entry.size && entry.size > MAX_ENTRY_SIZE
+
+        content = entry.get_input_stream.read(MAX_ENTRY_SIZE + 1)&.force_encoding("UTF-8")
+        next if content.blank? || content.length < 50
+        next if content.length > MAX_ENTRY_SIZE
+
+        title = File.basename(entry.name, ".*").titleize
+        source = create_text_source(content, title)
+        add_to_bundle!(source)
+        sources << source
+      end
+    end
+
+    raise IngestError, "No .txt/.md/.html files found in archive" if sources.empty?
+
+    sources.each { |s| AnalyzeWritingSampleJob.perform_later(s.id) }
+    @voice.update!(status: "extracting") if @voice.draft? && sources.any?
     sources
   end
 
@@ -97,6 +131,18 @@ class VoiceSampleIngester
     uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)
   rescue URI::InvalidURIError
     false
+  end
+
+  def create_text_source(content, title)
+    ContentSource.create!(
+      source_type: :writing_sample,
+      source_url: "garrylist://writing-sample/#{SecureRandom.uuid}",
+      raw_content: content,
+      title: title,
+      crawl_status: :crawl_complete,
+      word_count: content.split(/\s+/).length,
+      garrylist_worthy: true # Admin-curated content — always worthy for RAG
+    )
   end
 
   def ensure_bundle!

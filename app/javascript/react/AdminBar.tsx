@@ -88,8 +88,8 @@ interface Post {
   org_account_label?: string;
   writing_voice_id?: number | null;
   writing_context_id?: number | null;
-  available_voices?: Array<{ id: number; name: string; owner_name: string; owner_id: number; is_primary: boolean }>;
-  available_contexts?: Array<{ id: number; name: string; slug: string; is_global: boolean; owner_id: number }>;
+  available_voices?: Array<{ id: number; name: string; owner_name: string; owner_id: number; is_primary: boolean; workbench_url?: string }>;
+  available_contexts?: Array<{ id: number; name: string; slug: string; is_global: boolean; owner_id: number; workbench_url?: string }>;
   author_id?: number;
 }
 
@@ -1735,106 +1735,128 @@ Make the tone more measured`}
                   disabled={isGenerating}
                 />
 
-                <div className="flex items-center gap-2">
-                  <label className="text-xs text-white/70 select-none" htmlFor="tier-select">Tier</label>
-                  <select
-                    id="tier-select"
-                    value={tier}
-                    onChange={(e) => setTier(e.target.value as Tier)}
-                    disabled={isGenerating}
-                    className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
-                    style={{ colorScheme: 'dark' }}
-                    data-testid="tier-select"
-                  >
-                    <option value="quick">Quick (Sonnet 4.6)</option>
-                    <option value="lfg">LFG (Opus 4.6 Max Thinking)</option>
-                    <option value="mega" disabled={(post.versions_count ?? 0) < 1}>MEGA ULTRA LFG (Version Synthesis)</option>
-                    <option value="lfg_mega" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
-                  </select>
-                </div>
-
-                {(post.available_voices?.length ?? 0) > 0 && (
-                  <div className="flex items-center gap-2">
-                    <label className="text-xs text-white/70 select-none" htmlFor="voice-select">Voice</label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <label className="text-xs text-white/70 select-none" htmlFor="tier-select">Tier</label>
                     <select
-                      id="voice-select"
-                      value={voiceId ?? ''}
-                      onChange={(e) => setVoiceId(e.target.value ? Number(e.target.value) : null)}
+                      id="tier-select"
+                      value={tier}
+                      onChange={(e) => setTier(e.target.value as Tier)}
                       disabled={isGenerating}
                       className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
                       style={{ colorScheme: 'dark' }}
-                      data-testid="voice-select"
+                      data-testid="tier-select"
                     >
-                      <option value="">Default voice</option>
-                      {(() => {
-                        const voices = post.available_voices || [];
-                        const authorVoices = voices.filter(v => v.owner_id === post.author_id);
-                        const otherVoices = voices.filter(v => v.owner_id !== post.author_id);
-                        const otherGroups = otherVoices.reduce<Record<string, typeof voices>>((acc, v) => {
-                          (acc[v.owner_name] = acc[v.owner_name] || []).push(v);
-                          return acc;
-                        }, {});
-                        return (
-                          <>
-                            {authorVoices.length > 0 && (
-                              <optgroup label={authorVoices[0].owner_name}>
-                                {authorVoices.map(v => <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''}</option>)}
-                              </optgroup>
-                            )}
-                            {Object.entries(otherGroups).map(([owner, vs]) => (
-                              <optgroup key={owner} label={owner}>
-                                {vs.map(v => <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''}</option>)}
-                              </optgroup>
-                            ))}
-                          </>
-                        );
-                      })()}
+                      <option value="quick">Quick (Sonnet 4.6)</option>
+                      <option value="lfg">LFG (Opus 4.6 Max Thinking)</option>
+                      <option value="mega" disabled={(post.versions_count ?? 0) < 1}>MEGA ULTRA LFG (Version Synthesis)</option>
+                      <option value="lfg_mega" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
                     </select>
                   </div>
-                )}
 
-                {(post.available_contexts?.length ?? 0) > 0 && (
-                  <div className="flex items-center gap-2">
-                    <label className="text-xs text-white/70 select-none" htmlFor="context-select">Context</label>
-                    <select
-                      id="context-select"
-                      value={contextId ?? ''}
-                      onChange={(e) => setContextId(e.target.value ? Number(e.target.value) : null)}
-                      disabled={isGenerating}
-                      className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
-                      style={{ colorScheme: 'dark' }}
-                      data-testid="context-select"
-                    >
-                      <option value="">Auto (from discovery)</option>
-                      {(() => {
-                        const contexts = post.available_contexts || [];
-                        const globalCtx = contexts.filter(c => c.is_global);
-                        const userCtx = contexts.filter(c => !c.is_global);
-                        return (
-                          <>
-                            {globalCtx.length > 0 && (
-                              <optgroup label="Global">
-                                {globalCtx.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                              </optgroup>
-                            )}
-                            {userCtx.length > 0 && (
-                              <optgroup label="Custom">
-                                {userCtx.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                              </optgroup>
-                            )}
-                          </>
-                        );
+                  {(post.available_voices?.length ?? 0) > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-xs text-white/70 select-none" htmlFor="voice-select">Voice</label>
+                      <select
+                        id="voice-select"
+                        value={voiceId ?? ''}
+                        onChange={(e) => setVoiceId(e.target.value ? Number(e.target.value) : null)}
+                        disabled={isGenerating}
+                        className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
+                        style={{ colorScheme: 'dark' }}
+                        data-testid="voice-select"
+                      >
+                        <option value="">Default voice</option>
+                        {(() => {
+                          const voices = post.available_voices || [];
+                          const authorVoices = voices.filter(v => v.owner_id === post.author_id);
+                          const otherVoices = voices.filter(v => v.owner_id !== post.author_id);
+                          const otherGroups = otherVoices.reduce<Record<string, typeof voices>>((acc, v) => {
+                            (acc[v.owner_name] = acc[v.owner_name] || []).push(v);
+                            return acc;
+                          }, {});
+                          return (
+                            <>
+                              {authorVoices.length > 0 && (
+                                <optgroup label={authorVoices[0].owner_name}>
+                                  {authorVoices.map(v => <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''}</option>)}
+                                </optgroup>
+                              )}
+                              {Object.entries(otherGroups).map(([owner, vs]) => (
+                                <optgroup key={owner} label={owner}>
+                                  {vs.map(v => <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''}</option>)}
+                                </optgroup>
+                              ))}
+                            </>
+                          );
+                        })()}
+                      </select>
+                      {voiceId && (() => {
+                        const voice = post.available_voices?.find(v => v.id === voiceId);
+                        return voice?.workbench_url ? (
+                          <a href={voice.workbench_url} target="_blank" rel="noopener" title={`Edit ${voice.name} in Odo Workbench`} className="text-white/50 hover:text-white transition-colors">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M11.5 1.5l3 3-9 9H2.5v-3l9-9z" />
+                              <path d="M9.5 3.5l3 3" />
+                            </svg>
+                          </a>
+                        ) : null;
                       })()}
-                    </select>
-                  </div>
-                )}
+                    </div>
+                  )}
 
-                <label className="flex items-center gap-2 text-xs text-white/70 select-none cursor-pointer">
-                  <input type="checkbox" checked={skipDiscovery} onChange={(e) => setSkipDiscovery(e.target.checked)} disabled={isGenerating} className="rounded border-white/20 bg-white/10 text-bridge" data-testid="skip-discovery" />
-                  Skip new source discovery
-                </label>
+                  {(post.available_contexts?.length ?? 0) > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-xs text-white/70 select-none" htmlFor="context-select">Context</label>
+                      <select
+                        id="context-select"
+                        value={contextId ?? ''}
+                        onChange={(e) => setContextId(e.target.value ? Number(e.target.value) : null)}
+                        disabled={isGenerating}
+                        className="text-xs px-2 py-1 rounded bg-gray-800 border border-white/20 text-white"
+                        style={{ colorScheme: 'dark' }}
+                        data-testid="context-select"
+                      >
+                        <option value="">Auto (from discovery)</option>
+                        {(() => {
+                          const contexts = post.available_contexts || [];
+                          const globalCtx = contexts.filter(c => c.is_global);
+                          const userCtx = contexts.filter(c => !c.is_global);
+                          return (
+                            <>
+                              {globalCtx.length > 0 && (
+                                <optgroup label="Global">
+                                  {globalCtx.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                </optgroup>
+                              )}
+                              {userCtx.length > 0 && (
+                                <optgroup label="Custom">
+                                  {userCtx.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                </optgroup>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </select>
+                      {contextId && (() => {
+                        const ctx = post.available_contexts?.find(c => c.id === contextId);
+                        return ctx?.workbench_url ? (
+                          <a href={ctx.workbench_url} target="_blank" rel="noopener" title={`Edit ${ctx.name} in Odo Workbench`} className="text-white/50 hover:text-white transition-colors">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M11.5 1.5l3 3-9 9H2.5v-3l9-9z" />
+                              <path d="M9.5 3.5l3 3" />
+                            </svg>
+                          </a>
+                        ) : null;
+                      })()}
+                    </div>
+                  )}
 
-                <div className="flex flex-wrap gap-2">
+                  <label className="flex items-center gap-1.5 text-xs text-white/70 select-none cursor-pointer">
+                    <input type="checkbox" checked={skipDiscovery} onChange={(e) => setSkipDiscovery(e.target.checked)} disabled={isGenerating} className="rounded border-white/20 bg-white/10 text-bridge" data-testid="skip-discovery" />
+                    Skip discovery
+                  </label>
+
                   <ActionButton onClick={handleRegenerate} loading={loading === 'regenerate'} loadingText="Starting..." className="px-3 py-1.5 text-sm font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors" disabled={isGenerating}>Regenerate</ActionButton>
                 </div>
 

@@ -34,12 +34,13 @@
       <% unless @voice.archived? %>
         <%= button_to "Archive", archive_admin_odo_user_voice_path(@odo_user, @voice), method: :post, class: "btn btn-secondary", data: { turbo_confirm: "Archive this voice?" } %>
       <% end %>
+      <%= link_to admin_odo_lab_path(voice_id: @voice.id), class: "btn btn-secondary" do %>
+        Test in Lab &rarr;
+      <% end %>
     </div>
 
-    <%# Extraction wizard (shown when extracting or blank draft) %>
-    <% if @voice.extracting? || @voice.synthesizing? || (@voice.draft? && (@voice.voice_dna.blank? || @voice.voice_dna == {})) %>
-      <%= render "admin/odo/voices/extraction_wizard", voice: @voice, odo_user: @odo_user %>
-    <% end %>
+    <%# Source Manager (always visible — replaces extraction wizard) %>
+    <%= render "admin/odo/voices/source_manager", voice: @voice, odo_user: @odo_user %>
 
     <%# Success banner for freshly synthesized voices %>
     <% if @voice.draft? && @voice.voice_dna.present? && @voice.voice_dna != {} %>

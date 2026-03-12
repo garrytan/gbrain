@@ -1,13 +1,15 @@
 # Perplexity Sonar API for grounded web search and fact-checking.
 #
-# Uses the sonar model (cheapest, includes web search) for two use cases:
+# Uses the sonar model (cheapest, includes web search) for three use cases:
 #   1. Fact-checking: verify_claim — verify factual claims with cited sources
 #   2. Source finding: search_for_sources — editorial source research with synthesis
+#   3. Writer discovery: search_for_writer_articles — find specific articles by a writer (sonar-pro)
 #
 # Class-method service following CaptainService/WebSearchService pattern.
 # Faraday HTTP, retry on 429/timeout, defensive response parsing.
 #
-# Cost: ~$1/1M input, ~$1/1M output, ~$5/1K searches.
+# Cost (sonar):     ~$1/1M input, ~$1/1M output, ~$5/1K searches.
+# Cost (sonar-pro): ~$3/1M input, ~$15/1M output, ~$5/1K searches.
 #
 # Usage:
 #   PerplexityService.verify_claim("OpenAI restricts OAuth scopes")
@@ -15,6 +17,9 @@
 #
 #   PerplexityService.search_for_sources("Matt Dorsey Recovery First ordinance")
 #   # => { answer: "The Recovery First ordinance...", citations: ["https://..."], usage: {} }
+#
+#   PerplexityService.search_for_writer_articles("Paul Graham essays")
+#   # => { answer: "Paul Graham has written...", citations: ["https://..."], usage: {} }
 #
 #   PerplexityService.available?
 #   # => true if API key is configured
@@ -32,6 +37,7 @@ class PerplexityService
 
   API_URL = "https://api.perplexity.ai/chat/completions"
   MODEL = "sonar"
+  MODEL_PRO = "sonar-pro"
   MAX_RETRIES = 2
   BASE_DELAY = 2 # seconds
   TIMEOUT = 30 # seconds
@@ -65,6 +71,19 @@ class PerplexityService
     4. What an editor should focus on when writing about this
 
     Be specific and factual. Include dates, names, vote counts, dollar amounts. Cite your sources inline.
+  PROMPT
+
+  WRITER_DISCOVERY_PROMPT = <<~PROMPT.strip
+    You are a writing sample researcher. Your job is to find INDIVIDUAL articles, essays, blog posts,
+    or opinion pieces written by a specific person.
+
+    IMPORTANT RULES:
+    - Only return URLs to individual articles/essays/posts — NOT listing pages, author profiles,
+      homepages, tag pages, category pages, or search results pages.
+    - Each URL should be a single piece of writing that can be read start to finish.
+    - For each article you find, provide a 1-sentence description of what the article is about.
+    - Prefer longer-form writing (essays, opinion pieces, blog posts) over short news blurbs.
+    - Include articles from any publication or platform where the person has published.
   PROMPT
 
   class << self
@@ -130,6 +149,32 @@ class PerplexityService
       { answer: answer, citations: citations, usage: usage }
     end
 
+    # Search for individual articles/essays written by a specific person.
+    # Uses sonar-pro with high search context for richer results.
+    #
+    # @param query [String] Search query (e.g. "Find articles written by Paul Graham")
+    # @return [Hash] { answer:, citations:, usage: }
+    def search_for_writer_articles(query)
+      raise Error, "Perplexity API key not configured" unless api_key_configured?
+      raise Error, "Query cannot be blank" if query.blank?
+
+      Rails.logger.info "[PerplexityService] search_for_writer_articles: #{query.truncate(80)}"
+
+      response = call_api_with_retry(query,
+                                     system_prompt: WRITER_DISCOVERY_PROMPT,
+                                     model: MODEL_PRO,
+                                     search_context_size: "high")
+
+      answer = response.dig("choices", 0, "message", "content").to_s.strip
+      citations = Array(response["citations"]).select(&:present?)
+      usage = response["usage"] || {}
+
+      Rails.logger.info "[PerplexityService] writer_articles: #{answer.size} chars, #{citations.size} citations, " \
+                        "tokens: #{usage["prompt_tokens"]}/#{usage["completion_tokens"]}"
+
+      { answer: answer, citations: citations, usage: usage }
+    end
+
     private
 
     def api_key_configured?
@@ -141,20 +186,24 @@ class PerplexityService
                     ENV["PERPLEXITY_API_KEY"]
     end
 
-    def call_api_with_retry(user_content, system_prompt: SYSTEM_PROMPT, search_recency_filter: nil)
+    def call_api_with_retry(user_content, system_prompt: SYSTEM_PROMPT, search_recency_filter: nil,
+                            model: MODEL, search_context_size: nil)
       attempts = 0
 
       begin
         attempts += 1
         raw = connection.post do |req|
           body = {
-            model: MODEL,
+            model: model,
             messages: [
               { role: "system", content: system_prompt },
               { role: "user", content: user_content }
             ]
           }
           body[:search_recency_filter] = search_recency_filter if search_recency_filter
+          if search_context_size
+            body[:web_search_options] = { search_context_size: search_context_size }
+          end
           req.body = body
         end
 

@@ -1277,7 +1277,8 @@ CREATE TABLE public.content_bundle_items (
     created_at timestamp(6) without time zone NOT NULL,
     "position" integer NOT NULL,
     role character varying,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    included boolean DEFAULT true NOT NULL
 );
 
 
@@ -3460,6 +3461,38 @@ ALTER SEQUENCE public.social_connections_id_seq OWNED BY public.social_connectio
 
 
 --
+-- Name: solid_cable_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.solid_cable_messages (
+    id bigint NOT NULL,
+    channel bytea NOT NULL,
+    payload bytea NOT NULL,
+    channel_hash bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: solid_cable_messages_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.solid_cable_messages_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: solid_cable_messages_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.solid_cable_messages_id_seq OWNED BY public.solid_cable_messages.id;
+
+
+--
 -- Name: spam_tests; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4181,7 +4214,19 @@ CREATE TABLE public.voice_lab_runs (
     estimated_cost numeric(8,4),
     model_id character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    run_type character varying DEFAULT 'sample'::character varying NOT NULL,
+    channel character varying DEFAULT 'post'::character varying NOT NULL,
+    target_user_id bigint,
+    eval_suite character varying,
+    eval_tier character varying,
+    eval_label character varying,
+    generation_prompt text,
+    generation_response text,
+    error_message text,
+    started_at timestamp without time zone,
+    completed_at timestamp without time zone
 );
 
 
@@ -4299,7 +4344,13 @@ CREATE TABLE public.writing_voices (
     edge_case_guidance text,
     extraction_bundle_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    writer_name character varying,
+    writer_aliases jsonb DEFAULT '[]'::jsonb,
+    writer_x_username character varying,
+    synthesis_instructions text,
+    discovery_status character varying,
+    discovery_results jsonb
 );
 
 
@@ -5055,6 +5106,13 @@ ALTER TABLE ONLY public.short_links ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.social_connections ALTER COLUMN id SET DEFAULT nextval('public.social_connections_id_seq'::regclass);
+
+
+--
+-- Name: solid_cable_messages id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.solid_cable_messages ALTER COLUMN id SET DEFAULT nextval('public.solid_cable_messages_id_seq'::regclass);
 
 
 --
@@ -5895,6 +5953,14 @@ ALTER TABLE ONLY public.short_links
 
 ALTER TABLE ONLY public.social_connections
     ADD CONSTRAINT social_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: solid_cable_messages solid_cable_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.solid_cable_messages
+    ADD CONSTRAINT solid_cable_messages_pkey PRIMARY KEY (id);
 
 
 --
@@ -8323,6 +8389,27 @@ CREATE INDEX index_social_connections_on_user_id ON public.social_connections US
 
 
 --
+-- Name: index_solid_cable_messages_on_channel; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_solid_cable_messages_on_channel ON public.solid_cable_messages USING btree (channel);
+
+
+--
+-- Name: index_solid_cable_messages_on_channel_hash; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_solid_cable_messages_on_channel_hash ON public.solid_cable_messages USING btree (channel_hash);
+
+
+--
+-- Name: index_solid_cable_messages_on_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_solid_cable_messages_on_created_at ON public.solid_cable_messages USING btree (created_at);
+
+
+--
 -- Name: index_spam_tests_on_mailreach_test_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8771,6 +8858,27 @@ CREATE INDEX index_voice_lab_runs_on_content_bundle_id ON public.voice_lab_runs 
 
 
 --
+-- Name: index_voice_lab_runs_on_run_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_run_type ON public.voice_lab_runs USING btree (run_type);
+
+
+--
+-- Name: index_voice_lab_runs_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_status ON public.voice_lab_runs USING btree (status);
+
+
+--
+-- Name: index_voice_lab_runs_on_target_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_voice_lab_runs_on_target_user_id ON public.voice_lab_runs USING btree (target_user_id);
+
+
+--
 -- Name: index_voice_lab_runs_on_user_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9115,6 +9223,14 @@ ALTER TABLE ONLY public.candidacies
 
 ALTER TABLE ONLY public.link_clicks
     ADD CONSTRAINT fk_rails_029e05d192 FOREIGN KEY (short_link_id) REFERENCES public.short_links(id);
+
+
+--
+-- Name: voice_lab_runs fk_rails_02d46334d4; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.voice_lab_runs
+    ADD CONSTRAINT fk_rails_02d46334d4 FOREIGN KEY (target_user_id) REFERENCES public.users(id);
 
 
 --
@@ -10516,6 +10632,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260311020000'),
 ('20260311011449'),
 ('20260310160000'),
 ('20260310100000'),
@@ -10524,6 +10641,8 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260310000000'),
 ('20260309220000'),
 ('20260309210558'),
+('20260309195411'),
+('20260309195410'),
 ('20260309180000'),
 ('20260309100000'),
 ('20260309025720'),

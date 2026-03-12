@@ -5,7 +5,9 @@ module Admin
     class VoicesController < BaseController
       before_action :set_odo_user
       before_action :set_voice, only: [:show, :edit, :update, :destroy, :extract, :activate, :archive,
-                                       :add_sources, :extraction_status, :synthesize, :remove_source]
+                                       :add_sources, :extraction_status, :synthesize, :remove_source,
+                                       :toggle_source, :discover_articles, :add_discovered, :upload_zip,
+                                       :resynthesize]
 
       def index
         @voices = @odo_user.writing_voices.order(is_primary: :desc, created_at: :desc)
@@ -38,9 +40,15 @@ module Admin
 
       def update
         if @voice.update(voice_params)
-          redirect_to admin_odo_user_voice_path(@odo_user, @voice), notice: "Voice updated."
+          respond_to do |format|
+            format.html { redirect_to admin_odo_user_voice_path(@odo_user, @voice), notice: "Voice updated." }
+            format.json { render json: { status: "ok" } }
+          end
         else
-          render :edit, status: :unprocessable_entity
+          respond_to do |format|
+            format.html { render :edit, status: :unprocessable_entity }
+            format.json { render json: { errors: @voice.errors.full_messages }, status: :unprocessable_entity }
+          end
         end
       end
 
@@ -65,7 +73,8 @@ module Admin
       def extraction_status
         bundle = @voice.extraction_bundle
         unless bundle
-          return render json: { voice_status: @voice.status, sources: [], all_analyzed: false }
+          return render json: { voice_status: @voice.status, sources: [], all_analyzed: false,
+                               discovery_status: @voice.discovery_status, discovery_results: @voice.discovery_results }
         end
 
         items = bundle.content_bundle_items.includes(:content_source).order(:position)
@@ -84,15 +93,20 @@ module Admin
             source_url: src.source_url,
             status: analyzed ? "analyzed" : (src.crawl_crawl_error? ? "error" : "pending"),
             word_count: src.word_count,
+            included: item.included,
             error_message: src.crawl_crawl_error? ? src.last_error : nil,
             signature_phrases: analyzed ? Array.wrap(src.metadata.dig("voice_analysis", "signature_phrases")).first(3) : []
           }
         end
 
         all_analyzed = sources.any? && sources.all? { |s| s[:status] == "analyzed" }
+        included_count = sources.count { |s| s[:included] }
         synthesis_started_at = @voice.synthesizing? ? @voice.updated_at.iso8601(3) : nil
         render json: { voice_status: @voice.status, sources: sources, all_analyzed: all_analyzed,
-                       synthesis_started_at: synthesis_started_at }
+                       included_count: included_count,
+                       synthesis_started_at: synthesis_started_at,
+                       discovery_status: @voice.discovery_status,
+                       discovery_results: @voice.discovery_results }
       end
 
       def synthesize
@@ -129,6 +143,65 @@ module Admin
                       notice: "Source removed."
       end
 
+      def toggle_source
+        bundle = @voice.extraction_bundle
+        unless bundle
+          return render json: { error: "No sources yet" }, status: :unprocessable_entity
+        end
+
+        item = bundle.content_bundle_items
+          .joins(:content_source).where(content_sources: { id: params[:source_id] }).first!
+        item.update!(included: !item.included)
+        render json: { included: item.included }
+      end
+
+      def discover_articles
+        source = params[:search_source] || "exa"
+        @voice.update!(discovery_status: "searching", discovery_results: nil)
+        DiscoverArticlesJob.perform_later(@voice.id, source)
+        render json: { status: "searching" }
+      end
+
+      def add_discovered
+        urls = Array(params[:urls]).select(&:present?)
+        return render(json: { error: "No URLs provided" }, status: :unprocessable_entity) if urls.empty?
+
+        sources = VoiceSampleIngester.new(@voice, urls.join("\n")).ingest!
+        source_data = sources.map do |src|
+          { id: src.id, title: src.title.presence || src.source_url.to_s.truncate(80), url: src.source_url, status: "pending" }
+        end
+        render json: { added: sources.length, sources: source_data }
+      rescue VoiceSampleIngester::IngestError => e
+        render json: { error: e.message }, status: :unprocessable_entity
+      end
+
+      def upload_zip
+        file = params[:zip_file]
+        return redirect_to(admin_odo_user_voice_path(@odo_user, @voice), alert: "No file selected") unless file
+
+        sources = VoiceSampleIngester.new(@voice).ingest_zip!(file)
+        redirect_to admin_odo_user_voice_path(@odo_user, @voice),
+                    notice: "#{sources.length} file(s) extracted and queued for analysis."
+      rescue VoiceSampleIngester::IngestError => e
+        redirect_to admin_odo_user_voice_path(@odo_user, @voice), alert: e.message
+      end
+
+      def resynthesize
+        bundle = @voice.extraction_bundle
+        included_items = bundle&.content_bundle_items&.where(included: true)&.includes(:content_source)
+        analyzed = included_items&.select { |i| i.content_source.metadata&.dig("voice_analysis").present? }
+
+        if analyzed.blank? || analyzed.empty?
+          return redirect_to admin_odo_user_voice_path(@odo_user, @voice),
+                             alert: "Select at least 1 analyzed source to re-synthesize."
+        end
+
+        @voice.update!(status: "synthesizing")
+        SynthesizeVoiceJob.perform_later(@voice.id)
+        redirect_to admin_odo_user_voice_path(@odo_user, @voice),
+                    notice: "Re-synthesis started. Voice will return to draft for re-activation."
+      end
+
       def activate
         if @voice.update(status: "active")
           redirect_to admin_odo_user_voice_path(@odo_user, @voice), notice: "Voice activated."
@@ -152,9 +225,15 @@ module Admin
         permitted = params.require(:writing_voice).permit(
           :name, :status, :is_primary, :voice_guide, :edge_case_guidance,
           :banned_phrases_text, :banned_vocabulary_text,
+          :writer_name, :writer_aliases_text, :writer_x_username, :synthesis_instructions,
           voice_dna: {}, voice_dna_lists: {}, channel_voices: {},
           vocabulary_rules: {}, voice_trait_schema: {}
         )
+
+        # Parse writer_aliases from comma-separated text
+        if permitted.key?(:writer_aliases_text)
+          permitted[:writer_aliases] = permitted.delete(:writer_aliases_text).to_s.split(",").map(&:strip).reject(&:blank?)
+        end
 
         # Merge voice_dna scalar fields with list fields (parsed from one-per-line textareas)
         if permitted[:voice_dna].present? || permitted[:voice_dna_lists].present?

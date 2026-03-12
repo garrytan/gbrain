@@ -5,6 +5,7 @@ class PerplexityServiceTest < ActiveSupport::TestCase
     # Unstub global test_helper stubs — we test at the connection level
     PerplexityService.unstub(:search_for_sources)
     PerplexityService.unstub(:verify_claim)
+    PerplexityService.unstub(:search_for_writer_articles)
     # Clear memoized state between tests
     PerplexityService.instance_variable_set(:@api_key, nil)
     PerplexityService.instance_variable_set(:@connection, nil)
@@ -134,6 +135,62 @@ class PerplexityServiceTest < ActiveSupport::TestCase
     ENV.stubs(:[]).with("PERPLEXITY_API_KEY").returns(nil)
 
     refute PerplexityService.available?
+  end
+
+  # --- search_for_writer_articles ---
+
+  test "search_for_writer_articles uses sonar-pro model" do
+    captured_body = nil
+    stub_perplexity_post(200, {
+      "choices" => [{ "message" => { "content" => "Paul Graham has written extensively..." } }],
+      "citations" => ["https://paulgraham.com/ds.html"],
+      "usage" => { "prompt_tokens" => 80, "completion_tokens" => 200 }
+    }) do |body|
+      captured_body = body
+    end
+
+    result = PerplexityService.search_for_writer_articles("Find articles by Paul Graham")
+
+    assert_equal "sonar-pro", captured_body[:model]
+    assert_equal "Paul Graham has written extensively...", result[:answer]
+    assert_equal ["https://paulgraham.com/ds.html"], result[:citations]
+  end
+
+  test "search_for_writer_articles includes web_search_options with high context" do
+    captured_body = nil
+    stub_perplexity_post(200, {
+      "choices" => [{ "message" => { "content" => "Results." } }],
+      "citations" => [],
+      "usage" => {}
+    }) do |body|
+      captured_body = body
+    end
+
+    PerplexityService.search_for_writer_articles("Find articles by Paul Graham")
+
+    assert_equal({ search_context_size: "high" }, captured_body[:web_search_options])
+  end
+
+  test "search_for_writer_articles uses WRITER_DISCOVERY_PROMPT" do
+    captured_body = nil
+    stub_perplexity_post(200, {
+      "choices" => [{ "message" => { "content" => "Results." } }],
+      "citations" => [],
+      "usage" => {}
+    }) do |body|
+      captured_body = body
+    end
+
+    PerplexityService.search_for_writer_articles("Find articles by Paul Graham")
+
+    system_msg = captured_body[:messages].find { |m| m[:role] == "system" }
+    assert_includes system_msg[:content], "writing sample researcher"
+    assert_includes system_msg[:content], "INDIVIDUAL articles"
+  end
+
+  test "search_for_writer_articles raises on blank query" do
+    assert_raises(PerplexityService::Error) { PerplexityService.search_for_writer_articles("") }
+    assert_raises(PerplexityService::Error) { PerplexityService.search_for_writer_articles(nil) }
   end
 
   # --- client error ---

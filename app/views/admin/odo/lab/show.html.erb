@@ -2,97 +2,359 @@
 <% content_for :fullscreen, true %>
 <% content_for :fullscreen_title, "Voice Lab" %>
 
-<div class="admin-panel h-full overflow-y-auto" style="padding: 32px 40px;">
-  <div style="max-width: 1200px; margin: 0 auto;">
-    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 24px;">
-      <h1 style="font-size: 28px; margin: 0;">Voice Lab</h1>
-      <span class="badge badge-info">Sandbox + Eval</span>
+<style>
+  /* ── Tier cards (used in modals) ── */
+  .lab-tier-card { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer; font-size: 13px; transition: border-color 0.2s; }
+  .lab-tier-card:has(input:checked) { border-color: var(--bridge); background: #F5F9FF; }
+
+  /* ── Output cards ── */
+  .lab-output-card { display: none; border-left: 3px solid var(--bridge); padding: 16px 20px; background: white; border-radius: 0 6px 6px 0; margin-top: 16px; }
+  .lab-eval-results { display: none; padding: 16px 20px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px; margin-top: 16px; }
+
+  /* ── Error banner ── */
+  .lab-error-banner { display: none; padding: 16px 20px; background: #FFF5F5; border: 1px solid #FED7D7; border-radius: 8px; margin-top: 16px; }
+  .lab-error-icon { font-size: 18px; font-weight: 700; color: #C62828; }
+  .lab-error-content { margin-top: 4px; }
+  .lab-error-title { font-size: 13px; font-weight: 700; color: #C62828; }
+  .lab-error-message { font-size: 12px; color: var(--hills); margin-top: 4px; font-family: monospace; word-break: break-word; }
+
+  /* ── Rich status card ── */
+  @keyframes lab-spin { to { transform: rotate(360deg); } }
+  @keyframes lab-step-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.3); } 50% { box-shadow: 0 0 0 6px rgba(37, 99, 235, 0); } }
+
+  .lab-status-card { display: none; border: 1px solid var(--fog-dark); border-radius: 8px; background: white; overflow: hidden; }
+  .lab-status-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--fog); background: var(--snow); }
+  .lab-status-type { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); }
+  .lab-status-badge { font-size: 11px; font-weight: 600; padding: 2px 10px; border-radius: 10px; }
+  .lab-status-pending { background: #FFF8E1; color: #F57F17; }
+  .lab-status-generating, .lab-status-running { background: #E3F2FD; color: #1565C0; }
+  .lab-status-completed { background: #E8F5E9; color: #2E7D32; }
+  .lab-status-failed { background: #FFEBEE; color: #C62828; }
+
+  .lab-status-steps { display: flex; align-items: center; padding: 16px 20px; gap: 0; }
+  .lab-step { display: flex; align-items: center; gap: 6px; }
+  .lab-step-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; transition: all 0.3s; }
+  .lab-step-label { font-size: 11px; white-space: nowrap; }
+  .lab-step-line { flex: 1; height: 2px; min-width: 20px; margin: 0 4px; }
+
+  .lab-step-done .lab-step-dot { background: #2E7D32; }
+  .lab-step-done .lab-step-label { color: #2E7D32; font-weight: 600; }
+  .lab-step-done + .lab-step-line { background: #2E7D32; }
+
+  .lab-step-active .lab-step-dot { background: #1565C0; animation: lab-step-pulse 1.5s ease infinite; }
+  .lab-step-active .lab-step-label { color: #1565C0; font-weight: 700; }
+
+  .lab-step-future .lab-step-dot { background: var(--fog-dark); }
+  .lab-step-future .lab-step-label { color: var(--fog-dark); }
+  .lab-step-line { background: var(--fog-dark); }
+
+  .lab-status-details { padding: 0 20px 12px; }
+  .lab-status-row { display: flex; align-items: baseline; padding: 3px 0; font-size: 12px; }
+  .lab-detail-label { width: 70px; color: var(--hills); flex-shrink: 0; }
+  .lab-detail-value { color: var(--earth-dark); font-weight: 500; }
+  .lab-detail-value code { font-size: 11px; background: var(--fog); padding: 1px 6px; border-radius: 3px; }
+  .lab-detail-concept { font-style: italic; font-weight: 400; color: var(--hills); }
+
+  .lab-status-timer { padding: 12px 20px; border-top: 1px solid var(--fog); background: var(--snow); }
+  .lab-timer-bar { display: flex; align-items: center; gap: 10px; }
+  .lab-timer-spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--fog-dark); border-top-color: #1565C0; border-radius: 50%; animation: lab-spin 0.8s linear infinite; flex-shrink: 0; }
+  .lab-timer-elapsed { font-size: 16px; font-weight: 700; color: var(--earth-dark); font-variant-numeric: tabular-nums; }
+  .lab-timer-estimate { font-size: 12px; color: var(--hills); margin-left: auto; }
+  .lab-timer-cost { font-size: 11px; color: var(--hills); margin-top: 4px; }
+
+  /* ── Dialog modals ── */
+  .lab-dialog { border: 1px solid var(--fog-dark); border-radius: 8px; padding: 0; max-width: 500px; width: 90%; box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25); margin: auto; }
+  .lab-dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+  .lab-dialog-header { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--fog); }
+  .lab-dialog-header h3 { font-size: 14px; font-weight: 700; color: var(--earth-dark); margin: 0; }
+  .lab-dialog-body { padding: 20px; }
+  .lab-dialog-close { border: 0; background: transparent; font-size: 18px; color: var(--hills); cursor: pointer; padding: 0; line-height: 1; }
+  .lab-dialog .form-label { display: block; font-size: 13px; font-weight: 600; color: var(--earth-dark); margin-bottom: 4px; }
+  .lab-dialog .form-select { display: block; width: 100%; padding: 8px 12px; font-size: 14px; color: var(--earth-dark); background: white; border: 1px solid var(--fog-dark); border-radius: 6px; appearance: auto; cursor: pointer; }
+  .lab-dialog .form-select:focus { outline: 2px solid var(--bridge); outline-offset: -1px; border-color: var(--bridge); }
+  .lab-dialog .form-textarea { display: block; width: 100%; padding: 8px 12px; font-size: 14px; color: var(--earth-dark); background: white; border: 1px solid var(--fog-dark); border-radius: 6px; resize: vertical; font-family: inherit; }
+  .lab-dialog .form-textarea:focus { outline: 2px solid var(--bridge); outline-offset: -1px; border-color: var(--bridge); }
+
+  /* ── Sidebar hover clone button ── */
+  .lab-sidebar-item:hover .lab-clone-btn { display: block !important; }
+</style>
+
+<div class="h-full overflow-hidden flex"
+     data-controller="odo-lab"
+     <% if @selected_run %>
+       data-odo-lab-status-url-value="<%= run_status_admin_odo_lab_path %>"
+       data-odo-lab-log-url-value="<%= run_log_admin_odo_lab_path %>"
+       data-odo-lab-run-id-value="<%= @selected_run.id %>"
+       data-odo-lab-run-type-value="<%= @selected_run.run_type %>"
+       data-odo-lab-run-status-value="<%= @selected_run.status %>"
+       data-odo-lab-started-at-value="<%= @selected_run.started_at&.iso8601 %>"
+     <% end %>
+     <% if @prefill_voice_id %>
+       data-odo-lab-prefill-voice-id-value="<%= @prefill_voice_id %>"
+     <% end %>
+>
+  <%# ── Sidebar ── %>
+  <div class="w-72 flex flex-col shrink-0" style="border-right: 1px solid var(--fog-dark); background: var(--snow);">
+    <%# Action buttons + filter tabs %>
+    <div class="p-3" style="border-bottom: 1px solid var(--fog-dark);">
+      <div class="flex gap-2 mb-2">
+        <button data-action="click->odo-lab#openSampleModal"
+                class="flex-1 text-xs font-semibold px-3 py-1.5 rounded cursor-pointer"
+                style="border: 1px solid var(--fog-dark); background: white; color: var(--earth-dark);">
+          + Sample
+        </button>
+        <button data-action="click->odo-lab#openEvalModal"
+                class="flex-1 text-xs font-semibold px-3 py-1.5 rounded cursor-pointer"
+                style="border: 1px solid var(--fog-dark); background: white; color: var(--earth-dark);">
+          + Eval
+        </button>
+      </div>
+      <div class="flex gap-3">
+        <% [["all", "All"], ["sample", "Samples"], ["eval", "Evals"]].each_with_index do |(key, label), i| %>
+          <button data-action="click->odo-lab#filterRuns"
+                  data-filter="<%= key %>"
+                  data-odo-lab-target="filterTab"
+                  class="text-xs bg-transparent cursor-pointer px-0 pb-0.5"
+                  style="border: none; border-bottom: <%= i == 0 ? '2px solid var(--earth-dark)' : 'none' %>; font-weight: <%= i == 0 ? '600' : '400' %>; color: <%= i == 0 ? 'var(--earth-dark)' : '#9ca3af' %>;">
+            <%= label %>
+          </button>
+        <% end %>
+      </div>
     </div>
 
-    <%# Generation controls %>
-    <div class="admin-form">
-      <%= form_with url: generate_admin_odo_lab_path, method: :post, style: "margin-bottom: 32px;" do |f| %>
-        <div style="display: flex; gap: 16px; flex-wrap: wrap; align-items: end; margin-bottom: 16px;">
-          <div>
-            <label class="form-label">Voice</label>
-            <select name="voice_id" class="form-select" style="min-width: 200px; width: auto;">
-              <% @voices.each do |voice| %>
-                <option value="<%= voice.id %>"><%= voice.name %> (<%= voice.user.display_name %>)</option>
-              <% end %>
-            </select>
-          </div>
-
-          <div>
-            <label class="form-label">Context</label>
-            <select name="context_id" class="form-select" style="min-width: 200px; width: auto;">
-              <option value="">— No context —</option>
-              <% @contexts.each do |ctx| %>
-                <option value="<%= ctx.id %>"><%= ctx.name %> (<%= ctx.global? ? 'Global' : 'Personal' %>)</option>
-              <% end %>
-            </select>
-          </div>
+    <%# Run list %>
+    <div class="overflow-y-auto flex-1" data-odo-lab-target="runList" data-action="click->odo-lab#handleSidebarClick">
+      <% @recent_runs.each do |run| %>
+        <%= render "admin/odo/lab/sidebar_item", run: run, selected: @selected_run&.id == run.id %>
+      <% end %>
+      <% if @recent_runs.empty? %>
+        <div class="p-6 text-center text-[13px]" style="color: var(--hills);">
+          No experiments yet. Create your first sample or eval.
         </div>
-
-        <div style="margin-bottom: 16px;">
-          <label class="form-label">Concept</label>
-          <textarea name="concept" rows="3" class="form-textarea" style="max-width: 600px;" placeholder="Describe what to write about..."></textarea>
-        </div>
-
-        <%# Model tier picker %>
-        <div style="margin-bottom: 16px;">
-          <label class="form-label" style="margin-bottom: 8px;">Model Tier</label>
-          <div style="display: flex; gap: 8px;">
-            <% VoiceLabRun::MODEL_TIERS.each do |tier, config| %>
-              <label style="display: flex; align-items: center; gap: 8px; padding: 8px 16px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer; font-size: 13px;">
-                <input type="radio" name="model_tier" value="<%= tier %>" <%= tier == "fast" ? "checked" : "" %>>
-                <div>
-                  <div style="font-weight: 600;"><%= config[:label] %></div>
-                  <div style="font-size: 11px; color: var(--hills);">~<%= config[:est_seconds] %>s &middot; ~$<%= format('%.2f', config[:est_cost]) %></div>
-                </div>
-              </label>
-            <% end %>
-          </div>
-        </div>
-
-        <button type="submit" class="btn btn-primary" style="padding: 8px 24px; font-size: 14px;">
-          Generate
-        </button>
       <% end %>
     </div>
 
-    <%# Recent runs %>
-    <% if @recent_runs.any? %>
-      <h3 style="font-size: 16px; margin-bottom: 12px;">Recent Runs</h3>
-      <div class="card">
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Voice</th>
-              <th>Context</th>
-              <th>Tier</th>
-              <th>Concept</th>
-              <th>Created</th>
-            </tr>
-          </thead>
-          <tbody>
-            <% @recent_runs.each do |run| %>
-              <tr>
-                <td style="font-family: monospace; font-size: 12px;">#<%= run.id %></td>
-                <td><%= run.writing_voice.name %></td>
-                <td><%= run.writing_context&.name || "—" %></td>
-                <td><span class="badge badge-neutral"><%= run.model_tier %></span></td>
-                <td style="max-width: 300px;"><%= truncate(run.concept, length: 80) %></td>
-                <td style="font-size: 12px; color: var(--hills);"><%= time_ago_in_words(run.created_at) %> ago</td>
-              </tr>
+    <%# Session cost footer %>
+    <div class="p-3 text-[11px]" style="border-top: 1px solid var(--fog-dark); color: var(--hills);">
+      Session: $<%= format('%.2f', @session_cost) %>
+    </div>
+  </div>
+
+  <%# ── Center Pane ── %>
+  <div class="flex-1 overflow-y-auto">
+    <%# Compare view (JS-driven, hidden by default) %>
+    <div data-odo-lab-target="comparePanel" style="display: none; padding: 24px 32px;"></div>
+
+    <%# Single-run view %>
+    <div data-odo-lab-target="singleRunView">
+    <% if @selected_run %>
+      <% is_in_progress = @selected_run.in_progress? %>
+      <% initial_tab = is_in_progress ? "debug" : "results" %>
+      <div style="max-width: 900px; padding: 24px 32px;">
+        <%# ── Status card (above tabs, visible during in-progress) ── %>
+        <div class="lab-status-card" data-odo-lab-target="statusCard"
+             style="<%= is_in_progress ? 'display: block;' : '' %>">
+          <% if is_in_progress %>
+            <% tier = @selected_run.tier_config || {} %>
+            <% eval_tier = @selected_run.eval_tier_config %>
+            <% is_sample = @selected_run.run_type == "sample" %>
+            <div class="lab-status-header">
+              <div class="lab-status-type"><%= is_sample ? "Quick Sample" : "Eval Run" %></div>
+              <div class="lab-status-badge lab-status-<%= @selected_run.status %>"><%= @selected_run.status == "pending" ? "Queued" : (@selected_run.status == "generating" ? "Generating" : "Running") %></div>
+            </div>
+            <div class="lab-status-steps">
+              <% steps = is_sample ? ["Queued", "Generating", "Complete"] : ["Queued", "Running Eval", "Complete"] %>
+              <% step_num = @selected_run.status == "pending" ? 1 : 2 %>
+              <% steps.each_with_index do |label, i| %>
+                <% if i > 0 %><div class="lab-step-line" style="<%= i <= step_num ? 'background: #2E7D32;' : '' %>"></div><% end %>
+                <% state = i < step_num ? "done" : (i == step_num ? "active" : "future") %>
+                <div class="lab-step lab-step-<%= state %>">
+                  <div class="lab-step-dot"></div>
+                  <span class="lab-step-label"><%= label %></span>
+                </div>
+              <% end %>
+            </div>
+            <div class="lab-status-details">
+              <div class="lab-status-row"><span class="lab-detail-label">Voice</span><span class="lab-detail-value"><%= @selected_run.writing_voice&.name %></span></div>
+              <% if is_sample %>
+                <div class="lab-status-row"><span class="lab-detail-label">Channel</span><span class="lab-detail-value"><%= @selected_run.channel %></span></div>
+                <% if @selected_run.writing_context %>
+                  <div class="lab-status-row"><span class="lab-detail-label">Context</span><span class="lab-detail-value"><%= @selected_run.writing_context.name %></span></div>
+                <% end %>
+                <% if @selected_run.concept.present? %>
+                  <div class="lab-status-row"><span class="lab-detail-label">Concept</span><span class="lab-detail-value lab-detail-concept"><%= truncate(@selected_run.concept, length: 120) %></span></div>
+                <% end %>
+              <% else %>
+                <div class="lab-status-row"><span class="lab-detail-label">Suite</span><span class="lab-detail-value"><%= @selected_run.eval_suite %></span></div>
+                <div class="lab-status-row"><span class="lab-detail-label">Tier</span><span class="lab-detail-value"><%= eval_tier&.dig(:label) || @selected_run.eval_tier %></span></div>
+              <% end %>
+              <div class="lab-status-row"><span class="lab-detail-label">Model</span><span class="lab-detail-value"><code><%= tier[:model]&.gsub(/claude-(\w+)-(\d+)-(\d+).*/) { "#{$1.capitalize} #{$2}.#{$3}" } || @selected_run.model_tier %></code></span></div>
+            </div>
+            <div class="lab-status-timer">
+              <div class="lab-timer-bar">
+                <div class="lab-timer-spinner"></div>
+                <span class="lab-timer-elapsed" data-odo-lab-elapsed>0s</span>
+                <% estimate = is_sample ? (tier[:est_seconds] ? "~#{tier[:est_seconds]}s" : nil) : (eval_tier ? "~#{eval_tier[:est_minutes]}min" : nil) %>
+                <% if estimate %><span class="lab-timer-estimate"><%= estimate %> est.</span><% end %>
+              </div>
+              <% cost = is_sample ? tier[:est_cost] : eval_tier&.dig(:est_cost) %>
+              <% if cost %><div class="lab-timer-cost">~$<%= cost %> est. cost</div><% end %>
+            </div>
+          <% end %>
+        </div>
+
+        <%# ── Tab bar ── %>
+        <div class="flex gap-4" style="border-bottom: 1px solid var(--fog-dark); margin-top: 16px; margin-bottom: 16px;">
+          <% [["results", "Results"], ["debug", "Debug"]].each do |key, label| %>
+            <% active = key == initial_tab %>
+            <button data-action="click->odo-lab#switchTab"
+                    data-tab="<%= key %>"
+                    data-odo-lab-target="<%= key %>Tab"
+                    class="text-sm pb-2 cursor-pointer bg-transparent"
+                    style="border: none; border-bottom: 2px solid <%= active ? 'var(--earth-dark)' : 'transparent' %>; font-weight: <%= active ? '600' : '400' %>; color: <%= active ? 'var(--earth-dark)' : '#9ca3af' %>;">
+              <%= label %>
+            </button>
+          <% end %>
+        </div>
+
+        <%# ── Results panel ── %>
+        <div data-odo-lab-target="resultsPanel" style="<%= initial_tab == 'results' ? '' : 'display: none;' %>">
+          <%# Sample output card %>
+          <div class="lab-output-card" data-odo-lab-target="outputCard"
+               style="<%= @selected_run.status == 'completed' && @selected_run.run_type == 'sample' ? 'display: block;' : '' %>">
+            <% if @selected_run.status == "completed" && @selected_run.run_type == "sample" %>
+              <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 8px;">
+                Output (<%= @selected_run.channel %>)
+              </div>
+              <% if @selected_run.output_title.present? %>
+                <div style="font-size: 18px; font-weight: 700; color: var(--earth-dark); margin-bottom: 8px;"><%= @selected_run.output_title %></div>
+              <% end %>
+              <div style="white-space: pre-wrap; color: var(--earth-dark); line-height: 1.7; font-size: 14px; margin-bottom: 12px;"><%= @selected_run.output_body %></div>
+              <div style="font-size: 11px; color: var(--hills); font-family: monospace; padding-top: 8px; border-top: 1px solid var(--fog);">
+                <%= "#{(@selected_run.generation_time_ms / 1000.0).round(1)}s" if @selected_run.generation_time_ms %> &middot;
+                <%= @selected_run.model_id %> &middot;
+                <%= "#{number_with_delimiter(@selected_run.token_count)} tokens" if @selected_run.token_count %> &middot;
+                <%= "$#{@selected_run.estimated_cost}" if @selected_run.estimated_cost %>
+              </div>
+              <div style="display: flex; gap: 6px; margin-top: 8px;">
+                <button data-action="click->odo-lab#copySampleOutput" style="font-size: 12px; padding: 4px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer; color: var(--hills);">Copy</button>
+                <button data-action="click->odo-lab#copySampleMarkdown" style="font-size: 12px; padding: 4px 12px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer; color: var(--hills);">Copy MD</button>
+              </div>
             <% end %>
-          </tbody>
-        </table>
+          </div>
+
+          <%# Eval results %>
+          <% has_eval_data = @selected_run.run_type == 'eval' && %w[completed failed].include?(@selected_run.status) && @selected_run.scores.present? %>
+          <div class="lab-eval-results" data-odo-lab-target="evalResults"
+               style="<%= has_eval_data ? 'display: block;' : '' %>"
+               <% if has_eval_data %>
+                 data-eval-data="<%= {
+                   scores: @selected_run.scores,
+                   started_at: @selected_run.started_at&.iso8601,
+                   completed_at: @selected_run.completed_at&.iso8601,
+                   estimated_cost: @selected_run.estimated_cost,
+                   error_message: @selected_run.error_message
+                 }.to_json %>"
+               <% end %>>
+          </div>
+
+          <%# Error banner %>
+          <div class="lab-error-banner" data-odo-lab-target="errorBanner"
+               style="<%= @selected_run.status == 'failed' ? 'display: block;' : '' %>">
+            <% if @selected_run.status == "failed" %>
+              <div class="lab-error-icon">&#10007;</div>
+              <div class="lab-error-content">
+                <div class="lab-error-title"><%= @selected_run.run_type == "eval" ? "Eval" : "Generation" %> Failed</div>
+                <div class="lab-error-message"><%= @selected_run.error_message || "Unknown error" %></div>
+              </div>
+            <% end %>
+          </div>
+        </div>
+
+        <%# ── Debug panel ── %>
+        <div data-odo-lab-target="debugPanel" style="<%= initial_tab == 'debug' ? '' : 'display: none;' %>">
+          <% has_stored_log = @selected_run.try(:generation_response).present? && !is_in_progress %>
+          <% show_log = has_stored_log || is_in_progress %>
+          <div data-odo-lab-target="logPanel" style="<%= show_log ? '' : 'display: none;' %>">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+              <span style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills);">
+                <%= is_in_progress ? 'Live Output' : 'Process Output' %>
+              </span>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <% if is_in_progress %>
+                  <span style="font-size: 11px; color: #4ade80; display: flex; align-items: center; gap: 4px;">
+                    <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #4ade80; animation: lab-step-pulse 1.5s ease infinite;"></span>
+                    streaming
+                  </span>
+                <% end %>
+                <button data-action="click->odo-lab#copyLog" style="font-size: 11px; padding: 2px 10px; border: 1px solid #30363d; border-radius: 4px; background: #21262d; color: #c9d1d9; cursor: pointer;">Copy</button>
+              </div>
+            </div>
+            <pre data-odo-lab-target="logContent" style="height: 50vh; overflow-y: auto; background: #0d1117; color: #c9d1d9; padding: 16px 20px; border-radius: 8px; font-size: 13px; font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace; line-height: 1.6; white-space: pre-wrap; word-break: break-word; margin: 0; border: 1px solid #30363d;"><%= @selected_run.generation_response if has_stored_log %></pre>
+          </div>
+          <% unless show_log %>
+            <div class="text-center py-8" style="color: var(--hills); font-size: 13px;">No debug output available for this run.</div>
+          <% end %>
+        </div>
       </div>
     <% else %>
-      <div class="empty-state">
-        <p>No lab runs yet. Generate your first output above.</p>
+      <%# ── Empty state: Voice Overview with score trends ── %>
+      <div style="padding: 24px 32px;">
+        <div style="font-size: 18px; font-weight: 600; margin-bottom: 4px; color: var(--earth-dark);">Voice Overview</div>
+        <div style="font-size: 13px; color: var(--hills); margin-bottom: 24px;">Select a run from the sidebar, or shift+click two runs to compare.</div>
+
+        <% if @voice_trends.present? %>
+          <% @voice_trends.each do |voice, runs| %>
+            <% next unless voice %>
+            <% pg_scores = runs.map { |r| r.scores.is_a?(Hash) && r.scores.dig("averages", "pg_approval") }.compact %>
+            <% br_scores = runs.map { |r| r.scores.is_a?(Hash) && r.scores.dig("averages", "berkeley_reader") }.compact %>
+            <% next if pg_scores.empty? && br_scores.empty? %>
+
+            <div style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--fog-dark); border-radius: 8px; background: white;">
+              <div style="font-size: 14px; font-weight: 600; color: var(--earth-dark); margin-bottom: 12px;"><%= voice.name %></div>
+              <div style="display: flex; gap: 32px;">
+                <% [["PG Approval", pg_scores], ["Berkeley Reader", br_scores]].each do |label, scores| %>
+                  <% next if scores.empty? %>
+                  <div style="flex: 1;">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                      <span style="font-size: 11px; color: var(--hills);"><%= label %></span>
+                      <% avg = (scores.sum.to_f / scores.size).round(2) %>
+                      <% avg_pct = (avg * 100).round %>
+                      <% avg_color = avg_pct >= 70 ? "#2E7D32" : (avg_pct >= 50 ? "#F57F17" : "#C62828") %>
+                      <span style="font-size: 12px; font-family: monospace; font-weight: 600; color: <%= avg_color %>;"><%= avg_pct %>% avg</span>
+                    </div>
+                    <% # Inline SVG sparkline %>
+                    <% if scores.size >= 2 %>
+                      <svg width="100%" height="32" viewBox="0 0 200 32" preserveAspectRatio="none" style="display: block;">
+                        <% min_s = [scores.min, 0.3].min %>
+                        <% max_s = [scores.max, 1.0].max %>
+                        <% range = max_s - min_s %>
+                        <% points = scores.each_with_index.map { |s, i| x = (i.to_f / (scores.size - 1)) * 200; y = 30 - ((s - min_s) / range * 28); "#{x.round(1)},#{y.round(1)}" }.join(" ") %>
+                        <polyline points="<%= points %>" fill="none" stroke="<%= avg_color %>" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                        <% scores.each_with_index do |s, i| %>
+                          <% x = (i.to_f / (scores.size - 1)) * 200 %>
+                          <% y = 30 - ((s - min_s) / range * 28) %>
+                          <circle cx="<%= x.round(1) %>" cy="<%= y.round(1) %>" r="2.5" fill="<%= avg_color %>" />
+                        <% end %>
+                      </svg>
+                    <% else %>
+                      <div style="font-size: 12px; font-family: monospace; color: var(--hills);"><%= (scores.first * 100).round %>%</div>
+                    <% end %>
+                  </div>
+                <% end %>
+              </div>
+              <div style="font-size: 10px; color: var(--hills); margin-top: 8px;"><%= runs.size %> eval run<%= runs.size == 1 ? "" : "s" %></div>
+            </div>
+          <% end %>
+        <% else %>
+          <div style="color: var(--hills); font-size: 13px; padding: 20px 0;">No eval runs yet. Run an eval to see voice score trends here.</div>
+        <% end %>
       </div>
     <% end %>
+    </div><%# close singleRunView %>
   </div>
+
+  <%# ── Modals ── %>
+  <%= render "admin/odo/lab/sample_modal" %>
+  <%= render "admin/odo/lab/eval_modal" %>
 </div>

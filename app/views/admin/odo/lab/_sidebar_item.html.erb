@@ -1,0 +1,57 @@
+<%
+  is_selected = local_assigns[:selected] || false
+  status_dots = { "completed" => "●", "failed" => "●", "pending" => "○", "generating" => "◉", "running" => "◉" }
+  status_colors = { "completed" => "#2E7D32", "failed" => "#C62828", "pending" => "#F57F17", "generating" => "#1565C0", "running" => "#1565C0" }
+%>
+<div class="lab-sidebar-item relative group"
+     data-odo-lab-target="sidebarItem"
+     data-run-type="<%= run.run_type %>"
+     data-run-id="<%= run.id %>"
+     data-voice-id="<%= run.writing_voice_id %>"
+     data-context-id="<%= run.writing_context_id %>"
+     data-channel="<%= run.channel %>"
+     data-concept="<%= truncate(run.concept || '', length: 500) %>"
+     data-model-tier="<%= run.model_tier %>"
+     data-eval-suite="<%= run.eval_suite %>"
+     data-eval-tier="<%= run.eval_tier %>">
+  <a href="<%= admin_odo_lab_path(run_id: run.id) %>"
+     class="block py-2 px-3 no-underline"
+     style="<%= is_selected ? 'background: var(--bridge, #B04A32); color: white;' : 'color: var(--earth-dark);' %> border-bottom: 1px solid var(--fog-light, #e5e7eb);">
+    <div class="flex items-center gap-1.5 text-[12px]">
+      <span class="shrink-0" style="color: <%= is_selected ? 'rgba(255,255,255,0.8)' : status_colors[run.status] %>;">
+        <%= status_dots[run.status] %>
+      </span>
+      <% badge_class = run.run_type == 'eval' ? (is_selected ? 'bg-white/20' : 'bg-blue-100 text-blue-700') : (is_selected ? 'bg-white/20' : 'bg-gray-100 text-gray-600') %>
+      <span class="shrink-0 px-1 py-0.5 text-[9px] font-bold rounded <%= badge_class %>">
+        <%= run.run_type == 'eval' ? 'EVAL' : 'SAMPLE' %>
+      </span>
+      <span class="font-medium truncate"><%= run.writing_voice&.name %></span>
+    </div>
+    <div class="mt-0.5 text-[11px] truncate" style="padding-left: 18px; color: <%= is_selected ? 'rgba(255,255,255,0.7)' : 'var(--hills)' %>;">
+      <% if run.run_type == 'eval' %>
+        <%= run.eval_suite&.humanize %> · <%= run.eval_tier %><% if run.scores.is_a?(Hash) && run.scores["summary"] %> · <%= run.scores.dig("summary", "passed") %>/<%= run.scores.dig("summary", "total") %><% end %>
+      <% else %>
+        <%= run.channel %><%= run.concept.present? ? " · #{truncate(run.concept, length: 40)}" : "" %>
+        <% auto_eval = run.scores.is_a?(Hash) && run.scores["auto_eval"] %>
+        <% if auto_eval.is_a?(Hash) && auto_eval["status"] == "completed" %>
+          <% pg = auto_eval.dig("pg_approval", "score") %>
+          <% br = auto_eval.dig("berkeley_reader", "score") %>
+          <% if pg || br %>
+            <br><span style="font-size: 9px;">PG:<%= pg ? format('%.0f', pg.to_f * 100) : '?' %>% BR:<%= br ? format('%.0f', br.to_f * 100) : '?' %>%</span>
+          <% end %>
+        <% elsif auto_eval.is_a?(Hash) && auto_eval["status"] == "running" %>
+          <br><span style="font-size: 9px;">auto-eval...</span>
+        <% end %>
+      <% end %>
+    </div>
+    <div class="mt-0.5 text-[10px]" style="padding-left: 18px; color: <%= is_selected ? 'rgba(255,255,255,0.6)' : 'var(--hills)' %>;">
+      <% if run.estimated_cost %>$<%= format('%.2f', run.estimated_cost) %> · <% end %><%= time_ago_in_words(run.created_at) %> ago
+    </div>
+  </a>
+  <button class="lab-clone-btn absolute right-2 top-2 px-1.5 py-0.5 text-[10px] rounded cursor-pointer"
+          style="display: none; border: 1px solid var(--fog-dark); background: white; color: var(--hills);"
+          data-action="click->odo-lab#cloneRun"
+          title="Clone & Tweak">
+    Clone
+  </button>
+</div>

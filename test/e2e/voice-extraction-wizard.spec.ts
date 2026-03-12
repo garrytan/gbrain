@@ -5,7 +5,7 @@ import { signIn } from './helpers/auth';
 // E2E voice fixtures: e2e_analyzed_voice (extracting, all sources analyzed),
 // e2e_synthesized_voice (draft with voice_dna), garry_voice (active, primary)
 
-test.describe.serial('Voice Extraction Wizard', () => {
+test.describe.serial('Voice Source Manager', () => {
   test.beforeEach(async ({ page }) => {
     await signIn(page, 'garry@garryslist.org');
   });
@@ -26,19 +26,19 @@ test.describe.serial('Voice Extraction Wizard', () => {
     await page.locator('input[name="writing_voice[name]"]').first().fill('E2E Created Voice');
     await page.locator('button', { hasText: 'Create & Extract' }).click();
 
-    // Should redirect to show page with wizard visible
+    // Should redirect to show page with source manager visible
     await page.waitForURL(/\/voices\//, { timeout: 10000 });
 
-    // Wizard should be visible (data-controller="voice-extraction")
-    const wizard = page.locator('[data-controller="voice-extraction"]');
-    await expect(wizard).toBeVisible();
+    // Source manager should be visible (data-controller="voice-source-manager")
+    const sourceManager = page.locator('[data-controller="voice-source-manager"]');
+    await expect(sourceManager).toBeVisible();
 
-    // Step 1 (Add Samples) should be active
-    const step1 = wizard.locator('[data-step="1"]');
-    await expect(step1).toHaveClass(/active/);
+    // Add Samples textarea should be present
+    const textarea = sourceManager.locator('textarea[name="samples_text"]');
+    await expect(textarea).toBeVisible();
 
-    // Synthesize button should be disabled
-    const synthBtn = wizard.locator('button', { hasText: 'Synthesize Voice' });
+    // Synthesize button should be disabled (no analyzed sources yet)
+    const synthBtn = sourceManager.locator('button', { hasText: 'Synthesize Voice' });
     await expect(synthBtn).toBeDisabled();
   });
 
@@ -52,12 +52,12 @@ test.describe.serial('Voice Extraction Wizard', () => {
     await page.locator('a', { hasText: 'E2E Created Voice' }).first().click();
     await page.waitForURL(/\/voices\//);
 
-    // Wizard should be visible
-    const wizard = page.locator('[data-controller="voice-extraction"]');
-    await expect(wizard).toBeVisible();
+    // Source manager should be visible
+    const sourceManager = page.locator('[data-controller="voice-source-manager"]');
+    await expect(sourceManager).toBeVisible();
 
     // Add a sample URL
-    const textarea = wizard.locator('textarea[name="samples_text"]');
+    const textarea = sourceManager.locator('textarea[name="samples_text"]');
     await textarea.fill('https://example.com/new-sample-for-e2e');
 
     // Click Add Samples
@@ -66,16 +66,12 @@ test.describe.serial('Voice Extraction Wizard', () => {
     // Should redirect back to show page
     await page.waitForURL(/\/voices\//, { timeout: 10000 });
 
-    // After redirect, wizard should still be visible with sources
-    const wizard2 = page.locator('[data-controller="voice-extraction"]');
-    await expect(wizard2).toBeVisible();
-
-    // Step 2 should be active (has sources, analyzing)
-    const step2 = wizard2.locator('[data-step="2"]');
-    await expect(step2).toHaveClass(/active/);
+    // After redirect, source manager should still be visible with sources
+    const sourceManager2 = page.locator('[data-controller="voice-source-manager"]');
+    await expect(sourceManager2).toBeVisible();
 
     // At least one source row should be present
-    const sourceRows = wizard2.locator('.ve-source-row');
+    const sourceRows = sourceManager2.locator('.sm-source-row');
     await expect(sourceRows).toHaveCount(1);
   });
 
@@ -87,11 +83,11 @@ test.describe.serial('Voice Extraction Wizard', () => {
     await page.locator('a', { hasText: 'E2E Test Voice' }).click();
     await page.waitForURL(/\/voices\//);
 
-    const wizard = page.locator('[data-controller="voice-extraction"]');
-    await expect(wizard).toBeVisible();
+    const sourceManager = page.locator('[data-controller="voice-source-manager"]');
+    await expect(sourceManager).toBeVisible();
 
     // Should have at least 2 analyzed source rows from fixtures
-    const analyzedRows = wizard.locator('.ve-source-row[data-status="analyzed"]');
+    const analyzedRows = sourceManager.locator('.sm-source-row[data-status="analyzed"]');
     const analyzedCount = await analyzedRows.count();
     expect(analyzedCount).toBeGreaterThanOrEqual(2);
 
@@ -107,13 +103,9 @@ test.describe.serial('Voice Extraction Wizard', () => {
     // Word count badges should be visible on analyzed rows
     const wordCounts = analyzedRows.first().locator('[data-role="word-count"]');
     await expect(wordCounts).toContainText('words');
-
-    // Step 1 should be done (sources exist)
-    const step1 = wizard.locator('[data-step="1"]');
-    await expect(step1).toHaveClass(/done/);
   });
 
-  test('Test 4: Completed voice (active, has DNA) shows DNA, not wizard', async ({ page }) => {
+  test('Test 4: Completed voice (active, has DNA) shows DNA and source manager', async ({ page }) => {
     // Navigate to garry_voice (active, primary, has voice_dna)
     await page.goto('/admin/odo');
     await page.locator('a', { hasText: 'Garry Tan' }).click();
@@ -123,9 +115,9 @@ test.describe.serial('Voice Extraction Wizard', () => {
     await page.locator('a', { hasText: "Garry's Voice" }).click();
     await page.waitForURL(/\/voices\//);
 
-    // Wizard should NOT be visible (voice is active with DNA)
-    const wizard = page.locator('[data-controller="voice-extraction"]');
-    await expect(wizard).toHaveCount(0);
+    // Source manager is always visible now (replaces conditional wizard)
+    const sourceManager = page.locator('[data-controller="voice-source-manager"]');
+    await expect(sourceManager).toBeVisible();
 
     // Voice DNA sections should be visible
     await expect(page.locator('text=Core Energy')).toBeVisible();
@@ -155,9 +147,9 @@ test.describe.serial('Voice Extraction Wizard', () => {
     await page.locator('a', { hasText: 'E2E Synthesized Voice' }).click();
     await page.waitForURL(/\/voices\//);
 
-    // Wizard should NOT be visible (draft with voice_dna present)
-    const wizard = page.locator('[data-controller="voice-extraction"]');
-    await expect(wizard).toHaveCount(0);
+    // Source manager is always visible now
+    const sourceManager = page.locator('[data-controller="voice-source-manager"]');
+    await expect(sourceManager).toBeVisible();
 
     // Success banner should be visible
     await expect(page.locator('text=Voice profile generated')).toBeVisible();

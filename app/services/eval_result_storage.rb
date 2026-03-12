@@ -121,6 +121,84 @@ class EvalResultStorage
     all_scores.transform_values { |scores| scores.sum / scores.size.to_f }
   end
 
+  # Build a rich summary from S3 results for display in Voice Lab.
+  # Returns a hash suitable for storing in VoiceLabRun#scores:
+  #   {
+  #     "averages" => { "pg_approval" => 0.68, ... },
+  #     "summary"  => { "passed" => 17, "total" => 18, "duration" => 893.4, "cost" => 0.87 },
+  #     "test_cases" => [
+  #       { "name" => "...", "title" => "...", "passed" => true, "duration_s" => 25.7,
+  #         "scores" => { "pg_approval" => 0.65, ... },
+  #         "critiques" => { "pg_approval" => "The best...", ... },
+  #         "failures" => [] }
+  #     ],
+  #     "s3_json_url" => "https://...",
+  #     "git_sha" => "abc123", "git_branch" => "..."
+  #   }
+  def self.build_rich_results(results)
+    deduped = deduplicate_results(results)
+    all = val(deduped, :all_results) || []
+
+    test_cases = all.map do |r|
+      duration_ms = val(r, :duration_ms)
+      {
+        "name" => val(r, :name),
+        "title" => val(r, :post_title),
+        "passed" => val(r, :passed),
+        "duration_s" => duration_ms ? (duration_ms / 1000.0).round(1) : nil,
+        "scores" => (val(r, :judge_scores) || {}).select { |_, v| v.is_a?(Numeric) },
+        "critiques" => val(r, :persona_critiques) || {},
+        "failures" => (val(r, :failures) || []).map { |f| val(f, :description) || f.to_s }
+      }
+    end
+
+    averages = aggregate_scores(results)
+
+    {
+      "averages" => averages,
+      "summary" => {
+        "passed" => val(deduped, :passed),
+        "total" => val(deduped, :total),
+        "duration" => val(deduped, :duration_seconds),
+        "tier" => val(deduped, :tier),
+        "type" => val(deduped, :type)
+      },
+      "test_cases" => test_cases,
+      "git_sha" => val(deduped, :git_sha),
+      "git_branch" => val(deduped, :git_branch)
+    }
+  end
+
+  # Fetch the most recent prior result for a label, excluding the current one.
+  # Returns nil if no prior baseline exists.
+  def self.previous(label)
+    keys = list(label)
+    return nil if keys.size < 2
+    resp = s3_client.get_object(bucket: bucket, key: keys[-2])
+    JSON.parse(resp.body.read)
+  rescue => e
+    Rails.logger.warn "[EvalResultStorage] Failed to fetch previous baseline: #{e.message}"
+    nil
+  end
+
+  # Compare two results and return per-criterion deltas.
+  # Returns: { "pg_approval" => { "current" => 0.68, "baseline" => 0.62, "delta" => +0.06 }, ... }
+  def self.compare(current_results, baseline_results)
+    current_avgs = aggregate_scores(current_results)
+    baseline_avgs = aggregate_scores(baseline_results)
+
+    all_criteria = (current_avgs.keys + baseline_avgs.keys).uniq.sort
+    all_criteria.each_with_object({}) do |criterion, hash|
+      cur = current_avgs[criterion]
+      base = baseline_avgs[criterion]
+      hash[criterion] = {
+        "current" => cur&.round(3),
+        "baseline" => base&.round(3),
+        "delta" => (cur && base) ? (cur - base).round(3) : nil
+      }
+    end
+  end
+
   # Smart label detection:
   # 1. EVAL_LABEL env var (explicit override)
   # 2. Sanitized current git branch name

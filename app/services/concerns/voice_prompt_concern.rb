@@ -113,7 +113,7 @@ module VoicePromptConcern
   private
 
   def resolve_voice
-    # 0. Explicit override (from x_thread.writing_voice_id or digest_run, set by UI dropdown)
+    # 0a. Explicit override (from x_thread.writing_voice_id or digest_run, set by UI dropdown)
     if @voice_override_id
       voice = WritingVoice.active.find_by(id: @voice_override_id)
       if voice
@@ -121,6 +121,17 @@ module VoicePromptConcern
         return voice
       end
       Rails.logger.info "[VoicePromptConcern] override voice_id=#{@voice_override_id} not found/active, falling through"
+    end
+
+    # 0b. Lab/eval override: force a specific WritingVoice via env var.
+    # Used by VoiceEvalJob (subprocess via bin/test-lane) to test any voice.
+    # In-process overrides use define_singleton_method(:voice_source) instead.
+    if ENV["WRITING_VOICE_ID"].present?
+      override = WritingVoice.find_by(id: ENV["WRITING_VOICE_ID"])
+      if override
+        Rails.logger.info "[VoicePromptConcern] voice=WritingVoice##{override.id} (WRITING_VOICE_ID override)"
+        return override
+      end
     end
 
     # 1. Per-post override: explicit writing_voice on the post

@@ -1030,6 +1030,20 @@ What RECHUNK=1 does:
 
 Jobs trickle through the `:low` queue via SolidQueue (~1-4 hours for full re-index, ~$0.50-$2.00 in embedding costs). The app serves requests normally during re-indexing.
 
+### Writing Sample RAG Backfill
+
+Backfill RAG embeddings for existing writing samples that have content but no chunks:
+
+```bash
+bin/rails writing_samples:backfill_rag    # Ingest existing writing samples into RAG
+```
+
+- Finds writing samples with `raw_content` present but no `content_chunks`
+- Sets `garrylist_worthy: true` (required for ContentIngestionService eligibility)
+- Runs `ContentIngestionService.new(source).ingest` per source
+- Idempotent: ContentIngestionService deduplicates via content hash
+- Progress logged per source
+
 ### User Memories
 
 Extract UserMemory records from membership application essays. Memories give the chat system context about who users are, what they care about, and what motivates them civically.

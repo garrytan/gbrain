@@ -4,7 +4,13 @@
 
 <div class="admin-panel h-full overflow-y-auto" style="padding: 40px;">
   <div style="max-width: 800px; margin: 0 auto;">
-    <h1 style="font-size: 28px; margin-bottom: 4px;">Odo Workbench</h1>
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+      <h1 style="font-size: 28px; margin: 0;">Odo Workbench</h1>
+      <%= link_to admin_odo_lab_path, style: "display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border: 1px solid var(--fog-dark); border-radius: 6px; font-size: 13px; font-weight: 600; color: var(--earth-dark); text-decoration: none; background: white; transition: border-color 0.15s;", class: "hover:border-bridge" do %>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 00-2 2v4m6-6h10a2 2 0 012 2v4M9 3v18m0 0h10a2 2 0 002-2V9M9 21H5a2 2 0 01-2-2V9m0 0h18"/></svg>
+        Voice Lab
+      <% end %>
+    </div>
     <p class="text-muted" style="margin-bottom: 32px;">Voice and context management for content generation.</p>
 
     <div style="display: flex; flex-direction: column; gap: 2px;">

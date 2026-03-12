@@ -1,0 +1,302 @@
+<%# Source Manager — always visible, replaces _extraction_wizard.html.erb %>
+<% bundle = voice.extraction_bundle %>
+<% items = bundle&.content_bundle_items&.includes(:content_source)&.order(:position) || [] %>
+<% analyzed_count = items.count { |i| i.content_source.metadata&.dig("voice_analysis").present? } %>
+<% total_count = items.count %>
+<% included_count = items.count(&:included) %>
+<% all_analyzed = total_count > 0 && analyzed_count == total_count %>
+<% has_pending = total_count > 0 && analyzed_count < total_count %>
+<% synthesis_in_progress = voice.synthesizing? %>
+
+<style>
+  @keyframes sm-spin { to { transform: rotate(360deg); } }
+  @keyframes sm-pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+  .sm-spinner {
+    display: inline-block; width: 14px; height: 14px;
+    border: 2px solid var(--fog-dark); border-top-color: var(--bridge);
+    border-radius: 50%; animation: sm-spin 0.8s linear infinite; flex-shrink: 0;
+  }
+  .sm-source-row { transition: border-color 0.3s, background 0.3s, opacity 0.3s; }
+  .sm-source-row[data-status="analyzed"] { border-color: #C8E6C9; background: #FAFFF9; }
+  .sm-source-row[data-status="error"] { border-color: #FFCDD2; background: #FFFAFA; }
+  .sm-source-row[data-excluded="true"] { opacity: 0.5; }
+  .sm-analyzing-label { animation: sm-pulse 1.5s ease-in-out infinite; font-size: 11px; color: var(--bridge); }
+  @keyframes sm-fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+  .sm-discovery-card {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 14px; border: 1px solid var(--fog-dark); border-radius: 6px;
+    background: white; margin-bottom: 10px;
+    transition: border-color 0.15s;
+    animation: sm-fade-in 0.3s ease-out;
+  }
+  .sm-discovery-card:hover { border-color: var(--water); }
+  .sm-discovery-card[data-added="true"] { opacity: 0.45; }
+  .sm-discovery-add-btn {
+    appearance: none; -webkit-appearance: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; min-width: 28px; min-height: 28px;
+    border: 1px solid var(--fog-dark); border-radius: 4px;
+    background: #fff !important; color: var(--bridge) !important;
+    font-size: 18px; font-weight: 700; font-family: system-ui, sans-serif;
+    cursor: pointer; flex-shrink: 0; line-height: 1; transition: all 0.15s;
+    padding: 0; margin: 0; text-decoration: none;
+    background-image: none !important;
+  }
+  .sm-discovery-add-btn:hover { background: var(--bridge) !important; color: #fff !important; border-color: var(--bridge); }
+  .sm-discovery-added {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; border-radius: 4px;
+    background: #166534; color: #fff; font-size: 14px; flex-shrink: 0;
+  }
+  .sm-discovery-title { color: var(--earth-dark); text-decoration: none; font-size: 13px; font-weight: 500; display: block; }
+  .sm-discovery-title:hover { text-decoration: underline; color: var(--bridge); }
+  .sm-discovery-meta { display: flex; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap; font-size: 11px; color: var(--hills); }
+  .sm-discovery-domain { color: var(--water); }
+  .sm-discovery-reason { color: var(--earth-light); font-style: italic; }
+  .sm-discovery-badge {
+    display: inline-block; font-size: 10px; font-weight: 600;
+    padding: 1px 6px; border-radius: 8px;
+  }
+  .sm-discovery-badge-match { background: #dcfce7; color: #166534; }
+  .sm-discovery-badge-diff { background: #fee2e2; color: #991b1b; }
+  .sm-discovery-badge-unknown { background: #fef3c7; color: #92400e; }
+  .sm-discovery-snippet {
+    font-size: 12px; color: var(--earth-light); margin-top: 6px; line-height: 1.5;
+  }
+  .sm-discovery-venue-header {
+    font-size: 11px; font-weight: 600; color: var(--water);
+    margin-top: 16px; margin-bottom: 6px; padding: 6px 0;
+    border-top: 1px solid var(--fog); text-transform: uppercase; letter-spacing: 0.5px;
+  }
+</style>
+
+<div class="admin-form"
+     data-controller="voice-source-manager"
+     data-voice-source-manager-status-url-value="<%= extraction_status_admin_odo_user_voice_path(odo_user, voice) %>"
+     data-voice-source-manager-toggle-url-value="<%= toggle_source_admin_odo_user_voice_path(odo_user, voice) %>"
+     data-voice-source-manager-discover-url-value="<%= discover_articles_admin_odo_user_voice_path(odo_user, voice) %>"
+     data-voice-source-manager-add-discovered-url-value="<%= add_discovered_admin_odo_user_voice_path(odo_user, voice) %>"
+     data-voice-source-manager-save-identity-url-value="<%= admin_odo_user_voice_path(odo_user, voice) %>"
+     data-voice-source-manager-has-pending-value="<%= has_pending || synthesis_in_progress %>"
+     data-voice-source-manager-synthesizing-value="<%= synthesis_in_progress %>"
+     data-has-discovery-results="<%= voice.discovery_results.present? %>"
+     style="margin-bottom: 32px; border: 1px solid var(--fog-dark); border-radius: 8px; padding: 24px; background: var(--snow);">
+
+  <div style="font-size: 14px; font-weight: 700; margin-bottom: 16px; color: var(--earth-dark); display: flex; align-items: center; gap: 8px;">
+    Sources & Extraction
+    <span data-voice-source-manager-target="headerStatus" style="display: inline-flex; align-items: center; gap: 6px;">
+      <% if synthesis_in_progress %>
+        <span class="sm-spinner"></span>
+        <span style="font-size: 12px; color: var(--bridge); font-weight: 400;">Synthesizing...</span>
+      <% elsif has_pending %>
+        <span class="sm-spinner" style="width: 12px; height: 12px; border-width: 1.5px;"></span>
+        <span style="font-size: 12px; color: var(--bridge); font-weight: 400;">Analyzing...</span>
+      <% end %>
+    </span>
+  </div>
+
+  <%# ── Writer Identity (always visible) ── %>
+  <div style="margin-bottom: 20px;">
+    <div style="font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 8px; display: flex; align-items: center;">
+      Writer Identity
+      <span data-voice-source-manager-target="identityStatus" style="font-weight: 400; font-size: 11px; color: #2E7D32; margin-left: 8px; opacity: 0; transition: opacity 0.3s;"></span>
+    </div>
+    <div data-role="identity-form">
+      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-bottom: 8px;">
+        <div>
+          <label class="form-label">Writer's Name</label>
+          <input type="text" name="writing_voice[writer_name]" value="<%= voice.writer_name %>" class="form-input" placeholder="e.g. Garry Tan" style="width: 100%;"
+                 data-action="blur->voice-source-manager#saveIdentity change->voice-source-manager#saveIdentity">
+        </div>
+        <div>
+          <label class="form-label">Aliases (comma-separated)</label>
+          <input type="text" name="writing_voice[writer_aliases_text]" value="<%= Array.wrap(voice.writer_aliases).join(', ') %>" class="form-input" placeholder="GT, @garrytan" style="width: 100%;"
+                 data-action="blur->voice-source-manager#saveIdentity change->voice-source-manager#saveIdentity">
+        </div>
+        <div>
+          <label class="form-label">X Username</label>
+          <input type="text" name="writing_voice[writer_x_username]" value="<%= voice.writer_x_username %>" class="form-input" placeholder="garrytan" style="width: 100%;"
+                 data-action="blur->voice-source-manager#saveIdentity change->voice-source-manager#saveIdentity">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <%# ── Source List ── %>
+  <div data-voice-source-manager-target="sourceList">
+    <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 8px; display: flex; align-items: center; gap: 8px;<%= ' display: none;' unless items.any? %>"
+         data-role="source-header">
+      Sources
+      <span data-voice-source-manager-target="progress">
+        (<%= included_count %> of <%= total_count %> included, <%= analyzed_count %> analyzed)
+      </span>
+    </div>
+    <div data-role="source-list" style="display: flex; flex-direction: column; gap: 6px;">
+    <% if items.any? %>
+        <% items.each do |item| %>
+          <% src = item.content_source %>
+          <% analyzed = src.metadata&.dig("voice_analysis").present? %>
+          <% errored = src.crawl_crawl_error? %>
+          <% status = analyzed ? "analyzed" : (errored ? "error" : "pending") %>
+          <div class="sm-source-row"
+               data-source-id="<%= src.id %>"
+               data-source-url="<%= src.source_url %>"
+               data-status="<%= status %>"
+               data-excluded="<%= !item.included %>"
+               style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: white; border: 1px solid var(--fog-dark); border-radius: 6px;">
+
+            <%# Inclusion checkbox %>
+            <input type="checkbox"
+                   <%= item.included ? "checked" : "" %>
+                   data-source-id="<%= src.id %>"
+                   data-action="change->voice-source-manager#toggleSource"
+                   style="flex-shrink: 0; cursor: pointer;">
+
+            <%# Status indicator %>
+            <div data-role="status-indicator" style="flex-shrink: 0; width: 18px; display: flex; justify-content: center;">
+              <% if analyzed %>
+                <span style="color: #2E7D32; font-size: 15px; font-weight: 700;">&#10003;</span>
+              <% elsif errored %>
+                <span style="color: #C62828; font-size: 15px; font-weight: 700;">&#10007;</span>
+              <% else %>
+                <span class="sm-spinner"></span>
+              <% end %>
+            </div>
+
+            <%# Source info %>
+            <div style="flex: 1; min-width: 0;">
+              <%
+                display_title = src.title.presence || src.source_url.truncate(80)
+                if display_title.start_with?("URL: ") && src.source_url.present?
+                  uri = URI.parse(src.source_url) rescue nil
+                  display_title = uri ? "#{uri.host}#{uri.path}".truncate(80) : display_title
+                end
+              %>
+              <div data-role="source-title" style="font-size: 13px; color: var(--earth-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                <%= display_title %>
+              </div>
+              <div data-role="source-detail" style="margin-top: 2px;">
+                <% if analyzed %>
+                  <% phrases = Array.wrap(src.metadata.dig("voice_analysis", "signature_phrases")).first(3) %>
+                  <% if phrases.any? %>
+                    <span style="font-size: 11px; color: var(--hills);">
+                      <%= phrases.map { |p| "\"#{p}\"" }.join(", ") %>
+                    </span>
+                  <% end %>
+                <% elsif errored %>
+                  <span style="font-size: 11px; color: #C62828;"><%= src.last_error.to_s.truncate(100) %></span>
+                <% else %>
+                  <span class="sm-analyzing-label">Analyzing...</span>
+                <% end %>
+              </div>
+            </div>
+
+            <%# Word count %>
+            <div data-role="word-count" style="flex-shrink: 0;">
+              <% if src.word_count.to_i > 0 %>
+                <span style="font-size: 11px; color: var(--hills); background: var(--fog); padding: 2px 8px; border-radius: 3px;"><%= number_with_delimiter(src.word_count) %> words</span>
+              <% end %>
+            </div>
+
+            <%# Remove button %>
+            <%= button_to "Remove",
+                  remove_source_admin_odo_user_voice_path(odo_user, voice, source_id: src.id),
+                  method: :delete,
+                  style: "background: none; border: none; color: var(--hills); font-size: 12px; cursor: pointer; padding: 4px 8px; flex-shrink: 0;",
+                  data: { turbo_confirm: "Remove this source?" } %>
+          </div>
+        <% end %>
+    <% end %>
+    </div>
+  </div>
+
+  <%# ── Add Samples ── %>
+  <div style="margin-top: 16px;">
+    <%= form_tag add_sources_admin_odo_user_voice_path(odo_user, voice), method: :post do %>
+      <textarea name="samples_text"
+                placeholder="Paste writing samples or URLs (one URL per line)..."
+                class="form-textarea"
+                style="min-height: 80px; border-radius: 6px; width: 100%;"></textarea>
+      <div style="display: flex; align-items: center; gap: 12px; margin-top: 8px;">
+        <button type="submit" class="btn btn-primary" style="font-size: 13px;">Add Samples</button>
+        <span style="font-size: 12px; color: var(--hills);">URLs are auto-detected. Text becomes a writing sample.</span>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ── Discover Articles ── %>
+  <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--fog);">
+    <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 8px;">Discover Articles</div>
+    <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+      <button class="btn btn-primary" style="font-size: 12px; padding: 6px 20px;"
+              data-action="click->voice-source-manager#searchAll"
+              data-voice-source-manager-target="searchAllBtn"
+              <%= "disabled" if voice.writer_name.blank? %>>
+        Search for Articles
+      </button>
+      <span style="font-size: 12px; color: var(--hills);">
+        <% if voice.writer_name.present? %>
+          Searching for articles by "<%= voice.writer_name %>"
+        <% else %>
+          Set writer name above to enable search
+        <% end %>
+      </span>
+    </div>
+    <%# Discovery results rendered by Stimulus from extraction_status JSON %>
+    <div data-voice-source-manager-target="discoveryResults" style="<%= voice.discovery_results.present? ? '' : 'display: none;' %>">
+    </div>
+  </div>
+
+  <%# ── Zip Upload ── %>
+  <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--fog);">
+    <%= form_tag upload_zip_admin_odo_user_voice_path(odo_user, voice), method: :post, multipart: true, style: "display: flex; align-items: center; gap: 12px;" do %>
+      <input type="file" name="zip_file" accept=".zip" style="font-size: 12px;">
+      <button type="submit" class="btn btn-secondary" style="font-size: 12px; padding: 4px 16px;">Upload & Extract</button>
+      <span style="font-size: 12px; color: var(--hills);">Supports .txt, .md, .html files (max 10MB)</span>
+    <% end %>
+  </div>
+
+  <%# ── Special Instructions ── %>
+  <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--fog);">
+    <%= form_with model: voice, url: admin_odo_user_voice_path(odo_user, voice), method: :patch do |f| %>
+      <label class="form-label">Special Instructions for Synthesis</label>
+      <%= f.text_area :synthesis_instructions,
+            class: "form-textarea",
+            rows: 3,
+            style: "width: 100%; border-radius: 6px; background: white;",
+            placeholder: 'Guide the synthesis: e.g. "emphasize directness", "this writer never hedges"...' %>
+      <button type="submit" class="btn btn-secondary" style="font-size: 12px; padding: 4px 16px; margin-top: 6px;">Save Instructions</button>
+    <% end %>
+  </div>
+
+  <%# ── Re-synthesize / Synthesize ── %>
+  <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--fog);">
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <%= form_tag resynthesize_admin_odo_user_voice_path(odo_user, voice), method: :post, style: "display: inline;" do %>
+        <button type="submit"
+                class="btn btn-success"
+                <%= "disabled" unless all_analyzed && included_count > 0 %>
+                data-voice-source-manager-target="resynthesizeBtn"
+                data-turbo-confirm="<%= voice.active? ? 'This will deactivate the voice. It will need re-activation after synthesis. Continue?' : 'Re-synthesize voice from selected sources?' %>">
+          <%= voice.voice_dna.present? && voice.voice_dna != {} ? "Re-synthesize Voice" : "Synthesize Voice" %>
+        </button>
+      <% end %>
+      <span style="font-size: 12px; color: var(--hills);" data-voice-source-manager-target="synthesizeHint">
+        ~$0.50 estimated (Opus)
+        <% if !all_analyzed %>
+          &middot; Waiting for analysis to complete...
+        <% elsif included_count > 0 %>
+          &middot; Synthesizing from <%= included_count %> source<%= included_count == 1 ? '' : 's' %>
+        <% end %>
+      </span>
+    </div>
+    <% if synthesis_in_progress %>
+      <div style="margin-top: 12px; padding: 12px 16px; background: #FFF8E1; border: 1px solid #FFE082; border-radius: 6px; font-size: 13px; color: var(--earth-dark);">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span class="sm-spinner"></span>
+          <span><strong>Synthesizing voice profile...</strong> This takes 30-60 seconds.</span>
+        </div>
+      </div>
+    <% end %>
+  </div>
+</div>

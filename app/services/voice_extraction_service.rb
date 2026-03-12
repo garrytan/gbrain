@@ -119,6 +119,7 @@ class VoiceExtractionService
     return [] unless bundle
 
     bundle.content_bundle_items
+      .where(included: true)
       .includes(:content_source)
       .map(&:content_source)
       .compact
@@ -128,7 +129,7 @@ class VoiceExtractionService
   def build_prompt(analyses)
     reference = Object.new.extend(GarryVoiceConcern)
 
-    <<~PROMPT
+    prompt = <<~PROMPT
       You are synthesizing a complete voice profile from #{analyses.length} writing sample analyses.
       Your goal is to create a voice DNA that captures what makes this writer DISTINCTIVE.
 
@@ -145,6 +146,12 @@ class VoiceExtractionService
       structures. The voice profile should be detailed enough that someone could write
       convincingly in this voice.
     PROMPT
+
+    if @voice.synthesis_instructions.present?
+      prompt += "\n\nSpecial instructions from the admin:\n#{@voice.synthesis_instructions}"
+    end
+
+    prompt
   end
 
   # LLMs sometimes return array fields as JSON-encoded strings — parse them.

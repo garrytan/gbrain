@@ -169,6 +169,9 @@ module ActiveSupport
         PerplexityService.stubs(:verify_claim).returns({
           answer: "Stubbed verification", citations: [], usage: {}
         })
+        PerplexityService.stubs(:search_for_writer_articles).returns({
+          answer: "Stubbed writer articles", citations: [], usage: {}
+        })
 
         # Stub URL metadata fetcher
         UrlMetadataService.stubs(:fetch).returns({})
@@ -187,6 +190,11 @@ module ActiveSupport
 
         # Stub Groq clustering (source finder)
         GroqClusterService.any_instance.stubs(:cluster!).returns(nil)
+
+        # Stub ArticleUrlClassifierService (nil = caller falls back to unfiltered)
+        ArticleUrlClassifierService.any_instance.stubs(:filter_articles).returns(nil)
+        ArticleUrlClassifierService.any_instance.stubs(:identify_venues).returns([])
+        ArticleUrlClassifierService.any_instance.stubs(:classify_via_groq).returns(nil)
 
         # Stub Groq query simplifier (Captain search optimization)
         GroqQuerySimplifier.any_instance.stubs(:simplify).returns(nil)

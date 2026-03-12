@@ -108,6 +108,26 @@ class VoiceSampleIngesterTest < ActiveSupport::TestCase
     assert_equal original_bundle.id, voice.extraction_bundle.id
   end
 
+  test "ingest_zip! enforces MAX_SOURCES_PER_VOICE cap" do
+    require "zip"
+    require "tempfile"
+
+    # Create a zip with 25 text files (exceeds MAX_SOURCES_PER_VOICE = 20)
+    zipfile = Tempfile.new(["test", ".zip"])
+    Zip::File.open(zipfile.path, create: true) do |zip|
+      25.times do |i|
+        zip.get_output_stream("essay_#{i}.txt") { |f| f.write("A" * 100) }
+      end
+    end
+    zipfile.rewind
+
+    sources = VoiceSampleIngester.new(@voice).ingest_zip!(zipfile)
+    assert_operator sources.size, :<=, VoiceSampleIngester::MAX_SOURCES_PER_VOICE
+  ensure
+    zipfile&.close
+    zipfile&.unlink
+  end
+
   test "updates voice status to extracting for draft voices" do
     assert_equal "draft", @voice.status
 

@@ -21,6 +21,14 @@ class AnalyzeWritingSampleJob < ApplicationJob
     end
 
     WritingSampleAnalyzerService.new(source).analyze!
+
+    # Ingest into RAG so writing samples are searchable by chat, research, and fact-checking.
+    # ContentIngestionService handles content-hash dedup (won't double-ingest).
+    if source.raw_content.present?
+      ContentIngestionService.new(source).ingest
+      Rails.logger.info "[AnalyzeWritingSampleJob] RAG ingested source ##{source_id}"
+    end
+
     Rails.logger.info "[AnalyzeWritingSampleJob] Complete for source ##{source_id} (#{source.word_count || 0} words)"
   rescue WritingSampleAnalyzerService::AnalysisError => e
     Rails.logger.error "[AnalyzeWritingSampleJob] Analysis failed for source ##{source_id}: #{e.message}"

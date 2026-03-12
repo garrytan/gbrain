@@ -150,4 +150,109 @@ class Admin::Odo::VoicesControllerTest < ActionDispatch::IntegrationTest
       delete remove_source_admin_odo_user_voice_path(@garry, voice), params: { source_id: source.id }
     end
   end
+
+  # ── Source Management (Phase 3) ──
+
+  test "toggle_source toggles included flag" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+    source = content_sources(:writing_sample_text)
+    item = voice.extraction_bundle.content_bundle_items.find_by(content_source: source)
+    assert item.included, "Item should start included"
+
+    post toggle_source_admin_odo_user_voice_path(@garry, voice),
+         params: { source_id: source.id },
+         as: :json
+    assert_response :success
+
+    item.reload
+    assert_not item.included, "Item should be excluded after toggle"
+  end
+
+  test "toggle_source returns 422 when no extraction bundle" do
+    post toggle_source_admin_odo_user_voice_path(@garry, @voice),
+         params: { source_id: 1 },
+         as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "discover_articles enqueues DiscoverArticlesJob" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+
+    assert_enqueued_with(job: DiscoverArticlesJob) do
+      post discover_articles_admin_odo_user_voice_path(@garry, voice),
+           params: { search_source: "exa" },
+           as: :json
+    end
+    assert_response :success
+  end
+
+  test "resynthesize redirects when no analyzed sources" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+    # Mark all items as not analyzed (clear metadata)
+    voice.extraction_bundle.content_bundle_items.each do |item|
+      item.content_source.update_column(:metadata, nil)
+    end
+
+    post resynthesize_admin_odo_user_voice_path(@garry, voice)
+    assert_redirected_to admin_odo_user_voice_path(@garry, voice)
+    assert_match "Select at least 1", flash[:alert]
+  end
+
+  test "resynthesize enqueues SynthesizeVoiceJob when sources analyzed" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+    # Ensure at least one source has voice_analysis metadata
+    source = voice.extraction_bundle.content_bundle_items.first.content_source
+    source.update_column(:metadata, { "voice_analysis" => { "tone" => "direct" } })
+
+    assert_enqueued_with(job: SynthesizeVoiceJob) do
+      post resynthesize_admin_odo_user_voice_path(@garry, voice)
+    end
+    assert_redirected_to admin_odo_user_voice_path(@garry, voice)
+    voice.reload
+    assert_equal "synthesizing", voice.status
+  end
+
+  test "extraction_status includes discovery fields" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_columns(user_id: @garry.id, discovery_status: "complete", discovery_results: [{ "url" => "https://example.com" }])
+
+    get extraction_status_admin_odo_user_voice_path(@garry, voice), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "complete", data["discovery_status"]
+    assert_equal 1, data["discovery_results"].length
+  end
+
+  test "extraction_status includes included flag per source" do
+    voice = writing_voices(:extracting_voice)
+    voice.update_column(:user_id, @garry.id)
+
+    get extraction_status_admin_odo_user_voice_path(@garry, voice), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    data["sources"].each do |source|
+      assert source.key?("included"), "Source should have included field"
+    end
+  end
+
+  test "update saves writer identity fields" do
+    patch admin_odo_user_voice_path(@garry, @voice), params: {
+      writing_voice: {
+        writer_name: "Garry Tan",
+        writer_aliases_text: "GT, @garrytan",
+        writer_x_username: "garrytan"
+      }
+    }
+    assert_redirected_to admin_odo_user_voice_path(@garry, @voice)
+    @voice.reload
+    assert_equal "Garry Tan", @voice.writer_name
+    assert_equal ["GT", "@garrytan"], @voice.writer_aliases
+    assert_equal "garrytan", @voice.writer_x_username
+  end
 end

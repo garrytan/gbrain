@@ -639,6 +639,7 @@ DEPENDENCIES
   rubocop-rails-omakase
   ruby-lsp
   ruby-openai
+  rubyzip
   selenium-webdriver
   sentry-rails!
   sentry-ruby!
