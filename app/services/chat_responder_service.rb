@@ -57,6 +57,7 @@ class ChatResponderService
     ChatTools::LookupUserTool,
     ChatTools::AdminStatsTool,
     ChatTools::ExportCsvTool,
+    ChatTools::ApplicationQueueTool,
   ].freeze
 
   # Tools excluded for negative engagement tier users (limited experience).
