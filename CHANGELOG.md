@@ -20,8 +20,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.20.3.0] - 2026-03-12
 
 ### Added
+- **Resend Robot** — dev-mode Resend API shim replacing `letter_opener`. Monkey-patches `Resend::Emails.send`, `Resend::Batch.send`, `Resend::Emails::Receiving.get`, and `Resend::Webhooks.verify` to store emails as local JSON files in `tmp/robot_letter/`. Production code runs unchanged — same `Resend::Mailer`, same webhook controller, same pipeline.
+- **Dev email UI at `/dev/email`** — standalone email browser (no admin auth required) with outbox listing, full email preview with inline-rendered HTML, metadata panel (from/to/cc/bcc/reply-to/tags/headers), and simulate reply through the real webhook pipeline.
+- **Nokogiri link retargeting** — email HTML preview adds `target="_blank" rel="noopener noreferrer"` to all links so clicks open in a new tab instead of navigating away from the dev UI.
+- **CLI rake tasks** — `robot_letter:outbox`, `robot_letter:show[id]`, `robot_letter:receive[from,to,subject,body]`, `robot_letter:reply[n,body]`, `robot_letter:clear` for terminal-based email interaction.
+- **Claude Code skills** — `/email-read` and `/email-send` skills for agent-driven email workflows in dev.
 - **Device banning** — new `DeviceBlock` model, Rack::Attack blocklist for `device_id` cookie, admin CRUD at `/admin/device_blocks`, "Block Device" button on admin user show page. Catches VPN hoppers who switch IPs but keep the same browser. O(1) cached lookups, fail-open, allowlist overrides blocks, Redis hit counters.
 - **Async LLM name validation** — `ValidateNameJob` enqueued on user create/update validates names server-side via `NameValidationService`, closing the JS-bypass gap. Stale-name guard prevents race conditions, fail-open on API errors.
+
+### Removed
+- **letter_opener gem** — replaced entirely by Resend Robot shim.
 
 ### Fixed
 - **OAuth state timing attack** — X and LinkedIn OAuth callbacks now use `ActiveSupport::SecurityUtils.secure_compare` for CSRF state validation instead of `!=`. Matches existing Google OAuth pattern.
