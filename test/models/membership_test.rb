@@ -317,4 +317,64 @@ class MembershipTest < ActiveSupport::TestCase
     )
     assert membership.valid?, membership.errors.full_messages.join(", ")
   end
+
+  # ─── Membership version ─────────────────────────────────
+
+  test "v2? returns true for conversational membership" do
+    membership = @user.create_membership!(status: "draft", membership_version: Membership::VERSION_CONVERSATIONAL)
+    assert membership.v2?
+    assert membership.conversational_onboarding?
+  end
+
+  test "v2? returns false for v1 membership" do
+    membership = @user.create_membership!(status: "draft", membership_version: Membership::VERSION_WELCOME_EMAIL)
+    assert_not membership.v2?
+    assert_not membership.conversational_onboarding?
+  end
+
+  test "v2 membership skips essay validation" do
+    membership = @user.create_membership!(
+      status: "draft",
+      membership_version: Membership::VERSION_CONVERSATIONAL
+    )
+    membership.assign_attributes(
+      status: "applied", location: "SF",
+      civic_issues: "Housing affordability is the most important issue in the Bay Area and I want to help fix it",
+      applied_at: Time.current
+    )
+    assert membership.valid?, "v2 should skip essay validation: #{membership.errors.full_messages.join(", ")}"
+  end
+
+  test "conversation_thread excludes generated drafts" do
+    membership = @user.create_membership!(status: "draft", membership_version: Membership::VERSION_CONVERSATIONAL)
+
+    # Create sent email first (its id becomes the conversation_id via callback)
+    sent = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_body: "Hi")
+    conv_id = sent.conversation_id
+    membership.update!(outreach_conversation_id: conv_id)
+
+    # Create a draft in the same conversation
+    UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_2",
+      status: "generated", conversation_id: conv_id, generated_body: "Draft")
+
+    thread = membership.conversation_thread
+    outbound = thread.select { |m| m[:type] == :outbound }
+    assert_equal 1, outbound.length, "Only sent emails should appear in thread"
+  end
+
+  test "auto_generate_first_outreach fires on v2 submit" do
+    flag = FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }
+    flag.update!(enabled: true)
+
+    membership = @user.create_membership!(status: "draft", membership_version: Membership::VERSION_CONVERSATIONAL)
+
+    # Model tests don't have assert_enqueued_with; check the job queue directly
+    assert_difference "ActiveJob::Base.queue_adapter.enqueued_jobs.select { |j| j['job_class'] == 'OutreachEmailGenerationJob' }.size", 1 do
+      membership.update!(status: "applied", applied_at: Time.current, location: "SF",
+        civic_issues: "Housing affordability is the most important issue in the Bay Area and I want to help")
+    end
+  ensure
+    flag&.update!(enabled: false)
+  end
 end

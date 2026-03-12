@@ -104,3 +104,24 @@ e2e_inbox_reply_four:
   inbox_status: needs_review
   conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_four) %>
   received_at: <%= 4.days.ago.to_fs(:db) %>
+
+v2_outreach_reply_1:
+  user_email: v2_outreach_step_1
+  user: v2_applicant
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:v2_outreach_step_1) %>
+  raw_body: "Thanks for reaching out! I grew up in the Mission watching families get pushed out. The school funding fight was personal — my kids' school lost art and music programs. I organized 50 parents and we got the budget restored. Housing is what keeps me up at night."
+  extracted_body: "Thanks for reaching out! I grew up in the Mission watching families get pushed out. The school funding fight was personal — my kids' school lost art and music programs. I organized 50 parents and we got the budget restored. Housing is what keeps me up at night."
+  from_email: v2applicant@example.com
+  subject: "Re: Hey V2 - saw you care about housing and education"
+  message_id: "<v2-reply-1@mail.example.com>"
+  in_reply_to: "<outreach-v2_outreach_step_1@reply.garryslist.org>"
+  processing_status: processed
+  inbox_status: needs_review
+  extracted_memories:
+    - category: personal
+      content: "Grew up in the Mission District"
+    - category: civic
+      content: "Organized 50 parents to restore school funding for arts and music"
+    - category: issue
+      content: "Housing affordability is a top concern"
+  received_at: <%= 18.hours.ago.to_fs(:db) %>

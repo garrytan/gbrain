@@ -183,3 +183,31 @@ e2e_inbox_response_four:
   user_context: '{}'
   post_data: '{}'
   generated_at: <%= 1.hour.ago.to_fs(:db) %>
+
+# V2 outreach conversation fixtures
+v2_outreach_step_1:
+  user: v2_applicant
+  email_type: outreach
+  outreach_step: step_1
+  status: sent
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:v2_outreach_step_1) %>
+  generated_subject: "Hey V2 - saw you care about housing and education"
+  generated_body: "V2, noticed you just signed up. Your work organizing parents around school funding is impressive. Tell me more about what drives your civic engagement."
+  final_subject: "Hey V2 - saw you care about housing and education"
+  final_body: "V2, noticed you just signed up. Your work organizing parents around school funding is impressive. Tell me more about what drives your civic engagement."
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 1.day.ago.to_fs(:db) %>
+  sent_at: <%= 1.day.ago.to_fs(:db) %>
+
+v2_outreach_step_2_draft:
+  user: v2_applicant
+  email_type: outreach
+  outreach_step: step_2
+  status: generated
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:v2_outreach_step_1) %>
+  generated_subject: "Re: Hey V2 - saw you care about housing and education"
+  generated_body: "V2, that's a powerful story about the school funding fight. I'd love to hear more about what you think is the most broken thing in SF right now."
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 12.hours.ago.to_fs(:db) %>

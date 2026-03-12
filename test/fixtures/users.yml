@@ -74,3 +74,10 @@ negative_tier_user:
   name: Low Rating User
   admin: false
   accepted_tos_at: <%= Time.current %>
+
+v2_applicant:
+  email_address: v2applicant@example.com
+  password_digest: <%= password_digest %>
+  name: V2 Applicant
+  admin: false
+  accepted_tos_at: <%= Time.current %>

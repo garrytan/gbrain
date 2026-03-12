@@ -4,6 +4,9 @@ class BackfillHostileReplyMemoriesServiceTest < ActiveSupport::TestCase
   setup do
     FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
 
+    # Clear other outreach conversations from fixtures so only test-created data is in scope
+    Membership.where.not(outreach_conversation_id: nil).update_all(outreach_conversation_id: nil)
+
     @user = users(:regular_user)
     @user.membership&.destroy
     @user.reload

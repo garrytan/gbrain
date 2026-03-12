@@ -1,1 +1,19 @@
-# Empty — tests create screenings as needed
+# Empty — most tests create screenings as needed
+
+v2_applicant_screening:
+  user: v2_applicant
+  screening_status: completed
+  affinity_score: 65
+  affinity_reasoning: "Strong civic engagement: organized parents for school funding. Values alignment with community building."
+  score_history:
+    - score: 55
+      previous_score:
+      delta:
+      scored_at: <%= 2.days.ago.iso8601 %>
+      trigger: initial
+    - score: 65
+      previous_score: 55
+      delta: 10
+      scored_at: <%= 18.hours.ago.iso8601 %>
+      trigger: step_1
+  screened_at: <%= 2.days.ago.to_fs(:db) %>
