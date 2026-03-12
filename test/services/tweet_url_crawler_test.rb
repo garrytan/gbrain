@@ -65,6 +65,91 @@ class TweetUrlCrawlerTest < ActiveSupport::TestCase
     assert_equal :article, result
   end
 
+  # Social media URL detection
+  test "determine_source_type returns instagram_post for Instagram URLs" do
+    assert_equal :instagram_post, @crawler.determine_source_type("https://www.instagram.com/p/CxR7pNbO3Kw/")
+    assert_equal :instagram_post, @crawler.determine_source_type("https://instagram.com/reel/DAk3pQ1O7Lm/")
+  end
+
+  test "determine_source_type returns tiktok_video for TikTok URLs" do
+    assert_equal :tiktok_video, @crawler.determine_source_type("https://www.tiktok.com/@garrytan/video/7312345678901234567")
+    assert_equal :tiktok_video, @crawler.determine_source_type("https://vm.tiktok.com/ZMrY8Kn3X")
+  end
+
+  test "determine_source_type returns threads_post for Threads URLs" do
+    assert_equal :threads_post, @crawler.determine_source_type("https://www.threads.net/@garrytan/post/CxR7pNbO3Kw")
+    assert_equal :threads_post, @crawler.determine_source_type("https://threads.net/t/CxR7pNbO3Kw")
+  end
+
+  # No-content guard for social media
+  test "crawl_linked_url allows social media sources with no raw_content" do
+    url = "https://www.instagram.com/p/TestNoContent123/"
+
+    # Save the original method (may be Mocha-stubbed) so we can restore after test.
+    # define_singleton_method leaks across tests if not cleaned up.
+    original_fetch = UrlContentFetcher.method(:fetch)
+    UrlContentFetcher.unstub(:fetch)
+    UrlContentFetcher.define_singleton_method(:fetch) do |fetch_url, source: nil, verbose: false|
+      source.update!(
+        source_type: :instagram_post,
+        crawl_status: "crawl_complete",
+        raw_content: nil,
+        title: "Instagram post",
+        last_fetched_at: Time.current,
+        metadata: { "platform" => "instagram", "auth_error" => "Token expired" }
+      )
+      source
+    end
+
+    # Stub post-processing services
+    ContentMediaProcessor.stubs(:process)
+    AffinityScoreAgent.any_instance.stubs(:score!)
+
+    result = @crawler.crawl_linked_url(url, @tweet)
+
+    # Should NOT return nil — social media with no content is allowed
+    assert_not_nil result
+    assert_equal "instagram_post", result.source_type
+    assert_equal "crawl_complete", result.crawl_status
+  ensure
+    UrlContentFetcher.define_singleton_method(:fetch, original_fetch)
+  end
+
+  # RecordNotUnique dedup for TikTok short URL resolution
+  test "crawl_linked_url deduplicates when short URL resolves to existing canonical source" do
+    canonical_url = "https://tiktok.com/@user/video/7312345678901234567"
+    short_url = "https://vm.tiktok.com/ZMrTestDup"
+
+    # Pre-create the canonical source (already ingested from another path)
+    existing = ContentSource.create!(
+      source_url: canonical_url,
+      source_type: :tiktok_video,
+      crawl_status: :crawl_complete,
+      title: "Existing TikTok",
+      raw_content: "existing content"
+    )
+
+    # Stub UrlContentFetcher.fetch to raise RecordNotUnique (simulating the
+    # canonical URL collision that happens when fetch_social_media tries to
+    # update the placeholder source_url to the already-existing canonical URL)
+    original_fetch = UrlContentFetcher.method(:fetch)
+    UrlContentFetcher.unstub(:fetch)
+    UrlContentFetcher.define_singleton_method(:fetch) do |_url, source: nil, verbose: false|
+      raise ActiveRecord::RecordNotUnique, "Duplicate entry '#{canonical_url}'"
+    end
+
+    # Stub short URL resolution (avoids HTTP) to return the canonical URL
+    TiktokUrlDetector.stubs(:resolve_short_url).with(short_url).returns(canonical_url)
+
+    result = @crawler.crawl_linked_url(short_url, @tweet)
+
+    assert_equal existing, result
+    # Placeholder source should be cleaned up
+    assert_not ContentSource.exists?(source_url: short_url)
+  ensure
+    UrlContentFetcher.define_singleton_method(:fetch, original_fetch)
+  end
+
   # crawl_linked_url tests - existing source behavior
   test "crawl_linked_url returns existing source if URL already crawled" do
     existing = ContentSource.create!(

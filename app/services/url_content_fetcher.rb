@@ -90,6 +90,15 @@ class UrlContentFetcher
   def fetch_social_media(platform, source_type)
     log "[UrlContentFetcher].fetch_social_media - #{platform} #{@url.truncate(60)}"
 
+    # Resolve TikTok short URLs (vm.tiktok.com/CODE) before normalization
+    if platform == :tiktok && TiktokUrlDetector.short_url?(@url)
+      resolved = TiktokUrlDetector.resolve_short_url(@url)
+      if resolved
+        indent { log "[UrlContentFetcher].fetch_social_media - resolved short URL to #{resolved}" }
+        @url = resolved
+      end
+    end
+
     # Normalize URL via platform detector
     detector = { instagram: InstagramUrlDetector, tiktok: TiktokUrlDetector, threads: ThreadsUrlDetector }[platform]
     canonical_url = detector.normalize_url(@url) || @url

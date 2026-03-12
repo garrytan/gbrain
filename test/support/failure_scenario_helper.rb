@@ -93,11 +93,13 @@ module FailureScenarioHelper
     @bundle.content_bundle_items.create!(content_source: @article_source, role: :linked_article, position: 1)
 
     # Create YouTube source needing transcript (video ID must be exactly 11 chars)
+    # Use random video ID to avoid dedup collisions with parallel test processes
+    @scenario_video_id = "sc#{SecureRandom.hex(4)}r"  # 11 chars: "sc" + 8 hex + "r"
     @youtube_source = ContentSource.create!(
-      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      source_url: "https://www.youtube.com/watch?v=#{@scenario_video_id}",
       source_type: "youtube_video",
       crawl_status: "pending",
-      metadata: { "video_id" => "dQw4w9WgXcQ" }
+      metadata: { "video_id" => @scenario_video_id }
     )
     @bundle.content_bundle_items.create!(content_source: @youtube_source, role: :linked_article, position: 2)
 

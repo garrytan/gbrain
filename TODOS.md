@@ -4,6 +4,17 @@ Tracked tasks and future work for Garry's List. Organized by feature area, prior
 
 ## P0: Do Now
 
+### Social Media Video Download + Transcription
+- [ ] **Download and transcribe TikTok/Instagram Reels/Threads videos via yt-dlp + Whisper** — Currently social media URLs only get oEmbed metadata (caption, author, thumbnail). Videos aren't downloaded, so there's no audio transcript. The full pipeline should be: detect video URL → download via yt-dlp → store as ContentMedia in S3 → extract audio with ffmpeg → transcribe via Groq Whisper → store transcript in raw_content. All the downstream pieces exist and are battle-tested on tweet videos (`VideoTranscriber`, `ContentMediaProcessor.download_and_attach_media`, ffmpeg audio extraction, Groq Whisper API). **What's needed:**
+  1. Add `yt-dlp` to Dockerfile (`apt-get install yt-dlp` or pip install)
+  2. Create `SocialMediaVideoDownloader` service — shells out to `yt-dlp` to download video file to temp path, returns the file. Handles TikTok anti-bot (yt-dlp has built-in handling), rate limits, and timeouts. Supports TikTok, Instagram Reels, and Threads video URLs.
+  3. In `UrlContentFetcher#fetch_social_media`, after oEmbed: call `SocialMediaVideoDownloader.download(url)` → create `ContentMedia(media_type: :video)` → attach file to S3 via ActiveStorage → mark for transcription
+  4. `VideoTranscriber` already picks up ContentMedia with `needs_transcript` scope — ffmpeg extracts audio → Whisper transcribes → stores in `extracted_text`
+  5. Append transcript to ContentSource `raw_content` (same pattern as `fetch_social_media_transcript` currently does with Supadata, but using our own Whisper output instead)
+  6. This replaces the Supadata dependency (`SupadataTranscriptService`) for social media transcription — keep Supadata as fallback if yt-dlp fails
+  7. Dedup via content hash (`ContentMedia` already has SHA256 dedup built in)
+  **Cost:** Whisper is ~$0.04/hr audio (~$0.0007/min). yt-dlp is free. ffmpeg already in Dockerfile. **Files:** New `app/services/social_media_video_downloader.rb`, modify `app/services/url_content_fetcher.rb` (`fetch_social_media`), Dockerfile (add yt-dlp). **Depends on:** Social media URL routing PR (#463) merged. **Effort:** M.
+
 ### Post Generation
 - [x] **Revise post gen prompt for berkeley_reader — facts-first structure** — DONE (v1.12.2.0, PR #319): Three-act article structure implemented — Act 1 common-sense facts, Act 2 connect dots, Act 3 earned crescendo. berkeley_reader eval baseline established (avg 0.627). 19/19 evals passing.
 - [x] **Phase 1 outline missing ~32% of the time — no retry, no alerting** — DONE (v1.12.2.0, PR #319): Root cause was `max_tokens: 8192` too small with outline last in schema → truncation. Fix: `LlmOutputValidator` concern with truncation retry + `max_tokens` bumped 8192→16384 across all LLM call sites. Evals 15/19 → 19/19.

@@ -105,18 +105,18 @@ class InstagramUrlDetectorTest < ActiveSupport::TestCase
     ]
 
     urls.each do |url|
-      assert_equal "https://www.instagram.com/p/CxR7pNbO3Kw/", InstagramUrlDetector.normalize_url(url)
+      assert_equal "https://instagram.com/p/CxR7pNbO3Kw", InstagramUrlDetector.normalize_url(url)
     end
   end
 
   test "normalize_url returns canonical format for reels" do
     url = "https://instagram.com/reel/DAk3pQ1O7Lm/?igsh=abc123"
-    assert_equal "https://www.instagram.com/reel/DAk3pQ1O7Lm/", InstagramUrlDetector.normalize_url(url)
+    assert_equal "https://instagram.com/reel/DAk3pQ1O7Lm", InstagramUrlDetector.normalize_url(url)
   end
 
   test "normalize_url returns canonical format for tv" do
     url = "https://m.instagram.com/tv/CxR7pNbO3Kw"
-    assert_equal "https://www.instagram.com/tv/CxR7pNbO3Kw/", InstagramUrlDetector.normalize_url(url)
+    assert_equal "https://instagram.com/tv/CxR7pNbO3Kw", InstagramUrlDetector.normalize_url(url)
   end
 
   test "normalize_url returns nil for non-Instagram URLs" do

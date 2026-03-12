@@ -51,7 +51,9 @@ class TweetUrlCrawler
       # UrlContentFetcher handles PDFs, YouTube, and articles with proper routing
       fetched_source = UrlContentFetcher.fetch(url, source: linked_source, verbose: @verbose)
 
-      unless fetched_source&.raw_content.present? || fetched_source&.source_type == "pdf_document"
+      unless fetched_source&.raw_content.present? ||
+             fetched_source&.source_type == "pdf_document" ||
+             fetched_source&.source_type.in?(ContentSource::SOCIAL_MEDIA_TYPES)
         log "      [URL] NO CONTENT: #{url.truncate(60)}"
         linked_source.mark_crawl_error!("No content returned")
         return nil
@@ -72,7 +74,7 @@ class TweetUrlCrawler
       end
 
       # Download og:image and body images, run OCR (skip for PDFs - already handled)
-      unless linked_source.source_type == "pdf_document"
+      unless linked_source.source_type == "pdf_document" || linked_source.source_type.in?(ContentSource::SOCIAL_MEDIA_TYPES)
         ContentMediaProcessor.process(linked_source, verbose: @verbose)
       end
       linked_source.update!(body_images_processed_at: Time.current)
@@ -82,6 +84,21 @@ class TweetUrlCrawler
 
       linked_source.mark_crawl_complete!
       linked_source
+    rescue ActiveRecord::RecordNotUnique
+      # Short URL resolved to a canonical URL that already exists (e.g. vm.tiktok.com → tiktok.com)
+      # find_by_url won't match short URLs, so try resolving to canonical first
+      canonical = resolve_to_canonical(url)
+      existing = canonical ? ContentSource.find_by_url(canonical) : nil
+      existing ||= ContentSource.find_by_url(url)
+      if existing && existing.id != linked_source.id
+        log "      [URL] DEDUP: resolved to existing source ##{existing.id}"
+        TweetLinkCreator.new(x_account: @x_account).create(tweet_source, existing)
+        linked_source.destroy rescue nil
+        existing
+      else
+        linked_source.mark_crawl_error!("Duplicate canonical URL")
+        nil
+      end
     rescue FirecrawlService::Error => e
       log "      [URL] FIRECRAWL ERROR: #{e.message}"
       Rails.logger.error "[TweetUrlCrawler] Failed to crawl #{url}: #{e.message}\n#{e.backtrace.join("\n")}"
@@ -96,20 +113,34 @@ class TweetUrlCrawler
   end
 
   # Determine content source type from URL
-  # All external crawled content should be :article (not :blog_post)
+  # Routes to the correct source_type so UrlContentFetcher.detect_and_route handles it properly.
   # :blog_post is reserved for our own garryslist.org posts synced via BlogPostRagService
   def determine_source_type(url)
-    # Check for PDF first
     return :pdf_document if PdfUrlDetector.pdf_url?(url)
-
-    # Check for YouTube
     return :youtube if YoutubeUrlDetector.youtube_url?(url)
-
-    # Default to article
+    return :instagram_post if InstagramUrlDetector.instagram_url?(url)
+    return :tiktok_video if TiktokUrlDetector.tiktok_url?(url)
+    return :threads_post if ThreadsUrlDetector.threads_url?(url)
     :article
   end
 
   private
+
+  # Resolve short/redirect URLs to their canonical form for dedup lookups
+  def resolve_to_canonical(url)
+    if TiktokUrlDetector.short_url?(url)
+      TiktokUrlDetector.resolve_short_url(url)
+    elsif TiktokUrlDetector.tiktok_url?(url)
+      TiktokUrlDetector.normalize_url(url)
+    elsif InstagramUrlDetector.instagram_url?(url)
+      InstagramUrlDetector.normalize_url(url)
+    elsif ThreadsUrlDetector.threads_url?(url)
+      ThreadsUrlDetector.normalize_url(url)
+    end
+  rescue => e
+    Rails.logger.warn "[TweetUrlCrawler] resolve_to_canonical failed for #{url}: #{e.message}"
+    nil
+  end
 
   def log(message)
     if @verbose

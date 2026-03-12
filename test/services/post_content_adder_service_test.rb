@@ -238,6 +238,93 @@ class PostContentAdderServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Social media URL processing
+  # ─────────────────────────────────────────────────────────
+
+  test "identifies social media URLs correctly" do
+    assert @service.send(:social_media_url?, "https://www.instagram.com/p/CxR7pNbO3Kw/")
+    assert @service.send(:social_media_url?, "https://instagram.com/reel/DAk3pQ1O7Lm/")
+    assert @service.send(:social_media_url?, "https://www.tiktok.com/@garrytan/video/7312345678901234567")
+    assert @service.send(:social_media_url?, "https://vm.tiktok.com/ZMrY8Kn3X")
+    assert @service.send(:social_media_url?, "https://www.threads.net/@garrytan/post/CxR7pNbO3Kw")
+    refute @service.send(:social_media_url?, "https://example.com/article")
+    refute @service.send(:social_media_url?, "https://x.com/user/status/123")
+  end
+
+  test "adds existing social media source to bundle" do
+    existing_source = ContentSource.create!(
+      source_url: "https://instagram.com/p/ExistingSocial#{SecureRandom.hex(4)}",
+      source_type: :instagram_post,
+      title: "Existing IG Post",
+      crawl_status: :crawl_complete
+    )
+
+    @post.update!(user_prompt: "Check out #{existing_source.source_url}")
+
+    # UrlContentFetcher should NOT be called since source exists
+    UrlContentFetcher.expects(:fetch).never
+
+    initial_item_count = @bundle.content_bundle_items.count
+    @service.process_pending!
+
+    assert_equal initial_item_count + 1, @bundle.content_bundle_items.count
+    assert @bundle.content_bundle_items.where(content_source: existing_source).exists?
+  end
+
+  test "crawls new social media URL via UrlContentFetcher" do
+    new_url = "https://www.instagram.com/reel/NewSocial#{SecureRandom.hex(4)}/"
+    @post.update!(user_prompt: "Watch #{new_url}")
+
+    # Stub UrlContentFetcher to create and return a source
+    mock_source = ContentSource.create!(
+      source_url: new_url,
+      source_type: :instagram_post,
+      title: "New IG Reel",
+      raw_content: "Reel caption",
+      crawl_status: :crawl_complete
+    )
+    UrlContentFetcher.stubs(:fetch).returns(mock_source)
+
+    initial_source_count = ContentSource.count
+    @service.process_pending!
+
+    assert @bundle.content_bundle_items.where(content_source: mock_source).exists?
+  end
+
+  test "handles social media crawl error gracefully" do
+    @post.update!(user_prompt: "Check https://www.instagram.com/p/ErrorPost12345/")
+
+    UrlContentFetcher.stubs(:fetch).raises(StandardError.new("oEmbed API error"))
+
+    # Should not raise
+    assert_nothing_raised { @service.process_pending! }
+  end
+
+  test "handles RecordNotUnique for social media by resolving canonical URL" do
+    canonical_url = "https://tiktok.com/@user/video/7312345678901234567"
+    short_url = "https://vm.tiktok.com/ZMrDupTest"
+    @post.update!(user_prompt: "Watch #{short_url}")
+
+    # Pre-create source under canonical URL
+    existing = ContentSource.create!(
+      source_url: canonical_url,
+      source_type: :tiktok_video,
+      crawl_status: :crawl_complete,
+      title: "Existing TikTok",
+      raw_content: "content"
+    )
+
+    # Stub fetch to raise RecordNotUnique (simulates short URL → canonical collision)
+    UrlContentFetcher.stubs(:fetch).raises(ActiveRecord::RecordNotUnique.new("Duplicate"))
+    TiktokUrlDetector.stubs(:resolve_short_url).with(short_url).returns(canonical_url)
+
+    assert_nothing_raised { @service.process_pending! }
+
+    # Should have linked existing source to bundle
+    assert @bundle.content_sources.include?(existing)
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Helpers
   # ─────────────────────────────────────────────────────────
 

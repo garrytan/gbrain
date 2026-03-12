@@ -54,7 +54,8 @@ class TiktokUrlDetector
   end
 
   # Normalize a standard TikTok video URL (strips tracking params)
-  # Short URLs cannot be normalized without HTTP resolution
+  # Uses https://tiktok.com (no www) to match ContentSource.canonicalize_url
+  # Short URLs cannot be normalized without HTTP resolution — use resolve_short_url first
   # Returns nil for short URLs or invalid URLs
   def self.normalize_url(url)
     return nil if url.blank?
@@ -62,6 +63,28 @@ class TiktokUrlDetector
     match = url.match(%r{(?:https?://)?(?:www\.|m\.)?tiktok\.com/(@[^/]+/video/\d{15,25})})
     return nil unless match
 
-    "https://www.tiktok.com/#{match[1]}"
+    "https://tiktok.com/#{match[1]}"
+  end
+
+  # Resolve a vm.tiktok.com short URL to its canonical long form via HTTP redirect.
+  # Returns normalized URL string, or nil if resolution fails.
+  # Timeout: 5 seconds. Graceful degradation — callers fall back to the raw short URL.
+  def self.resolve_short_url(url)
+    return nil unless short_url?(url)
+
+    require "net/http"
+    uri = URI.parse(url)
+    response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 5) do |http|
+      request = Net::HTTP::Head.new(uri.request_uri)
+      request["User-Agent"] = "Mozilla/5.0"  # TikTok rejects bot user agents
+      http.request(request)
+    end
+
+    if response.is_a?(Net::HTTPRedirection) && response["location"]
+      normalize_url(response["location"])
+    end
+  rescue => e
+    Rails.logger.warn "[TiktokUrlDetector] Short URL resolution failed for #{url}: #{e.message}"
+    nil
   end
 end

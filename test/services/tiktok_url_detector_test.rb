@@ -86,7 +86,7 @@ class TiktokUrlDetectorTest < ActiveSupport::TestCase
     ]
 
     urls.each do |url|
-      assert_equal "https://www.tiktok.com/@garrytan/video/7312345678901234567",
+      assert_equal "https://tiktok.com/@garrytan/video/7312345678901234567",
                    TiktokUrlDetector.normalize_url(url)
     end
   end
@@ -97,5 +97,43 @@ class TiktokUrlDetectorTest < ActiveSupport::TestCase
 
   test "normalize_url returns nil for non-TikTok URLs" do
     assert_nil TiktokUrlDetector.normalize_url("https://example.com")
+  end
+
+  # Short URL resolution
+  test "resolve_short_url resolves redirect to canonical URL" do
+    # Stub HTTP to return a redirect to a standard TikTok URL
+    redirect_response = stub(
+      is_a?: false
+    )
+    redirect_response.stubs(:is_a?).with(Net::HTTPRedirection).returns(true)
+    redirect_response.stubs(:[]).with("location").returns(
+      "https://www.tiktok.com/@garrytan/video/7312345678901234567?is_from_webapp=1"
+    )
+
+    Net::HTTP.stubs(:start).returns(redirect_response)
+
+    result = TiktokUrlDetector.resolve_short_url("https://vm.tiktok.com/ZMrY8Kn3X")
+    assert_equal "https://tiktok.com/@garrytan/video/7312345678901234567", result
+  end
+
+  test "resolve_short_url returns nil on network error" do
+    Net::HTTP.stubs(:start).raises(Errno::ECONNREFUSED, "Connection refused")
+
+    result = TiktokUrlDetector.resolve_short_url("https://vm.tiktok.com/ZMrY8Kn3X")
+    assert_nil result
+  end
+
+  test "resolve_short_url returns nil for non-redirect response" do
+    ok_response = stub(is_a?: false)
+    ok_response.stubs(:is_a?).with(Net::HTTPRedirection).returns(false)
+    Net::HTTP.stubs(:start).returns(ok_response)
+
+    result = TiktokUrlDetector.resolve_short_url("https://vm.tiktok.com/ZMrY8Kn3X")
+    assert_nil result
+  end
+
+  test "resolve_short_url returns nil for non-short URLs" do
+    result = TiktokUrlDetector.resolve_short_url("https://tiktok.com/@garrytan/video/7312345678901234567")
+    assert_nil result
   end
 end

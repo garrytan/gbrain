@@ -705,6 +705,45 @@ class ParallelContentProcessorTest < ActiveSupport::TestCase
     assert_equal "crawl_complete", @article_source.crawl_status
   end
 
+  test "collect_all_pending_work includes social media sources" do
+    # Create an Instagram source in the bundle
+    instagram_source = ContentSource.create!(
+      source_url: "https://instagram.com/p/TestSocialMedia#{SecureRandom.hex(4)}",
+      source_type: "instagram_post",
+      crawl_status: "pending"
+    )
+    @bundle.content_bundle_items.create!(content_source: instagram_source, role: :linked_article, position: 10)
+
+    work = @processor.collect_all_pending_work(@bundle)
+    crawl_records = work.select { |w| w[:type] == :crawl }.map { |w| w[:record] }
+    assert_includes crawl_records, instagram_source, "Should find pending social media source for crawl"
+  end
+
+  test "crawl_safely runs post-processing for social media" do
+    # Create an Instagram source
+    ig_source = ContentSource.create!(
+      source_url: "https://instagram.com/p/PostProcess#{SecureRandom.hex(4)}",
+      source_type: "instagram_post",
+      crawl_status: "pending"
+    )
+
+    # Stub successful crawl
+    UrlContentFetcher.stubs(:fetch).with do |url, **opts|
+      opts[:source].update!(crawl_status: "crawl_complete", raw_content: "Caption text", title: "IG Post")
+      true
+    end
+
+    # Expect ingestion + affinity scoring, but NOT ContentMediaProcessor
+    # (already called by UrlContentFetcher.fetch_social_media via process_social_media_thumbnail)
+    ContentIngestionService.any_instance.expects(:ingest).once
+    AffinityScoreAgent.any_instance.expects(:score!).once
+
+    @processor.crawl_safely(ig_source)
+
+    ig_source.reload
+    assert_equal "crawl_complete", ig_source.crawl_status
+  end
+
   test "crawl_safely skips post-processing for non-articles" do
     # Use YouTube source (not an article)
     UrlContentFetcher.stubs(:fetch).with do |url, **opts|

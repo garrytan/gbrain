@@ -43,6 +43,8 @@ class PostContentAdderService
       link_internal_post(url)
     elsif tweet_url?(url)
       ingest_tweet(url)
+    elsif social_media_url?(url)
+      crawl_social_media(url)
     elsif media_url?(url)
       download_media(url)
     else
@@ -163,6 +165,34 @@ class PostContentAdderService
     transcribe_videos(source)
   end
 
+  def crawl_social_media(url)
+    log "Crawling social media: #{url.truncate(60)}"
+
+    # Check if already exists
+    existing = ContentSource.find_by_url(url)
+    if existing
+      add_source_to_bundle(existing)
+      log "  Added existing social media source ##{existing.id}"
+      return
+    end
+
+    # Crawl via UrlContentFetcher (handles oEmbed, transcripts, thumbnails)
+    source = UrlContentFetcher.fetch(url, verbose: @verbose)
+    if source
+      add_source_to_bundle(source)
+      log "  Created social media source ##{source.id}: #{source.title&.truncate(40)}"
+    end
+  rescue ActiveRecord::RecordNotUnique
+    # Race condition or short URL resolved to existing canonical URL
+    canonical = resolve_social_media_canonical(url)
+    existing = canonical ? ContentSource.find_by_url(canonical) : nil
+    existing ||= ContentSource.find_by_url(url)
+    add_source_to_bundle(existing) if existing
+    log "  Social media source already exists (concurrent ingestion), linked source ##{existing&.id}"
+  rescue => e
+    log "  Social media crawl error: #{e.message}"
+  end
+
   def crawl_article(url)
     log "Crawling article: #{url.truncate(60)}"
 
@@ -231,6 +261,28 @@ class PostContentAdderService
 
   def tweet_url?(url)
     url.match?(/(?:twitter\.com|x\.com)\/\w+\/status\/\d+/)
+  end
+
+  def social_media_url?(url)
+    InstagramUrlDetector.instagram_url?(url) ||
+      TiktokUrlDetector.tiktok_url?(url) ||
+      ThreadsUrlDetector.threads_url?(url)
+  end
+
+  # Resolve short/redirect URLs to canonical form for dedup lookups
+  def resolve_social_media_canonical(url)
+    if TiktokUrlDetector.short_url?(url)
+      TiktokUrlDetector.resolve_short_url(url)
+    elsif TiktokUrlDetector.tiktok_url?(url)
+      TiktokUrlDetector.normalize_url(url)
+    elsif InstagramUrlDetector.instagram_url?(url)
+      InstagramUrlDetector.normalize_url(url)
+    elsif ThreadsUrlDetector.threads_url?(url)
+      ThreadsUrlDetector.normalize_url(url)
+    end
+  rescue => e
+    Rails.logger.warn "[PostContentAdderService] resolve_social_media_canonical failed: #{e.message}"
+    nil
   end
 
   def media_url?(url)

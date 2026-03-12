@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.0.0] - 2026-03-11
+
+### Added
+- **Social media URL ingestion pipeline** — Instagram, TikTok, and Threads URLs discovered in tweets or pasted into posts now route through the oEmbed/transcript pipeline instead of Firecrawl. Three entry points wired: `TweetUrlCrawler` (tweet link discovery), `ParallelContentProcessor` (bundle processing), and `PostContentAdderService` (manual post creation). All three delegate to `UrlContentFetcher.detect_and_route` which already handles platform detection, oEmbed fetching, and transcript extraction.
+- **URL canonicalization alignment** — `normalize_url` output from Instagram, TikTok, and Threads detectors now matches `ContentSource.canonicalize_url` convention (no `www.` prefix, no trailing slashes), preventing duplicate source creation.
+- **TikTok short URL resolution** — `vm.tiktok.com/CODE` short URLs are resolved via HTTP redirect before normalization, enabling deduplication with their canonical long-form equivalents.
+- **Social media no-content guard** — `TweetUrlCrawler.crawl_linked_url` now allows social media sources with no `raw_content` (graceful degradation when oEmbed auth fails) instead of discarding them.
+
 ## [1.19.3.1] - 2026-03-11
 
 ### Changed

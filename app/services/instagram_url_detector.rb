@@ -66,13 +66,13 @@ class InstagramUrlDetector
   end
 
   # Normalize any Instagram content URL to canonical format
-  # Returns https://www.instagram.com/{type}/{post_id}/
+  # Uses https://instagram.com (no www, no trailing slash) to match ContentSource.canonicalize_url
   def self.normalize_url(url)
     post_id = extract_post_id(url)
     type = post_type(url)
     return nil unless post_id && type
 
     path_segment = POST_TYPE_MAP.key(type)
-    "https://www.instagram.com/#{path_segment}/#{post_id}/"
+    "https://instagram.com/#{path_segment}/#{post_id}"
   end
 end

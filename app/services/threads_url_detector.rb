@@ -46,11 +46,11 @@ class ThreadsUrlDetector
   end
 
   # Normalize any Threads post URL to canonical format
-  # Returns https://www.threads.net/t/POST_ID
+  # Uses https://threads.net (no www) to match ContentSource.canonicalize_url
   def self.normalize_url(url)
     post_id = extract_post_id(url)
     return nil unless post_id
 
-    "https://www.threads.net/t/#{post_id}"
+    "https://threads.net/t/#{post_id}"
   end
 end

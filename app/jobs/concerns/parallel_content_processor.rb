@@ -6,8 +6,8 @@
 #   - PostReingestJob (posts → ContentBundles → parallel processing)
 #
 # Work types:
-#   :crawl              - Articles, PDFs, YouTube via UrlContentFetcher
-#                         Articles get post-processing: ingest + media + affinity score
+#   :crawl              - Articles, PDFs, YouTube, social media via UrlContentFetcher
+#                         Articles and social media get post-processing: ingest + media + affinity score
 #   :tweet_media         - Tweet images/videos via ContentMediaProcessor
 #                         Media data read from XPost.raw_api_response
 #   :youtube_transcript  - (legacy, retained for manually-created youtube_video sources)
@@ -100,7 +100,7 @@ module ParallelContentProcessor
     #    YouTube routed through :crawl because UrlContentFetcher.fetch handles
     #    full YouTube flow (transcript + thumbnail) in one call
     bundle.content_sources
-      .where(source_type: %w[article pdf_document youtube_video])
+      .where(source_type: %w[article pdf_document youtube_video] + ContentSource::SOCIAL_MEDIA_TYPES)
       .where(crawl_status: %w[pending crawl_pending crawl_error])
       .where("error_count < ?", max_retries)
       .find_each { |s| work << { type: :crawl, record: s } }
@@ -303,10 +303,10 @@ module ParallelContentProcessor
 
     # PHASE 2: Article post-processing (decision 2B — folded into crawl_safely)
     # Guard: only articles get post-processing (decision 7A)
-    if source.reload.crawl_crawl_complete? && source.source_type == "article"
+    if source.reload.crawl_crawl_complete? && (source.source_type == "article" || source.source_type.in?(ContentSource::SOCIAL_MEDIA_TYPES))
       begin
-        ContentIngestionService.new(source).ingest
-        ContentMediaProcessor.process(source, verbose: @verbose)
+        ContentIngestionService.new(source).ingest if source.raw_content.present?
+        ContentMediaProcessor.process(source, verbose: @verbose) unless source.source_type.in?(ContentSource::SOCIAL_MEDIA_TYPES)
         source.update!(body_images_processed_at: Time.current)
         AffinityScoreAgent.new(source).score!
       rescue => e

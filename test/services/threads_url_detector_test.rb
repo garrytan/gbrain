@@ -35,7 +35,7 @@ class ThreadsUrlDetectorTest < ActiveSupport::TestCase
 
   test "normalize_url works with threads.com input" do
     url = "https://www.threads.com/@zuck/post/D9rwsE5dSz?xmt=AQF0Nfygtfza"
-    assert_equal "https://www.threads.net/t/D9rwsE5dSz", ThreadsUrlDetector.normalize_url(url)
+    assert_equal "https://threads.net/t/D9rwsE5dSz", ThreadsUrlDetector.normalize_url(url)
   end
 
   # Short post URLs
@@ -46,7 +46,7 @@ class ThreadsUrlDetectorTest < ActiveSupport::TestCase
   end
 
   test "detects www.threads.net/t/ short URLs" do
-    url = "https://www.threads.net/t/CxR7pNbO3Kw"
+    url = "https://threads.net/t/CxR7pNbO3Kw"
     assert ThreadsUrlDetector.threads_url?(url)
     assert_equal "CxR7pNbO3Kw", ThreadsUrlDetector.extract_post_id(url)
   end
@@ -105,13 +105,13 @@ class ThreadsUrlDetectorTest < ActiveSupport::TestCase
     ]
 
     urls.each do |url|
-      assert_equal "https://www.threads.net/t/CxR7pNbO3Kw", ThreadsUrlDetector.normalize_url(url)
+      assert_equal "https://threads.net/t/CxR7pNbO3Kw", ThreadsUrlDetector.normalize_url(url)
     end
   end
 
   test "normalize_url returns canonical format from short URL" do
     url = "https://threads.net/t/CxR7pNbO3Kw"
-    assert_equal "https://www.threads.net/t/CxR7pNbO3Kw", ThreadsUrlDetector.normalize_url(url)
+    assert_equal "https://threads.net/t/CxR7pNbO3Kw", ThreadsUrlDetector.normalize_url(url)
   end
 
   test "normalize_url returns nil for non-Threads URLs" do
