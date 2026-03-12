@@ -60,10 +60,17 @@ class DevEmailController < ApplicationController
     @email = RobotLetter.find_outbound(params[:id])
   end
 
-  # Sanitize email HTML for inline rendering: strip scripts, open links in new tabs
+  # Sanitize email HTML for inline rendering, then retarget links to new tabs.
+  # Preserves tables/styles (needed for email layout) but strips XSS vectors:
+  # <script>, on* event handlers, javascript: URIs.
   def sanitize_email_html(html)
     doc = Nokogiri::HTML.fragment(html)
     doc.css("script").remove
+    doc.traverse do |node|
+      next unless node.element?
+      node.attributes.each_key { |attr| node.remove_attribute(attr) if attr.start_with?("on") }
+    end
+    doc.css("[href^='javascript:'], [src^='javascript:']").each { |n| n.remove_attribute("href"); n.remove_attribute("src") }
     doc.css("a[href]").each do |a|
       a["target"] = "_blank"
       a["rel"] = "noopener noreferrer"
