@@ -190,6 +190,10 @@ Rails.application.routes.draw do
   # Admin panel
   namespace :admin do
     root "dashboard#index"
+    resources :robot_letter, only: [:index, :show] do
+      post :reply, on: :member
+      delete :clear, on: :collection
+    end
     resources :stuck_jobs, only: [:index] do
       post :clear, on: :member
     end
