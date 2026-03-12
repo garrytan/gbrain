@@ -1130,7 +1130,7 @@ Records are tagged with `payload.source = "gli_st_backfill"`. Original `created_
 
 ### Delivery
 
-Production uses Resend API (`:resend` delivery method). Development uses `letter_opener` (opens in browser).
+Production uses Resend API (`:resend` delivery method). Development uses Robot Letter shim — intercepts Resend API calls and stores emails as JSON in `tmp/robot_letter/`. Browse at `/admin/robot_letter` or use `OPEN_EMAILS=1 bin/dev` to open in browser.
 
 **Test with real Resend in development:**
 ```bash

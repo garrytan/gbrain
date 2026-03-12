@@ -4,7 +4,7 @@ class ApplicationMailer < ActionMailer::Base
 
   # Read protocol from immutable Rails config, not ActionMailer::Base.default_url_options
   # which can be mutated by parallel tests. Falls back to https if not configured.
-  # Dev: http (for letter_opener), Production/Test: https.
+  # Dev: http, Production/Test: https.
   def default_url_options
     configured = Rails.application.config.action_mailer.default_url_options || {}
     super.merge(protocol: configured[:protocol] || "https")
