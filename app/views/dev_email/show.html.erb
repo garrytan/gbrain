@@ -82,8 +82,6 @@
       box-shadow: 0 1px 2px rgba(0,0,0,0.04);
     }
     .metadata-inner {
-      max-width: 860px;
-      margin: 0 auto;
     }
     .subject-line {
       font-family: 'Source Serif 4', Georgia, serif;
@@ -107,7 +105,7 @@
       font-size: 10px;
       letter-spacing: 0.06em;
       padding-top: 2px;
-      text-align: right;
+      text-align: left;
       white-space: nowrap;
     }
     .field-value {
@@ -144,20 +142,26 @@
       margin: 4px 0;
     }
 
-    /* ── Email body — full width, no card ── */
-    .body-section {
-      border-top: 1px solid #e2e0db;
+    /* ── Two-column layout: body + sidebar ── */
+    .content-layout {
+      display: flex;
+      gap: 24px;
+      flex: 1;
     }
-    .body-section iframe {
-      width: 100%;
-      border: none;
-      display: block;
+
+    /* ── Email body — inline rendered ── */
+    .body-section {
+      flex: 1;
+      min-width: 0;
+      border-top: 1px solid #e2e0db;
+      overflow: hidden;
+    }
+    .email-body-content {
       background: #fff;
+      padding: 24px;
     }
     .body-section pre {
       padding: 24px;
-      max-width: 860px;
-      margin: 0 auto;
       white-space: pre-wrap;
       word-wrap: break-word;
       font-family: ui-monospace, 'SF Mono', Monaco, monospace;
@@ -172,12 +176,10 @@
       font-style: italic;
     }
 
-    /* ── Sidebar (reply + nav) — fixed right panel ── */
+    /* ── Sidebar (reply) ── */
     .sidebar {
-      position: fixed;
-      top: 46px; /* below identity bar */
-      right: 24px;
       width: 280px;
+      flex-shrink: 0;
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -251,8 +253,8 @@
       .metadata { padding: 16px; }
       .subject-line { font-size: 18px; }
       .fields { grid-template-columns: 1fr; gap: 2px 0; }
-      .field-label { text-align: left; }
-      .sidebar { position: static; width: 100%; padding: 12px; }
+      .content-layout { flex-direction: column; gap: 0; }
+      .sidebar { width: 100%; padding: 12px; }
     }
   </style>
 </head>
@@ -343,48 +345,39 @@
     </div>
   </div>
 
-  <%# ── Email body — full width, unconstrained ── %>
-  <div class="body-section">
-    <% if @email[:html].present? || @email[:text].present? %>
-      <iframe src="<%= dev_email_html_body_path(@email[:id]) %>" sandbox="allow-same-origin allow-top-navigation"></iframe>
-    <% else %>
-      <div class="empty">No email body</div>
-    <% end %>
-  </div>
-
-  <%# ── Sidebar (fixed right) ── %>
-  <div class="sidebar">
-    <div class="reply-card">
-      <h3>Simulate Reply</h3>
-      <% reply_to = Array(@email[:reply_to]).first %>
-      <% if reply_to.present? %>
-        <div class="reply-hint">
-          Sends through the real webhook pipeline.
-          Reply-to: <strong><%= reply_to %></strong>
-        </div>
-        <form action="<%= dev_email_reply_path(@email[:id]) %>" method="post">
-          <input type="hidden" name="authenticity_token" value="<%= form_authenticity_token %>">
-          <textarea name="body" rows="4" placeholder="Type a reply..."></textarea>
-          <div class="reply-actions">
-            <button type="submit" class="btn-reply">Send Reply</button>
-          </div>
-        </form>
+  <%# ── Two-column layout: body + sidebar ── %>
+  <div class="content-layout">
+    <div class="body-section">
+      <% if @email_html.present? %>
+        <div class="email-body-content"><%= @email_html.html_safe %></div>
+      <% elsif @email[:text].present? %>
+        <pre><%= @email[:text] %></pre>
       <% else %>
-        <div class="no-reply-hint">No reply-to address — this email cannot receive simulated replies.</div>
+        <div class="empty">No email body</div>
       <% end %>
     </div>
-  </div>
 
-  <script>
-    // Auto-resize iframe to fit content (no height cap)
-    document.querySelectorAll('iframe').forEach(function(iframe) {
-      iframe.addEventListener('load', function() {
-        try {
-          var h = iframe.contentDocument.documentElement.scrollHeight;
-          if (h > 0) iframe.style.height = (h + 32) + 'px';
-        } catch(e) {}
-      });
-    });
-  </script>
+    <div class="sidebar">
+      <div class="reply-card">
+        <h3>Simulate Reply</h3>
+        <% reply_to = Array(@email[:reply_to]).first %>
+        <% if reply_to.present? %>
+          <div class="reply-hint">
+            Sends through the real webhook pipeline.
+            Reply-to: <strong><%= reply_to %></strong>
+          </div>
+          <form action="<%= dev_email_reply_path(@email[:id]) %>" method="post">
+            <input type="hidden" name="authenticity_token" value="<%= form_authenticity_token %>">
+            <textarea name="body" rows="4" placeholder="Type a reply..."></textarea>
+            <div class="reply-actions">
+              <button type="submit" class="btn-reply">Send Reply</button>
+            </div>
+          </form>
+        <% else %>
+          <div class="no-reply-hint">No reply-to address — this email cannot receive simulated replies.</div>
+        <% end %>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

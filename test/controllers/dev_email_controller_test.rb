@@ -40,32 +40,42 @@ class DevEmailControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Show ───
 
-  test "show renders email preview without authentication" do
+  test "show renders email preview inline without authentication" do
     get dev_email_preview_path(@email_id)
     assert_response :success
-    assert_select "iframe" # HTML preview
+    assert_select "div.email-body-content" # inline HTML (no iframe)
+    assert_includes response.body, "Hey Alice"
+    assert_includes response.body, 'target="_blank"'
     assert_includes response.body, "Resend Robot"
     assert_includes response.body, "alice@example.com"
     assert_includes response.body, "Simulate Reply"
   end
 
+  test "show renders text-only email in pre tag" do
+    text_only = RobotLetter.store_outbound(
+      from: "garry@garryslist.org",
+      to: ["bob@example.com"],
+      subject: "Text only",
+      text: "Plain text body"
+    )
+    get dev_email_preview_path(text_only[:id])
+    assert_response :success
+    assert_select "pre", "Plain text body"
+  end
+
+  test "show renders empty state when no body" do
+    empty = RobotLetter.store_outbound(
+      from: "garry@garryslist.org",
+      to: ["bob@example.com"],
+      subject: "Empty"
+    )
+    get dev_email_preview_path(empty[:id])
+    assert_response :success
+    assert_select "div.empty", "No email body"
+  end
+
   test "show returns 404 for missing email" do
     get dev_email_preview_path("rl_nonexistent")
-    assert_response :not_found
-  end
-
-  # ─── HTML Body ───
-
-  test "html_body returns raw email HTML with links retargeted to _top" do
-    get dev_email_html_body_path(@email_id)
-    assert_response :success
-    assert_includes response.body, "Hey Alice"
-    assert_includes response.body, 'target="_top"'
-    assert_includes response.body, "magic_link"
-  end
-
-  test "html_body returns 404 for missing email" do
-    get dev_email_html_body_path("rl_nonexistent")
     assert_response :not_found
   end
 

@@ -8,7 +8,7 @@ class DevEmailController < ApplicationController
   layout false
 
   before_action :require_local!
-  before_action :set_email, only: [:show, :reply, :html_body]
+  before_action :set_email, only: [:show, :reply]
 
   # GET /dev/email
   def index
@@ -18,16 +18,11 @@ class DevEmailController < ApplicationController
 
   # GET /dev/email/:id
   def show
-    head :not_found unless @email
-  end
-
-  # GET /dev/email/:id/html_body — raw HTML for iframe src (avoids srcdoc escaping)
-  def html_body
     head :not_found and return unless @email
 
-    html = @email[:html].presence || "<pre>#{ERB::Util.html_escape(@email[:text])}</pre>"
-    html = retarget_links(html)
-    render html: html.html_safe, layout: false
+    if @email[:html].present?
+      @email_html = sanitize_email_html(@email[:html])
+    end
   end
 
   # POST /dev/email/:id/reply
@@ -65,10 +60,14 @@ class DevEmailController < ApplicationController
     @email = RobotLetter.find_outbound(params[:id])
   end
 
-  # Add target="_top" to all links so they open in the parent window, not the iframe
-  def retarget_links(html)
+  # Sanitize email HTML for inline rendering: strip scripts, open links in new tabs
+  def sanitize_email_html(html)
     doc = Nokogiri::HTML.fragment(html)
-    doc.css("a[href]").each { |a| a["target"] = "_top" }
+    doc.css("script").remove
+    doc.css("a[href]").each do |a|
+      a["target"] = "_blank"
+      a["rel"] = "noopener noreferrer"
+    end
     doc.to_html
   end
 end

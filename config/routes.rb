@@ -191,7 +191,6 @@ Rails.application.routes.draw do
   constraints ->(_) { Rails.env.local? } do
     get  "dev/email",            to: "dev_email#index", as: :dev_email_index
     get  "dev/email/:id",        to: "dev_email#show",  as: :dev_email_preview
-    get  "dev/email/:id/html_body", to: "dev_email#html_body", as: :dev_email_html_body
     post "dev/email/:id/reply",  to: "dev_email#reply", as: :dev_email_reply
     delete "dev/email/clear",    to: "dev_email#clear", as: :dev_email_clear
   end
