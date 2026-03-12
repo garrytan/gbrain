@@ -24,7 +24,7 @@ class MembershipsController < ApplicationController
 
     # Load conversation thread for conversational onboarding confirmation page
     if @membership&.applied? && @membership.outreach_conversation_id.present?
-      @outreach_thread = load_outreach_thread(@membership.outreach_conversation_id)
+      @outreach_thread = @membership.conversation_thread
     end
     # Other states (applied, active, lifetime, rejected, expired) render directly
   end
@@ -232,15 +232,6 @@ class MembershipsController < ApplicationController
       @membership.status = @membership.status_was || "draft"
       render :show, status: :unprocessable_entity
     end
-  end
-
-  def load_outreach_thread(conversation_id)
-    emails = UserEmail.where(conversation_id: conversation_id).order(:created_at)
-    replies = UserReply.where(conversation_id: conversation_id).order(:created_at)
-
-    (emails.map { |e| { type: :outbound, at: e.created_at, subject: e.subject, body: e.final_body || e.body, step: e.outreach_step } } +
-     replies.map { |r| { type: :inbound, at: r.created_at, body: r.extracted_body || r.raw_body } })
-      .sort_by { |m| m[:at] }
   end
 
   def membership_params

@@ -86,7 +86,7 @@ class Admin::MembershipsController < Admin::BaseController
   # GET /admin/memberships/:id/review_detail.json
   # Full detail for selected membership (essays, screening, welcome email bodies)
   def review_detail
-    membership = Membership.includes(user: [:applicant_screening, :social_connections])
+    membership = Membership.includes(user: [:applicant_screening, :social_connections, :user_emails])
       .find(params[:id])
 
     welcome_email = UserEmail.welcomes.where(user_id: membership.user_id).order(created_at: :desc).first
@@ -113,7 +113,7 @@ class Admin::MembershipsController < Admin::BaseController
     # Outreach data
     outreach_emails = membership.user.user_emails.outreach.order(created_at: :desc)
     outreach_email = outreach_emails.first
-    conversation_thread = load_outreach_thread(membership) if membership.outreach_conversation_id.present?
+    conversation_thread = membership.conversation_thread if membership.outreach_conversation_id.present?
 
     render json: serialize_for_review(membership, welcome_email, delivery_events, address_bounces).merge(
       outreach: {
@@ -536,12 +536,7 @@ class Admin::MembershipsController < Admin::BaseController
       email.compute_diff! if email.respond_to?(:compute_diff!)
     end
 
-    email.update!(
-      status: "approved",
-      approved_at: Time.current,
-      final_subject: email.final_subject || email.generated_subject,
-      final_body: email.final_body || email.generated_body
-    )
+    OutreachStepService.approve_and_queue!(email)
 
     # Update outreach step on membership
     if Membership.valid_outreach_step?(email.outreach_step)
@@ -552,8 +547,6 @@ class Admin::MembershipsController < Admin::BaseController
     if membership.outreach_conversation_id.blank? && email.conversation_id.present?
       membership.update!(outreach_conversation_id: email.conversation_id)
     end
-
-    OutreachMailJob.perform_later(email.id)
     AdminAuditEvent.log!(action: "send_outreach", target: membership, metadata: { step: email.outreach_step, email_id: email.id })
     render json: { status: "sending", email_id: email.id }
   end
@@ -810,23 +803,5 @@ class Admin::MembershipsController < Admin::BaseController
       { event_type: e.event_type, at: e.created_at.iso8601 }
     }
     (msg_events + addr_events).uniq { |e| [e[:event_type], e[:at]] }
-  end
-
-  def load_outreach_thread(membership)
-    conversation_id = membership.outreach_conversation_id
-    return [] unless conversation_id
-
-    # Only show approved/sent emails in the conversation thread.
-    # "generated" drafts are shown separately in the draft editor (ChatDraftBubble).
-    emails = UserEmail.where(conversation_id: conversation_id, status: %w[approved sent]).order(:created_at)
-    replies = UserReply.where(conversation_id: conversation_id).order(:created_at)
-
-    thread = emails.map { |e|
-      { type: "outbound", at: e.created_at.iso8601, subject: e.subject, body: e.final_body || e.generated_body, step: e.outreach_step, status: e.status }
-    } + replies.map { |r|
-      { type: "inbound", at: r.created_at.iso8601, body: r.extracted_body || r.raw_body, from: r.from_email }
-    }
-
-    thread.sort_by { |m| m[:at] }
   end
 end
