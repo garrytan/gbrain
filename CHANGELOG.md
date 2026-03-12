@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.3.0] - 2026-03-12
+
+### Added
+- **Device banning** — new `DeviceBlock` model, Rack::Attack blocklist for `device_id` cookie, admin CRUD at `/admin/device_blocks`, "Block Device" button on admin user show page. Catches VPN hoppers who switch IPs but keep the same browser. O(1) cached lookups, fail-open, allowlist overrides blocks, Redis hit counters.
+- **Async LLM name validation** — `ValidateNameJob` enqueued on user create/update validates names server-side via `NameValidationService`, closing the JS-bypass gap. Stale-name guard prevents race conditions, fail-open on API errors.
+
+### Fixed
+- **OAuth state timing attack** — X and LinkedIn OAuth callbacks now use `ActiveSupport::SecurityUtils.secure_compare` for CSRF state validation instead of `!=`. Matches existing Google OAuth pattern.
+- **Flaky social embeds E2E test** — use `waitUntil: 'domcontentloaded'` to prevent timeout when external embed scripts are blocked.
+
 ## [1.20.2.2] - 2026-03-12
 
 ### Changed

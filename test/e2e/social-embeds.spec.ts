@@ -23,7 +23,7 @@ test.describe('Social Media Embeds — Show Page', () => {
     await page.route('**/www.threads.net/embed.js', route => route.abort());
 
     await signIn(page, VERIFIED_EMAIL);
-    await page.goto(`/posts/${POST_SLUG}`);
+    await page.goto(`/posts/${POST_SLUG}`, { waitUntil: 'domcontentloaded' });
   });
 
   test('YouTube renders as inline iframe', async ({ page }) => {
