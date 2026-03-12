@@ -173,9 +173,9 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
     user = users(:regular_user)
     user.membership&.destroy
     user.reload
-    membership = user.create_membership!(status: "applied", applied_at: Time.current, outreach_conversation_id: 42, skipped_at: 1.day.ago)
+    membership = user.create_membership!(status: "applied", applied_at: Time.current, membership_version: Membership::VERSION_CONVERSATIONAL, outreach_conversation_id: 42, skipped_at: 1.day.ago)
 
-    reply = create_reply(user: user, to_addresses: ["apply@garryslist.org"])
+    reply = create_reply(user: user, to_addresses: ["apply@reply.garryslist.org"])
 
     ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
     result = InboundEmailHandler.new(reply).handle!
@@ -192,9 +192,9 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
     user = users(:regular_user)
     user.membership&.destroy
     user.reload
-    membership = user.create_membership!(status: "applied", applied_at: Time.current)
+    membership = user.create_membership!(status: "applied", applied_at: Time.current, membership_version: Membership::VERSION_CONVERSATIONAL)
 
-    reply = create_reply(user: user, to_addresses: ["apply@garryslist.org"])
+    reply = create_reply(user: user, to_addresses: ["apply@reply.garryslist.org"])
 
     ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
     result = InboundEmailHandler.new(reply).handle!
@@ -210,7 +210,7 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
     user.reload
     membership = user.create_membership!(status: "rejected", activation_source: "admin", outreach_conversation_id: 42)
 
-    reply = create_reply(user: user, to_addresses: ["apply@garryslist.org"])
+    reply = create_reply(user: user, to_addresses: ["apply@reply.garryslist.org"])
 
     ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
     result = InboundEmailHandler.new(reply).handle!
@@ -221,7 +221,7 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
   end
 
   test "apply@ from unknown sender creates cold reply" do
-    reply = create_reply(user: nil, from_email: "stranger@example.com", to_addresses: ["apply@garryslist.org"])
+    reply = create_reply(user: nil, from_email: "stranger@example.com", to_addresses: ["apply@reply.garryslist.org"])
 
     assert_difference "UserEmail.count", 1 do
       result = InboundEmailHandler.new(reply).handle!

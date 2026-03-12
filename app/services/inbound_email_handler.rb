@@ -51,7 +51,7 @@ class InboundEmailHandler
   private
 
   def apply_inbound?
-    Array(@reply.to_addresses).any? { |addr| addr.to_s.match?(/\bapply@garryslist\.org\b/i) }
+    Array(@reply.to_addresses).any? { |addr| addr.to_s.match?(/\bapply@reply\.garryslist\.org\b/i) }
   end
 
   def handle_apply_inbound!
@@ -62,7 +62,10 @@ class InboundEmailHandler
       if membership.outreach_conversation_id.present?
         @reply.update!(conversation_id: membership.outreach_conversation_id)
       else
-        # First apply@ inbound — reply becomes the conversation root
+        # First apply@ inbound — reply becomes the conversation root.
+        # Self-referential conversation_id (@reply.id = conversation_id) because
+        # there's no prior outbound email to reference as thread root. All future
+        # emails/replies in this conversation will share this conversation_id.
         @reply.update!(conversation_id: @reply.id) if @reply.conversation_id.blank?
         membership.update!(outreach_conversation_id: @reply.conversation_id || @reply.id)
         @reply.reload # pick up conversation_id if set via callback

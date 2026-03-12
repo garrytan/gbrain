@@ -226,7 +226,7 @@ class OutreachPromptBuilder
     <<~SECTION
       ## Your Task: Reply to Applicant-Initiated Email
 
-      The applicant emailed in (via apply@garryslist.org or replied). Respond naturally.
+      The applicant emailed in (via apply@reply.garryslist.org or replied). Respond naturally.
 
       **Tone**: Conversational, helpful
       **Length**: 50-150 words.
