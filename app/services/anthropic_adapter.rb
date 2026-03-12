@@ -152,12 +152,16 @@ class AnthropicAdapter
         sleep(delay)
         retry
       else
+        latency_ms = ((Time.current - start_time) * 1000).round
         Rails.logger.error("AnthropicAdapter #{e.class.name.demodulize} after #{effective_max_retries} retries: #{e.message}")
+        track_api_usage(duration_ms: latency_ms, status: "error", error_class: e.class.name)
         Sentry.capture_exception(e)
         raise
       end
     rescue Anthropic::Errors::APIError => e
+      latency_ms = ((Time.current - start_time) * 1000).round
       Rails.logger.error("AnthropicAdapter API error: #{e.class} - #{e.message}")
+      track_api_usage(duration_ms: latency_ms, status: "error", error_class: e.class.name)
       Sentry.capture_exception(e)
       raise
     end
@@ -169,7 +173,16 @@ class AnthropicAdapter
     thinking_blocks = extract_thinking_blocks(response)
     citations = extract_citations(response)
 
+    input_tokens = response.usage&.input_tokens
+    output_tokens = response.usage&.output_tokens
+
     Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, thinking_blocks: #{thinking_blocks.length}, citations: #{citations.length}, stop_reason: #{response.stop_reason}")
+
+    track_api_usage(
+      input_tokens: input_tokens, output_tokens: output_tokens,
+      duration_ms: latency_ms, status: "success",
+      metadata: { stop_reason: response.stop_reason, thinking_enabled: params[:thinking].present? }
+    )
 
     {
       content: content,
@@ -180,8 +193,8 @@ class AnthropicAdapter
       stop_reason: response.stop_reason,
       metadata: {
         model: response.model,
-        input_tokens: response.usage&.input_tokens,
-        output_tokens: response.usage&.output_tokens,
+        input_tokens: input_tokens,
+        output_tokens: output_tokens,
         latency_ms: latency_ms
       }
     }
@@ -281,15 +294,25 @@ class AnthropicAdapter
         sleep(delay)
         retry
       else
+        latency_ms = ((Time.current - start_time) * 1000).round
         Rails.logger.error("AnthropicAdapter stream #{e.class.name.demodulize} after #{STREAM_MAX_RETRIES} retries: #{e.message}")
+        track_api_usage(duration_ms: latency_ms, status: "error", error_class: e.class.name)
         Sentry.capture_exception(e)
         raise
       end
     rescue Anthropic::Errors::APIError => e
+      latency_ms = ((Time.current - start_time) * 1000).round
       Rails.logger.error("AnthropicAdapter stream API error: #{e.class} - #{e.message}")
+      track_api_usage(duration_ms: latency_ms, status: "error", error_class: e.class.name)
       Sentry.capture_exception(e)
       raise
     end
+
+    track_api_usage(
+      input_tokens: metadata[:input_tokens], output_tokens: metadata[:output_tokens],
+      duration_ms: metadata[:latency_ms], status: "success",
+      metadata: { stop_reason: metadata[:stop_reason], thinking_enabled: params[:thinking].present? }
+    )
 
     {
       content: full_content,
@@ -298,6 +321,43 @@ class AnthropicAdapter
       citations: accumulated_citations.presence,
       metadata: metadata
     }
+  end
+
+  def track_api_usage(input_tokens: nil, output_tokens: nil, duration_ms: nil, status: "success", error_class: nil, metadata: {})
+    cost_dollars = if input_tokens && output_tokens
+      self.class.cost_estimate(@model, input_tokens, output_tokens)
+    end
+    cost_cents = cost_dollars ? (cost_dollars * 100) : nil
+
+    ApiUsageLog.track!(
+      service: "anthropic",
+      operation: "chat",
+      model: @model,
+      input_tokens: input_tokens,
+      output_tokens: output_tokens,
+      estimated_cost_cents: cost_cents,
+      duration_ms: duration_ms,
+      status: status,
+      error_class: error_class,
+      caller_class: caller_class_name,
+      correlation_id: Thread.current[:active_job_id],
+      metadata: metadata
+    )
+  rescue => e
+    Rails.logger.warn("AnthropicAdapter track_api_usage failed: #{e.class}: #{e.message}")
+  end
+
+  def caller_class_name
+    # Walk the call stack to find the first non-AnthropicAdapter caller
+    caller_locations(2, 20)&.each do |loc|
+      path = loc.path
+      next if path.include?("anthropic_adapter")
+      next unless path.include?("app/")
+      # Extract class name from path: app/services/foo_service.rb → FooService
+      basename = File.basename(path, ".rb")
+      return basename.camelize
+    end
+    nil
   end
 
   def request_timeout(params)

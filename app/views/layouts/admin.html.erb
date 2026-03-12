@@ -297,7 +297,7 @@
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources content_media news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads blocked_accounts])
             community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments user_map])
-            system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns ip_blocks audit_events captain deliverability email_stats])
+            system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns ip_blocks audit_events captain deliverability email_stats api_costs cron_dashboard])
           %>
           <nav class="mt-2 flex-1 overflow-y-auto">
             <%# ═══ ALWAYS VISIBLE — daily driver items ═══ %>
@@ -623,6 +623,18 @@
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122" />
                   </svg>
                   Email Stats
+                <% end %>
+                <%= link_to admin_api_costs_path, class: "nav-item #{controller_name == 'api_costs' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  API Costs
+                <% end %>
+                <%= link_to admin_cron_dashboard_path, class: "nav-item #{controller_name == 'cron_dashboard' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  Cron Health
                 <% end %>
               </div>
             </div>

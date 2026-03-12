@@ -135,6 +135,18 @@ production:
     queue: low
     schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
 
+  # API usage log flush - flush Redis buffer to PostgreSQL every 5 minutes
+  api_usage_log_flush:
+    class: ApiUsageLogFlushJob
+    queue: default
+    schedule: "*/5 * * * *"
+
+  # Daily cron health report + API cost summary - 8am PT
+  cron_health_report:
+    class: CronHealthReportJob
+    queue: low
+    schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
+
   # Story Finder daily news scan - 6am PT
   # Searches Exa per channel, clusters with Sonnet, scores story pitches.
   # Sends Story Finder digest email to admins if clusters found.

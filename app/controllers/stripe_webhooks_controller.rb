@@ -19,6 +19,7 @@ class StripeWebhooksController < ApplicationController
     rescue JSON::ParserError
       head :bad_request and return
     rescue Stripe::SignatureVerificationError
+      Sentry.capture_message("Stripe webhook signature failed", level: :warning, extra: { ip: request.remote_ip }) if defined?(Sentry)
       head :bad_request and return
     end
 

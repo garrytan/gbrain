@@ -56,6 +56,21 @@ class AdminMailer < ApplicationMailer
     )
   end
 
+  def cron_health_report(report)
+    @report = report
+
+    admins = User.where(admin: true).where.not(email_address: "admin@garryslist.org")
+    return if admins.none?
+
+    subject = if report[:failures_count] > 0
+      "Cron Health: #{report[:failures_count]} failures"
+    else
+      "Cron Health: All Green"
+    end
+
+    mail(to: admins.pluck(:email_address), subject: subject)
+  end
+
   def weekly_knowledge_gaps(gaps, period_start:, period_end:)
     @gaps = gaps
     @period_start = period_start

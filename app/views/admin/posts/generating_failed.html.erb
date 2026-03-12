@@ -31,6 +31,7 @@
             last_error: run ? { error_class: run.error_class, message: run.error_message&.truncate(200) } : nil,
             edit_url: edit_admin_post_path(p), view_url: post_path(p),
             generation_tier: p.generation_tier, versions_url: admin_post_post_versions_path(p),
+            cached_cost_cents: p.cached_cost_cents,
             bookmarked: p.bookmarked_by?(current_user),
             bookmark: p.bookmark_for(current_user)&.then { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601 } }
           }

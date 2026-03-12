@@ -1,0 +1,170 @@
+<% content_for(:title, "Cron Dashboard") %>
+
+<div class="admin-panel p-4 md:p-6">
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold">Cron Dashboard</h1>
+    <p class="text-sm text-muted mt-1"><%= @total_tasks %> recurring tasks configured</p>
+  </div>
+
+  <%# ═══ SUMMARY CARDS ═══ %>
+  <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Total Tasks</div>
+      <div class="stat-value"><%= @total_tasks %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Runs (24h)</div>
+      <div class="stat-value"><%= @runs_24h %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Successes</div>
+      <div class="stat-value stat-value-green"><%= @successes_24h %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Failures</div>
+      <div class="stat-value <%= @failures_24h > 0 ? 'stat-value-red' : '' %>"><%= @failures_24h %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Health</div>
+      <% overdue_count = @recurring_tasks.count { |t| t[:overdue] } %>
+      <div class="stat-value <%= @failures_24h > 0 || overdue_count > 0 ? 'stat-value-red' : 'stat-value-green' %>">
+        <% if @failures_24h == 0 && overdue_count == 0 %>
+          All Green
+        <% else %>
+          <%= [@failures_24h > 0 ? "#{@failures_24h} failed" : nil, overdue_count > 0 ? "#{overdue_count} overdue" : nil].compact.join(", ") %>
+        <% end %>
+      </div>
+    </div>
+  </div>
+
+  <%# ═══ TASK STATUS TABLE ═══ %>
+  <div class="mb-8">
+    <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Task Status</h2>
+    <div class="overflow-x-auto">
+      <table class="admin-table w-full text-sm">
+        <thead>
+          <tr>
+            <th class="text-left">Task</th>
+            <th class="text-left">Schedule</th>
+            <th class="text-left">Last Run</th>
+            <th class="text-center">Status</th>
+            <th class="text-right">Duration</th>
+            <th class="text-left">Next Run</th>
+            <th class="text-left">Error</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @recurring_tasks.sort_by { |t| t[:key].to_s }.each do |task| %>
+            <% last = task[:last_run] %>
+            <tr class="<%= last&.status == 'error' ? 'bg-red-900/20' : task[:overdue] ? 'bg-yellow-900/10' : '' %>">
+              <td class="font-medium"><%= task[:key] %></td>
+              <td class="text-muted whitespace-nowrap"><%= task[:schedule] %></td>
+              <td class="whitespace-nowrap">
+                <% if last %>
+                  <%= last.started_at.strftime("%m/%d %H:%M") %>
+                <% else %>
+                  <span class="text-muted">never</span>
+                <% end %>
+              </td>
+              <td class="text-center">
+                <% if last %>
+                  <% case last.status %>
+                  <% when "success" %>
+                    <span class="text-green-400 text-xs font-medium">OK</span>
+                  <% when "error" %>
+                    <span class="text-red-400 text-xs font-medium">FAIL</span>
+                  <% when "running" %>
+                    <span class="text-blue-400 text-xs font-medium">RUN</span>
+                  <% end %>
+                <% else %>
+                  <span class="text-muted text-xs">-</span>
+                <% end %>
+              </td>
+              <td class="text-right whitespace-nowrap">
+                <% if last&.duration_ms %>
+                  <%= last.duration_ms < 1000 ? "#{last.duration_ms}ms" : "#{(last.duration_ms / 1000.0).round(1)}s" %>
+                <% end %>
+              </td>
+              <td class="whitespace-nowrap">
+                <% if task[:next_run] %>
+                  <%= task[:next_run].strftime("%m/%d %H:%M") %>
+                  <% if task[:overdue] %>
+                    <span class="text-yellow-400 text-xs ml-1">overdue</span>
+                  <% end %>
+                <% else %>
+                  <span class="text-muted">unknown</span>
+                <% end %>
+              </td>
+              <td>
+                <% if last&.error_message.present? %>
+                  <span class="text-red-400 text-xs"><%= last.error_message %></span>
+                <% end %>
+                <% if task[:recent_failures] > 0 && last&.status != "error" %>
+                  <span class="text-yellow-400 text-xs"><%= task[:recent_failures] %> failures in 24h</span>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+          <% if @recurring_tasks.empty? %>
+            <tr><td colspan="7" class="text-muted text-center py-8">No recurring tasks configured</td></tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <%# ═══ RECENT LOG ═══ %>
+  <div>
+    <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Recent Runs (24h)</h2>
+
+    <div class="flex gap-2 mb-3">
+      <%= link_to "All", admin_cron_dashboard_path,
+        class: "btn #{@status_filter.blank? ? 'btn-tab-active' : 'btn-tab'}" %>
+      <% %w[success error running].each do |status| %>
+        <%= link_to status.capitalize, admin_cron_dashboard_path(status: status),
+          class: "btn #{@status_filter == status ? 'btn-tab-active' : 'btn-tab'}" %>
+      <% end %>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="admin-table w-full text-sm">
+        <thead>
+          <tr>
+            <th class="text-left">Time</th>
+            <th class="text-left">Task</th>
+            <th class="text-center">Status</th>
+            <th class="text-right">Duration</th>
+            <th class="text-left">Error</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @recent_logs.each do |log| %>
+            <tr class="<%= log.status == 'error' ? 'bg-red-900/20' : '' %>">
+              <td class="whitespace-nowrap"><%= log.started_at.strftime("%m/%d %H:%M:%S") %></td>
+              <td><%= log.task_key %></td>
+              <td class="text-center">
+                <% case log.status %>
+                <% when "success" %>
+                  <span class="text-green-400 text-xs font-medium">OK</span>
+                <% when "error" %>
+                  <span class="text-red-400 text-xs font-medium">FAIL</span>
+                <% when "running" %>
+                  <span class="text-blue-400 text-xs font-medium">RUN</span>
+                <% end %>
+              </td>
+              <td class="text-right whitespace-nowrap">
+                <% if log.duration_ms %>
+                  <%= log.duration_ms < 1000 ? "#{log.duration_ms}ms" : "#{(log.duration_ms / 1000.0).round(1)}s" %>
+                <% end %>
+              </td>
+              <td><%= log.error_message %></td>
+            </tr>
+          <% end %>
+          <% if @recent_logs.empty? %>
+            <tr><td colspan="5" class="text-muted text-center py-8">No cron runs in the last 24 hours</td></tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

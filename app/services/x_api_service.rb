@@ -146,6 +146,7 @@ class XApiService
   # Handles pagination automatically, yielding batches of tweets
   # Set include_retweets: true to include retweets (reposts)
   def search_user_tweets(username:, start_time: nil, end_time: nil, max_tweets: nil, include_retweets: false)
+    api_start_time = Time.current
     all_tweets = []
     next_token = nil
     batch_count = 0
@@ -212,8 +213,23 @@ class XApiService
       sleep(1)
     end
 
+    duration_ms = ((Time.current - api_start_time) * 1000).round
+    ApiUsageLog.track!(
+      service: "x_api", operation: "search_user_tweets", duration_ms: duration_ms,
+      status: "success", metadata: { account: username, tweets: all_tweets.length, batches: batch_count },
+      correlation_id: Thread.current[:active_job_id]
+    )
+
     log "[XApiService] Completed: #{all_tweets.length} tweets total in #{batch_count} batches"
     all_tweets
+  rescue => e
+    duration_ms = api_start_time ? ((Time.current - api_start_time) * 1000).round : nil
+    ApiUsageLog.track!(
+      service: "x_api", operation: "search_user_tweets", duration_ms: duration_ms,
+      status: "error", error_class: e.class.name,
+      metadata: { account: username, tweets: all_tweets&.length || 0 }
+    )
+    raise
   end
 
   # Fetch recent tweets from a user's timeline (Basic tier, last 7 days only)

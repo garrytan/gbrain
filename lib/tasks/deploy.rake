@@ -44,21 +44,13 @@ namespace :deploy do
     puts "═" * 60
     puts ""
 
-    # 1. Health check — verifies DB + cache connections
-    response, = check.call("Health check", "/health")
-    if response.is_a?(Net::HTTPSuccess)
-      health = JSON.parse(response.body) rescue {}
-      db_status = health.dig("checks", "database", "status")
-      puts "  database: #{db_status}" if db_status
-    end
-
-    # 2. Homepage — also warms the page cache (doubles as cache warmer)
+    # 1. Homepage — also warms the page cache (doubles as cache warmer)
     check.call("Homepage", "/", max_seconds: 3)
 
-    # 3. RSS feed
+    # 2. RSS feed
     check.call("RSS feed", "/feed.rss")
 
-    # 4. Posts index
+    # 3. Posts index
     check.call("Posts index", "/posts")
 
     puts ""

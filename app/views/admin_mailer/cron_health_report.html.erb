@@ -1,0 +1,113 @@
+<h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #2F2C27;">
+  <a href="<%= admin_cron_dashboard_url %>" style="color: #2F2C27; text-decoration: none;">Cron Health Report</a>
+</h2>
+<p style="margin: 0 0 24px; color: #7A7570; font-size: 14px;">
+  <%= @report[:date] %> &mdash;
+  <%= @report[:total_tasks] %> tasks, <%= @report[:total_runs] %> runs,
+  <%= @report[:successes] %> succeeded, <%= @report[:failures_count] %> failed
+  &mdash; <a href="<%= admin_cron_dashboard_url %>" style="color: #7A7570;">View Dashboard</a>
+</p>
+
+<%# ═══ Failures ═══ %>
+<% if @report[:failures].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #842029;">Failures (<%= @report[:failures].size %>)</h3>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Task</th>
+        <th style="padding: 8px 12px; text-align: right; color: #7A7570; font-size: 12px; text-transform: uppercase;">Failures (24h)</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Last Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:failures].each do |task| %>
+        <tr style="border-bottom: 1px solid #E2DFDA; background: #f8d7da;">
+          <td style="padding: 10px 12px; font-size: 13px; font-weight: 600;"><%= task[:key] %></td>
+          <td style="padding: 10px 12px; font-size: 13px; text-align: right; color: #842029;"><%= task[:recent_failures] %></td>
+          <td style="padding: 10px 12px; font-size: 12px; color: #842029;"><%= task[:last_error] %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<%# ═══ Overdue Tasks ═══ %>
+<% if @report[:overdue].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #856404;">Overdue Tasks (<%= @report[:overdue].size %>)</h3>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Task</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Schedule</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Expected</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Last Run</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:overdue].each do |task| %>
+        <tr style="border-bottom: 1px solid #E2DFDA; background: #fff3cd;">
+          <td style="padding: 10px 12px; font-size: 13px; font-weight: 600;"><%= task[:key] %></td>
+          <td style="padding: 10px 12px; font-size: 13px;"><%= task[:schedule] %></td>
+          <td style="padding: 10px 12px; font-size: 13px;"><%= task[:next_run]&.strftime("%m/%d %H:%M") || "unknown" %></td>
+          <td style="padding: 10px 12px; font-size: 13px;"><%= task[:last_run]&.started_at&.strftime("%m/%d %H:%M") || "never" %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<%# ═══ Duration Outliers ═══ %>
+<% if @report[:outliers].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #2F2C27;">Duration Outliers</h3>
+  <p style="margin: 0 0 8px; color: #7A7570; font-size: 12px;">Tasks that ran &gt;2x their 7-day median duration</p>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Task</th>
+        <th style="padding: 8px 12px; text-align: right; color: #7A7570; font-size: 12px; text-transform: uppercase;">Last Duration</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:outliers].each do |task| %>
+        <tr style="border-bottom: 1px solid #E2DFDA;">
+          <td style="padding: 10px 12px; font-size: 13px;"><%= task[:key] %></td>
+          <td style="padding: 10px 12px; font-size: 13px; text-align: right;">
+            <%= task[:last_duration_ms] < 1000 ? "#{task[:last_duration_ms]}ms" : "#{(task[:last_duration_ms] / 1000.0).round(1)}s" %>
+          </td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<%# ═══ API Cost Summary ═══ %>
+<% cost = @report[:cost_summary] %>
+<h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #2F2C27;">API Cost (24h)</h3>
+<p style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #2F2C27;">
+  Total: $<%= cost[:total_dollars] %>
+</p>
+<% if cost[:by_service].any? %>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Service</th>
+        <th style="padding: 8px 12px; text-align: right; color: #7A7570; font-size: 12px; text-transform: uppercase;">Cost</th>
+        <th style="padding: 8px 12px; text-align: right; color: #7A7570; font-size: 12px; text-transform: uppercase;">Calls</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% cost[:by_service].sort_by { |_, v| -v }.each do |service, dollars| %>
+        <tr style="border-bottom: 1px solid #E2DFDA;">
+          <td style="padding: 10px 12px; font-size: 13px;"><%= service %></td>
+          <td style="padding: 10px 12px; font-size: 13px; text-align: right;"><%= dollars > 0 ? "$#{dollars}" : "-" %></td>
+          <td style="padding: 10px 12px; font-size: 13px; text-align: right;"><%= cost[:call_counts][service] || 0 %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<p style="margin: 24px 0 0; color: #7A7570; font-size: 12px;">
+  <a href="<%= admin_cron_dashboard_url %>" style="color: #7A7570;">Cron Dashboard</a> &middot;
+  <a href="<%= admin_api_costs_url %>" style="color: #7A7570;">API Costs</a>
+</p>

@@ -42,14 +42,17 @@ class ApplicationJob < ActiveJob::Base
   end
 
   # Show current job in process title (visible in `ps aux | grep ruby`)
+  # Also stores job_id on Thread.current for ApiUsageLog correlation
   around_perform do |job, block|
     thread_id = Thread.current.object_id
     description = job.proctitle_description
 
+    Thread.current[:active_job_id] = job.job_id
     ApplicationJob.register_active_job(thread_id, description)
     block.call
   ensure
     ApplicationJob.unregister_active_job(thread_id)
+    Thread.current[:active_job_id] = nil
   end
 
   # Override in subclasses to provide model-specific proctitle

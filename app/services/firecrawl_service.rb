@@ -78,6 +78,7 @@ class FirecrawlService
     # Scrape a single URL (1 credit)
     # Raises specific error types for different failure modes
     def scrape(url)
+      start_time = Time.current
       request = Firecrawl::ScrapeRequest.new(api_key: api_key)
 
       options = Firecrawl::ScrapeOptions.build do
@@ -97,7 +98,14 @@ class FirecrawlService
         raise_appropriate_error(url, error_msg, response)
       end
 
+      duration_ms = ((Time.current - start_time) * 1000).round
+      ApiUsageLog.track!(service: "firecrawl", operation: "scrape", duration_ms: duration_ms, status: "success")
+
       normalize_result(response.result, url)
+    rescue => e
+      duration_ms = ((Time.current - start_time) * 1000).round if start_time
+      ApiUsageLog.track!(service: "firecrawl", operation: "scrape", duration_ms: duration_ms, status: "error", error_class: e.class.name)
+      raise
     end
 
     # Classify error and raise appropriate exception type

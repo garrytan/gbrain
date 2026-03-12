@@ -1,0 +1,181 @@
+<% content_for(:title, "API Costs") %>
+
+<div class="admin-panel p-4 md:p-6">
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold">API Costs</h1>
+    <p class="text-sm text-muted mt-1">External API usage and cost tracking across all services</p>
+  </div>
+
+  <%# ═══ SPEND SUMMARY ═══ %>
+  <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Today</div>
+      <div class="stat-value">$<%= number_with_precision(@today_cost.to_f / 100, precision: 2) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">This Week</div>
+      <div class="stat-value">$<%= number_with_precision(@week_cost.to_f / 100, precision: 2) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">This Month</div>
+      <div class="stat-value">$<%= number_with_precision(@month_cost.to_f / 100, precision: 2) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Period Total (<%= @days %>d)</div>
+      <div class="stat-value">$<%= number_with_precision(@period_cost.to_f / 100, precision: 2) %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Buffer Depth</div>
+      <div class="stat-value <%= @buffer_depth > 5000 ? 'stat-value-red' : @buffer_depth > 1000 ? 'stat-value-yellow' : '' %>">
+        <%= number_with_delimiter(@buffer_depth) %>
+      </div>
+    </div>
+  </div>
+
+  <%# ═══ PERIOD FILTER ═══ %>
+  <div class="flex gap-2 mb-6">
+    <% [[7, "7 days"], [30, "30 days"], [90, "90 days"]].each do |days, label| %>
+      <%= link_to label, admin_api_costs_path(days: days),
+        class: "btn #{@days == days ? 'btn-tab-active' : 'btn-tab'}" %>
+    <% end %>
+  </div>
+
+  <% if @period_calls == 0 %>
+    <div class="text-muted text-center py-12">
+      <p class="text-lg mb-2">No API usage data yet</p>
+      <p class="text-sm">API costs will appear here once services start logging via ApiUsageLog.track!</p>
+    </div>
+  <% else %>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+      <%# ═══ DAILY COST BY MODEL ═══ %>
+      <div>
+        <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Daily Cost by Model</h2>
+        <div class="overflow-x-auto">
+          <table class="admin-table w-full text-sm">
+            <thead>
+              <tr>
+                <th class="text-left">Date</th>
+                <% @models.each do |model| %>
+                  <th class="text-right"><%= model %></th>
+                <% end %>
+                <th class="text-right">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @dates.each do |date| %>
+                <% day_total = 0 %>
+                <tr>
+                  <td class="whitespace-nowrap"><%= date.strftime("%m/%d") %></td>
+                  <% @models.each do |model| %>
+                    <% cost = @daily_by_model[[date.to_s, model]]&.to_f || 0 %>
+                    <% day_total += cost %>
+                    <td class="text-right"><%= cost > 0 ? "$#{number_with_precision(cost / 100, precision: 2)}" : "" %></td>
+                  <% end %>
+                  <td class="text-right font-medium"><%= day_total > 0 ? "$#{number_with_precision(day_total / 100, precision: 2)}" : "" %></td>
+                </tr>
+              <% end %>
+              <% if @dates.empty? %>
+                <tr><td colspan="<%= @models.size + 2 %>" class="text-muted text-center py-4">No data</td></tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <%# ═══ DAILY COST BY SERVICE ═══ %>
+      <div>
+        <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Daily Cost by Service</h2>
+        <div class="overflow-x-auto">
+          <table class="admin-table w-full text-sm">
+            <thead>
+              <tr>
+                <th class="text-left">Date</th>
+                <% @services.each do |svc| %>
+                  <th class="text-right"><%= svc %></th>
+                <% end %>
+                <th class="text-right">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @dates.each do |date| %>
+                <% day_total = 0 %>
+                <tr>
+                  <td class="whitespace-nowrap"><%= date.strftime("%m/%d") %></td>
+                  <% @services.each do |svc| %>
+                    <% cost = @daily_by_service[[date.to_s, svc]]&.to_f || 0 %>
+                    <% day_total += cost %>
+                    <td class="text-right"><%= cost > 0 ? "$#{number_with_precision(cost / 100, precision: 2)}" : "" %></td>
+                  <% end %>
+                  <td class="text-right font-medium"><%= day_total > 0 ? "$#{number_with_precision(day_total / 100, precision: 2)}" : "" %></td>
+                </tr>
+              <% end %>
+              <% if @dates.empty? %>
+                <tr><td colspan="<%= @services.size + 2 %>" class="text-muted text-center py-4">No data</td></tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+      <%# ═══ TOP CALLERS ═══ %>
+      <div>
+        <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Top 10 Callers by Cost</h2>
+        <div class="overflow-x-auto">
+          <table class="admin-table w-full text-sm">
+            <thead>
+              <tr>
+                <th class="text-left">Caller</th>
+                <th class="text-right">Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @top_callers.each do |caller_class, cost| %>
+                <tr>
+                  <td><%= caller_class || "(unknown)" %></td>
+                  <td class="text-right">$<%= number_with_precision(cost.to_f / 100, precision: 2) %></td>
+                </tr>
+              <% end %>
+              <% if @top_callers.empty? %>
+                <tr><td colspan="2" class="text-muted text-center py-4">No data</td></tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <%# ═══ ERROR RATES ═══ %>
+      <div>
+        <h2 class="text-base font-semibold mb-3" style="font-family: 'Fraunces', Georgia, serif;">Error Rate by Service</h2>
+        <div class="overflow-x-auto">
+          <table class="admin-table w-full text-sm">
+            <thead>
+              <tr>
+                <th class="text-left">Service</th>
+                <th class="text-right">Total</th>
+                <th class="text-right">Errors</th>
+                <th class="text-right">Rate</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @error_rates.each do |service, stats| %>
+                <tr>
+                  <td><%= service %></td>
+                  <td class="text-right"><%= number_with_delimiter(stats[:total]) %></td>
+                  <td class="text-right <%= stats[:errors] > 0 ? 'text-red-400' : '' %>"><%= stats[:errors] %></td>
+                  <td class="text-right <%= stats[:rate] > 10 ? 'text-red-400' : stats[:rate] > 5 ? 'text-yellow-400' : '' %>">
+                    <%= stats[:rate] %>%
+                  </td>
+                </tr>
+              <% end %>
+              <% if @error_rates.empty? %>
+                <tr><td colspan="4" class="text-muted text-center py-4">No data</td></tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  <% end %>
+</div>

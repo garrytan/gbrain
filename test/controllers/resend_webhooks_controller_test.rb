@@ -1207,4 +1207,27 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
   end
+
+  test "signature verification failure triggers Sentry warning" do
+    Rails.application.credentials.stubs(:dig).with(:resend, :webhook_secret).returns("whsec_test_secret")
+    Rails.application.credentials.stubs(:dig).with(:resend, :staging_webhook_secret).returns(nil)
+    Resend::Webhooks.stubs(:verify).raises(StandardError.new("invalid signature"))
+
+    Sentry.expects(:capture_message).with(
+      "Resend webhook signature failed",
+      has_entries(level: :warning)
+    )
+
+    payload = { type: "email.sent", data: { to: ["test@example.com"] } }
+    post webhooks_resend_path,
+      params: payload.to_json,
+      headers: {
+        "Content-Type" => "application/json",
+        "svix-id" => "msg_test",
+        "svix-timestamp" => Time.current.to_i.to_s,
+        "svix-signature" => "bad_sig"
+      }
+
+    assert_response :bad_request
+  end
 end

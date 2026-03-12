@@ -37,10 +37,20 @@ class GoogleVisionService
   def detect_text(image_data:, image_width:, image_height:)
     raise ApiKeyMissingError, "Google Cloud Vision API key not configured" unless api_key.present?
 
+    start_time = Time.current
     log "[GoogleVisionService].detect_text - #{image_width}x#{image_height}"
 
     response = call_api_with_retry(image_data)
-    parse_response(response, image_width, image_height)
+    result = parse_response(response, image_width, image_height)
+
+    duration_ms = ((Time.current - start_time) * 1000).round
+    ApiUsageLog.track!(service: "vision", operation: "detect_text", duration_ms: duration_ms, status: "success")
+
+    result
+  rescue => e
+    duration_ms = ((Time.current - start_time) * 1000).round if start_time
+    ApiUsageLog.track!(service: "vision", operation: "detect_text", duration_ms: duration_ms, status: "error", error_class: e.class.name)
+    raise
   end
 
   private

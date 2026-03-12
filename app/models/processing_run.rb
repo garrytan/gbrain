@@ -46,6 +46,8 @@ class ProcessingRun < ApplicationRecord
       duration_ms: calculate_duration_ms
     )
     update_outcome_counts!
+    # Invalidate cached cost so flush job recalculates from ApiUsageLogs
+    post&.update_column(:cached_cost_cents, nil) if post_id.present?
   end
 
   def fail!(error:, final_step: nil)
@@ -204,6 +206,22 @@ class ProcessingRun < ApplicationRecord
   def phase_3_duration
     return nil unless phase_3_started_at && phase_3_completed_at
     (phase_3_completed_at - phase_3_started_at).round(1)
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # COST CORRELATION (via ApiUsageLog)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  def api_usage_logs
+    ApiUsageLog.where(correlation_id: job_id)
+  end
+
+  def total_cost_cents
+    api_usage_logs.sum(:estimated_cost_cents)
+  end
+
+  def cost_by_model
+    api_usage_logs.group(:model).sum(:estimated_cost_cents)
   end
 
   private

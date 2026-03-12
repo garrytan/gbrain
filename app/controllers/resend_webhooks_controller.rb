@@ -24,6 +24,7 @@ class ResendWebhooksController < ApplicationController
         )
       rescue => e
         Rails.logger.warn("[ResendWebhook] Signature verification failed: #{e.message}")
+        Sentry.capture_message("Resend webhook signature failed", level: :warning, extra: { ip: request.remote_ip }) if defined?(Sentry)
         head :bad_request and return
       end
     end

@@ -99,6 +99,7 @@ interface Post {
     red: number;
     yellow: number;
   } | null;
+  cached_cost_cents?: number | null;
   bookmarked?: boolean;
   bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
 }
@@ -288,6 +289,11 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className="text-bridge hover:underline">
             {currentPost.title}
           </a>
+          {currentPost.cached_cost_cents != null && currentPost.cached_cost_cents > 0 && (
+            <span className="text-xs text-hills ml-1.5" style={{ fontWeight: 400 }}>
+              ${(currentPost.cached_cost_cents / 100).toFixed(2)}
+            </span>
+          )}
         </div>
         {currentPost.bookmark?.body && (
           <PostItNote body={currentPost.bookmark.body} priority={currentPost.bookmark.priority} />
@@ -682,6 +688,11 @@ function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPo
           <a href={currentPost.edit_url} className="text-bridge hover:underline font-medium text-sm leading-snug">
             {currentPost.title}
           </a>
+          {currentPost.cached_cost_cents != null && currentPost.cached_cost_cents > 0 && (
+            <span className="text-xs text-hills ml-1.5" style={{ fontWeight: 400 }}>
+              ${(currentPost.cached_cost_cents / 100).toFixed(2)}
+            </span>
+          )}
         </div>
         <div className="flex-shrink-0"><StatusBadge post={currentPost} /></div>
       </div>

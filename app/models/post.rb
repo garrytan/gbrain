@@ -265,6 +265,18 @@ class Post < ApplicationRecord
     generation_status == "reingesting"
   end
 
+  # Update cached cost from ApiUsageLog entries correlated to this post's processing runs.
+  # Always writes a value (0 if no logs found) so the nil-scan in flush job self-heals.
+  def update_cached_cost!
+    job_ids = processing_runs.pluck(:job_id).compact
+    cost = if job_ids.any?
+      ApiUsageLog.where(correlation_id: job_ids).sum(:estimated_cost_cents) || 0
+    else
+      0
+    end
+    update_column(:cached_cost_cents, cost)
+  end
+
   # Compute generation tier from processing run metadata.
   # Used by the backfill migration and the ProcessingRunnable hook to update
   # the cached `generation_tier` column. Callers should read the column directly.

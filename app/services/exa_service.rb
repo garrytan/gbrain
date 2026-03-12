@@ -35,6 +35,7 @@ class ExaService
   def search(query:, num_results: 10, category: "news", start_date: nil, contents: nil)
     raise ApiKeyMissingError, "Exa API key not configured" unless api_key.present?
 
+    start_time = Time.current
     log "[ExaService].search - query=#{query.truncate(80)}, num=#{num_results}, category=#{category}"
 
     body = build_request_body(query, num_results, category, start_date, contents)
@@ -42,7 +43,15 @@ class ExaService
 
     results = normalize_results(raw_results)
     log "[ExaService].search - #{results.length} results returned"
+
+    duration_ms = ((Time.current - start_time) * 1000).round
+    ApiUsageLog.track!(service: "exa", operation: "search", duration_ms: duration_ms, status: "success", metadata: { result_count: results.length })
+
     results
+  rescue => e
+    duration_ms = ((Time.current - start_time) * 1000).round if start_time
+    ApiUsageLog.track!(service: "exa", operation: "search", duration_ms: duration_ms, status: "error", error_class: e.class.name)
+    raise
   end
 
   private

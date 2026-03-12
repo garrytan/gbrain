@@ -42,6 +42,7 @@ class MistralOcrService
   def extract_from_url(url)
     raise ApiKeyMissingError, "MISTRAL_API_KEY not configured" unless api_key.present?
 
+    start_time = Time.current
     log "[MistralOcrService].extract - URL: #{url.truncate(60)}"
 
     result = call_ocr_api_with_retry(document_url: url)
@@ -57,7 +58,12 @@ class MistralOcrService
       end
     end
 
+    track_ocr_usage(start_time, result)
+
     result
+  rescue => e
+    track_ocr_error(start_time, e)
+    raise
   end
 
   # Extract text and images from a PDF file path (uploads as base64)
@@ -65,6 +71,7 @@ class MistralOcrService
     raise ApiKeyMissingError, "MISTRAL_API_KEY not configured" unless api_key.present?
     raise UnsupportedFileError, "File not found: #{file_path}" unless File.exist?(file_path)
 
+    start_time = Time.current
     log "[MistralOcrService].extract - file: #{File.basename(file_path)}"
 
     file_size = File.size(file_path)
@@ -86,10 +93,33 @@ class MistralOcrService
       end
     end
 
+    track_ocr_usage(start_time, result)
+
     result
+  rescue => e
+    track_ocr_error(start_time, e)
+    raise
   end
 
   private
+
+  def track_ocr_usage(start_time, result)
+    duration_ms = ((Time.current - start_time) * 1000).round
+    ApiUsageLog.track!(
+      service: "ocr", operation: "extract", model: OCR_MODEL,
+      duration_ms: duration_ms, status: result[:success] ? "success" : "error",
+      correlation_id: Thread.current[:active_job_id],
+      metadata: { pages: result[:pages], images: result[:images]&.count }.compact
+    )
+  end
+
+  def track_ocr_error(start_time, error)
+    duration_ms = start_time ? ((Time.current - start_time) * 1000).round : nil
+    ApiUsageLog.track!(
+      service: "ocr", operation: "extract", model: OCR_MODEL,
+      duration_ms: duration_ms, status: "error", error_class: error.class.name
+    )
+  end
 
   def api_key
     @api_key ||= Rails.application.credentials.dig(:mistral, :api_key) ||

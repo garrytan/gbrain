@@ -74,6 +74,68 @@ class SolidQueueWatchdogTest < ActiveSupport::TestCase
     assert_equal 0, @watchdog.strikes
   end
 
+  # -- Depth metrics reporting --
+
+  test "reports queue depths and buffer depth to Sentry context" do
+    @watchdog.stubs(:ready_count_for).returns(0)
+    SolidQueue::ReadyExecution.stubs(:group).returns(
+      stub(count: { "default" => 5, "high" => 2 })
+    )
+    ApiUsageLog.stubs(:buffer_depth).returns(42)
+
+    Sentry.expects(:set_context).with("queue_health", {
+      depths_by_queue: { "default" => 5, "high" => 2 },
+      api_log_buffer: 42
+    })
+
+    @watchdog.send(:check_health)
+  end
+
+  test "emits Sentry warning when queue depth exceeds 100" do
+    @watchdog.stubs(:ready_count_for).returns(0)
+    SolidQueue::ReadyExecution.stubs(:group).returns(
+      stub(count: { "default" => 150, "high" => 2 })
+    )
+    ApiUsageLog.stubs(:buffer_depth).returns(0)
+
+    Sentry.stubs(:set_context)
+    Sentry.expects(:capture_message).with(
+      "Queue depth warning: default=150",
+      has_entries(level: :warning)
+    )
+
+    @watchdog.send(:check_health)
+  end
+
+  test "emits Sentry warning when buffer depth exceeds 5000" do
+    @watchdog.stubs(:ready_count_for).returns(0)
+    SolidQueue::ReadyExecution.stubs(:group).returns(
+      stub(count: {})
+    )
+    ApiUsageLog.stubs(:buffer_depth).returns(6000)
+
+    Sentry.stubs(:set_context)
+    Sentry.expects(:capture_message).with(
+      "API usage log buffer growing: 6000",
+      has_entries(level: :warning)
+    )
+
+    @watchdog.send(:check_health)
+  end
+
+  test "no Sentry warnings when depths are normal" do
+    @watchdog.stubs(:ready_count_for).returns(0)
+    SolidQueue::ReadyExecution.stubs(:group).returns(
+      stub(count: { "default" => 10 })
+    )
+    ApiUsageLog.stubs(:buffer_depth).returns(100)
+
+    Sentry.stubs(:set_context)
+    Sentry.expects(:capture_message).never
+
+    @watchdog.send(:check_health)
+  end
+
   test "zombie on multiple queues still counts as one strike" do
     @watchdog.stubs(:ready_count_for).with("high").returns(3)
     @watchdog.stubs(:ready_count_for).with("default").returns(5)

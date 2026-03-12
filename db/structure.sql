@@ -207,7 +207,8 @@ CREATE TABLE public.posts (
     draft_reviewer_ids jsonb DEFAULT '[]'::jsonb,
     writing_voice_id bigint,
     writing_context_id bigint,
-    generation_tier character varying
+    generation_tier character varying,
+    cached_cost_cents numeric(10,4) DEFAULT 0.0
 );
 
 
@@ -479,6 +480,50 @@ CREATE SEQUENCE public.admin_audit_events_id_seq
 --
 
 ALTER SEQUENCE public.admin_audit_events_id_seq OWNED BY public.admin_audit_events.id;
+
+
+--
+-- Name: api_usage_logs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.api_usage_logs (
+    id bigint NOT NULL,
+    service character varying NOT NULL,
+    operation character varying NOT NULL,
+    model character varying,
+    input_tokens integer,
+    output_tokens integer,
+    estimated_cost_cents numeric(10,4),
+    duration_ms integer,
+    status character varying DEFAULT 'success'::character varying,
+    error_class character varying,
+    caller_class character varying,
+    correlation_id character varying,
+    user_id bigint,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    recorded_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: api_usage_logs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.api_usage_logs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: api_usage_logs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.api_usage_logs_id_seq OWNED BY public.api_usage_logs.id;
 
 
 --
@@ -4584,6 +4629,13 @@ ALTER TABLE ONLY public.admin_audit_events ALTER COLUMN id SET DEFAULT nextval('
 
 
 --
+-- Name: api_usage_logs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.api_usage_logs ALTER COLUMN id SET DEFAULT nextval('public.api_usage_logs_id_seq'::regclass);
+
+
+--
 -- Name: applicant_screenings id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5337,6 +5389,14 @@ ALTER TABLE ONLY public.active_storage_variant_records
 
 ALTER TABLE ONLY public.admin_audit_events
     ADD CONSTRAINT admin_audit_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: api_usage_logs api_usage_logs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.api_usage_logs
+    ADD CONSTRAINT api_usage_logs_pkey PRIMARY KEY (id);
 
 
 --
@@ -6398,6 +6458,55 @@ CREATE INDEX index_admin_audit_events_on_target_type_and_target_id ON public.adm
 --
 
 CREATE INDEX index_admin_audit_events_on_target_user_id ON public.admin_audit_events USING btree (target_user_id);
+
+
+--
+-- Name: index_api_usage_logs_on_correlation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_api_usage_logs_on_correlation_id ON public.api_usage_logs USING btree (correlation_id) WHERE (correlation_id IS NOT NULL);
+
+
+--
+-- Name: index_api_usage_logs_on_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_api_usage_logs_on_created_at ON public.api_usage_logs USING btree (created_at);
+
+
+--
+-- Name: index_api_usage_logs_on_model_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_api_usage_logs_on_model_and_created_at ON public.api_usage_logs USING btree (model, created_at);
+
+
+--
+-- Name: index_api_usage_logs_on_recorded_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_api_usage_logs_on_recorded_at ON public.api_usage_logs USING btree (recorded_at);
+
+
+--
+-- Name: index_api_usage_logs_on_service_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_api_usage_logs_on_service_and_created_at ON public.api_usage_logs USING btree (service, created_at);
+
+
+--
+-- Name: index_api_usage_logs_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_api_usage_logs_on_user_id ON public.api_usage_logs USING btree (user_id);
+
+
+--
+-- Name: index_api_usage_logs_on_user_id_and_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_api_usage_logs_on_user_id_and_created_at ON public.api_usage_logs USING btree (user_id, created_at);
 
 
 --
@@ -9706,6 +9815,14 @@ ALTER TABLE ONLY public.content_sources
 
 
 --
+-- Name: api_usage_logs fk_rails_56c6fe7079; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.api_usage_logs
+    ADD CONSTRAINT fk_rails_56c6fe7079 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: event_meeting_emails fk_rails_58d1d1b9a4; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10632,6 +10749,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260311120001'),
+('20260311120000'),
 ('20260311020000'),
 ('20260311011449'),
 ('20260310160000'),

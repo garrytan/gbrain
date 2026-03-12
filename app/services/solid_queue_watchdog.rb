@@ -77,10 +77,54 @@ class SolidQueueWatchdog
       end
       @strikes = 0
     end
+
+    report_depth_metrics
   rescue => e
     # If the DB is down, we can't tell if workers are dead. Don't increment strikes.
     log "Error during health check: #{e.class}: #{e.message}"
     Sentry.capture_exception(e) if defined?(Sentry)
+  end
+
+  def report_depth_metrics
+    depths_by_queue = SolidQueue::ReadyExecution.group(:queue_name).count
+    buffer_depth = ApiUsageLog.buffer_depth
+
+    if defined?(Sentry)
+      Sentry.set_context("queue_health", {
+        depths_by_queue: depths_by_queue,
+        api_log_buffer: buffer_depth
+      })
+    end
+
+    @depth_warning_at ||= {}
+
+    depths_by_queue.each do |queue_name, depth|
+      if depth > 100
+        log "Queue depth warning: #{queue_name}=#{depth}"
+        if defined?(Sentry) && (@depth_warning_at[queue_name].nil? || @depth_warning_at[queue_name] < 1.hour.ago)
+          @depth_warning_at[queue_name] = Time.current
+          Sentry.capture_message(
+            "Queue depth warning: #{queue_name}=#{depth}",
+            level: :warning,
+            extra: { queue_name: queue_name, depth: depth, all_depths: depths_by_queue }
+          )
+        end
+      end
+    end
+
+    if buffer_depth > 5000
+      log "API usage log buffer growing: #{buffer_depth}"
+      if defined?(Sentry) && (@depth_warning_at[:api_buffer].nil? || @depth_warning_at[:api_buffer] < 1.hour.ago)
+        @depth_warning_at[:api_buffer] = Time.current
+        Sentry.capture_message(
+          "API usage log buffer growing: #{buffer_depth}",
+          level: :warning,
+          extra: { depth: buffer_depth }
+        )
+      end
+    end
+  rescue => e
+    log "Error reporting depth metrics: #{e.class}: #{e.message}"
   end
 
   def ready_count_for(queue)

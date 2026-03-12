@@ -194,6 +194,8 @@ Rails.application.routes.draw do
       post :clear, on: :member
     end
     resources :audit_events, only: [:index]
+    resources :api_costs, only: [:index]
+    resource :cron_dashboard, only: [:show], controller: "cron_dashboard"
     resources :ip_blocks, only: [:index, :create, :destroy]
     resources :blocked_accounts, only: [:index, :show, :update] do
       collection do

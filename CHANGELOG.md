@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **URL canonicalization alignment** — `normalize_url` output from Instagram, TikTok, and Threads detectors now matches `ContentSource.canonicalize_url` convention (no `www.` prefix, no trailing slashes), preventing duplicate source creation.
 - **TikTok short URL resolution** — `vm.tiktok.com/CODE` short URLs are resolved via HTTP redirect before normalization, enabling deduplication with their canonical long-form equivalents.
 - **Social media no-content guard** — `TweetUrlCrawler.crawl_linked_url` now allows social media sources with no `raw_content` (graceful degradation when oEmbed auth fails) instead of discarding them.
+- **Unified API cost tracking** — Redis-buffered `api_usage_logs` table tracks all external API usage (Anthropic, Firecrawl, Exa, X API, Embedding, Vision, OCR) with per-call cost estimates. Non-blocking writes (~0.1ms) with periodic flush to PostgreSQL every 5 minutes via `ApiUsageLogFlushJob`.
+- **Anthropic cost tracking** — All LLM calls (single + streaming) log input/output tokens, model, cost in cents, and caller class. Error paths tracked too.
+- **External service tracking** — Firecrawl, Exa, Embedding (with OpenAI pricing), Google Vision, Mistral OCR, and X API (batch-level) all wired to `ApiUsageLog.track!`.
+- **ProcessingRun cost correlation** — `#api_usage_logs`, `#total_cost_cents`, `#cost_by_model` methods correlate API costs to processing runs via `correlation_id`.
+- **Admin API cost dashboard** (`/admin/api_costs`) — Daily cost by model, daily cost by service, top 10 callers, error rates, buffer depth, spend summaries (today/week/month).
+- **Cost-per-post badge** — Admin posts list shows `$X.XX` cost badge next to each post title (cached column, updated by flush job).
+- **Admin cron dashboard** (`/admin/cron_dashboard`) — Task status table with schedule, last run, duration, next run, overdue detection. Recent runs log with status filtering.
+- **Daily cron health email** — `CronHealthReportJob` sends daily report with failures, overdue tasks, duration outliers, and API cost summary to admins.
+- **SolidQueueWatchdog depth reporting** — Queue depth and API log buffer depth reported to Sentry context on every health check. Warnings when queue > 100 or buffer > 5000.
+- **Webhook failure alerts** — Stripe and Resend webhook signature verification failures now emit Sentry warnings with IP context.
 
 ## [1.19.3.1] - 2026-03-11
 

@@ -7,11 +7,16 @@ class EmbeddingService
   BASE_RETRY_DELAY = 4       # Increased from 2 for better backoff
   MAX_RETRY_DELAY = 120      # Cap at 2 minutes
 
+  # OpenAI text-embedding-3-large: $0.13 per 1M tokens
+  EMBEDDING_COST_PER_MILLION = 0.13
+
   class << self
     def embed(text)
       return nil if text.blank?
 
+      start_time = Time.current
       truncated = text.truncate(8000)  # OpenAI limit
+      usage = nil
 
       # Try primary key first, then backup
       result = with_retry_and_fallback("embed") do |client|
@@ -22,17 +27,37 @@ class EmbeddingService
             dimensions: DIMENSIONS
           }
         )
+        usage = response["usage"]
         response.dig("data", 0, "embedding")
       end
 
+      duration_ms = ((Time.current - start_time) * 1000).round
+      input_tokens = usage&.dig("total_tokens")
+      cost_cents = input_tokens ? (input_tokens * EMBEDDING_COST_PER_MILLION / 1_000_000.0 * 100) : nil
+      ApiUsageLog.track!(
+        service: "embedding", operation: "embed", model: MODEL,
+        input_tokens: input_tokens, estimated_cost_cents: cost_cents,
+        duration_ms: duration_ms, status: result ? "success" : "error",
+        correlation_id: Thread.current[:active_job_id]
+      )
+
       result
+    rescue => e
+      duration_ms = ((Time.current - start_time) * 1000).round if start_time
+      ApiUsageLog.track!(
+        service: "embedding", operation: "embed", model: MODEL,
+        duration_ms: duration_ms, status: "error", error_class: e.class.name
+      )
+      raise
     end
 
     def embed_batch(texts)
       return [] if texts.blank?
 
+      start_time = Time.current
       # Truncate but preserve blank positions (replace with placeholder to keep indices aligned)
       cleaned_texts = texts.map { |t| s = t.to_s.truncate(8000); s.blank? ? "empty" : s }
+      usage = nil
 
       # Try primary key first, then backup
       result = with_retry_and_fallback("embed_batch") do |client|
@@ -43,14 +68,34 @@ class EmbeddingService
             dimensions: DIMENSIONS
           }
         )
+        usage = response["usage"]
         response["data"].sort_by { |d| d["index"] }.map { |d| d["embedding"] }
       end
+
+      duration_ms = ((Time.current - start_time) * 1000).round
+      input_tokens = usage&.dig("total_tokens")
+      cost_cents = input_tokens ? (input_tokens * EMBEDDING_COST_PER_MILLION / 1_000_000.0 * 100) : nil
+      ApiUsageLog.track!(
+        service: "embedding", operation: "embed_batch", model: MODEL,
+        input_tokens: input_tokens, estimated_cost_cents: cost_cents,
+        duration_ms: duration_ms, status: result.present? ? "success" : "error",
+        metadata: { batch_size: cleaned_texts.size },
+        correlation_id: Thread.current[:active_job_id]
+      )
 
       if result.nil? || result.empty?
         Rails.logger.warn("[EmbeddingService] embed_batch returned #{result.nil? ? 'nil' : 'empty'} for #{cleaned_texts.size} texts — these chunks will have NO embeddings")
       end
 
       result || []
+    rescue => e
+      duration_ms = ((Time.current - start_time) * 1000).round if start_time
+      ApiUsageLog.track!(
+        service: "embedding", operation: "embed_batch", model: MODEL,
+        duration_ms: duration_ms, status: "error", error_class: e.class.name,
+        metadata: { batch_size: cleaned_texts&.size }
+      )
+      raise
     end
 
     private
