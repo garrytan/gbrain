@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.2.0] - 2026-03-12
+
+### Added
+- **ApplicationQueueTool** — new read-only admin chat tool showing membership counts by status, recent applicants with screening scores, and a link to the review queue.
+- **Enhanced LookupUserTool** — expanded from 8 fields to full user context: screening detail (score, flags, recommendation), block list matches, social connections, email engagement stats with bounce detection, application essays, device count, and chat activity.
+- **Admin route knowledge** — replaced 4-entry "Admin Links" section in admin chat system prompt with ~40 curated routes organized by workflow (People, Applications, Content, Email, Events, Elections, Security).
+
+### Fixed
+- **Digest route typo** — admin chat referenced `/admin/digest_runs/{id}` instead of correct `/admin/digests/{id}`.
+
 ## [1.20.1.1] - 2026-03-12
 
 ### Changed
