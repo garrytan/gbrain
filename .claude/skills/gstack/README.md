@@ -6,10 +6,12 @@ Six opinionated workflow skills for [Claude Code](https://docs.anthropic.com/en/
 
 ### Without gstack
 
+- The agent takes your request literally — it never asks if you're building the right thing
+- It will implement exactly what you said, even when the real product is something bigger
 - "Review my PR" gives inconsistent depth every time
 - "Ship this" turns into a long back-and-forth about what to do
-- Browser testing means opening Chrome yourself
-- No structured way to switch between product thinking and engineering rigor
+- The agent can write code but can't see your app — it's half blind
+- You still do QA by hand: open browser, click around, check pages, squint at layouts
 
 ### With gstack
 
@@ -19,13 +21,20 @@ Six opinionated workflow skills for [Claude Code](https://docs.anthropic.com/en/
 | `/plan-eng-review` | Eng manager / tech lead | Lock in architecture, data flow, diagrams, edge cases, and tests. |
 | `/review` | Paranoid staff engineer | Find the bugs that pass CI but blow up in production. Not a style nitpick pass. |
 | `/ship` | Release engineer | Sync main, run tests, push, open PR. For a ready branch, not for deciding what to build. |
-| `/browse` | QA engineer | Navigate pages, test deploys, fill forms, take screenshots. ~100ms per command. |
+| `/browse` | QA engineer | Give the agent eyes. It logs in, clicks through your app, takes screenshots, catches breakage. Full QA pass in 60 seconds. |
 | `/retro` | Engineering manager | Analyze commit history, work patterns, and shipping velocity for the week. |
 
 ## Demo: one feature, five modes
 
+I start almost every feature in plan mode. I describe what I want to build, then use `/plan-ceo-review` to pressure-test whether I am even building the right thing. Only after the product direction is locked do I shift into engineering, review, ship, and test.
+
 ```
-You:   /plan-ceo-review — add seller photo upload to the listing app
+You:   [enter plan mode, describe the feature]
+       I want to add seller photo upload to the listing app. Sellers
+       should be able to upload a photo of their item and we create
+       the listing from it.
+
+You:   /plan-ceo-review
 
 Claude: "Photo upload" is not the feature. The real job is helping sellers
         create listings that actually sell. Here's what the 10-star version
@@ -38,7 +47,7 @@ You:   /plan-eng-review
 Claude: [Architecture diagram, state machine for upload → classify → enrich
         → draft pipeline, async job boundaries, failure modes, test matrix]
 
-You:   (implement the plan)
+You:   [exit plan mode, implement the plan]
 
 You:   /review
 
@@ -295,24 +304,54 @@ I want the plane landed.
 
 This is my **QA engineer mode**.
 
-gstack includes a fast headless browser that Claude controls via CLI. It is a compiled binary that talks to a persistent Chromium daemon — built on [Playwright](https://playwright.dev/) by Microsoft. First call starts the browser (~3s). Every call after that: ~100-200ms. The browser stays running between commands, so cookies, tabs, and localStorage carry over.
+`/browse` is the skill that closes the loop. Before it, the agent could think and code but was still half blind. It had to guess about UI state, auth flows, redirects, console errors, empty states, and broken layouts. Now it can just go look.
 
-I use it for things like manual testing on dev, staging, and prod. For example:
+That is a real step-change. The full cycle becomes: plan, code, run the app, inspect the UI, reproduce the bug, verify the fix, ship. QA stops being "go click around manually" and becomes part of the same agentic loop. It gives the agent eyes. Now it can do the boring, high-context QA work itself: click through the app, catch breakage, verify the fix, and keep going. That feels like having a real operator in the machine.
+
+It is a compiled binary that talks to a persistent Chromium daemon — built on [Playwright](https://playwright.dev/) by Microsoft. First call starts the browser (~3s). Every call after that: ~100-200ms. The browser stays running between commands, so cookies, tabs, and localStorage carry over.
+
+After I push a branch, I tell Claude to go check staging. It does the entire QA pass for me:
 
 ```
-You:   /browse staging.myapp.com and test all the changes in this branch
+You:   /browse staging.myapp.com — log in, test the signup flow, and check
+       every page I changed in this branch
 
-Claude: [22 tool calls — navigates each affected route, checks pages load,
-         inspects console for errors, verifies data renders correctly]
+Claude: [18 tool calls, ~60 seconds]
 
-        All pages load correctly. Summary of what's on staging now:
-        - /admin/api_costs — $0.09 tracked, models + services visible
-        - /admin/cron_dashboard — loads (empty, 0 tasks in staging)
-        - /admin/posts — loads, cached_cost_cents all null/0
-        - API tracking pipeline: Redis → flush → PG — verified end-to-end
+        > browse goto https://staging.myapp.com/signup
+        > browse snapshot -i
+        > browse fill @e2 "test@example.com"
+        > browse fill @e3 "password123"
+        > browse click @e5                    (Submit)
+        > browse screenshot /tmp/signup.png
+        > Read /tmp/signup.png
+
+        Signup works. Redirected to onboarding. Now checking changed pages.
+
+        > browse goto https://staging.myapp.com/dashboard
+        > browse screenshot /tmp/dashboard.png
+        > Read /tmp/dashboard.png
+        > browse console
+
+        Dashboard loads. No console errors. Charts render with sample data.
+
+        > browse goto https://staging.myapp.com/settings/billing
+        > browse screenshot /tmp/billing.png
+        > Read /tmp/billing.png
+
+        Billing page loads. Plan selector shows Free/Pro/Enterprise.
+        Stripe elements render correctly.
+
+        > browse goto https://staging.myapp.com/api/health
+        > browse text
+
+        API health endpoint returns {"status":"ok","version":"2.4.1"}.
+
+        All 4 pages load correctly. No console errors. No broken layouts.
+        Signup → onboarding → dashboard flow works end to end.
 ```
 
-That used to be a manual QA pass. Now it takes a couple minutes and I don't have to open a browser.
+18 tool calls, about a minute. It signed up a test user, navigated every page I changed, took screenshots, read them, checked the console for errors, and verified the API. That is a full QA pass. I did not open a browser.
 
 It works for reading documentation, verifying deployments, filling out forms, taking screenshots, comparing pages across environments, and anything else where Claude needs eyes on a live URL.
 
