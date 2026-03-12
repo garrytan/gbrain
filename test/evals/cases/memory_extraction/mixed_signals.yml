@@ -1,0 +1,16 @@
+name: mixed_signals
+description: >
+  Tests that a reply with both hostile tone AND substantive content
+  produces both behavior and issue/personal category memories.
+
+text: "This is bullshit. The city council is completely corrupt. I've been organizing protests against the new development on Market Street for months. They don't give a damn about residents."
+context: "outreach reply"
+sender_name: "Alex Rivera"
+
+expectations:
+  - type: has_category
+    value: "behavior"
+  - type: has_category
+    value: "issue"
+  - type: min_memories
+    value: 2

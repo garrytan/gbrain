@@ -1,0 +1,17 @@
+name: minimal_reply
+description: >
+  Short, vague reply with little extractable information.
+  Should extract at most 1-2 fields and not hallucinate.
+
+thread:
+  - type: outbound
+    body: "Hi Alex! What civic issues matter to you in the Bay Area?"
+    step: step_1
+  - type: inbound
+    body: "Housing mostly. I live in SF."
+
+expectations:
+  - type: has_field
+    field: location
+  - type: max_fields_filled
+    value: 4
