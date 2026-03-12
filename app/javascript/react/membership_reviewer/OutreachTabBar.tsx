@@ -262,77 +262,60 @@ export function suggestActiveTab(tabs: TabDefinition[]): TabKey {
   return tabs[0]?.key || 'new';
 }
 
+/**
+ * Derive a summary badge for the Conversation tab from the full tab state array.
+ * Shows the most important state: draft ready > generating > N sent > awaiting reply > new.
+ */
+export function deriveConversationState(tabs: TabDefinition[]): { label: string; color: string } {
+  const emailTabs = tabs.filter(t => t.key !== 'new' && t.key !== 'next' && t.key !== 'decision');
+  const hasDraft = emailTabs.some(t => t.state === 'has_draft');
+  const isGenerating = emailTabs.some(t => t.state === 'generating');
+  const hasReply = emailTabs.some(t => t.state === 'has_reply');
+  const sentCount = emailTabs.filter(t => t.state === 'waiting' || t.state === 'sent').length;
+  const totalSent = emailTabs.filter(t => ['waiting', 'sent', 'has_reply'].includes(t.state)).length;
+
+  if (hasDraft) return { label: 'Draft ready', color: 'text-blue-600' };
+  if (isGenerating) return { label: 'Generating...', color: 'text-amber-600' };
+  if (hasReply) return { label: 'Reply received', color: 'text-orange-600' };
+  if (sentCount > 0) return { label: `${totalSent} sent`, color: 'text-gray-500' };
+  return { label: '', color: 'text-gray-400' };
+}
+
 interface OutreachTabBarProps {
   tabs: TabDefinition[];
   activeTab: TabKey;
   onTabChange: (tab: TabKey) => void;
 }
 
-const QUALITY_COLORS: Record<string, string> = {
-  good: 'bg-emerald-500',
-  fair: 'bg-amber-500',
-  thin: 'bg-red-500',
-};
-
-function TabIndicator({ state, replyQuality }: { state: TabState; replyQuality: ReplyQuality }) {
-  switch (state) {
-    case 'has_draft':
-      return <span className="w-1.5 h-1.5 rounded-full bg-blue-500 inline-block" />;
-    case 'generating':
-      return <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse inline-block" />;
-    case 'sent':
-      return <span className="text-emerald-600 text-[11px]">{'\u2713'}</span>;
-    case 'waiting':
-      return <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse inline-block" />;
-    case 'has_reply':
-      return (
-        <span className="flex items-center gap-0.5">
-          <span className="w-1.5 h-1.5 rounded-full bg-orange-500 inline-block" />
-          {replyQuality && (
-            <span className={`w-1 h-1 rounded-full ${QUALITY_COLORS[replyQuality]} inline-block`} />
-          )}
-        </span>
-      );
-    default:
-      return null;
-  }
-}
-
 export function OutreachTabBar({ tabs, activeTab, onTabChange }: OutreachTabBarProps) {
+  const conversationState = deriveConversationState(tabs);
+
+  const renderTab = (key: TabKey, label: string, badge?: { label: string; color: string }) => {
+    const isActive = key === activeTab;
+    return (
+      <button
+        key={key}
+        onClick={() => onTabChange(key)}
+        className={[
+          'px-3 py-2 text-[13px] font-medium border-b-2 transition-colors flex items-center gap-1.5',
+          'bg-transparent border-0 border-b-2',
+          isActive
+            ? 'text-slate-700 border-b-slate-700'
+            : 'text-gray-500 border-b-transparent cursor-pointer hover:text-gray-700',
+        ].join(' ')}
+      >
+        {label}
+        {badge && badge.label && (
+          <span className={`text-[11px] font-medium ${badge.color}`}>{badge.label}</span>
+        )}
+      </button>
+    );
+  };
+
   return (
     <div className="flex border-b border-[var(--fog-dark,#d1d5db)] bg-white px-2 shrink-0">
-      {tabs.map((tab, idx) => {
-        const isActive = tab.key === activeTab;
-        const isDisabled = tab.state === 'disabled';
-        // Show keyboard shortcut hint (1-indexed)
-        const shortcutNum = idx + 1;
-
-        return (
-          <button
-            key={tab.key}
-            onClick={() => !isDisabled && onTabChange(tab.key)}
-            disabled={isDisabled}
-            className={[
-              'px-3 py-2 text-[13px] font-medium border-b-2 transition-colors relative flex items-center gap-1.5',
-              'bg-transparent border-0 border-b-2',
-              isActive
-                ? 'text-slate-700 border-b-slate-700'
-                : isDisabled
-                  ? 'text-gray-300 border-b-transparent cursor-default'
-                  : 'text-gray-500 border-b-transparent cursor-pointer hover:text-gray-700',
-            ].join(' ')}
-            title={`${tab.label} (${shortcutNum})`}
-          >
-            {tab.label}
-            <TabIndicator state={isDisabled ? 'disabled' : tab.state} replyQuality={tab.replyQuality} />
-            {tab.scoreDelta !== null && tab.scoreDelta !== 0 && (
-              <span className={`text-[10px] font-semibold ${tab.scoreDelta > 0 ? 'text-emerald-600' : 'text-red-500'}`}>
-                {tab.scoreDelta > 0 ? '+' : ''}{tab.scoreDelta}
-              </span>
-            )}
-          </button>
-        );
-      })}
+      {renderTab('conversation', 'Conversation', conversationState)}
+      {renderTab('decision', 'Decision')}
     </div>
   );
 }

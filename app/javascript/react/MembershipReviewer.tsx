@@ -9,12 +9,12 @@ import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import { UserContextPanel } from './shared/UserContextPanel';
 import { useInFlightActions } from './shared/useInFlightActions';
-import { OutreachTabBar, deriveTabStates, suggestActiveTab, getNextStep } from './membership_reviewer/OutreachTabBar';
+import { OutreachTabBar, deriveTabStates, suggestActiveTab } from './membership_reviewer/OutreachTabBar';
 import type { TabKey } from './membership_reviewer/OutreachTabBar';
 import { OutreachResponsePane } from './membership_reviewer/OutreachResponsePane';
+import { ConversationView } from './membership_reviewer/ConversationView';
 import type { OutreachDraftByStep } from './membership_reviewer/OutreachTypes';
-import { findTriggeringReply, hasReplyAfterStep } from './membership_reviewer/OutreachTypes';
-import type { WelcomeEmail, MembershipData, ListItem, ListResponse, MembershipReviewerProps } from './membership_reviewer/ReviewerTypes';
+import type { MembershipData, ListItem, ListResponse, MembershipReviewerProps } from './membership_reviewer/ReviewerTypes';
 import { StatusPane } from './membership_reviewer/StatusPane';
 import { WelcomeEmailEditor } from './membership_reviewer/WelcomeEmailEditor';
 import { WelcomeEmailPreview, bodyToPreviewHtml } from './membership_reviewer/WelcomeEmailPreview';
@@ -122,54 +122,6 @@ function ToneBadge({ tone }: { tone?: string | null }) {
   );
 }
 
-/** Dev-only: simulate a reply to the last sent outreach email. Rendered below the sent email in the editor area. */
-function SimulateReplySection({ onSimulateReply, loadingAction }: { onSimulateReply: (body: string) => void; loadingAction: string | null }) {
-  const [showForm, setShowForm] = useState(false);
-  const [body, setBody] = useState('');
-
-  return (
-    <div className="mt-3 pt-3 border-t border-gray-200">
-      {!showForm ? (
-        <button
-          onClick={() => { setShowForm(true); setBody(''); }}
-          disabled={loadingAction === 'simulate_reply'}
-          className="px-2.5 py-1 text-xs border border-dashed border-orange-300 rounded bg-orange-50 text-orange-600 cursor-pointer"
-        >
-          {loadingAction === 'simulate_reply' ? 'Simulating...' : 'Simulate Reply'}
-        </button>
-      ) : (
-        <div className="p-2 border border-dashed border-orange-300 rounded bg-orange-50/50">
-          <textarea
-            value={body}
-            onChange={e => setBody(e.target.value)}
-            placeholder="Type a simulated reply from the applicant..."
-            className="w-full p-2 border border-orange-200 rounded text-sm bg-white resize-none min-h-[80px]"
-          />
-          <div className="flex gap-1.5 mt-1.5">
-            <button
-              onClick={() => {
-                onSimulateReply(body || 'Thanks for reaching out! This is a simulated reply.');
-                setShowForm(false);
-                setBody('');
-              }}
-              disabled={loadingAction === 'simulate_reply'}
-              className="px-2.5 py-1 text-xs rounded border-0 bg-orange-500 text-white font-medium cursor-pointer"
-            >
-              Send Simulated Reply
-            </button>
-            <button
-              onClick={() => { setShowForm(false); setBody(''); }}
-              className="px-2.5 py-1 text-xs rounded border border-gray-300 bg-white text-gray-500 cursor-pointer"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // Sub-components extracted to membership_reviewer/
 
 // ─── Main Component ─────────────────────────────────────────────
@@ -236,13 +188,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveAbortRef = useRef<AbortController | null>(null);
-  const [showCorrections, setShowCorrections] = useState(false);
   // Post-simulate-reply polling: polls for async job results (extracted_profile_data, memories, score_history)
   const simulatePollRef = useRef<number | null>(null);
   const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string; screening: string } | null>(null);
 
-  // v2 outreach tab state
-  const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('new');
+  // v2 outreach tab state: 'conversation' or 'decision'
+  const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('conversation');
 
   // Debounced search (300ms) — triggers server re-fetch
   useEffect(() => {
@@ -360,40 +311,17 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     );
   }, [isV2, current?.outreach?.drafts, current?.outreach?.conversation_thread, current?.outreach?.score_history]);
 
-  // Derive the outreach step for the active tab from tab definitions
+  // Derive the active outreach step from suggestActiveTab (not the displayed tab key)
+  const suggestedTabKey = useMemo(() => suggestActiveTab(outreachTabs), [outreachTabs]);
+  const suggestedTab = useMemo(() => outreachTabs.find(t => t.key === suggestedTabKey), [outreachTabs, suggestedTabKey]);
   const activeOutreachStep: string | null = useMemo(() => {
     if (activeOutreachTab === 'decision') return null;
-    const tab = outreachTabs.find(t => t.key === activeOutreachTab);
-    return tab?.generatesStep || null;
-  }, [activeOutreachTab, outreachTabs]);
+    return suggestedTab?.generatesStep || 'step_1';
+  }, [activeOutreachTab, suggestedTab]);
   const activeOutreachDraft: OutreachDraftByStep | null = useMemo(() => {
     if (!isV2 || !current?.outreach || activeOutreachTab === 'decision') return null;
     return current.outreach.drafts?.find(d => d.step === activeOutreachStep) || null;
   }, [isV2, current?.outreach?.drafts, activeOutreachStep, activeOutreachTab]);
-
-  // Virtual WelcomeEmail from outreach draft (so WelcomeEmailEditor can be reused)
-  const virtualWelcomeEmail: WelcomeEmail | null = useMemo(() => {
-    if (!activeOutreachDraft) return null;
-    return {
-      id: activeOutreachDraft.id,
-      status: activeOutreachDraft.status,
-      subject: activeOutreachDraft.subject,
-      body: activeOutreachDraft.body,
-      generated_subject: activeOutreachDraft.generated_subject,
-      generated_body: activeOutreachDraft.generated_body,
-      final_subject: activeOutreachDraft.final_subject,
-      final_body: activeOutreachDraft.final_body,
-      edited: false,
-      diff: null,
-      generated_at: null,
-      approved_at: null,
-      sent_at: activeOutreachDraft.sent_at,
-      error_message: null,
-      sent_message_id: null,
-      retry_count: 0,
-      delivery_events: [],
-    };
-  }, [activeOutreachDraft]);
 
   // Use server-side counts for batch action buttons and display
   const approvedCount = counts.queued || 0;
@@ -425,29 +353,19 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   // Sync edit state when current applicant changes
   useEffect(() => {
     if (isV2) {
-      // For v2, auto-select tab and populate editor from outreach draft
+      // For v2: derive active step via suggestActiveTab, always show 'conversation' tab
       if (outreachTabs.length > 0) {
+        setActiveOutreachTab('conversation');
         const suggested = suggestActiveTab(outreachTabs);
-        setActiveOutreachTab(suggested);
-        if (suggested === 'decision') {
-          if (current?.welcome_email) {
-            setEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
-            setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
-          } else {
-            setEditSubject('');
-            setEditBody('');
-          }
+        const suggestedTab = outreachTabs.find(t => t.key === suggested);
+        const step = suggestedTab?.generatesStep || null;
+        const draft = step ? current?.outreach?.drafts?.find(d => d.step === step) : null;
+        if (draft) {
+          setEditSubject(draft.final_subject || draft.generated_subject || '');
+          setEditBody(draft.final_body || draft.generated_body || '');
         } else {
-          const suggestedTab = outreachTabs.find(t => t.key === suggested);
-          const step = suggestedTab?.generatesStep || null;
-          const draft = step ? current?.outreach?.drafts?.find(d => d.step === step) : null;
-          if (draft) {
-            setEditSubject(draft.final_subject || draft.generated_subject || '');
-            setEditBody(draft.final_body || draft.generated_body || '');
-          } else {
-            setEditSubject('');
-            setEditBody('');
-          }
+          setEditSubject('');
+          setEditBody('');
         }
       }
     } else {
@@ -480,8 +398,10 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         setEditBody('');
       }
     } else {
-      const tabDef = outreachTabs.find(t => t.key === tab);
-      const step = tabDef?.generatesStep || null;
+      // 'conversation' tab — derive step from suggestActiveTab
+      const suggested = suggestActiveTab(outreachTabs);
+      const sugTab = outreachTabs.find(t => t.key === suggested);
+      const step = sugTab?.generatesStep || null;
       const draft = step ? current?.outreach?.drafts?.find(d => d.step === step) : null;
       if (draft) {
         setEditSubject(draft.final_subject || draft.generated_subject || '');
@@ -1136,10 +1056,6 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject });
   handlersRef.current = { handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject };
 
-  // Build dynamic tab keys for keyboard shortcut mapping
-  const tabKeysRef = useRef<TabKey[]>([]);
-  tabKeysRef.current = outreachTabs.map(t => t.key);
-
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
@@ -1152,16 +1068,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       const isNavKey = ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key);
       if (!isNavKey && (loadingAction || (current && isInFlight(current.id)))) return;
 
-      // v2 dynamic tab switching: 1-9
-      if (isV2 && e.key >= '1' && e.key <= '9') {
-        e.preventDefault();
-        const idx = parseInt(e.key) - 1;
-        const tabKeys = tabKeysRef.current;
-        if (idx < tabKeys.length) handlersRef.current.handleOutreachTabChange(tabKeys[idx]);
-        return;
-      }
-
-      // v2: g to generate outreach for current tab
+      // v2: g to generate outreach
       if (isV2 && e.key === 'g' && activeOutreachTab !== 'decision') {
         e.preventDefault();
         handlersRef.current.handleGenerateOutreach();
@@ -1179,13 +1086,6 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       if (isV2 && e.key === 'd') {
         e.preventDefault();
         handlersRef.current.handleOutreachTabChange('decision');
-        return;
-      }
-
-      // v2: c to open corrections textarea
-      if (isV2 && e.key === 'c' && activeOutreachTab !== 'decision') {
-        e.preventDefault();
-        setShowCorrections(true);
         return;
       }
 
@@ -1390,18 +1290,16 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                     onTabChange={handleOutreachTabChange}
                   />
 
-                  {/* v2: Response pane (application snapshot / triggering reply / decision summary) */}
-                  <OutreachResponsePane
-                    activeTab={activeOutreachTab}
-                    tabState={outreachTabs.find(t => t.key === activeOutreachTab)?.state || 'available'}
-                    membership={current}
-                    thread={current.outreach?.conversation_thread || []}
-                    scoreHistory={current.outreach?.score_history || null}
-                  />
-
                   {activeOutreachTab === 'decision' ? (
                     <>
-                      {/* Decision tab: same as v1 (status pane + welcome editor + review action bar) */}
+                      {/* Decision tab: response pane + status + welcome editor + review action bar */}
+                      <OutreachResponsePane
+                        activeTab="decision"
+                        tabState="available"
+                        membership={current}
+                        thread={current.outreach?.conversation_thread || []}
+                        scoreHistory={current.outreach?.score_history || null}
+                      />
                       <StatusPane welcomeEmail={current.welcome_email} membership={current} />
 
                       <div className="flex-1 flex overflow-hidden relative">
@@ -1469,166 +1367,32 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                       />
                     </>
                   ) : (
-                    <>
-                      {/* Step tabs: outreach draft editor + step action bar */}
-                      <div className="flex-1 flex overflow-hidden relative">
-                        <div className={`flex-1 flex flex-col overflow-hidden min-w-0${!isMobile ? ' border-r border-gray-300' : ''}`}>
-                          {!isMobile && (
-                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0 flex items-center gap-2">
-                              {activeOutreachStep ? activeOutreachStep.replace('_', ' ') : 'Draft'}
-                              {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) && (
-                                <span className="text-[11px] bg-gray-200 text-gray-500 px-1.5 py-px rounded font-medium">Sent</span>
-                              )}
-                            </div>
-                          )}
-                          {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) ? (
-                            <div className="p-3 overflow-y-auto flex-1">
-                              <div className="opacity-60">
-                                <div>
-                                  <label className="text-xs text-gray-400 block mb-0.5">Subject</label>
-                                  <div className="w-full px-2 py-1.5 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500">
-                                    {activeOutreachDraft.final_subject || activeOutreachDraft.generated_subject || '(no subject)'}
-                                  </div>
-                                </div>
-                                <div className="mt-2">
-                                  <label className="text-xs text-gray-400 block mb-0.5">Body</label>
-                                  <div className="w-full p-2 border border-gray-200 rounded text-sm bg-gray-50 text-gray-500 whitespace-pre-wrap leading-normal min-h-[200px]">
-                                    {activeOutreachDraft.final_body || activeOutreachDraft.generated_body || '(no body)'}
-                                  </div>
-                                </div>
-                              </div>
-                              {/* Simulate Reply: below sent email, shown when dev + no reply yet */}
-                              {(window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
-                                activeOutreachStep &&
-                                !hasReplyAfterStep(current.outreach?.conversation_thread || [], activeOutreachStep) && (
-                                <SimulateReplySection
-                                  onSimulateReply={handleSimulateReply}
-                                  loadingAction={loadingAction}
-                                />
-                              )}
-                            </div>
-                          ) : (
-                            <WelcomeEmailEditor
-                              welcomeEmail={virtualWelcomeEmail}
-                              onRegenerate={handleGenerateOutreach}
-                              loadingAction={loadingAction}
-                              editSubject={editSubject}
-                              editBody={editBody}
-                              onEditSubject={setEditSubject}
-                              onEditBody={setEditBody}
-                              onResetEdits={() => {
-                                if (activeOutreachDraft) {
-                                  setEditSubject(activeOutreachDraft.generated_subject || '');
-                                  setEditBody(activeOutreachDraft.generated_body || '');
-                                }
-                              }}
-                              autosaveStatus={autosaveStatus}
-                              showCorrections={showCorrections}
-                              onCorrectionsToggle={setShowCorrections}
-                            />
-                          )}
-                        </div>
-                        {!isMobile && (
-                          <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
-                              Preview
-                            </div>
-                            {/* Triggering reply context above the email preview */}
-                            {activeOutreachStep && (() => {
-                              const reply = findTriggeringReply(current.outreach?.conversation_thread || [], activeOutreachStep);
-                              if (!reply) return null;
-                              return (
-                                <div className="px-3 py-2 bg-blue-50 border-b border-blue-100">
-                                  <div className="text-xs text-gray-500 mb-1">Reply from {current.user.name || current.user.email}</div>
-                                  <div className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">
-                                    {reply.body || '(no content)'}
-                                  </div>
-                                </div>
-                              );
-                            })()}
-                            {activeOutreachDraft && ['sent', 'approved', 'sending'].includes(activeOutreachDraft.status) ? (
-                              <WelcomeEmailPreview
-                                editSubject={activeOutreachDraft.final_subject || activeOutreachDraft.generated_subject || ''}
-                                editBody={activeOutreachDraft.final_body || activeOutreachDraft.generated_body || ''}
-                              />
-                            ) : activeOutreachDraft && activeOutreachDraft.status === 'generated' ? (
-                              <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
-                            ) : (
-                              <div className="p-6 text-center text-gray-400 text-sm">
-                                {activeOutreachDraft ? 'Generating...' : 'No draft yet'}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Step action bar */}
-                      <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
-                        {current?.status === 'rejected' ? (
-                          <button
-                            onClick={handleUnreject}
-                            disabled={!!loadingAction}
-                            className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-                          >
-                            {loadingAction === 'unreject' ? 'Unrejecting...' : 'Unreject'}
-                          </button>
-                        ) : (
-                          <>
-                            {/* Generate (if no draft) */}
-                            {!activeOutreachDraft && (
-                              <button
-                                onClick={handleGenerateOutreach}
-                                disabled={!!loadingAction}
-                                className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 font-medium text-white bg-blue-600 ${loadingAction ? 'cursor-default opacity-60' : 'cursor-pointer'}`}
-                              >
-                                {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${activeOutreachStep?.replace('_', ' ') || ''}`}
-                              </button>
-                            )}
-
-                            {/* Send Now (if draft ready) */}
-                            {activeOutreachDraft?.status === 'generated' && (
-                              <button
-                                onClick={handleSendOutreach}
-                                disabled={!!loadingAction}
-                                className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 font-medium text-white bg-emerald-600 ${loadingAction ? 'cursor-default opacity-60' : 'cursor-pointer'}`}
-                              >
-                                {loadingAction === 'send_outreach' ? 'Sending...' : 'Send Now'}
-                              </button>
-                            )}
-
-                            {/* Regenerate (if draft exists) */}
-                            {activeOutreachDraft && activeOutreachDraft.status !== 'sent' && activeOutreachDraft.status !== 'sending' && (
-                              <button
-                                onClick={handleGenerateOutreach}
-                                disabled={!!loadingAction}
-                                className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-                              >
-                                {loadingAction === 'generate_outreach' ? 'Regenerating...' : 'Regenerate'}
-                              </button>
-                            )}
-
-                            {/* Skip */}
-                            <button
-                              onClick={handleSkipOrUnskip}
-                              disabled={(!canSkip && !canUnskip) || !!loadingAction}
-                              className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} border border-gray-300 rounded bg-white font-medium`}
-                              style={{ cursor: (!canSkip && !canUnskip) || loadingAction ? 'default' : 'pointer', opacity: (!canSkip && !canUnskip) ? 0.4 : 1 }}
-                            >
-                              {current?.skipped_at ? `${isMobile ? '' : '[x] '}Unskip` : `${isMobile ? '' : '[x] '}Skip`}
-                            </button>
-
-                            {/* Reject */}
-                            <button
-                              onClick={handleReject}
-                              disabled={!!loadingAction}
-                              className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} border-0 rounded bg-red-600 text-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-                            >
-                              Reject
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </>
+                    <ConversationView
+                      membership={current}
+                      thread={current.outreach?.conversation_thread || []}
+                      scoreHistory={current.outreach?.score_history || null}
+                      drafts={current.outreach?.drafts || []}
+                      activeOutreachStep={activeOutreachStep}
+                      activeTabState={suggestedTab?.state || 'available'}
+                      editSubject={editSubject}
+                      editBody={editBody}
+                      onEditSubject={setEditSubject}
+                      onEditBody={setEditBody}
+                      autosaveStatus={autosaveStatus}
+                      onGenerateOutreach={handleGenerateOutreach}
+                      onSendOutreach={handleSendOutreach}
+                      onSimulateReply={handleSimulateReply}
+                      onSkipOrUnskip={handleSkipOrUnskip}
+                      onReject={handleReject}
+                      onUnreject={handleUnreject}
+                      onSwitchToDecision={() => handleOutreachTabChange('decision')}
+                      loadingAction={loadingAction}
+                      isMobile={isMobile}
+                      canSkip={canSkip}
+                      canUnskip={canUnskip}
+                      isRejected={current?.status === 'rejected'}
+                      activeOutreachDraft={activeOutreachDraft}
+                    />
                   )}
                 </>
               ) : (
