@@ -187,6 +187,9 @@ Rails.application.routes.draw do
     end
   end
 
+  # Dev-only email preview (no auth, used by OPEN_EMAILS=1)
+  get "dev/email/:id", to: "dev_email#show", as: :dev_email_preview, constraints: ->(_) { Rails.env.local? }
+
   # Admin panel
   namespace :admin do
     root "dashboard#index"

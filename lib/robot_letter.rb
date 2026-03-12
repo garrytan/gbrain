@@ -64,9 +64,7 @@ module RobotLetter
 
       Rails.logger.info("[RobotLetter] Stored outbound #{id} → #{Array(params[:to]).join(", ")} | #{params[:subject]}")
 
-      if ENV["OPEN_EMAILS"] == "1" && email_data[:html].present?
-        open_in_browser(email_data)
-      end
+      open_in_browser(id) if ENV["OPEN_EMAILS"] == "1"
 
       { id: id }
     end
@@ -201,10 +199,10 @@ module RobotLetter
       end
     end
 
-    def open_in_browser(email_data)
-      html_path = Rails.root.join("tmp/robot_letter/preview.html")
-      File.write(html_path, email_data[:html])
-      system("open", html_path.to_s)
+    def open_in_browser(id)
+      port = dev_port
+      url = "http://localhost:#{port}/dev/email/#{id}"
+      system("open", url)
     rescue => e
       Rails.logger.warn("[RobotLetter] Could not open browser: #{e.message}")
     end
