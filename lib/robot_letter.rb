@@ -64,7 +64,7 @@ module RobotLetter
 
       Rails.logger.info("[RobotLetter] Stored outbound #{id} → #{Array(params[:to]).join(", ")} | #{params[:subject]}")
 
-      open_in_browser(id) if ENV["OPEN_EMAILS"] == "1"
+      open_in_browser(id) unless ENV["OPEN_EMAILS"] == "0" || Rails.env.test?
 
       { id: id }
     end
