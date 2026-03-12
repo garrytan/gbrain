@@ -348,16 +348,21 @@ class AnthropicAdapter
   end
 
   def caller_class_name
-    # Walk the call stack to find the first non-AnthropicAdapter caller
-    caller_locations(2, 20)&.each do |loc|
-      path = loc.path
-      next if path.include?("anthropic_adapter")
-      next unless path.include?("app/")
-      # Extract class name from path: app/services/foo_service.rb → FooService
-      basename = File.basename(path, ".rb")
-      return basename.camelize
+    return @caller_class_name if defined?(@caller_class_name)
+
+    # Walk the call stack once and cache — avoids repeated 20-frame allocation
+    @caller_class_name = begin
+      result = nil
+      caller_locations(2, 20)&.each do |loc|
+        path = loc.path
+        next if path.include?("anthropic_adapter")
+        next unless path.include?("app/")
+        # Extract class name from path: app/services/foo_service.rb → FooService
+        result = File.basename(path, ".rb").camelize
+        break
+      end
+      result
     end
-    nil
   end
 
   def request_timeout(params)

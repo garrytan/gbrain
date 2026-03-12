@@ -99,12 +99,15 @@ class FirecrawlService
       end
 
       duration_ms = ((Time.current - start_time) * 1000).round
-      ApiUsageLog.track!(service: "firecrawl", operation: "scrape", duration_ms: duration_ms, status: "success")
+      ApiUsageLog.track!(service: "firecrawl", operation: "scrape", duration_ms: duration_ms, status: "success",
+                         correlation_id: Thread.current[:active_job_id], caller_class: "FirecrawlService")
 
       normalize_result(response.result, url)
     rescue => e
       duration_ms = ((Time.current - start_time) * 1000).round if start_time
-      ApiUsageLog.track!(service: "firecrawl", operation: "scrape", duration_ms: duration_ms, status: "error", error_class: e.class.name)
+      ApiUsageLog.track!(service: "firecrawl", operation: "scrape", duration_ms: duration_ms, status: "error",
+                         error_class: e.class.name, correlation_id: Thread.current[:active_job_id],
+                         caller_class: "FirecrawlService")
       raise
     end
 

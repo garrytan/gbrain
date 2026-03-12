@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.1.0] - 2026-03-12
+
+### Fixed
+- **Cost attribution gap** — ExaService, FirecrawlService, and GoogleVisionService now pass `correlation_id` and `caller_class` to `ApiUsageLog.track!`, enabling per-post cost attribution and cost-by-caller dashboard for all external API services.
+- **AnthropicAdapter caller_class_name perf** — Cached 20-frame stack walk result per adapter instance to avoid repeated allocation on every API call.
+
+### Changed
+- **Extract CronScheduleHelper concern** — Deduplicated ~70 lines of cron schedule parsing and task-status loading logic shared between `Admin::CronDashboardController` and `CronHealthReportService` into a shared concern.
+
 ## [1.20.0.0] - 2026-03-11
 
 ### Added

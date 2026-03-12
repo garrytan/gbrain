@@ -53,4 +53,42 @@ class CronHealthReportServiceTest < ActiveSupport::TestCase
     assert_equal 0, report[:successes]
     assert_equal 0, report[:failures_count]
   end
+
+  # ── detect_duration_outliers ──
+
+  test "detect_duration_outliers flags tasks running over 2x median" do
+    key = "outlier-test"
+    5.times do |i|
+      CronLog.create!(task_key: key, started_at: (i + 1).days.ago,
+                      status: "success", duration_ms: 100)
+    end
+
+    tasks = [{ cron_key: key, last_duration_ms: 250 }]
+    outliers = @service.send(:detect_duration_outliers, tasks)
+    assert_equal 1, outliers.size
+  end
+
+  test "detect_duration_outliers ignores tasks within normal range" do
+    key = "normal-test"
+    5.times do |i|
+      CronLog.create!(task_key: key, started_at: (i + 1).days.ago,
+                      status: "success", duration_ms: 100)
+    end
+
+    tasks = [{ cron_key: key, last_duration_ms: 150 }]
+    outliers = @service.send(:detect_duration_outliers, tasks)
+    assert_empty outliers
+  end
+
+  test "detect_duration_outliers requires 3+ data points" do
+    key = "sparse-test"
+    2.times do |i|
+      CronLog.create!(task_key: key, started_at: (i + 1).days.ago,
+                      status: "success", duration_ms: 100)
+    end
+
+    tasks = [{ cron_key: key, last_duration_ms: 500 }]
+    outliers = @service.send(:detect_duration_outliers, tasks)
+    assert_empty outliers
+  end
 end

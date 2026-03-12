@@ -45,12 +45,16 @@ class ExaService
     log "[ExaService].search - #{results.length} results returned"
 
     duration_ms = ((Time.current - start_time) * 1000).round
-    ApiUsageLog.track!(service: "exa", operation: "search", duration_ms: duration_ms, status: "success", metadata: { result_count: results.length })
+    ApiUsageLog.track!(service: "exa", operation: "search", duration_ms: duration_ms, status: "success",
+                       correlation_id: Thread.current[:active_job_id], caller_class: "ExaService",
+                       metadata: { result_count: results.length })
 
     results
   rescue => e
     duration_ms = ((Time.current - start_time) * 1000).round if start_time
-    ApiUsageLog.track!(service: "exa", operation: "search", duration_ms: duration_ms, status: "error", error_class: e.class.name)
+    ApiUsageLog.track!(service: "exa", operation: "search", duration_ms: duration_ms, status: "error",
+                       error_class: e.class.name, correlation_id: Thread.current[:active_job_id],
+                       caller_class: "ExaService")
     raise
   end
 

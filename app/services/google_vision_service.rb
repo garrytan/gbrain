@@ -44,12 +44,15 @@ class GoogleVisionService
     result = parse_response(response, image_width, image_height)
 
     duration_ms = ((Time.current - start_time) * 1000).round
-    ApiUsageLog.track!(service: "vision", operation: "detect_text", duration_ms: duration_ms, status: "success")
+    ApiUsageLog.track!(service: "vision", operation: "detect_text", duration_ms: duration_ms, status: "success",
+                       correlation_id: Thread.current[:active_job_id], caller_class: "GoogleVisionService")
 
     result
   rescue => e
     duration_ms = ((Time.current - start_time) * 1000).round if start_time
-    ApiUsageLog.track!(service: "vision", operation: "detect_text", duration_ms: duration_ms, status: "error", error_class: e.class.name)
+    ApiUsageLog.track!(service: "vision", operation: "detect_text", duration_ms: duration_ms, status: "error",
+                       error_class: e.class.name, correlation_id: Thread.current[:active_job_id],
+                       caller_class: "GoogleVisionService")
     raise
   end
 
