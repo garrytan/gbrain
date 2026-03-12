@@ -1,6 +1,12 @@
 # Manages outreach state machine for conversational onboarding.
 # Does NOT gate accept/reject — admin can decide at any stage.
 #
+# Accept/reject flow (async):
+#   1. Membership status updated immediately (approve!/reject!)
+#   2. Email generation queued as background job
+#   3. On generation complete, auto-approved and sent via approve_and_queue!
+#   4. If email gen fails, membership is still in correct state; admin can retry
+#
 # Usage:
 #   OutreachStepService.send_outreach!(membership, step: "step_1")
 #   OutreachStepService.accept!(membership, with_email: true)
@@ -27,34 +33,24 @@ class OutreachStepService
       email
     end
 
-    # Accept applicant. Optionally generates a welcome email.
+    # Accept applicant. Membership is approved immediately; email generation
+    # is async so the admin isn't blocked by LLM latency.
     def accept!(membership, with_email: true, approved_by: nil)
-      user = membership.user
-
-      if with_email
-        email = OutreachEmailGenerator.new(user, step: "accept").generate!
-
-        if membership.outreach_conversation_id.blank? && email.conversation_id.present?
-          membership.update_columns(outreach_conversation_id: email.conversation_id)
-        end
-      end
-
       membership.approve!(approved_by: approved_by)
 
-      email
+      if with_email
+        OutreachEmailGenerationJob.perform_later(membership.user_id, step: "accept")
+      end
     end
 
-    # Reject applicant. Optionally generates a rejection email.
+    # Reject applicant. Membership is rejected immediately; email generation
+    # is async so the admin isn't blocked by LLM latency.
     def reject!(membership, with_email: true)
-      user = membership.user
-
-      if with_email
-        email = OutreachEmailGenerator.new(user, step: "reject").generate!
-      end
-
       membership.reject!
 
-      email
+      if with_email
+        OutreachEmailGenerationJob.perform_later(membership.user_id, step: "reject")
+      end
     end
 
     # Generate a reply to an applicant-initiated email.
@@ -68,6 +64,19 @@ class OutreachStepService
     # OutreachRescorerJob). Do NOT queue it here to avoid double-rescoring.
     def on_reply_received!(membership, reply)
       suggest_next_step(membership)
+    end
+
+    # Transition a generated email to approved and queue for delivery.
+    def approve_and_queue!(email)
+      return unless email&.status == "generated"
+
+      email.update!(
+        status: "approved",
+        approved_at: Time.current,
+        final_subject: email.final_subject || email.generated_subject,
+        final_body: email.final_body || email.generated_body
+      )
+      OutreachMailJob.perform_later(email.id)
     end
 
     # Suggest the next outreach step based on sent emails.

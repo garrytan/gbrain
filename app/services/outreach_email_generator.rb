@@ -66,6 +66,13 @@ class OutreachEmailGenerator
       llm_duration_ms: result["llm_duration_ms"]
     )
     email.update!(metadata: (email.metadata || {}).merge("suggested_topic" => suggested_topic)) if suggested_topic.present?
+
+    # Accept/reject emails auto-send — admin already confirmed the decision,
+    # so there's no draft review step. Approve and queue for delivery.
+    if %w[accept reject].include?(@step) && email.status == "generated"
+      OutreachStepService.approve_and_queue!(email)
+    end
+
     email
   end
 

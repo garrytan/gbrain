@@ -9,7 +9,8 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
     @user.reload
     @user.create_membership!(
       status: "applied",
-      applied_at: Time.current
+      applied_at: Time.current,
+      membership_version: Membership::VERSION_CONVERSATIONAL
     )
 
     @user.applicant_screening&.destroy
@@ -63,7 +64,8 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
 
     email = OutreachEmailGenerator.new(@user, step: "reject").generate!
 
-    assert_equal "generated", email.status
+    # Reject emails auto-send: generated → approved via approve_and_queue!
+    assert_equal "approved", email.reload.status
     assert_equal "reject", email.outreach_step
     assert_includes email.generated_body, "not a fit"
   end

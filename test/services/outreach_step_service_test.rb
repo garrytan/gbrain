@@ -1,6 +1,8 @@
 require "test_helper"
 
 class OutreachStepServiceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
 
@@ -9,7 +11,8 @@ class OutreachStepServiceTest < ActiveSupport::TestCase
     @user.reload
     @user.create_membership!(
       status: "applied",
-      applied_at: Time.current
+      applied_at: Time.current,
+      membership_version: Membership::VERSION_CONVERSATIONAL
     )
     @membership = @user.membership
 
@@ -57,46 +60,38 @@ class OutreachStepServiceTest < ActiveSupport::TestCase
     assert_equal email.conversation_id, @membership.outreach_conversation_id
   end
 
-  test "accept! approves membership and generates email" do
-    email = OutreachStepService.accept!(@membership, with_email: true)
+  test "accept! approves membership immediately and queues email generation" do
+    assert_enqueued_with(job: OutreachEmailGenerationJob) do
+      OutreachStepService.accept!(@membership, with_email: true)
+    end
 
-    assert_equal "generated", email.status
-    assert_equal "accept", email.outreach_step
     @membership.reload
-    assert @membership.approved?
+    assert @membership.approved?, "Membership should be approved before email gen job runs"
   end
 
   test "accept! without email still approves" do
-    result = OutreachStepService.accept!(@membership, with_email: false)
+    OutreachStepService.accept!(@membership, with_email: false)
 
-    assert_nil result
     @membership.reload
     assert @membership.approved?
+    assert_no_enqueued_jobs(only: OutreachEmailGenerationJob)
   end
 
-  test "reject! rejects membership and generates email" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
-      content: "",
-      tool_use: [{
-        name: "write_outreach_email",
-        input: { body: "Not a fit.\n\n-Garry" }
-      }],
-      usage: { input_tokens: 500, output_tokens: 30 }
-    })
+  test "reject! rejects membership immediately and queues email generation" do
+    assert_enqueued_with(job: OutreachEmailGenerationJob) do
+      OutreachStepService.reject!(@membership, with_email: true)
+    end
 
-    email = OutreachStepService.reject!(@membership, with_email: true)
-
-    assert_equal "generated", email.status
     @membership.reload
-    assert @membership.rejected?
+    assert @membership.rejected?, "Membership should be rejected before email gen job runs"
   end
 
   test "reject! without email still rejects" do
-    result = OutreachStepService.reject!(@membership, with_email: false)
+    OutreachStepService.reject!(@membership, with_email: false)
 
-    assert_nil result
     @membership.reload
     assert @membership.rejected?
+    assert_no_enqueued_jobs(only: OutreachEmailGenerationJob)
   end
 
   test "on_reply_received! returns suggested next step" do
