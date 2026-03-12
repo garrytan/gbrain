@@ -23,6 +23,10 @@
   </p>
 <% end %>
 
+<% if races.empty? && measures.empty? && location.present? %>
+  <p class="text-sm text-hills">No races on election day applicable to your address.</p>
+<% end %>
+
 <% level_order.each do |level| %>
   <% level_races = races_by_level[level] %>
   <% next unless level_races.present? %>
