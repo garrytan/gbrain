@@ -63,12 +63,10 @@ class OutreachStepService
       OutreachEmailGenerator.new(user, step: "reply", corrections: corrections).generate!
     end
 
-    # Called when a reply is received. Triggers rescoring.
+    # Called when a reply is received. Updates conversation state.
+    # NOTE: Rescoring is handled by the caller (ProcessUserReplyJob queues
+    # OutreachRescorerJob). Do NOT queue it here to avoid double-rescoring.
     def on_reply_received!(membership, reply)
-      # Queue rescoring (enriches profile_snapshot + rescores)
-      OutreachRescorerJob.perform_later(membership.user_id) if defined?(OutreachRescorerJob)
-
-      # Return suggested next step for admin
       suggest_next_step(membership)
     end
 

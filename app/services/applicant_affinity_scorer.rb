@@ -542,7 +542,21 @@ class ApplicantAffinityScorer
       essay_parts << "Civic anger story: #{membership.civic_anger_story}" if membership.civic_anger_story.present?
       essay_parts << "Most broken thing: #{membership.most_broken}" if membership.most_broken.present?
       essay_parts << "Influential leader: #{membership.influential_leader}" if membership.influential_leader.present?
+      # v2 conversational onboarding: civic_issues is the short application text
+      essay_parts << "Civic issues statement: #{membership.civic_issues}" if membership.civic_issues.present? && essay_parts.empty?
       parts << "APPLICATION ESSAYS:\n#{essay_parts.join("\n")}" if essay_parts.any?
+    end
+
+    # Conversation thread from outreach (v2 conversational onboarding)
+    if membership&.outreach_conversation_id.present?
+      thread = membership.conversation_thread
+      if thread.any?
+        thread_text = thread.map do |msg|
+          label = msg[:type] == :outbound ? "GARRY (outbound)" : "APPLICANT (reply)"
+          "#{label}:\n#{msg[:body]}"
+        end.join("\n\n")
+        parts << "OUTREACH CONVERSATION:\n#{thread_text}"
+      end
     end
 
     # Web search context from preprocessing
