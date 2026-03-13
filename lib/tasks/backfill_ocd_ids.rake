@@ -13,11 +13,35 @@ namespace :ocd_ids do
 
       # Handle common states by full name -> code
       state_abbrev = {
-        "california" => "ca", "texas" => "tx", "new york" => "ny",
+        "california" => "ca", "texas" => "tx", "new_york" => "ny",
         "florida" => "fl", "illinois" => "il", "pennsylvania" => "pa",
-        "ohio" => "oh", "georgia" => "ga", "michigan" => "mi"
+        "ohio" => "oh", "georgia" => "ga", "michigan" => "mi",
+        "washington" => "wa", "oregon" => "or", "colorado" => "co",
+        "virginia" => "va", "maryland" => "md", "massachusetts" => "ma",
+        "new_jersey" => "nj", "connecticut" => "ct", "arizona" => "az",
+        "north_carolina" => "nc", "south_carolina" => "sc",
+        "new_hampshire" => "nh", "new_mexico" => "nm",
+        "rhode_island" => "ri", "west_virginia" => "wv",
+        "north_dakota" => "nd", "south_dakota" => "sd",
+        "minnesota" => "mn", "wisconsin" => "wi", "iowa" => "ia",
+        "missouri" => "mo", "indiana" => "in", "tennessee" => "tn",
+        "kentucky" => "ky", "alabama" => "al", "mississippi" => "ms",
+        "louisiana" => "la", "arkansas" => "ar", "oklahoma" => "ok",
+        "kansas" => "ks", "nebraska" => "ne", "utah" => "ut",
+        "nevada" => "nv", "idaho" => "id", "montana" => "mt",
+        "wyoming" => "wy", "hawaii" => "hi", "alaska" => "ak",
+        "maine" => "me", "vermont" => "vt", "delaware" => "de",
+        "district_of_columbia" => "dc",
+        "puerto_rico" => "pr", "guam" => "gu", "bayamón" => "pr",
+        "virgin_islands" => "vi", "american_samoa" => "as"
       }
       state_code = state_abbrev[state_code] || state_code
+
+      # Fallback: extract state code from district keys like "pr_senate" or "ny_assembly"
+      if state_code.nil? || state_code.length > 2
+        district_prefix = districts.keys.find { |k| k.match?(/^[a-z]{2}_(senate|assembly)$/) }
+        state_code = district_prefix[0..1] if district_prefix
+      end
       state_code = state_code[0..1] if state_code && state_code.length > 2
 
       return ocd_ids unless state_code
@@ -28,14 +52,12 @@ namespace :ocd_ids do
         case key
         when "us_congress"
           ocd_ids << "ocd-division/country:us/state:#{state_code}/cd:#{value}"
+        when "us_senate", "state_exec"
+          ocd_ids << "ocd-division/country:us/state:#{state_code}"
         when /^(.+)_assembly$/
           ocd_ids << "ocd-division/country:us/state:#{state_code}/sldl:#{value}"
         when /^(.+)_senate$/
           ocd_ids << "ocd-division/country:us/state:#{state_code}/sldu:#{value}"
-        when "us_senate"
-          ocd_ids << "ocd-division/country:us/state:#{state_code}"
-        when "state_exec"
-          ocd_ids << "ocd-division/country:us/state:#{state_code}"
         when "national_exec"
           ocd_ids << "ocd-division/country:us"
         when "local_exec"
