@@ -57,6 +57,34 @@ test.describe('Admin New Post Page', () => {
     await expect(outlineCheckbox).toBeChecked();
   });
 
+  test('Generate mode shows tier selector and skip discovery checkbox', async ({ page }) => {
+    await page.goto('/admin/posts/new');
+
+    const generatePane = page.locator('[data-mode-switch-target="generate"]');
+    await expect(generatePane).toBeVisible();
+
+    // Tier radio buttons exist
+    const quickRadio = page.locator('input[name="tier"][value="quick"]');
+    const lfgRadio = page.locator('input[name="tier"][value="lfg"]');
+
+    // Quick is checked by default
+    await expect(quickRadio).toBeChecked();
+    await expect(lfgRadio).not.toBeChecked();
+
+    // Click LFG label (radio is visually hidden behind styled pill)
+    await page.locator('.tier-option-inner', { hasText: 'LFG' }).click();
+    await expect(lfgRadio).toBeChecked();
+    await expect(quickRadio).not.toBeChecked();
+
+    // Skip discovery checkbox is visible and unchecked
+    const skipDiscovery = page.locator('input[name="skip_discovery"]');
+    await expect(skipDiscovery).not.toBeChecked();
+
+    // Click the label to check it (checkbox is also custom-styled)
+    await page.locator('.option-check-label', { hasText: 'Skip discovery' }).click();
+    await expect(skipDiscovery).toBeChecked();
+  });
+
   test('submitting generate form with outline_only redirects to edit page', async ({ page }) => {
     await page.goto('/admin/posts/new');
 

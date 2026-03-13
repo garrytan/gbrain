@@ -2158,6 +2158,36 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "generate_from_urls with tier=lfg enqueues job with max_thinking" do
+    assert_enqueued_with(job: PostReingestJob) do
+      post generate_from_urls_admin_posts_path, params: {
+        prompt: "Write about housing https://example.com/article",
+        tier: "lfg"
+      }
+    end
+
+    created_post = Post.order(created_at: :desc).first
+    assert_redirected_to edit_admin_post_path(created_post)
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostReingestJob" }
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
+  end
+
+  test "generate_from_urls with skip_discovery=1 enqueues job with skip_discovery" do
+    assert_enqueued_with(job: PostRegenerationJob) do
+      post generate_from_urls_admin_posts_path, params: {
+        prompt: "Write about housing",
+        skip_discovery: "1"
+      }
+    end
+
+    created_post = Post.order(created_at: :desc).first
+    assert_redirected_to edit_admin_post_path(created_post)
+
+    enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
+    assert_equal true, enqueued["arguments"].last["skip_discovery"]
+  end
+
   # ─────────────────────────────────────────────────────────
   # generate_from_urls JSON format (AJAX composer)
   # ─────────────────────────────────────────────────────────

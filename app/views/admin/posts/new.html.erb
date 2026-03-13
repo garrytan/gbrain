@@ -149,6 +149,27 @@
               <p class="form-hint">Describe what you want to write about. Optionally paste URLs — tweets, articles, YouTube, PDFs. No URLs? AI will research via search.</p>
             </div>
 
+            <%# ── Tier (Model) ── %>
+            <div style="margin-bottom: 20px;">
+              <div class="form-label">Model</div>
+              <div class="tier-switcher">
+                <label class="tier-option">
+                  <input type="radio" name="tier" value="quick" checked>
+                  <div class="tier-option-inner">
+                    <div class="tier-option-name">Quick</div>
+                    <div class="tier-option-model">Sonnet 4.6</div>
+                  </div>
+                </label>
+                <label class="tier-option">
+                  <input type="radio" name="tier" value="lfg">
+                  <div class="tier-option-inner">
+                    <div class="tier-option-name">LFG</div>
+                    <div class="tier-option-model">Opus 4.6 Max Thinking</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
             <%# ── Voice & Context ── %>
             <div style="display: flex; gap: 16px; margin-bottom: 20px;">
               <div style="flex: 1;">
@@ -171,12 +192,20 @@
               </div>
             </div>
 
-            <%# ── Sanjana Mode (Outline Only) ── %>
+            <%# ── Options ── %>
             <label class="option-check">
               <input type="checkbox" name="outline_only" value="1">
               <div>
                 <div class="option-check-label">Outline only</div>
                 <div class="option-check-desc">Generate research outline without writing body. You'll review the outline and write it yourself.</div>
+              </div>
+            </label>
+
+            <label class="option-check">
+              <input type="checkbox" name="skip_discovery" value="1">
+              <div>
+                <div class="option-check-label">Skip discovery</div>
+                <div class="option-check-desc">Don't search for additional sources beyond what's provided. Useful when you've given all the URLs needed.</div>
               </div>
             </label>
 
@@ -402,6 +431,52 @@
     color: var(--hills, #7A7570);
     margin-top: 2px;
     line-height: 1.4;
+  }
+
+  /* ═══ Tier Switcher (Radio Pills) ═══ */
+  .tier-switcher {
+    display: flex;
+    gap: 8px;
+  }
+  .tier-option {
+    flex: 1;
+    cursor: pointer;
+  }
+  .tier-option input[type="radio"] {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .tier-option-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 10px 14px;
+    border: 2px solid var(--fog-dark, #C9C5C0);
+    border-radius: 8px;
+    background: white;
+    transition: all 0.15s ease;
+  }
+  .tier-option-inner:hover {
+    border-color: var(--hills, #7A7570);
+  }
+  .tier-option input[type="radio"]:checked + .tier-option-inner {
+    border-color: var(--bridge, #B04A32);
+    background: rgba(176, 74, 50, 0.04);
+    box-shadow: 0 0 0 1px var(--bridge, #B04A32);
+  }
+  .tier-option-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--earth-dark, #2F2C27);
+  }
+  .tier-option-model {
+    font-size: 11px;
+    color: var(--hills, #7A7570);
+  }
+  .tier-option input[type="radio"]:checked + .tier-option-inner .tier-option-name {
+    color: var(--bridge, #B04A32);
   }
 
   /* ═══ Pipeline Steps ═══ */

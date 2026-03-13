@@ -148,11 +148,14 @@ class Admin::PostsController < Admin::BaseController
 
   def generate_from_urls
     outline_only = params[:outline_only] == "1"
+    skip_discovery = params[:skip_discovery] == "1"
+    tier = params[:tier].presence || "quick"
     voice = WritingVoice.find_by(id: params[:writing_voice_id]) if params[:writing_voice_id].present?
     writing_context = WritingContext.find_by(id: params[:writing_context_id]) if params[:writing_context_id].present?
     post = PostCreationService.new(
       prompt: params[:prompt].to_s, author: current_user,
-      outline_only: outline_only, writing_voice: voice, writing_context: writing_context
+      outline_only: outline_only, writing_voice: voice, writing_context: writing_context,
+      tier: tier, skip_discovery: skip_discovery
     ).create!
     respond_to do |format|
       format.html { redirect_to edit_admin_post_path(post), notice: "Generation started — you'll see progress below." }
