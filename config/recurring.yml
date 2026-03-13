@@ -160,6 +160,12 @@ production:
     queue: low
     schedule: "0 10 */3 * *"  # 2am PT = 10:00 UTC, every 3 days
 
+  # Race change monitor - detect candidate withdrawals/entries via Exa news search
+  race_change_monitor:
+    class: RaceChangeMonitorJob
+    queue: low
+    schedule: "0 16 */3 * *"  # 8am PT = 16:00 UTC, every 3 days (after discovery)
+
   # Story Finder daily news scan - 6am PT
   # Searches Exa per channel, clusters with Sonnet, scores story pitches.
   # Sends Story Finder digest email to admins if clusters found.

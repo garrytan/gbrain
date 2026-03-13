@@ -191,4 +191,25 @@ namespace :election_data do
     puts ""
     puts "═" * 60
   end
+
+  desc "Monitor tracked races for candidate withdrawals and new entries via Exa news search"
+  task monitor_changes: :environment do
+    election_id = ENV["ELECTION_ID"]
+
+    puts "═" * 60
+    puts "▶ RACE CHANGE MONITOR"
+    puts "═" * 60
+
+    election = election_id ? Election.find(election_id) : nil
+    result = RaceChangeMonitorService.new(verbose: true).monitor!(election: election)
+
+    puts ""
+    puts "═" * 60
+    puts "✓ MONITOR COMPLETE"
+    puts "  Races checked: #{result[:races_checked]}"
+    puts "  Alerts created: #{result[:alerts_created]}"
+    puts "  Errors: #{result[:errors].size}"
+    result[:errors].each { |e| puts "    - Race #{e[:race_id]}: #{e[:error]}" }
+    puts "═" * 60
+  end
 end

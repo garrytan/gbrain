@@ -1385,3 +1385,5 @@ puts 'Chunks without sources: ' + ContentChunk.where.not(
 > **Full API docs, sync modes, fixtures, and quirks:** See [docs/ELECTION_DATA.md](docs/ELECTION_DATA.md)
 
 Quick ref: `bin/rails election_data:sync`, `bin/rails election_fixtures:check`, `API_SMOKE=1 bin/test-lane test/smoke/election_apis_test.rb`
+
+- `bin/rails election_data:monitor_changes` — Scan Exa news for candidate withdrawals/new entries in tracked races. Optional: `ELECTION_ID=57` to scope to one election.
