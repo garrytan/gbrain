@@ -32,7 +32,7 @@ class MosaicSubmitService
     # SAFETY: Generate a placeholder run_id and store it BEFORE the API call.
     # This prevents a race where Mosaic's webhook arrives before we store the run_id.
     placeholder_run_id = "pending_#{SecureRandom.hex(8)}"
-    video_gen.update!(mosaic_run_id: placeholder_run_id)
+    video_gen.update!(mosaic_agent_id: agent_id, mosaic_run_id: placeholder_run_id)
 
     begin
       api = MosaicApiService.new
