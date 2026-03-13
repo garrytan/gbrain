@@ -271,6 +271,9 @@ class User < ApplicationRecord
   # Queue first name extraction when name changes
   after_update :extract_first_name_if_name_changed
 
+  # Queue async LLM name validation (catches JS-bypass signups)
+  after_commit :validate_name_async, on: [:create, :update], if: -> { saved_change_to_name? && name.present? }
+
   private
 
   def set_registration_ip
@@ -313,6 +316,11 @@ class User < ApplicationRecord
     if saved_change_to_name? && name.present?
       ExtractFirstNameJob.perform_later(id)
     end
+  end
+
+  def validate_name_async
+    return unless FeatureFlag.enabled?(:real_name_gate)
+    ValidateNameJob.perform_later(id, name)
   end
 
   def password_required?

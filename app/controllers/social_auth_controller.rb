@@ -28,7 +28,8 @@ class SocialAuthController < ApplicationController
       return
     end
 
-    if params[:state] != session[:x_oauth_state]
+    expected_state = session[:x_oauth_state]
+    unless expected_state.present? && ActiveSupport::SecurityUtils.secure_compare(params[:state].to_s, expected_state)
       redirect_to social_auth_return_path, alert: "X authentication failed: invalid state"
       return
     end
@@ -109,7 +110,8 @@ class SocialAuthController < ApplicationController
       return
     end
 
-    if params[:state] != session[:linkedin_oauth_state]
+    expected_state = session[:linkedin_oauth_state]
+    unless expected_state.present? && ActiveSupport::SecurityUtils.secure_compare(params[:state].to_s, expected_state)
       redirect_to social_auth_return_path, alert: "LinkedIn authentication failed: invalid state"
       return
     end

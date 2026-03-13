@@ -27,7 +27,21 @@ class Rack::Attack
     end
   end
 
-  # Stealth response for blocked IPs — 200 OK with empty body.
+  ### Device Blocklist ###
+  # Check blocked device_id cookie BEFORE throttle rules.
+  # Catches VPN hoppers who switch IPs but keep the same browser/device cookie.
+  # Allowlist overrides blocks. Fail-open on any error (site stays up).
+  blocklist("blocked_device") do |req|
+    request = ActionDispatch::Request.new(req.env)
+    device_id = request.cookie_jar.signed[CookieNames.device_id]
+    if device_id.present? && (block_match = DeviceBlock.match_block(device_id))
+      DeviceBlock::HitCounter.increment(block_match.id, device_id: device_id, user_agent: req.user_agent, path: req.path)
+      Rails.logger.info("[Rack::Attack] Blocked device #{device_id.first(8)}... matching block ##{block_match.id} — #{req.request_method} #{req.path}")
+      true
+    end
+  end
+
+  # Stealth response for blocked IPs/devices — 200 OK with empty body.
   # Avoids tipping off attackers that they've been detected.
   self.blocklisted_responder = lambda do |_request|
     [200, { "Content-Type" => "text/html", "Content-Length" => "0" }, [""]]
