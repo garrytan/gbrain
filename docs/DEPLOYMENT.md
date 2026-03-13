@@ -115,9 +115,9 @@ Views use pattern:
 
 **Production:** Resend API (`:resend` delivery method). Webhook at `/webhooks/resend` receives events (sent/delivered/opened/clicked/bounced/complained) and creates `EmailEvent` records. `BounceInterceptor` suppresses delivery to bounced addresses. All outgoing emails tagged with mailer class via `ApplicationMailer#tag_for_resend`.
 
-**Development (default):** `letter_opener` gem opens emails in browser. Mailer jobs run inline via `:async` adapter so `deliver_later` works with letter_opener.
+**Development (default):** Resend Robot shim intercepts all Resend API calls and stores emails as JSON in `tmp/robot_letter/`. Every sent email auto-opens in the browser (like letter\_opener). Browse at `/dev/email`, or use `/email-read` and `/email-send` skills. `OPEN_EMAILS=0 bin/dev` disables the auto-open.
 
-**Development (Resend):** `RESEND_IN_DEV=1 bin/dev` sends real emails via Resend API, but `DevRedirectInterceptor` rewrites all recipients to `garry@garryslist.org` and prefixes subjects with `dev debug [PORT] -`. Use this to test Resend delivery + webhook integration end-to-end.
+**Development (Resend):** `RESEND_IN_DEV=1 bin/dev` bypasses Resend Robot and sends real emails via Resend API. `DevRedirectInterceptor` rewrites all recipients to `garry@garryslist.org` and prefixes subjects with `dev debug [PORT] -`. Use this to test Resend delivery + webhook integration end-to-end.
 
 **Signup Forensics:** `User.signup_metadata` (JSONB) captures IP, user agent, referrer, signup source at registration time. Visible in admin user detail under "Signup Forensics" collapsible.
 

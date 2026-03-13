@@ -55,8 +55,8 @@ class ResendBatchSender
     results = { sent: 0, failed: 0, skipped: email_list.size - sendable.size, errors: [] }
     return results if sendable.empty?
 
-    # In development without RESEND_IN_DEV, fall back to deliver_now per email
-    # so letter_opener (or whatever delivery method is configured) works.
+    # In development, Resend::Batch.send is shimmed by RobotLetter.
+    # send_individually! is a fallback for non-Resend delivery methods (e.g. :test).
     unless use_resend_batch?
       return send_individually!(sendable, mailer_method, results, on_sent)
     end
@@ -77,7 +77,7 @@ class ResendBatchSender
     ActionMailer::Base.delivery_method == :resend
   end
 
-  # Fall back to individual deliver_now calls (for development with letter_opener, etc.)
+  # Fall back to individual deliver_now calls (for development with Resend Robot, etc.)
   def send_individually!(emails, mailer_method, results, on_sent)
     emails.each do |email|
       message = mailer_method.call(email).deliver_now

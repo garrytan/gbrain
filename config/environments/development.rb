@@ -39,14 +39,11 @@ Rails.application.configure do
   # Store uploaded files on S3 (same as production for consistency).
   config.active_storage.service = :amazon
 
-  # RESEND_IN_DEV=1 bin/dev → send real emails via Resend API, redirected to garry@garryslist.org
-  if ENV["RESEND_IN_DEV"] == "1"
-    config.action_mailer.delivery_method = :resend
-  else
-    # Open emails in browser instead of sending (letter_opener gem)
-    # deliver_later runs inline so letter_opener can open the browser
-    config.action_mailer.delivery_method = :letter_opener
-  end
+  # Always use :resend delivery method (same as production).
+  # Resend Robot shim intercepts Resend API calls in dev and stores locally.
+  # RESEND_IN_DEV=1 bin/dev → bypasses shim, sends real emails via Resend API.
+  # OPEN_EMAILS=1 bin/dev → also opens HTML preview in browser (like letter_opener).
+  config.action_mailer.delivery_method = :resend
   config.action_mailer.raise_delivery_errors = true
   config.action_mailer.deliver_later_queue_name = :default
   Rails.application.config.after_initialize do
