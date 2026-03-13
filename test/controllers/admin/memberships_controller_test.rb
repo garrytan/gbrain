@@ -1677,6 +1677,27 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
+  test "batch_generate_outreach queues jobs for v2 memberships without outreach" do
+    @membership.update!(membership_version: Membership::VERSION_CONVERSATIONAL)
+
+    assert_enqueued_with(job: OutreachEmailGenerationJob, args: [@user.id, { step: "step_1" }]) do
+      post batch_generate_outreach_admin_memberships_path, as: :json
+    end
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal 1, json["queued"]
+  end
+
+  test "batch_generate_outreach skips v1 memberships" do
+    @membership.update!(membership_version: Membership::VERSION_WELCOME_EMAIL)
+
+    assert_enqueued_jobs 0, only: OutreachEmailGenerationJob do
+      post batch_generate_outreach_admin_memberships_path, as: :json
+    end
+    json = JSON.parse(response.body)
+    assert_equal 0, json["queued"]
+  end
+
   test "batch_generate_welcome skips outreach users" do
     # Set up an outreach conversation on this membership
     @membership.update!(outreach_conversation_id: 999)
