@@ -40,8 +40,9 @@ class VideoGen < ApplicationRecord
   has_many :output_sources, -> { where(role: "output") }, class_name: "VideoGenSource"
   has_many :output_media, through: :output_sources, source: :content_media
 
-  validates :topic, presence: true
   validates :instructions, presence: true
+
+  before_validation :set_default_topic
   validates :status, inclusion: { in: STATUSES }
   validates :review_status, inclusion: { in: REVIEW_STATUSES }
 
@@ -94,5 +95,16 @@ class VideoGen < ApplicationRecord
 
   def retryable?
     status == "failed"
+  end
+
+  private
+
+  def set_default_topic
+    return if topic.present?
+    return if instructions.blank?
+
+    # Use first non-URL, non-blank line from instructions
+    first_line = instructions.lines.map(&:strip).find { |l| l.present? && !l.start_with?("http") }
+    self.topic = first_line&.truncate(100) || "Video Gen"
   end
 end

@@ -80,6 +80,6 @@ class Admin::VideoGensController < Admin::BaseController
   end
 
   def video_gen_params
-    params.require(:video_gen).permit(:topic, :instructions, :use_rough_cut, :use_captions)
+    params.require(:video_gen).permit(:instructions, :use_rough_cut, :use_captions)
   end
 end

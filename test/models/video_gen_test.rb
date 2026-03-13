@@ -9,16 +9,39 @@ class VideoGenTest < ActiveSupport::TestCase
 
   # ─── Validations ───────────────────────────────────────────
 
-  test "requires topic and instructions" do
+  test "requires instructions" do
     vg = VideoGen.new(created_by: @user)
     refute vg.valid?
-    assert_includes vg.errors[:topic], "can't be blank"
     assert_includes vg.errors[:instructions], "can't be blank"
+  end
+
+  test "auto-generates topic from first non-URL line of instructions" do
+    vg = VideoGen.create!(
+      instructions: "Create a video about housing policy\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      created_by: @user
+    )
+    assert_equal "Create a video about housing policy", vg.topic
+  end
+
+  test "auto-generates topic skipping URL-only instructions" do
+    vg = VideoGen.create!(
+      instructions: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      created_by: @user
+    )
+    assert_equal "Video Gen", vg.topic
+  end
+
+  test "does not overwrite explicit topic" do
+    vg = VideoGen.create!(
+      topic: "Custom Topic",
+      instructions: "Some instructions",
+      created_by: @user
+    )
+    assert_equal "Custom Topic", vg.topic
   end
 
   test "creates with valid attributes" do
     vg = VideoGen.create!(
-      topic: "Housing policy",
       instructions: "Analyze this video https://www.youtube.com/watch?v=dQw4w9WgXcQ",
       created_by: @user
     )
