@@ -111,6 +111,29 @@ Views use pattern:
 <%= post.featured_image_url(:card) || post.featured_image.variant(:card) %>
 ```
 
+## Webhooks (External Services)
+
+### Mosaic Video API
+
+Mosaic sends webhook callbacks when video processing completes. Endpoint: `POST /webhooks/mosaic`.
+
+**Local webhook testing with ngrok:**
+
+1. Install ngrok: `brew install ngrok` (one-time)
+2. Start tunnel: `ngrok http <PORT>` (use the PORT from `.env`)
+3. Copy the `https://xxx.ngrok-free.dev` URL
+4. Update `config/constants.yml` → `development:` → `mosaic:` → `webhook_base_url:` with the ngrok URL
+5. Restart the Rails server (SolidQueue workers cache config at fork time)
+6. `development.rb` already allows `*.ngrok-free.dev` hosts
+
+**YAML override gotcha:** The `development:` section's `mosaic:` key completely replaces the `default:` section's `mosaic:` key (no deep merge). All node IDs must be duplicated in the dev section. If you add a new node ID to `default:`, add it to `development:` too.
+
+**Verifying webhooks arrive:** Check ngrok's web inspector at `http://127.0.0.1:4040` — shows all requests with status codes and payloads.
+
+### Resend Email
+
+Webhook at `/webhooks/resend` receives email events. See [Email](#email) section below.
+
 ## Email
 
 **Production:** Resend API (`:resend` delivery method). Webhook at `/webhooks/resend` receives events (sent/delivered/opened/clicked/bounced/complained) and creates `EmailEvent` records. `BounceInterceptor` suppresses delivery to bounced addresses. All outgoing emails tagged with mailer class via `ApplicationMailer#tag_for_resend`.
