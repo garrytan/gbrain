@@ -34,11 +34,12 @@ class VideoGenProcessJob < ApplicationJob
     step_3_research
     step_4_script
 
-    if @video_gen.reload.past_status?("mosaic_queued")
-      log "[VideoGenProcessJob] Pipeline complete, skipping MosaicSubmitJob — already #{@video_gen.status}"
+    # Pause at review_script for admin review before Mosaic submission
+    if @video_gen.reload.past_status?("review_script")
+      log "[VideoGenProcessJob] Pipeline complete, already past review_script — #{@video_gen.status}"
     else
-      MosaicSubmitJob.perform_later(video_gen_id)
-      log "[VideoGenProcessJob] Pipeline complete, enqueued MosaicSubmitJob"
+      @video_gen.transition_to!("review_script")
+      log "[VideoGenProcessJob] Pipeline complete, paused at review_script for admin review"
     end
   rescue => e
     @video_gen&.fail!(e.message)
@@ -72,12 +73,16 @@ class VideoGenProcessJob < ApplicationJob
       next if media.youtube?
 
       begin
-        Timeout.timeout(TRANSCRIPTION_TIMEOUT) do
+        # Scale timeout by video duration — long videos need more time
+        duration_seconds = media.metadata&.dig("duration_millis")&.to_f&./(1000) || 0
+        timeout = [TRANSCRIPTION_TIMEOUT, (duration_seconds * 1.5).ceil].max.clamp(300, 1800)
+
+        Timeout.timeout(timeout) do
           transcriber.transcribe_with_timestamps(media)
           transcribed += 1
         end
       rescue Timeout::Error
-        log "[VideoGenProcessJob] Transcription timeout for media ##{media.id}"
+        log "[VideoGenProcessJob] Transcription timeout for media ##{media.id} (duration=#{duration_seconds.round}s, timeout=#{timeout}s)"
       rescue => e
         log "[VideoGenProcessJob] Transcription error for media ##{media.id}: #{e.message}"
       end

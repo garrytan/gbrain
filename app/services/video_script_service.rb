@@ -14,6 +14,7 @@
 class VideoScriptService
   include LlmResponseParser
   include VerboseLogging
+  include JsonExtractor
 
   def initialize(video_gen, research: nil, llm: nil)
     @video_gen = video_gen
@@ -130,11 +131,8 @@ class VideoScriptService
   def parse_script(content)
     return default_script unless content.present?
 
-    json_match = content.match(/\{[\s\S]*\}/m)
-    return default_script unless json_match
-
-    parsed = JSON.parse(json_match[0])
-    return default_script unless parsed.is_a?(Hash)
+    parsed = extract_json(content)
+    return default_script unless parsed
 
     {
       title: parsed["title"].to_s.presence || @video_gen.topic,
@@ -144,9 +142,6 @@ class VideoScriptService
       rough_cut_prompt: parsed["rough_cut_prompt"]&.to_s,
       key_moments: Array.wrap(parsed["key_moments"])
     }
-  rescue JSON::ParserError
-    log "[VideoScriptService] - failed to parse script JSON"
-    default_script
   end
 
   def default_script
