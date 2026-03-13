@@ -314,6 +314,70 @@ describe('getNextStep', () => {
   });
 });
 
+// ─── activeOutreachStep logic ─────────────────────────────────
+// Tests the composition: when suggestActiveTab picks a tab in has_reply or
+// waiting state, the step for generation should be getNextStep(drafts),
+// NOT the suggested tab's generatesStep. This was the root cause of
+// duplicate step_1 generation on membership #3155.
+
+describe('activeOutreachStep derivation', () => {
+  it('returns next step when suggested tab state is has_reply', () => {
+    // Step 1 sent, reply received → suggested tab = step_1 (has_reply)
+    // Active outreach step should be step_2, not step_1
+    const drafts = [makeDraft('step_1', 'sent')];
+    const thread = [makeOutbound('step_1', 2), makeInbound(1)];
+    const tabs = deriveTabStates(drafts, thread, null);
+    const suggestedKey = suggestActiveTab(tabs);
+    const suggestedTab = tabs.find(t => t.key === suggestedKey)!;
+
+    expect(suggestedTab.state).toBe('has_reply');
+    // The fix: use getNextStep when state is has_reply
+    const activeStep = suggestedTab.state === 'has_reply' || suggestedTab.state === 'waiting'
+      ? getNextStep(drafts)
+      : suggestedTab.generatesStep || 'step_1';
+    expect(activeStep).toBe('step_2');
+  });
+
+  it('returns next step when suggested tab state is waiting', () => {
+    // Step 1 sent, no reply → suggested tab = step_1 (waiting)
+    // "Follow Up" button should generate step_2, not step_1
+    const drafts = [makeDraft('step_1', 'sent')];
+    const thread = [makeOutbound('step_1', 2)];
+    const tabs = deriveTabStates(drafts, thread, null);
+    const suggestedKey = suggestActiveTab(tabs);
+    const suggestedTab = tabs.find(t => t.key === suggestedKey)!;
+
+    expect(suggestedTab.state).toBe('waiting');
+    const activeStep = suggestedTab.state === 'has_reply' || suggestedTab.state === 'waiting'
+      ? getNextStep(drafts)
+      : suggestedTab.generatesStep || 'step_1';
+    expect(activeStep).toBe('step_2');
+  });
+
+  it('returns next step after multi-step exchange with reply', () => {
+    // Steps 1,2 sent, reply after step 2 → should generate step_3
+    const drafts = [
+      makeDraft('step_1', 'sent'),
+      makeDraft('step_2', 'sent'),
+    ];
+    const thread = [
+      makeOutbound('step_1', 5),
+      makeInbound(4),
+      makeOutbound('step_2', 2),
+      makeInbound(1),
+    ];
+    const tabs = deriveTabStates(drafts, thread, null);
+    const suggestedKey = suggestActiveTab(tabs);
+    const suggestedTab = tabs.find(t => t.key === suggestedKey)!;
+
+    expect(suggestedTab.state).toBe('has_reply');
+    const activeStep = suggestedTab.state === 'has_reply' || suggestedTab.state === 'waiting'
+      ? getNextStep(drafts)
+      : suggestedTab.generatesStep || 'step_1';
+    expect(activeStep).toBe('step_3');
+  });
+});
+
 // ─── deriveConversationState ─────────────────────────────────
 
 describe('deriveConversationState', () => {

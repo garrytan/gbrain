@@ -690,5 +690,6 @@ Rails.application.routes.draw do
   if Rails.env.test?
     get "test/magic_link_token", to: "test_support#magic_link_token"
     get "test/draft_review_token", to: "test_support#draft_review_token"
+    get "test/reply_to_address", to: "test_support#reply_to_address"
   end
 end

@@ -81,15 +81,18 @@ class ProcessUserReplyJob < ApplicationJob
   end
 
   def handle_outreach_reply(reply)
-    membership = reply.user&.membership
+    # Use the original email recipient (applicant) not reply.user (sender),
+    # since people may reply from a different email address.
+    applicant = reply.user_email&.user || reply.user
+    membership = applicant&.membership
     return unless membership
 
     # Queue rescoring (enriches profile_snapshot + rescores + chains ConversationIntelligenceJob)
-    OutreachRescorerJob.perform_later(reply.user_id) if defined?(OutreachRescorerJob)
+    OutreachRescorerJob.perform_later(applicant.id) if defined?(OutreachRescorerJob)
 
     # Update conversation state via OutreachStepService
     OutreachStepService.on_reply_received!(membership, reply) if defined?(OutreachStepService)
 
-    Rails.logger.info("[ProcessUserReplyJob] Outreach reply ##{reply.id}: queued rescoring for user #{reply.user_id}")
+    Rails.logger.info("[ProcessUserReplyJob] Outreach reply ##{reply.id}: queued rescoring for user #{applicant.id}")
   end
 end

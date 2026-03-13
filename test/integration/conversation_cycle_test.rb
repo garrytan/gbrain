@@ -125,6 +125,7 @@ class ConversationCycleTest < ActionDispatch::IntegrationTest
       generated_body: "Hi"
     )
 
-    assert_match(/^email-\d+@reply\.garryslist\.org$/, welcome.reply_to_address)
+    # reply_to_address now uses random 10-char alphanumeric token
+    assert_match(/^email-[a-z0-9]{10}@reply\.garryslist\.org$/, welcome.reply_to_address)
   end
 end

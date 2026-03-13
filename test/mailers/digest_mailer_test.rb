@@ -18,7 +18,8 @@ class DigestMailerTest < ActionMailer::TestCase
 
   test "sets reply-to with digest email id" do
     mail = DigestMailer.digest(@digest_email)
-    assert_equal ["digest-#{@digest_email.id}@reply.garryslist.org"], mail.reply_to
+    # reply_to_address now uses random token (email-{token}@) instead of digest-{id}@
+    assert_equal [@digest_email.reply_to_address], mail.reply_to
   end
 
   test "uses subject from digest email" do

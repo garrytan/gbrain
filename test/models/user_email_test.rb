@@ -138,4 +138,70 @@ class UserEmailTest < ActiveSupport::TestCase
     missing = UserEmail::EMAIL_TYPES - UserEmail::MAILER_CLASS_MAP.keys
     assert_empty missing, "EMAIL_TYPES missing from MAILER_CLASS_MAP: #{missing.join(', ')}"
   end
+
+  # ─── Reply token ──────────────────────────────────────────────
+
+  test "generate_reply_token sets 10-char alphanumeric token on create" do
+    email = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "response",
+      status: "generated",
+      generated_body: "Test body"
+    )
+
+    assert email.reply_token.present?
+    assert_equal 10, email.reply_token.length
+    assert_match(/\A[a-z0-9]{10}\z/, email.reply_token)
+  end
+
+  test "reply_to_address uses token when present" do
+    email = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "response",
+      status: "generated",
+      generated_body: "Test body"
+    )
+
+    assert_match(/\Aemail-[a-z0-9]{10}@/, email.reply_to_address)
+    assert_includes email.reply_to_address, email.reply_token
+  end
+
+  test "reply_to_address falls back to ID when token is nil" do
+    email = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "response",
+      status: "generated",
+      generated_body: "Test body"
+    )
+    # Simulate old email without token
+    email.update_column(:reply_token, nil)
+    email.reload
+
+    assert_equal "email-#{email.id}@#{AppConstants.reply_domain}", email.reply_to_address
+  end
+
+  test "generate_reply_token retries on collision" do
+    existing = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "response",
+      status: "generated",
+      generated_body: "First"
+    )
+    first_token = existing.reply_token
+
+    # Stub SecureRandom to return the same token first, then a new one
+    SecureRandom.stubs(:alphanumeric).with(10)
+      .returns(first_token.upcase) # .downcase will match existing
+      .then.returns("zzzzzzzzzz")
+
+    new_email = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "response",
+      status: "generated",
+      generated_body: "Second"
+    )
+
+    assert_equal "zzzzzzzzzz", new_email.reply_token
+    assert_not_equal first_token, new_email.reply_token
+  end
 end
