@@ -120,7 +120,7 @@
       <div class="text-xs font-medium admin-text-muted mb-2">SOURCE VIDEOS (<%= input_media.length %>)</div>
       <% input_media.each do |media| %>
         <div style="border-bottom: 1px solid var(--color-fog); padding: 8px 0;">
-          <div class="text-sm font-medium"><%= media.title.presence || "Video ##{media.id}" %></div>
+          <div class="text-sm font-medium"><%= media.original_url.presence || "Video ##{media.id}" %></div>
           <% if media.public_url.present? %>
             <video controls preload="metadata" style="max-width: 400px; max-height: 240px; border-radius: 4px; margin-top: 4px;">
               <source src="<%= media.public_url %>" type="<%= media.content_type %>">
@@ -202,16 +202,28 @@
   <% output_media = @video_gen.output_media.to_a %>
   <% if output_media.any? %>
     <div class="admin-card mb-4" style="padding: 12px 16px;">
-      <div class="text-xs font-medium admin-text-muted mb-2">OUTPUT CLIPS (<%= output_media.length %>)</div>
+      <div class="text-xs font-medium admin-text-muted mb-3">OUTPUT CLIPS (<%= output_media.length %>)</div>
       <div class="grid gap-4" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));">
-        <% output_media.each do |media| %>
+        <% output_media.each_with_index do |media, idx| %>
           <div>
-            <% if media.public_url.present? %>
+            <% video_url = media.cdn_url || media.public_url %>
+            <% if video_url.present? %>
               <video controls preload="metadata" style="width: 100%; border-radius: 4px;">
-                <source src="<%= media.public_url %>" type="<%= media.content_type %>">
+                <source src="<%= video_url %>" type="video/mp4">
               </video>
             <% end %>
-            <div class="text-xs admin-text-muted mt-1"><%= media.title.presence || "Clip ##{media.id}" %></div>
+            <div class="flex items-center justify-between mt-2">
+              <span class="text-sm font-medium">Clip <%= idx + 1 %></span>
+              <span class="text-xs admin-text-muted">
+                <%= number_to_human_size(media.file.attached? ? media.file.blob.byte_size : 0) %>
+              </span>
+            </div>
+            <% if video_url.present? %>
+              <div class="mt-1">
+                <a href="<%= video_url %>" download="<%= @video_gen.topic.parameterize %>-clip-<%= idx + 1 %>.mp4"
+                   class="text-xs" style="color: var(--color-water);">Download</a>
+              </div>
+            <% end %>
           </div>
         <% end %>
       </div>

@@ -47,9 +47,7 @@ class MosaicApiServiceTest < ActiveSupport::TestCase
 
     mock_response = stub(status: 200, body: { "run_id" => "run_abc123" })
     mock_conn = stub
-    mock_req = stub
-    mock_req.stubs(:body=)
-    mock_conn.stubs(:post).yields(mock_req).returns(mock_response)
+    mock_conn.stubs(:post).returns(mock_response)
     api.instance_variable_set(:@connection, mock_conn)
 
     result = api.run_agent(

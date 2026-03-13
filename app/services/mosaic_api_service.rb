@@ -81,9 +81,7 @@ class MosaicApiService
   end
 
   def post(path, body)
-    response = connection.post(path) do |req|
-      req.body = body.to_json
-    end
+    response = connection.post(path, body)
     handle_response(response)
   end
 
@@ -95,7 +93,6 @@ class MosaicApiService
       f.options.timeout = READ_TIMEOUT
       f.options.open_timeout = OPEN_TIMEOUT
       f.headers["Authorization"] = "Bearer #{@api_key}"
-      f.headers["Content-Type"] = "application/json"
     end
   end
 

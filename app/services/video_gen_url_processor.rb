@@ -66,12 +66,40 @@ class VideoGenUrlProcessor
   def process_youtube(url)
     indent { log "[VideoGenUrlProcessor].process_youtube - #{url.truncate(60)}" }
 
+    video_id = extract_youtube_video_id(url)
     source = UrlContentFetcher.fetch(url, verbose: @verbose)
-    return unless source
 
-    # Find video ContentMedia on this source (YouTube creates a ContentMedia with media_type: :youtube)
-    source.content_media.each do |media|
+    # Prefer existing youtube-typed ContentMedia on the source
+    if source
+      youtube_media = source.content_media.where(media_type: [:youtube, :video])
+      if youtube_media.any?
+        youtube_media.each { |media| link_input_media(media, source) }
+        return
+      end
+    end
+
+    # Fallback: create a lightweight YouTube ContentMedia (no file download needed —
+    # Mosaic handles YouTube natively via its own yt-dlp)
+    if video_id
+      source ||= ContentSource.find_or_create_by!(source_url: "https://www.youtube.com/watch?v=#{video_id}") do |s|
+        s.source_type = :youtube
+        s.title = "YouTube video #{video_id}"
+      end
+
+      media = source.content_media.find_or_create_by!(media_type: :youtube) do |m|
+        m.source_id = video_id
+        m.original_url = url
+        m.processing_status = :complete
+      end
       link_input_media(media, source)
+    end
+  end
+
+  def extract_youtube_video_id(url)
+    if url.match?(/youtu\.be/)
+      url.match(%r{youtu\.be/([^?&]+)})&.captures&.first
+    else
+      url.match(/[?&]v=([^&]+)/)&.captures&.first
     end
   end
 

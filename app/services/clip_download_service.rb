@@ -73,25 +73,46 @@ class ClipDownloadService
 
   def download_and_store(url, index)
     # Create a content source for this clip
-    source = ContentSource.create!(
-      source_url: url,
-      source_type: :article,
-      title: "#{@video_gen.topic} - Clip #{index + 1}",
-      crawl_status: :crawl_complete
-    )
+    source = ContentSource.find_or_create_by!(source_url: url) do |s|
+      s.source_type = :article
+      s.title = "#{@video_gen.topic} - Clip #{index + 1}"
+      s.crawl_status = :crawl_complete
+    end
 
-    media = ContentMediaProcessor.download_and_attach(
-      source, url, media_type: :video
-    )
+    # Download the video file from Mosaic's GCS signed URL
+    response = Faraday.get(url) do |req|
+      req.options.timeout = 120
+      req.options.open_timeout = 15
+    end
 
-    return nil unless media
-
-    # Verify download
-    unless media.file.attached? && media.file.blob.byte_size > 0
-      log "[ClipDownloadService] - clip #{index + 1}: empty file, skipping"
+    unless response.success?
+      log "[ClipDownloadService] - clip #{index + 1}: HTTP #{response.status}, skipping"
       return nil
     end
 
+    body = response.body
+    if body.blank? || body.bytesize < 1000
+      log "[ClipDownloadService] - clip #{index + 1}: empty/tiny response (#{body&.bytesize} bytes), skipping"
+      return nil
+    end
+
+    # Create ContentMedia and attach the downloaded file
+    media = ContentMedia.create!(
+      content_source: source,
+      media_type: :video,
+      position: index + 1,
+      original_url: url,
+      processing_status: :complete
+    )
+
+    filename = "mosaic_clip_#{@video_gen.id}_#{index + 1}.mp4"
+    media.file.attach(
+      io: StringIO.new(body),
+      filename: filename,
+      content_type: response.headers["content-type"] || "video/mp4"
+    )
+
+    log "[ClipDownloadService] - clip #{index + 1}: downloaded #{body.bytesize} bytes"
     media
   rescue Faraday::ResourceNotFound, Faraday::ForbiddenError => e
     # Expired URL (403/404) — Mosaic signed URLs have limited TTL

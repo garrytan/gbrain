@@ -67,7 +67,7 @@ class MosaicSubmitService
     video_gen.input_media.filter_map do |media|
       if media.youtube?
         # Pass original YouTube URL — Mosaic handles natively
-        media.source_url.presence || "https://www.youtube.com/watch?v=#{media.source_id}"
+        media.original_url.presence || "https://www.youtube.com/watch?v=#{media.source_id}"
       elsif media.file.attached?
         # S3/CDN URL for yt-dlp-downloaded videos
         media.public_url
@@ -76,7 +76,8 @@ class MosaicSubmitService
   end
 
   def build_callback_url
-    "#{AppConstants.site_base_url}/webhooks/mosaic"
+    base = AppConstants.mosaic[:webhook_base_url].presence || AppConstants.site_base_url
+    "#{base}/webhooks/mosaic"
   end
 
   def build_update_params
@@ -117,6 +118,7 @@ class MosaicSubmitService
     nodes = []
     nodes << mosaic_config(:rough_cut_node_id) unless video_gen.use_rough_cut
     nodes << mosaic_config(:captions_node_id) unless video_gen.use_captions
+    nodes << mosaic_config(:destination_node_id) # Always skip social posting
     nodes.compact
   end
 
