@@ -41,6 +41,34 @@ namespace :election_data do
     puts "=" * 60
   end
 
+  desc "Run post-discovery deduplication on election data"
+  task deduplicate: :environment do
+    election_id = ENV["ELECTION_ID"]
+    verbose = ENV["VERBOSE"] == "1"
+
+    puts "=" * 60
+    puts "ELECTION DATA DEDUPLICATION"
+    puts "=" * 60
+
+    election = election_id ? Election.find(election_id) : nil
+    result = ElectionDeduplicationService.new(verbose: verbose).deduplicate!(election: election)
+
+    puts ""
+    puts "=" * 60
+    puts "DEDUPLICATION COMPLETE"
+    puts "  Races merged:   #{result[:stats][:races_merged]}"
+    puts "  People merged:  #{result[:stats][:people_merged]}"
+    puts "  Measures merged: #{result[:stats][:measures_merged]}"
+    if result[:removed_duplicates].any?
+      puts ""
+      puts "  Removed duplicates:"
+      result[:removed_duplicates].each do |d|
+        puts "    [#{d['type']}] \"#{d['duplicate']}\" → \"#{d['survivor']}\" (#{d['reason']})"
+      end
+    end
+    puts "=" * 60
+  end
+
   desc "[DEPRECATED] Use election_data:discover instead"
   task sync: :environment do
     puts "WARNING: election_data:sync is deprecated. Use election_data:discover instead."
