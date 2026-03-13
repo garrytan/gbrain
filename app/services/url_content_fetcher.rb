@@ -217,11 +217,16 @@ class UrlContentFetcher
       processing_status: :pending
     )
 
-    media.file.attach(
-      io: File.open(result[:path], "rb"),
-      filename: "#{platform}_video_#{media.id}.mp4",
-      content_type: result[:content_type]
-    )
+    begin
+      media.file.attach(
+        io: File.open(result[:path], "rb"),
+        filename: "#{platform}_video_#{media.id}.mp4",
+        content_type: result[:content_type]
+      )
+    rescue => attach_err
+      media.destroy
+      raise attach_err
+    end
 
     indent { log "[UrlContentFetcher].download_social_media_video - attached as ContentMedia ##{media.id}" }
   rescue SocialMediaVideoDownloader::BinaryMissingError => e
