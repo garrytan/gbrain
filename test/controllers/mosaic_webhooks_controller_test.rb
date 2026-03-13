@@ -60,6 +60,17 @@ class MosaicWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_response :unauthorized
   end
 
+  test "rejects in production when no secret configured even with dummy signature" do
+    Rails.application.credentials.stubs(:dig).with(:mosaic, :webhook_secret).returns(nil)
+    Rails.stubs(:env).returns(ActiveSupport::StringInquirer.new("production"))
+
+    post webhooks_mosaic_path,
+      params: @valid_payload,
+      headers: { "Content-Type" => "application/json", "X-Mosaic-Signature" => "attacker_dummy" }
+
+    assert_response :unauthorized
+  end
+
   test "allows in development when no secret configured" do
     Rails.application.credentials.stubs(:dig).with(:mosaic, :webhook_secret).returns(nil)
 

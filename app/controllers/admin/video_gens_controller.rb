@@ -57,7 +57,10 @@ class Admin::VideoGensController < Admin::BaseController
       return
     end
 
-    @video_gen.update!(status: "scripting", mosaic_run_id: nil, mosaic_metadata: {})
+    @video_gen.transaction do
+      @video_gen.video_gen_sources.where(role: "output").destroy_all
+      @video_gen.update!(status: "scripting", mosaic_run_id: nil, mosaic_metadata: {})
+    end
     MosaicSubmitJob.perform_later(@video_gen.id)
     redirect_to admin_video_gen_path(@video_gen), notice: "Resubmitting to Mosaic..."
   end

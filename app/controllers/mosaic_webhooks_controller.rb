@@ -24,7 +24,7 @@ class MosaicWebhooksController < ApplicationController
       head :bad_request and return
     end
     # If no webhook_secret configured: reject in production, warn in dev
-    if !webhook_secret.present? && !signature.present?
+    if !webhook_secret.present?
       if Rails.env.production?
         Rails.logger.error "[MosaicWebhooksController] webhook_secret not configured in production — rejecting"
         head :unauthorized and return
