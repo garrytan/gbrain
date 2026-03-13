@@ -1,0 +1,98 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Video Gens</h1>
+    <%= link_to "New Video Gen", new_admin_video_gen_path, class: "admin-btn admin-btn--primary", style: "text-decoration: none;" %>
+  </div>
+
+  <% if params[:status].present? %>
+    <div class="mb-3">
+      <span class="admin-text-muted text-sm">Filtering: <strong><%= params[:status] %></strong></span>
+      <%= link_to "Clear filter", admin_video_gens_path, class: "admin-link text-sm ml-2" %>
+    </div>
+  <% end %>
+
+  <% if @video_gens.any? %>
+    <%
+      status_badge = ->(status) {
+        badge_class = case status
+          when 'pending' then 'admin-badge--neutral'
+          when 'processing_urls', 'transcribing', 'researching', 'scripting' then 'admin-badge--warning'
+          when 'mosaic_queued' then 'admin-badge--info'
+          when 'mosaic_processing' then 'admin-badge--info'
+          when 'completed' then 'admin-badge--success'
+          when 'failed' then 'admin-badge--danger'
+          else 'admin-badge--neutral'
+        end
+        "<span class='admin-badge #{badge_class}'>#{ERB::Util.html_escape(status.titleize)}</span>".html_safe
+      }
+
+      review_badge = ->(review_status) {
+        badge_class = case review_status
+          when 'approved' then 'admin-badge--success'
+          when 'rejected' then 'admin-badge--danger'
+          else 'admin-badge--neutral'
+        end
+        "<span class='admin-badge #{badge_class}'>#{ERB::Util.html_escape(review_status.titleize)}</span>".html_safe
+      }
+    %>
+
+    <%# Desktop Table %>
+    <div class="hidden md:block admin-card">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>Topic</th>
+            <th>Status</th>
+            <th>Review</th>
+            <th>Sources</th>
+            <th>Clips</th>
+            <th>Created By</th>
+            <th>Created</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @video_gens.each do |vg| %>
+            <tr>
+              <td><%= link_to vg.topic, admin_video_gen_path(vg), class: "admin-link" %></td>
+              <td><%= link_to status_badge.call(vg.status), admin_video_gens_path(status: vg.status), style: "text-decoration: none;" %></td>
+              <td><%= review_badge.call(vg.review_status) %></td>
+              <td><%= vg.source_urls&.length || 0 %></td>
+              <td><%= vg.output_sources.size %></td>
+              <td class="admin-text-muted"><%= vg.created_by.display_name %></td>
+              <td class="admin-text-muted"><%= time_ago_in_words(vg.created_at) %> ago</td>
+              <td style="text-align: right;">
+                <%= link_to "View", admin_video_gen_path(vg), class: "admin-link font-medium" %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+
+    <%# Mobile Cards %>
+    <div class="md:hidden admin-card">
+      <% @video_gens.each do |vg| %>
+        <div style="padding: 10px 12px; border-bottom: 1px solid var(--color-fog);">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2">
+              <%= status_badge.call(vg.status) %>
+              <%= review_badge.call(vg.review_status) %>
+            </div>
+            <%= link_to "View →", admin_video_gen_path(vg), class: "admin-link font-medium", style: "font-size: 13px; white-space: nowrap;" %>
+          </div>
+          <div style="font-size: 13px;"><%= link_to vg.topic, admin_video_gen_path(vg), class: "admin-link" %></div>
+          <div class="admin-text-muted" style="font-size: 12px;">
+            <%= vg.created_by.display_name %> · <%= time_ago_in_words(vg.created_at) %> ago
+          </div>
+        </div>
+      <% end %>
+    </div>
+
+    <% if @pagy.last > 1 %>
+      <div class="mt-4"><%== @pagy.series_nav %></div>
+    <% end %>
+  <% else %>
+    <p class="admin-text-muted text-sm">No video gens yet. Create one to get started.</p>
+  <% end %>
+</div>

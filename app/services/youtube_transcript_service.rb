@@ -55,6 +55,26 @@ class YoutubeTranscriptService
     result
   end
 
+  # Fetch transcript with timestamped segments preserved.
+  # Returns hash: { success:, transcript:, segments: [{"text":, "start":}], source:, duration:, error: }
+  def fetch_transcript_with_segments(video_id)
+    raise ApiKeyMissingError, "SUPADATA_API_KEY not configured" unless api_key.present?
+
+    log "[YoutubeTranscriptService:#{video_id}].fetch_transcript_with_segments - calling Supadata API"
+
+    result = call_api_with_retry_segments(video_id)
+
+    indent do
+      if result[:success]
+        log "[YoutubeTranscriptService:#{video_id}].fetch_transcript_with_segments - success, #{result[:segments]&.length || 0} segments, source=#{result[:source]}"
+      else
+        log "[YoutubeTranscriptService:#{video_id}].fetch_transcript_with_segments - failed: #{result[:error]}"
+      end
+    end
+
+    result
+  end
+
   # Fetch and store transcript in ContentMedia
   # NOTE: This class method is used by youtube.rake tasks for legacy ContentMedia objects.
   # The new ingestion flow uses UrlContentFetcher which creates ContentSource objects instead.
@@ -174,6 +194,96 @@ class YoutubeTranscriptService
       raise RateLimitError, "Rate limited by Supadata API"
     else
       raise TranscriptError, "API error: #{response.status} - #{response.body}"
+    end
+  end
+
+  def call_api_with_retry_segments(video_id)
+    retries = 0
+
+    begin
+      call_supadata_api_segments(video_id)
+    rescue RateLimitError => e
+      retries += 1
+      if retries <= MAX_RETRIES
+        delay = BASE_DELAY * (2**(retries - 1))
+        indent { log "[YoutubeTranscriptService:#{video_id}].fetch_transcript_with_segments - rate limited, retry #{retries}/#{MAX_RETRIES} in #{delay}s" }
+        sleep(delay)
+        retry
+      else
+        { success: false, error: "Rate limit exceeded after #{MAX_RETRIES} retries" }
+      end
+    rescue Faraday::TimeoutError => e
+      retries += 1
+      if retries <= MAX_RETRIES
+        delay = BASE_DELAY * retries
+        indent { log "[YoutubeTranscriptService:#{video_id}].fetch_transcript_with_segments - timeout, retry #{retries}/#{MAX_RETRIES} in #{delay}s" }
+        sleep(delay)
+        retry
+      else
+        { success: false, error: "Timeout after #{MAX_RETRIES} retries" }
+      end
+    rescue VideoNotFoundError
+      { success: false, error: "Video not found: #{video_id}" }
+    rescue NoTranscriptError
+      { success: false, error: "No transcript available for video: #{video_id}" }
+    rescue => e
+      { success: false, error: "#{e.class}: #{e.message}" }
+    end
+  end
+
+  def call_supadata_api_segments(video_id)
+    conn = Faraday.new(url: BASE_URL) do |f|
+      f.request :json
+      f.response :json
+      f.adapter Faraday.default_adapter
+      f.options.timeout = 30
+      f.options.open_timeout = 10
+    end
+
+    response = conn.get("transcript") do |req|
+      req.params["videoId"] = video_id
+      req.headers["x-api-key"] = api_key
+    end
+
+    handle_response_with_segments(response, video_id)
+  end
+
+  def handle_response_with_segments(response, video_id)
+    case response.status
+    when 200
+      body = response.body
+      transcript_text = extract_transcript_text(body)
+      segments = extract_transcript_segments(body)
+
+      {
+        success: true,
+        transcript: transcript_text,
+        segments: segments,
+        source: body["transcriptSource"] || "unknown",
+        duration: body["duration"]&.to_i,
+        title: body["title"],
+        channel: body["channel"]
+      }
+    when 404
+      raise VideoNotFoundError, "Video not found: #{video_id}"
+    when 422
+      raise NoTranscriptError, "No transcript available"
+    when 429
+      raise RateLimitError, "Rate limited by Supadata API"
+    else
+      raise TranscriptError, "API error: #{response.status} - #{response.body}"
+    end
+  end
+
+  # Extract timestamped segments from Supadata response
+  def extract_transcript_segments(body)
+    if body["content"].is_a?(Array)
+      body["content"].map do |seg|
+        { "text" => seg["text"], "start" => seg["start"]&.to_f }
+      end
+    else
+      # No segment data available — return nil (caller uses plain text only)
+      nil
     end
   end
 

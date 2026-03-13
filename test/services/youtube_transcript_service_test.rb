@@ -80,6 +80,115 @@ class YoutubeTranscriptServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # ─────────────────────────────────────────────────────────
+  # fetch_transcript_with_segments
+  # ─────────────────────────────────────────────────────────
+
+  test "fetch_transcript_with_segments returns segments from content array" do
+    @service.stubs(:call_supadata_api_segments).returns({
+      success: true,
+      transcript: "Hello world How are you",
+      segments: [
+        { "text" => "Hello world", "start" => 0.0 },
+        { "text" => "How are you", "start" => 2.5 }
+      ],
+      source: "manual",
+      duration: 5,
+      title: "Test Video",
+      channel: "Test Channel"
+    })
+
+    result = @service.fetch_transcript_with_segments("test123")
+
+    assert result[:success]
+    assert_equal 2, result[:segments].length
+    assert_equal "Hello world", result[:segments][0]["text"]
+    assert_equal 0.0, result[:segments][0]["start"]
+    assert_equal "manual", result[:source]
+  end
+
+  test "fetch_transcript_with_segments returns nil segments when no content array" do
+    @service.stubs(:call_supadata_api_segments).returns({
+      success: true,
+      transcript: "Full text only",
+      segments: nil,
+      source: "whisper",
+      duration: 10
+    })
+
+    result = @service.fetch_transcript_with_segments("no_segments")
+
+    assert result[:success]
+    assert_equal "Full text only", result[:transcript]
+    assert_nil result[:segments]
+  end
+
+  test "fetch_transcript_with_segments handles video not found" do
+    @service.stubs(:call_supadata_api_segments).raises(
+      YoutubeTranscriptService::VideoNotFoundError.new("not found")
+    )
+
+    result = @service.fetch_transcript_with_segments("invalid")
+
+    refute result[:success]
+    assert_includes result[:error], "not found"
+  end
+
+  test "fetch_transcript_with_segments retries on rate limit" do
+    call_count = 0
+    @service.stubs(:call_supadata_api_segments).with do
+      call_count += 1
+      if call_count == 1
+        raise YoutubeTranscriptService::RateLimitError.new("rate limited")
+      end
+      true
+    end.returns({
+      success: true,
+      transcript: "After retry",
+      segments: [{ "text" => "After retry", "start" => 0.0 }],
+      source: "manual"
+    })
+    @service.stubs(:sleep)
+
+    result = @service.fetch_transcript_with_segments("retry_test")
+
+    assert result[:success]
+    assert_equal "After retry", result[:transcript]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # extract_transcript_segments (private)
+  # ─────────────────────────────────────────────────────────
+
+  test "extract_transcript_segments parses content array" do
+    body = {
+      "content" => [
+        { "text" => "Hello", "start" => 0.0 },
+        { "text" => "World", "start" => 1.5 }
+      ]
+    }
+
+    segments = @service.send(:extract_transcript_segments, body)
+
+    assert_equal 2, segments.length
+    assert_equal "Hello", segments[0]["text"]
+    assert_equal 0.0, segments[0]["start"]
+    assert_equal "World", segments[1]["text"]
+    assert_equal 1.5, segments[1]["start"]
+  end
+
+  test "extract_transcript_segments returns nil when no content array" do
+    body = { "transcript" => "plain text only" }
+
+    segments = @service.send(:extract_transcript_segments, body)
+
+    assert_nil segments
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # fetch_and_store
+  # ─────────────────────────────────────────────────────────
+
   test "fetch_and_store updates ContentMedia with transcript" do
     source = ContentSource.create!(
       source_url: "https://twitter.com/test/123",

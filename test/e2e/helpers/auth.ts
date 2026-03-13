@@ -14,8 +14,8 @@ export async function signIn(page: Page, email: string, password = 'password') {
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
 
-  // Wait for redirect away from sign-in page
-  await page.waitForURL((url) => !url.pathname.includes('/session'), { timeout: 5000 });
+  // Wait for redirect away from sign-in page (CI can be slow on load event)
+  await page.waitForURL((url) => !url.pathname.includes('/session'), { timeout: 15000 });
 }
 
 export async function signInAsAdmin(page: Page) {

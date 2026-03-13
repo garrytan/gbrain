@@ -605,6 +605,39 @@
     text-decoration: underline;
   }
 
+  /* Admin Form Inputs */
+  .admin-input {
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid var(--color-fog-dark);
+    border-radius: 4px;
+    background: white;
+    color: var(--color-earth-dark);
+    font-family: "Source Sans 3", -apple-system, sans-serif;
+  }
+
+  .admin-input:focus {
+    outline: none;
+    border-color: var(--color-bridge);
+    box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
+  }
+
+  .admin-input::placeholder {
+    color: var(--color-water);
+  }
+
+  textarea.admin-input {
+    resize: vertical;
+    line-height: 1.5;
+  }
+
+  .admin-checkbox {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--color-bridge);
+    cursor: pointer;
+  }
+
   /* Admin Tables */
   .admin-table {
     width: 100%;

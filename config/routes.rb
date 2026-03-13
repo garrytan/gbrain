@@ -115,6 +115,9 @@ Rails.application.routes.draw do
 
   # Meta webhooks (data deletion callback required by Meta Platform Terms)
   post "webhooks/meta", to: "meta_webhooks#create"
+
+  # Mosaic webhooks (video processing events)
+  post "webhooks/mosaic", to: "mosaic_webhooks#create"
   get "webhooks/meta/status", to: "meta_webhooks#status", as: :webhooks_meta_status
 
   # OG image redirect (for social crawlers that need .jpg extension)
@@ -454,6 +457,15 @@ Rails.application.routes.draw do
         post :assemble
         post :reset_to_draft
         patch :update_posting_mode
+      end
+    end
+    resources :video_gens, only: [:index, :new, :create, :show] do
+      member do
+        post :approve
+        post :reject
+        post :retry
+        post :resubmit_mosaic
+        get :generation_status
       end
     end
     resources :processing_runs, only: [:index, :show] do

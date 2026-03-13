@@ -1,0 +1,42 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex items-center gap-3 mb-4">
+    <%= link_to "← Back", admin_video_gens_path, class: "admin-link text-sm" %>
+    <h1 class="text-xl font-semibold">New Video Gen</h1>
+  </div>
+
+  <div class="admin-card max-w-2xl" style="padding: 20px 24px;">
+    <%= form_with(model: [:admin, @video_gen]) do |f| %>
+      <% if @video_gen.errors.any? %>
+        <div class="mb-4" style="background: #FFEBEE; border: 1px solid #FFCDD2; border-radius: 4px; padding: 12px;">
+          <p class="font-medium text-sm mb-1" style="color: #C62828;"><%= pluralize(@video_gen.errors.count, "error") %></p>
+          <ul class="text-sm list-disc ml-4" style="color: #C62828;">
+            <% @video_gen.errors.full_messages.each do |msg| %>
+              <li><%= msg %></li>
+            <% end %>
+          </ul>
+        </div>
+      <% end %>
+
+      <div class="mb-4">
+        <%= f.label :instructions, "What video do you want to create?", class: "block text-xs font-medium admin-text-muted mb-1" %>
+        <p class="text-xs admin-text-muted mb-2">Describe what you want, then paste URLs to YouTube videos, tweets, or social media posts.</p>
+        <%= f.text_area :instructions, class: "admin-input w-full", rows: 10, placeholder: "Create a video about housing policy in SF\n\nhttps://www.youtube.com/watch?v=...\nhttps://x.com/garrytan/status/..." %>
+      </div>
+
+      <div class="mb-5 flex gap-6">
+        <label class="flex items-center gap-2 text-sm cursor-pointer">
+          <%= f.check_box :use_rough_cut, class: "admin-checkbox" %>
+          Enable Rough Cut
+        </label>
+        <label class="flex items-center gap-2 text-sm cursor-pointer">
+          <%= f.check_box :use_captions, class: "admin-checkbox" %>
+          Enable Captions
+        </label>
+      </div>
+
+      <div>
+        <%= f.submit "Create & Start Pipeline", class: "admin-btn admin-btn--primary cursor-pointer" %>
+      </div>
+    <% end %>
+  </div>
+</div>

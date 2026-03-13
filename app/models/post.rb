@@ -1,6 +1,7 @@
 class Post < ApplicationRecord
   include Positionable
   include Featurable
+  include UrlExtraction
 
   # Skip callbacks during seed import
   cattr_accessor :skip_callbacks_for_import, default: false
@@ -517,8 +518,7 @@ class Post < ApplicationRecord
 
   # Extract URLs from revision instructions text
   def extract_urls_from_instructions
-    return [] unless user_prompt.present?
-    user_prompt.scan(/https?:\/\/\S+/)
+    extract_urls_from_text(user_prompt)
   end
 
   def all_bundles

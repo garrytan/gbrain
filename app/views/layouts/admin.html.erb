@@ -295,7 +295,7 @@
           <%
             # ═══ Nav group active-page detection ═══
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources content_media news_bias news_bias_figures news_bias_entities publications])
-            social_active = controller_name.in?(%w[x_accounts x_posts x_threads blocked_accounts])
+            social_active = controller_name.in?(%w[x_accounts x_posts x_threads blocked_accounts video_gens])
             community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments user_map])
             system_active = controller_name.in?(%w[processing_runs feature_flags highlighter takedowns ip_blocks audit_events captain deliverability email_stats api_costs cron_dashboard])
           %>
@@ -483,6 +483,12 @@
                   <% if @scheduled_threads_count&.positive? %>
                     <span class="ml-auto bg-amber-100 text-amber-800 text-xs font-medium px-2 py-0.5 rounded-full"><%= @scheduled_threads_count %></span>
                   <% end %>
+                <% end %>
+                <%= link_to admin_video_gens_path, class: "nav-item #{controller_name == 'video_gens' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                  </svg>
+                  Video Gen
                 <% end %>
                 <%= link_to admin_blocked_accounts_path, class: "nav-item #{controller_name == 'blocked_accounts' ? 'active' : ''}" do %>
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">

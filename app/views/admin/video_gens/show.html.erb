@@ -1,0 +1,249 @@
+<%
+  status_badge = ->(status) {
+    badge_class = case status
+      when 'pending' then 'admin-badge--neutral'
+      when 'processing_urls', 'transcribing', 'researching', 'scripting' then 'admin-badge--warning'
+      when 'mosaic_queued', 'mosaic_processing' then 'admin-badge--info'
+      when 'completed' then 'admin-badge--success'
+      when 'failed' then 'admin-badge--danger'
+      else 'admin-badge--neutral'
+    end
+    "<span class='admin-badge #{badge_class}'>#{ERB::Util.html_escape(status.titleize)}</span>".html_safe
+  }
+
+  pipeline_steps = %w[pending processing_urls transcribing researching scripting mosaic_queued mosaic_processing completed]
+  current_idx = pipeline_steps.index(@video_gen.status) || 0
+%>
+
+<div class="admin-panel min-h-screen p-4 md:p-6"
+     <% if @video_gen.processing? %>
+       data-controller="video-gen-status"
+       data-video-gen-status-url-value="<%= generation_status_admin_video_gen_path(@video_gen) %>"
+       data-video-gen-status-show-url-value="<%= admin_video_gen_path(@video_gen) %>"
+     <% end %>>
+
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-4">
+    <div>
+      <div class="flex items-center gap-2 mb-1">
+        <%= link_to "← Back", admin_video_gens_path, class: "admin-link text-sm" %>
+      </div>
+      <h1 class="text-xl font-semibold"><%= @video_gen.topic %></h1>
+      <div class="admin-text-muted text-sm mt-1">
+        Created by <%= @video_gen.created_by.display_name %> · <%= time_ago_in_words(@video_gen.created_at) %> ago
+      </div>
+    </div>
+    <div class="flex items-center gap-2">
+      <%= status_badge.call(@video_gen.status) %>
+      <% if @video_gen.review_status != "pending" %>
+        <span class="admin-badge <%= @video_gen.review_status == 'approved' ? 'admin-badge--success' : 'admin-badge--danger' %>">
+          <%= @video_gen.review_status.titleize %>
+        </span>
+      <% end %>
+    </div>
+  </div>
+
+  <%# Pipeline Progress %>
+  <div class="admin-card mb-4" style="padding: 12px 16px;">
+    <div class="text-xs font-medium admin-text-muted mb-2">PIPELINE PROGRESS</div>
+    <div class="flex items-center gap-1 overflow-x-auto" style="font-size: 11px;">
+      <% pipeline_steps.each_with_index do |step, idx| %>
+        <%
+          step_class = if @video_gen.status == "failed" && idx == current_idx
+            "color: var(--color-bridge); font-weight: 600;"
+          elsif idx < current_idx || @video_gen.status == "completed"
+            "color: #166534; font-weight: 500;"
+          elsif idx == current_idx
+            "color: var(--color-water); font-weight: 600;"
+          else
+            "color: #94a3b8;"
+          end
+        %>
+        <span style="<%= step_class %> white-space: nowrap;"><%= step.titleize %></span>
+        <% if idx < pipeline_steps.length - 1 %>
+          <span style="color: #cbd5e1;">→</span>
+        <% end %>
+      <% end %>
+    </div>
+    <% if @video_gen.processing? %>
+      <div class="mt-2 text-xs admin-text-muted" data-video-gen-status-target="elapsed">Processing...</div>
+    <% end %>
+    <% if @video_gen.mosaic_metadata&.dig("progress") %>
+      <div class="mt-1 text-xs">Mosaic progress: <strong><%= @video_gen.mosaic_metadata["progress"] %>%</strong></div>
+    <% end %>
+  </div>
+
+  <%# Error Banner %>
+  <% if @video_gen.last_error.present? %>
+    <div class="admin-card mb-4" style="border-left: 3px solid var(--color-bridge); padding: 12px 16px;">
+      <div class="text-xs font-medium" style="color: var(--color-bridge);">ERROR (attempt #<%= @video_gen.error_count %>)</div>
+      <div class="text-sm mt-1"><%= @video_gen.last_error %></div>
+    </div>
+  <% end %>
+
+  <%# Actions %>
+  <div class="flex flex-wrap gap-2 mb-4">
+    <% if @video_gen.retryable? %>
+      <%= button_to "Retry Pipeline", retry_admin_video_gen_path(@video_gen), method: :post, class: "admin-btn admin-btn--primary" %>
+    <% end %>
+    <% if @video_gen.video_script.present? %>
+      <%= button_to "Resubmit to Mosaic", resubmit_mosaic_admin_video_gen_path(@video_gen), method: :post, class: "admin-btn" %>
+    <% end %>
+    <% if @video_gen.status == "completed" && @video_gen.review_status == "pending" %>
+      <%= button_to "Approve", approve_admin_video_gen_path(@video_gen), method: :post, class: "admin-btn admin-btn--primary" %>
+      <%= button_to "Reject", reject_admin_video_gen_path(@video_gen), method: :post, class: "admin-btn admin-btn--danger" %>
+    <% end %>
+  </div>
+
+  <%# Instructions %>
+  <div class="admin-card mb-4" style="padding: 12px 16px;">
+    <div class="text-xs font-medium admin-text-muted mb-2">INSTRUCTIONS</div>
+    <div class="text-sm whitespace-pre-wrap"><%= @video_gen.instructions %></div>
+    <% if @video_gen.source_urls.present? %>
+      <div class="mt-3 text-xs font-medium admin-text-muted mb-1">EXTRACTED URLS (<%= @video_gen.source_urls.length %>)</div>
+      <ul class="text-sm">
+        <% @video_gen.source_urls.each do |url| %>
+          <li><%= link_to url, url, target: "_blank", class: "admin-link break-all" %></li>
+        <% end %>
+      </ul>
+    <% end %>
+    <div class="mt-2 text-xs admin-text-muted">
+      Rough cut: <%= @video_gen.use_rough_cut? ? "On" : "Off" %> ·
+      Captions: <%= @video_gen.use_captions? ? "On" : "Off" %>
+    </div>
+  </div>
+
+  <%# Source Videos %>
+  <% input_media = @video_gen.input_media.to_a %>
+  <% if input_media.any? %>
+    <div class="admin-card mb-4" style="padding: 12px 16px;">
+      <div class="text-xs font-medium admin-text-muted mb-2">SOURCE VIDEOS (<%= input_media.length %>)</div>
+      <% input_media.each do |media| %>
+        <div style="border-bottom: 1px solid var(--color-fog); padding: 8px 0;">
+          <div class="text-sm font-medium"><%= media.original_url.presence || "Video ##{media.id}" %></div>
+          <% if media.public_url.present? %>
+            <video controls preload="metadata" style="max-width: 400px; max-height: 240px; border-radius: 4px; margin-top: 4px;">
+              <source src="<%= media.public_url %>" type="<%= media.content_type %>">
+            </video>
+          <% end %>
+          <% if media.transcript_segments.present? %>
+            <details class="mt-2">
+              <summary class="text-xs admin-text-muted cursor-pointer">Transcript (<%= media.transcript_segments.length %> segments)</summary>
+              <div class="text-xs mt-1" style="max-height: 200px; overflow-y: auto; font-family: monospace; line-height: 1.6;">
+                <% media.transcript_segments.each do |seg| %>
+                  <div><span style="color: var(--color-water);">[<%= format_timestamp(seg["start"]) %>]</span> <%= seg["text"] %></div>
+                <% end %>
+              </div>
+            </details>
+          <% elsif media.extracted_text.present? %>
+            <details class="mt-2">
+              <summary class="text-xs admin-text-muted cursor-pointer">Transcript (plain text)</summary>
+              <div class="text-xs mt-1 whitespace-pre-wrap" style="max-height: 200px; overflow-y: auto;"><%= media.extracted_text.truncate(2000) %></div>
+            </details>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Research Output %>
+  <% if @video_gen.research_output.present? %>
+    <div class="admin-card mb-4" style="padding: 12px 16px;">
+      <div class="text-xs font-medium admin-text-muted mb-2">AI RESEARCH</div>
+      <% research = @video_gen.research_output %>
+      <% if research["key_moments"].present? %>
+        <div class="mb-2">
+          <div class="text-xs font-medium mb-1">Key Moments</div>
+          <ul class="text-sm list-disc ml-4">
+            <% research["key_moments"].each do |moment| %>
+              <li><%= moment.is_a?(Hash) ? "#{moment["label"]} (#{moment["approx_time"]})" : moment %></li>
+            <% end %>
+          </ul>
+        </div>
+      <% end %>
+      <% if research["themes"].present? %>
+        <div class="mb-2">
+          <div class="text-xs font-medium mb-1">Themes</div>
+          <ul class="text-sm list-disc ml-4">
+            <% research["themes"].each do |theme| %>
+              <li><%= theme %></li>
+            <% end %>
+          </ul>
+        </div>
+      <% end %>
+      <% if research["narrative_arc"].present? %>
+        <div class="mb-2">
+          <div class="text-xs font-medium mb-1">Narrative Arc</div>
+          <div class="text-sm"><%= research["narrative_arc"] %></div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Video Script %>
+  <% if @video_gen.video_script.present? %>
+    <div class="admin-card mb-4" style="padding: 12px 16px;">
+      <div class="text-xs font-medium admin-text-muted mb-2">VIDEO SCRIPT</div>
+      <% script = @video_gen.video_script %>
+      <div class="text-sm mb-2">
+        <strong><%= script["title"] %></strong>
+        <span class="admin-text-muted">· <%= script["num_clips"] %> clips · ~<%= script["target_duration"] %>s</span>
+      </div>
+      <% if @video_gen.script_prompt.present? %>
+        <details>
+          <summary class="text-xs admin-text-muted cursor-pointer">Mosaic Prompt</summary>
+          <div class="text-sm mt-1 whitespace-pre-wrap" style="max-height: 300px; overflow-y: auto; background: #f8fafc; padding: 8px; border-radius: 4px;"><%= @video_gen.script_prompt %></div>
+        </details>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Output Clips %>
+  <% output_media = @video_gen.output_media.to_a %>
+  <% if output_media.any? %>
+    <div class="admin-card mb-4" style="padding: 12px 16px;">
+      <div class="text-xs font-medium admin-text-muted mb-3">OUTPUT CLIPS (<%= output_media.length %>)</div>
+      <div class="grid gap-4" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));">
+        <% output_media.each_with_index do |media, idx| %>
+          <div>
+            <% video_url = media.cdn_url || media.public_url %>
+            <% if video_url.present? %>
+              <video controls preload="metadata" style="width: 100%; border-radius: 4px;">
+                <source src="<%= video_url %>" type="video/mp4">
+              </video>
+            <% end %>
+            <div class="flex items-center justify-between mt-2">
+              <span class="text-sm font-medium">Clip <%= idx + 1 %></span>
+              <span class="text-xs admin-text-muted">
+                <%= number_to_human_size(media.file.attached? ? media.file.blob.byte_size : 0) %>
+              </span>
+            </div>
+            <% if video_url.present? %>
+              <div class="mt-1">
+                <a href="<%= video_url %>" download="<%= @video_gen.topic.parameterize %>-clip-<%= idx + 1 %>.mp4"
+                   class="text-xs" style="color: var(--color-water);">Download</a>
+              </div>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# Mosaic Metadata (debug) %>
+  <% if @video_gen.mosaic_run_id.present? %>
+    <details class="admin-card mb-4" style="padding: 12px 16px;">
+      <summary class="text-xs font-medium admin-text-muted cursor-pointer">MOSAIC DEBUG</summary>
+      <div class="text-xs mt-2" style="font-family: monospace;">
+        <div>Run ID: <%= @video_gen.mosaic_run_id %></div>
+        <div>Agent ID: <%= @video_gen.mosaic_agent_id %></div>
+        <% if @video_gen.mosaic_metadata.present? %>
+          <details class="mt-1">
+            <summary class="cursor-pointer">Full metadata</summary>
+            <pre style="max-height: 300px; overflow: auto; font-size: 11px;"><%= JSON.pretty_generate(@video_gen.mosaic_metadata) %></pre>
+          </details>
+        <% end %>
+      </div>
+    </details>
+  <% end %>
+</div>
