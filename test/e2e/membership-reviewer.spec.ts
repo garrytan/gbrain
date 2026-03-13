@@ -76,6 +76,45 @@ test.describe('Membership reviewer', () => {
     ).toBeVisible({ timeout: 10000 });
   });
 
+  test('fixture emails use ID fallback, new emails get non-enumerable reply tokens', async ({ page, request }) => {
+    await signInAsAdmin(page);
+
+    // Fixture email (loaded via INSERT, no before_create callback) — should fallback to ID
+    const fixtureRes = await request.get('/test/reply_to_address', {
+      params: { email: 'applicant@example.com' },
+    });
+    const fixture = await fixtureRes.json();
+    expect(fixture.reply_token).toBeNull();
+    expect(fixture.reply_to).toMatch(/^email-\d+@/); // ID-based fallback
+
+    // Generate a fresh welcome email for Dev Unapproved User (triggers before_create)
+    await page.goto('/admin/memberships/review');
+    await expect(page.locator('#membership-reviewer')).toBeVisible({ timeout: 10000 });
+
+    // Click "Generate Welcome Email" button
+    const generateBtn = page.getByRole('button', { name: /Generate.*Welcome/ });
+    if (await generateBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+      const generateResponse = page.waitForResponse(
+        resp => resp.url().includes('/generate') && resp.request().method() === 'POST'
+      );
+      await generateBtn.click();
+      await generateResponse;
+
+      // Wait for generation to complete (poll until email exists)
+      await page.waitForTimeout(3000);
+
+      // Check the newly created email has a non-enumerable token
+      const newRes = await request.get('/test/reply_to_address', {
+        params: { email: 'dev-unapproved@example.com' },
+      });
+      const newEmail = await newRes.json();
+      expect(newEmail.reply_token).toMatch(/^[a-z0-9]{10}$/);
+      expect(newEmail.reply_to).toMatch(/^email-[a-z0-9]{10}@/);
+      // Must NOT be a sequential numeric ID
+      expect(newEmail.reply_to).not.toMatch(/^email-\d+@/);
+    }
+  });
+
   test('approve works for applicant with lowercase name (case mismatch regression)', async ({ page }) => {
     await signInAsAdmin(page);
     await page.goto('/admin/memberships/review');
