@@ -18,7 +18,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P1: Dynamic few-shot thread examples** — Load best-performing thread examples from XPost DB instead of hardcoded constants in `get_thread_examples` tool. Requires grouping XPosts by conversation_id, computing per-thread metrics. **Depends on:** X Thread v1 shipped.
 - [ ] **P1: Org voice (separate from personal voice)** — Add org-level WritingVoice (e.g. @garryslist institutional voice) that lives on a specific user's voice profile but is flagged as org. XThreadDesignerService `also_post_to_org` should use org voice for the cross-post instead of deep_dup. **Depends on:** Per-account voice profiles shipped.
 - [ ] **P1: Org cross-post content adaptation** — When cross-posting to @garryslist via `also_post_to_org`, regenerate thread with org-appropriate framing instead of copying personal thread verbatim (`tweets.deep_dup`). Currently the org thread gets @garrytan-specific language and first-person references. Needs org voice profile in prompt builder + async regeneration before posting. **Files:** `app/controllers/admin/x_threads_controller.rb:221-228` (the `deep_dup` site), `app/services/x_thread_designer_service.rb`. **Depends on:** Per-account voice profiles shipped.
-- [ ] **P2: Chunked media upload for videos >5MB** — `XApiService#upload_media` now uses INIT/APPEND/FINALIZE for all uploads (v1.7.0.0), but only sends a single APPEND segment. For large videos, add multi-segment APPEND loop (5MB chunks). **Depends on:** video tweet demand.
+- [x] **~~P2: Chunked media upload for videos >5MB~~** — DONE (v1.21.1.0): `XApiService#upload_media` splits files >5MB into 5MB chunks with incrementing `segment_index` in APPEND calls. Single segment for small files. Increased read timeout to 120s for video uploads.
 - [ ] **P3: Thread analytics (engagement tracking)** — Fetch engagement metrics from X API post-posting. Dashboard on /admin/x_threads. **Depends on:** enough posted threads.
 - [ ] **P3: Centralized AtomScorer/AtomSelector** — Score content "powerfulness" as first-class concept. **Depends on:** usage data to validate scoring.
 - [ ] **P3: Drop post_to_org + org_* columns from x_threads** — Cleanup migration after multi-thread per post ships. Remove `post_to_org`, `org_root_tweet_id`, `org_posted_at`, `org_status`, `org_last_error`. **Depends on:** Multi-thread per post shipped.
@@ -66,9 +66,13 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 
 ## Video Gen
 
-- [ ] **P1: Script editing before Mosaic submission** — Add `review_script` state between `scripting` and `mosaic_queued`. Show page gets textarea + number fields to edit `script_prompt`/`num_clips`/`target_duration` before submitting. Quality gate before spending Mosaic credits. **Files:** `app/models/video_gen.rb` (new state), `app/views/admin/video_gens/show.html.erb`, `app/controllers/admin/video_gens_controller.rb`. **Effort:** M.
+- [x] **~~P1: Script editing before Mosaic submission~~** — DONE (v1.21.1.0): `review_script` state pauses pipeline for admin review. Editable textarea + number fields for `script_prompt`/`num_clips`/`target_duration`. Save and Submit to Mosaic buttons with loading states.
+- [x] **~~P1: Auto-generate videos from @garrytan tweets~~** — DONE (v1.21.1.0): Behind `auto_video_gen` feature flag. ProcessJob creates VideoGen for worthy @garrytan tweets with video media, reuses existing ContentMedia. Pipeline runs to `review_script` and pauses.
+- [x] **~~P1: Post to X from VideoGen~~** — DONE (v1.21.1.0): "Post to X" button creates draft XThread with output clips as ContentMedia (one tweet per clip), redirects to XThread designer.
+- [x] **~~P1: Bug fixes — dedup, credits check, timeout, JSON parsing, partial clips~~** — DONE (v1.21.1.0): MosaicSubmitService dedup guard + credits check. Transcription timeout scaled by duration. JsonExtractor concern (balanced brace matching). ClipDownloadService partial failure tracking.
 - [ ] **P1: Reframe tile for vertical video** — Add Reframe tile to Mosaic agent chain (after Clips, before Captions) for 9:16 vertical format. Verify tile handles multiple clip inputs correctly. Agent template already supports this via `ignore_nodes`. Needs new `use_reframe` boolean on VideoGen + node_id in credentials. **Effort:** S.
 - [ ] **P2: Mosaic credit cost tracking** — Add `ApiUsageLog` tracking for Mosaic API calls (credits consumed per run). `MosaicApiService#get_credits` before/after comparison. Dashboard integration. **Effort:** S.
+- [ ] **P2: Multi-format output** — Support landscape + vertical + square outputs from single Mosaic run. Depends on Reframe tile confirmation. **Effort:** M.
 
 ## Admin UI
 

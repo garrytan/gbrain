@@ -90,6 +90,9 @@ class ProcessJob < ApplicationJob
       @current_step = :evaluate
       with_timing("Step 4: Evaluate worthiness") { step_4_evaluate }
 
+      @current_step = :video_gen
+      with_timing("Step 4.1: Auto video gen") { maybe_create_video_gen }
+
       @current_step = :promote_related
       with_timing("Step 4.5: Promote related bundles") { step_4_5_promote_related }
 
@@ -253,6 +256,54 @@ class ProcessJob < ApplicationJob
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 4.1: AUTO VIDEO GEN
+  # If this is a worthy @garrytan tweet with video media, auto-create a VideoGen.
+  # The VideoGen pipeline reuses already-downloaded and transcribed media.
+  # ═══════════════════════════════════════════════════════════════════════════
+  def maybe_create_video_gen
+    bundle = @xpost.content_bundle
+    return unless bundle
+    return unless FeatureFlag.enabled?(:auto_video_gen)
+    return unless bundle.post_worthy?
+    return unless @xpost.author_username == "garrytan"
+    return if VideoGen.exists?(x_post_id: @xpost.id)
+
+    # Find video ContentMedia attached to this bundle's sources
+    source_ids = bundle.content_sources.pluck(:id)
+    video_media = ContentMedia.where(content_source_id: source_ids, media_type: :video)
+                              .where.not(processing_status: :error)
+                              .to_a
+    return if video_media.empty?
+
+    # Find Garry's User record for created_by
+    garry_account = XAccount.garry_account
+    garry_user = garry_account&.writer
+    return unless garry_user
+
+    begin
+      video_gen = VideoGen.create!(
+        instructions: @xpost.text.to_s.presence || "Auto-generated from tweet #{@xpost.tweet_id}",
+        created_by: garry_user,
+        x_post_id: @xpost.id,
+        status: "processing_urls"  # Skip step_1 — input sources already exist
+      )
+    rescue ActiveRecord::RecordNotUnique
+      # Unique index on x_post_id — concurrent ProcessJob already created one
+      ilog "VideoGen already exists for x_post #{@xpost.id} (concurrent create), skipping"
+      return
+    end
+
+    # Link existing video media as inputs (skip re-download)
+    video_media.each do |media|
+      VideoGenSource.create!(video_gen: video_gen, content_media: media, role: "input")
+    end
+
+    VideoGenProcessJob.perform_later(video_gen.id)
+    ilog "Auto-created VideoGen ##{video_gen.id} with #{video_media.size} video(s) from tweet",
+         metadata: { video_gen_id: video_gen.id, media_ids: video_media.map(&:id) }
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # STEP 4.5: PROMOTE RELATED BUNDLES
   # If this bundle is newly worthy, embed it and find rejected neighbors
   # that might deserve their own posts now that we have related content.
@@ -347,6 +398,11 @@ class ProcessJob < ApplicationJob
       bundle.embed_from_post!
 
       post.enqueue_featured_image_generation
+
+      # Backfill post_id on any auto-created VideoGen for this x_post
+      if @xpost.id.present?
+        VideoGen.where(x_post_id: @xpost.id, post_id: nil).update_all(post_id: post.id)
+      end
     elsif post&.generation_status_failed?
       # Generation just failed — look up actual error for xpost record, then return.
       # Do NOT re-raise: PostGenerationService already exhausted its retries, and

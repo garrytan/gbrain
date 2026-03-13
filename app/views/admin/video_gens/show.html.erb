@@ -3,6 +3,7 @@
     badge_class = case status
       when 'pending' then 'admin-badge--neutral'
       when 'processing_urls', 'transcribing', 'researching', 'scripting' then 'admin-badge--warning'
+      when 'review_script' then 'admin-badge--info'
       when 'mosaic_queued', 'mosaic_processing' then 'admin-badge--info'
       when 'completed' then 'admin-badge--success'
       when 'failed' then 'admin-badge--danger'
@@ -11,7 +12,7 @@
     "<span class='admin-badge #{badge_class}'>#{ERB::Util.html_escape(status.titleize)}</span>".html_safe
   }
 
-  pipeline_steps = %w[pending processing_urls transcribing researching scripting mosaic_queued mosaic_processing completed]
+  pipeline_steps = %w[pending processing_urls transcribing researching scripting review_script mosaic_queued mosaic_processing completed]
   current_idx = pipeline_steps.index(@video_gen.status) || 0
 %>
 
@@ -180,20 +181,70 @@
     </div>
   <% end %>
 
-  <%# Video Script %>
-  <% if @video_gen.video_script.present? %>
+  <%# Video Script — editable when in review_script state %>
+  <% if @video_gen.video_script.present? || @video_gen.awaiting_review? %>
+    <% script = @video_gen.video_script || {} %>
     <div class="admin-card mb-4" style="padding: 12px 16px;">
-      <div class="text-xs font-medium admin-text-muted mb-2">VIDEO SCRIPT</div>
-      <% script = @video_gen.video_script %>
-      <div class="text-sm mb-2">
-        <strong><%= script["title"] %></strong>
-        <span class="admin-text-muted">· <%= script["num_clips"] %> clips · ~<%= script["target_duration"] %>s</span>
+      <div class="text-xs font-medium admin-text-muted mb-2">
+        VIDEO SCRIPT
+        <% if @video_gen.awaiting_review? %>
+          <span class="admin-badge admin-badge--info ml-2">Editable — review before submitting</span>
+        <% end %>
       </div>
-      <% if @video_gen.script_prompt.present? %>
-        <details>
-          <summary class="text-xs admin-text-muted cursor-pointer">Mosaic Prompt</summary>
-          <div class="text-sm mt-1 whitespace-pre-wrap" style="max-height: 300px; overflow-y: auto; background: #f8fafc; padding: 8px; border-radius: 4px;"><%= @video_gen.script_prompt %></div>
-        </details>
+
+      <% if @video_gen.awaiting_review? %>
+        <%# Editable script form %>
+        <%= form_with url: submit_to_mosaic_admin_video_gen_path(@video_gen), method: :post, local: true, data: { turbo: false } do |f| %>
+          <div class="mb-3">
+            <label class="text-xs font-medium block mb-1">Mosaic Prompt</label>
+            <textarea name="script_prompt" rows="6" class="admin-input w-full bg-white" style="font-size: 14px;"><%= @video_gen.script_prompt %></textarea>
+          </div>
+          <div class="flex gap-4 mb-3">
+            <div>
+              <label class="text-xs font-medium block mb-1">Number of clips</label>
+              <input type="number" name="num_clips" value="<%= script["num_clips"] || 3 %>" min="1" max="10" class="admin-input" style="width: 80px;">
+            </div>
+            <div>
+              <label class="text-xs font-medium block mb-1">Target duration (seconds)</label>
+              <input type="number" name="target_duration" value="<%= script["target_duration"] || 60 %>" min="15" max="300" class="admin-input" style="width: 100px;">
+            </div>
+          </div>
+          <div class="flex gap-2">
+            <button type="submit" class="admin-btn admin-btn--primary" data-disable-with="Submitting...">Submit to Mosaic</button>
+            <button type="submit" formaction="<%= update_script_admin_video_gen_path(@video_gen) %>" formmethod="post" data-disable-with="Saving..." class="admin-btn">
+              Save Script
+            </button>
+          </div>
+        <% end %>
+
+        <%# Read-only script details below the form %>
+        <% if script["title"].present? %>
+          <div class="text-sm mt-3 admin-text-muted">
+            Title: <strong><%= script["title"] %></strong>
+          </div>
+        <% end %>
+        <% if script["key_moments"].present? %>
+          <details class="mt-2">
+            <summary class="text-xs admin-text-muted cursor-pointer">Key moments (<%= script["key_moments"].length %>)</summary>
+            <ul class="text-sm mt-1 list-disc ml-4">
+              <% script["key_moments"].each do |m| %>
+                <li><%= m.is_a?(Hash) ? "#{m["label"]} (#{m["approx_time"]})" : m %></li>
+              <% end %>
+            </ul>
+          </details>
+        <% end %>
+      <% else %>
+        <%# Read-only view %>
+        <div class="text-sm mb-2">
+          <strong><%= script["title"] %></strong>
+          <span class="admin-text-muted">· <%= script["num_clips"] %> clips · ~<%= script["target_duration"] %>s</span>
+        </div>
+        <% if @video_gen.script_prompt.present? %>
+          <details>
+            <summary class="text-xs admin-text-muted cursor-pointer">Mosaic Prompt</summary>
+            <div class="text-sm mt-1 whitespace-pre-wrap" style="max-height: 300px; overflow-y: auto; background: #f8fafc; padding: 8px; border-radius: 4px;"><%= @video_gen.script_prompt %></div>
+          </details>
+        <% end %>
       <% end %>
     </div>
   <% end %>
@@ -202,7 +253,12 @@
   <% output_media = @video_gen.output_media.to_a %>
   <% if output_media.any? %>
     <div class="admin-card mb-4" style="padding: 12px 16px;">
-      <div class="text-xs font-medium admin-text-muted mb-3">OUTPUT CLIPS (<%= output_media.length %>)</div>
+      <div class="flex justify-between items-center mb-3">
+        <div class="text-xs font-medium admin-text-muted">OUTPUT CLIPS (<%= output_media.length %>)</div>
+        <% if @video_gen.post_id.present? %>
+          <%= button_to "Post to X", post_to_x_admin_video_gen_path(@video_gen), method: :post, class: "admin-btn admin-btn--primary text-xs", data: { disable_with: "Creating thread..." } %>
+        <% end %>
+      </div>
       <div class="grid gap-4" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));">
         <% output_media.each_with_index do |media, idx| %>
           <div>

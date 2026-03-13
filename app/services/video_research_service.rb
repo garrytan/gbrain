@@ -16,6 +16,7 @@
 class VideoResearchService
   include ToolCallingLoop
   include VerboseLogging
+  include JsonExtractor
 
   TOOLS = [
     ChatTools::SearchKnowledgeTool
@@ -154,12 +155,8 @@ class VideoResearchService
   def parse_research_output(content)
     return default_output unless content.present?
 
-    # Try to extract JSON from LLM response
-    json_match = content.match(/\{[\s\S]*\}/m)
-    return default_output unless json_match
-
-    parsed = JSON.parse(json_match[0])
-    return default_output unless parsed.is_a?(Hash)
+    parsed = extract_json(content)
+    return default_output unless parsed
 
     {
       key_moments: Array.wrap(parsed["key_moments"]),
@@ -167,9 +164,6 @@ class VideoResearchService
       narrative_arc: parsed["narrative_arc"].to_s,
       recommended_clips: Array.wrap(parsed["recommended_clips"])
     }
-  rescue JSON::ParserError
-    log "[VideoResearchService] - failed to parse research output JSON"
-    default_output
   end
 
   def default_output

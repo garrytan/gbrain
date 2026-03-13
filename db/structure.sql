@@ -4346,7 +4346,9 @@ CREATE TABLE public.video_gens (
     async_job_type character varying,
     async_job_started_at timestamp(6) without time zone,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    x_post_id bigint,
+    post_id bigint
 );
 
 
@@ -9212,6 +9214,13 @@ CREATE UNIQUE INDEX index_video_gens_on_mosaic_run_id ON public.video_gens USING
 
 
 --
+-- Name: index_video_gens_on_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_video_gens_on_post_id ON public.video_gens USING btree (post_id);
+
+
+--
 -- Name: index_video_gens_on_reviewed_by_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9223,6 +9232,13 @@ CREATE INDEX index_video_gens_on_reviewed_by_id ON public.video_gens USING btree
 --
 
 CREATE INDEX index_video_gens_on_status ON public.video_gens USING btree (status);
+
+
+--
+-- Name: index_video_gens_on_x_post_id_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_video_gens_on_x_post_id_unique ON public.video_gens USING btree (x_post_id) WHERE (x_post_id IS NOT NULL);
 
 
 --
@@ -10297,6 +10313,14 @@ ALTER TABLE ONLY public.memberships
 
 
 --
+-- Name: video_gens fk_rails_85be484fdd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gens
+    ADD CONSTRAINT fk_rails_85be484fdd FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: post_versions fk_rails_87ac6a9aa0; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10662,6 +10686,14 @@ ALTER TABLE ONLY public.user_replies
 
 ALTER TABLE ONLY public.active_storage_attachments
     ADD CONSTRAINT fk_rails_c3b3935057 FOREIGN KEY (blob_id) REFERENCES public.active_storage_blobs(id);
+
+
+--
+-- Name: video_gens fk_rails_c6c8de8b8b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.video_gens
+    ADD CONSTRAINT fk_rails_c6c8de8b8b FOREIGN KEY (x_post_id) REFERENCES public.x_posts(id);
 
 
 --
@@ -11063,6 +11095,8 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260313185424'),
+('20260313174907'),
 ('20260313075047'),
 ('20260313031727'),
 ('20260312194913'),

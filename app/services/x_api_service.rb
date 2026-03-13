@@ -462,14 +462,18 @@ class XApiService
   # @param media_type [String] MIME type (e.g., "image/jpeg")
   # @param token [String] OAuth 2.0 user access token
   # @return [Hash] { "data" => { "id" => "media_id_string" } }
+  # 5MB chunk size for multi-segment APPEND (X API requirement for large files)
+  MEDIA_CHUNK_SIZE = 5 * 1024 * 1024
+
   def upload_media(file_data:, media_type:, token:)
     total_bytes = file_data.bytesize
+    is_video = media_type.to_s.start_with?("video/")
     log "[XApiService] upload_media starting (type=#{media_type}, size=#{total_bytes} bytes)"
 
     http = Net::HTTP.new("api.x.com", 443)
     http.use_ssl = true
     http.open_timeout = 10
-    http.read_timeout = 60
+    http.read_timeout = is_video ? 120 : 60
     begin
       http.start
 
@@ -477,9 +481,20 @@ class XApiService
       media_id = media_init(http, media_type: media_type, total_bytes: total_bytes, token: token)
       log "[XApiService] media INIT → media_id=#{media_id}"
 
-      # Step 2: APPEND (single segment for images)
-      media_append(http, media_id: media_id, file_data: file_data, token: token)
-      log "[XApiService] media APPEND complete"
+      # Step 2: APPEND — chunked for large files, single segment for small
+      if total_bytes > MEDIA_CHUNK_SIZE
+        chunk_count = (total_bytes.to_f / MEDIA_CHUNK_SIZE).ceil
+        log "[XApiService] media APPEND chunked: #{chunk_count} chunks of #{MEDIA_CHUNK_SIZE / 1024 / 1024}MB"
+        chunk_count.times do |i|
+          offset = i * MEDIA_CHUNK_SIZE
+          chunk = file_data.byteslice(offset, MEDIA_CHUNK_SIZE)
+          media_append(http, media_id: media_id, file_data: chunk, segment_index: i, token: token)
+          log "[XApiService] media APPEND chunk #{i + 1}/#{chunk_count} (#{chunk.bytesize} bytes)"
+        end
+      else
+        media_append(http, media_id: media_id, file_data: file_data, segment_index: 0, token: token)
+        log "[XApiService] media APPEND complete"
+      end
 
       # Step 3: FINALIZE
       result = media_finalize(http, media_id: media_id, token: token)
@@ -774,15 +789,16 @@ class XApiService
   end
 
   # APPEND: upload file data via POST /2/media/upload/:id/append
-  # Multipart body with segment_index and media binary
-  def media_append(http, media_id:, file_data:, token:)
+  # Multipart body with segment_index and media binary.
+  # For chunked uploads, call multiple times with incrementing segment_index.
+  def media_append(http, media_id:, file_data:, segment_index: 0, token:)
     boundary = "----XUpload#{SecureRandom.hex(16)}"
 
     body = "".b
     # segment_index field
     body << "--#{boundary}\r\n"
     body << "Content-Disposition: form-data; name=\"segment_index\"\r\n\r\n"
-    body << "0\r\n"
+    body << "#{segment_index}\r\n"
     # media file data (binary)
     body << "--#{boundary}\r\n"
     body << "Content-Disposition: form-data; name=\"media\"; filename=\"media\"\r\n"

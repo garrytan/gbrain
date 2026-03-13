@@ -9,6 +9,9 @@
 #                                                                      │
 #          ┌───────────────────────────────────────────────────────────┘
 #          ▼
+#   review_script (PAUSE — admin edits prompt, then submits)
+#          │
+#          ▼
 #   mosaic_queued ──→ mosaic_processing ──→ completed
 #          │                  │
 #          └── failed ◄───────┘    (any step can fail)
@@ -19,7 +22,7 @@ class VideoGen < ApplicationRecord
   include UrlExtraction
 
   STATUSES = %w[
-    pending processing_urls transcribing researching scripting
+    pending processing_urls transcribing researching scripting review_script
     mosaic_queued mosaic_processing completed failed
   ].freeze
 
@@ -30,6 +33,8 @@ class VideoGen < ApplicationRecord
 
   belongs_to :created_by, class_name: "User"
   belongs_to :reviewed_by, class_name: "User", optional: true
+  belongs_to :x_post, optional: true
+  belongs_to :post, optional: true
 
   has_many :video_gen_sources, dependent: :destroy
   has_many :content_media, through: :video_gen_sources
@@ -49,6 +54,7 @@ class VideoGen < ApplicationRecord
   scope :active, -> { where.not(status: %w[completed failed]) }
   scope :completed, -> { where(status: "completed") }
   scope :failed, -> { where(status: "failed") }
+  scope :for_x_post, ->(xpost_id) { where(x_post_id: xpost_id) }
 
   # Extract URLs from instructions and store in source_urls
   def extract_urls!
@@ -97,11 +103,15 @@ class VideoGen < ApplicationRecord
   # ─── Query helpers ─────────────────────────────────────────
 
   def processing?
-    !%w[pending completed failed].include?(status)
+    !%w[pending completed failed review_script].include?(status)
   end
 
   def retryable?
     status == "failed"
+  end
+
+  def awaiting_review?
+    status == "review_script"
   end
 
   private

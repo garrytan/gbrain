@@ -70,8 +70,22 @@ class ClipDownloadService
       end
     end
 
+    # Track expected vs actual in metadata for admin visibility
+    metadata = @video_gen.mosaic_metadata || {}
+    metadata["clips_expected"] = outputs.length
+    metadata["clips_downloaded"] = downloaded
+    @video_gen.update!(mosaic_metadata: metadata)
+
     if downloaded == 0
-      log "[ClipDownloadService] - WARNING: 0 clips downloaded successfully"
+      log "[ClipDownloadService] - FAILED: 0/#{outputs.length} clips downloaded"
+      @video_gen.fail!("All #{outputs.length} clip downloads failed (expired URLs or errors)")
+    elsif downloaded < outputs.length
+      log "[ClipDownloadService] - PARTIAL: #{downloaded}/#{outputs.length} clips downloaded"
+      Sentry.capture_message(
+        "Partial clip download for VideoGen ##{@video_gen.id}",
+        level: :warning,
+        extra: { video_gen_id: @video_gen.id, expected: outputs.length, downloaded: downloaded }
+      )
     else
       log "[ClipDownloadService] - done. #{downloaded}/#{outputs.length} clips downloaded."
     end

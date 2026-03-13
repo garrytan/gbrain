@@ -20,6 +20,21 @@ class MosaicSubmitService
   def submit!
     log "[MosaicSubmitService].submit! - VideoGen ##{video_gen.id}"
 
+    # Dedup guard: skip if already submitted (non-placeholder run_id)
+    if video_gen.mosaic_run_id.present? && !video_gen.mosaic_run_id.start_with?("pending_")
+      log "[MosaicSubmitService] - already submitted (run_id=#{video_gen.mosaic_run_id}), skipping"
+      return video_gen.mosaic_run_id
+    end
+
+    # Credits check: hard gate — must verify credits before submission
+    api = MosaicApiService.new
+    credits = api.get_credits
+    available = credits["remaining"] || credits["credits_remaining"] || 0
+    log "[MosaicSubmitService] Mosaic credits available: #{available}"
+    if available <= 0
+      raise MosaicApiService::MosaicClientError, "Insufficient Mosaic credits (#{available} remaining)"
+    end
+
     video_urls = collect_video_urls
     raise "No video URLs to submit" if video_urls.empty?
 
@@ -35,7 +50,6 @@ class MosaicSubmitService
     video_gen.update!(mosaic_agent_id: agent_id, mosaic_run_id: placeholder_run_id)
 
     begin
-      api = MosaicApiService.new
       result = api.run_agent(
         agent_id: agent_id,
         video_urls: video_urls,
