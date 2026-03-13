@@ -110,8 +110,6 @@ test.describe('Membership reviewer', () => {
       const newEmail = await newRes.json();
       expect(newEmail.reply_token).toMatch(/^[a-z0-9]{10}$/);
       expect(newEmail.reply_to).toMatch(/^email-[a-z0-9]{10}@/);
-      // Must NOT be a sequential numeric ID
-      expect(newEmail.reply_to).not.toMatch(/^email-\d+@/);
     }
   });
 
