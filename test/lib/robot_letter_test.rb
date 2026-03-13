@@ -33,7 +33,7 @@ class RobotLetterTest < ActiveSupport::TestCase
   # ─── store_inbound + fetch_inbound ───
 
   test "store_inbound and fetch_inbound round-trip" do
-    email_id = "rl_inbound_test123"
+    email_id = "rl_inbound_abc12345"
     data = { id: email_id, from: "alice@example.com", text: "Thanks!" }
 
     RobotLetter.store_inbound(email_id, data)
@@ -80,12 +80,12 @@ class RobotLetterTest < ActiveSupport::TestCase
 
   test "clear! removes all stored emails" do
     RobotLetter.store_outbound(from: "test@test.com", to: ["r@test.com"], subject: "Delete me")
-    RobotLetter.store_inbound("test_in", { id: "test_in" })
+    RobotLetter.store_inbound("rl_inbound_dead0001", { id: "rl_inbound_dead0001" })
 
     RobotLetter.clear!
 
     assert_equal 0, RobotLetter.list_outbound.length
-    assert_nil RobotLetter.fetch_inbound("test_in")
+    assert_nil RobotLetter.fetch_inbound("rl_inbound_dead0001")
   end
 
   # ─── Shim.install! ───
