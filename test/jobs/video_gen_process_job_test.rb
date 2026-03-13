@@ -10,7 +10,7 @@ class VideoGenProcessJobTest < ActiveSupport::TestCase
     @content_source = content_sources(:garry_tweet)
   end
 
-  test "enqueues MosaicSubmitJob after all steps complete" do
+  test "pauses at review_script after all steps complete" do
     vg = VideoGen.create!(
       topic: "Housing", instructions: "Test", created_by: @user,
       source_urls: ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
@@ -36,9 +36,9 @@ class VideoGenProcessJobTest < ActiveSupport::TestCase
       script_prompt: "test"
     )
 
-    assert_enqueued_with(job: MosaicSubmitJob) do
-      VideoGenProcessJob.perform_now(vg.id)
-    end
+    VideoGenProcessJob.perform_now(vg.id)
+    vg.reload
+    assert_equal "review_script", vg.status
   end
 
   test "fails when no video content found after URL processing" do

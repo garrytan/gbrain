@@ -153,11 +153,76 @@ class MosaicSubmitServiceTest < ActiveSupport::TestCase
 
   # ─── submit! ──────────────────────────────────────────────
 
+  def stub_mosaic_api(run_agent_response: { "run_id" => "run_test_123" }, credits: 10)
+    api = mock("mosaic_api")
+    api.stubs(:get_credits).returns({ "remaining" => credits })
+    if run_agent_response.is_a?(Exception)
+      api.stubs(:run_agent).raises(run_agent_response)
+    else
+      api.stubs(:run_agent).returns(run_agent_response)
+    end
+    MosaicApiService.stubs(:new).returns(api)
+    api
+  end
+
+  # ─── dedup guard ────────────────────────────────────────
+
+  test "submit! skips when already submitted with real run_id" do
+    vg = create_video_gen_with_media
+    vg.update!(mosaic_run_id: "run_already_done")
+
+    service = MosaicSubmitService.new(vg)
+    result = service.submit!
+
+    assert_equal "run_already_done", result
+  end
+
+  test "submit! proceeds when run_id is a placeholder" do
+    vg = create_video_gen_with_media
+    vg.update!(mosaic_run_id: "pending_abc123")
+
+    stub_mosaic_api(run_agent_response: { "run_id" => "run_replaced" })
+
+    service = MosaicSubmitService.new(vg)
+    result = service.submit!
+
+    assert_equal "run_replaced", result
+    assert_equal "run_replaced", vg.reload.mosaic_run_id
+  end
+
+  # ─── credits check ─────────────────────────────────────
+
+  test "submit! raises MosaicClientError when no credits available" do
+    vg = create_video_gen_with_media
+    stub_mosaic_api(credits: 0)
+
+    service = MosaicSubmitService.new(vg)
+
+    error = assert_raises(MosaicApiService::MosaicClientError) do
+      service.submit!
+    end
+    assert_match(/Insufficient Mosaic credits/, error.message)
+  end
+
+  test "submit! proceeds when credits are available" do
+    vg = create_video_gen_with_media
+    stub_mosaic_api(credits: 5)
+
+    service = MosaicSubmitService.new(vg)
+    result = service.submit!
+
+    assert_equal "run_test_123", result
+  end
+
+  # ─── submit! core behavior ─────────────────────────────
+
   test "submit! raises when no video URLs available" do
     vg = VideoGen.create!(
       topic: "T", instructions: "I", created_by: @user,
       status: "scripting", video_script: {}, script_prompt: "test"
     )
+
+    stub_mosaic_api
 
     service = MosaicSubmitService.new(vg)
 
@@ -168,10 +233,7 @@ class MosaicSubmitServiceTest < ActiveSupport::TestCase
 
   test "submit! stores mosaic_agent_id and optimistic run_id before API call" do
     vg = create_video_gen_with_media
-
-    api = mock("mosaic_api")
-    api.expects(:run_agent).returns({ "run_id" => "run_real_123" })
-    MosaicApiService.stubs(:new).returns(api)
+    stub_mosaic_api(run_agent_response: { "run_id" => "run_real_123" })
 
     service = MosaicSubmitService.new(vg)
     service.submit!
@@ -184,10 +246,7 @@ class MosaicSubmitServiceTest < ActiveSupport::TestCase
 
   test "submit! raises when API returns nil run_id" do
     vg = create_video_gen_with_media
-
-    api = mock("mosaic_api")
-    api.expects(:run_agent).returns({ "status" => "ok" })
-    MosaicApiService.stubs(:new).returns(api)
+    stub_mosaic_api(run_agent_response: { "status" => "ok" })
 
     service = MosaicSubmitService.new(vg)
 
@@ -201,10 +260,7 @@ class MosaicSubmitServiceTest < ActiveSupport::TestCase
 
   test "submit! clears placeholder run_id on API failure" do
     vg = create_video_gen_with_media
-
-    api = mock("mosaic_api")
-    api.expects(:run_agent).raises(MosaicApiService::MosaicServerError.new("500"))
-    MosaicApiService.stubs(:new).returns(api)
+    stub_mosaic_api(run_agent_response: MosaicApiService::MosaicServerError.new("500"))
 
     service = MosaicSubmitService.new(vg)
 
@@ -218,10 +274,7 @@ class MosaicSubmitServiceTest < ActiveSupport::TestCase
 
   test "submit! enqueues MosaicPollStatusJob as defensive fallback" do
     vg = create_video_gen_with_media
-
-    api = mock("mosaic_api")
-    api.expects(:run_agent).returns({ "run_id" => "run_poll_test" })
-    MosaicApiService.stubs(:new).returns(api)
+    stub_mosaic_api(run_agent_response: { "run_id" => "run_poll_test" })
 
     service = MosaicSubmitService.new(vg)
 
@@ -232,10 +285,7 @@ class MosaicSubmitServiceTest < ActiveSupport::TestCase
 
   test "submit! returns run_id on success" do
     vg = create_video_gen_with_media
-
-    api = mock("mosaic_api")
-    api.expects(:run_agent).returns({ "run_id" => "run_return_test" })
-    MosaicApiService.stubs(:new).returns(api)
+    stub_mosaic_api(run_agent_response: { "run_id" => "run_return_test" })
 
     service = MosaicSubmitService.new(vg)
     result = service.submit!

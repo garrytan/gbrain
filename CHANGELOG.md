@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.21.1.0] - 2026-03-13
+
+### Added
+- **VideoGen v0.2 — Script editing, auto-gen, Post to X** — Pipeline pauses at `review_script` for admin review before spending Mosaic credits. Editable script prompt, num_clips, and target_duration. "Submit to Mosaic" button with loading state.
+- **Auto-generate videos from @garrytan tweets** — Behind `auto_video_gen` feature flag. ProcessJob auto-creates VideoGen for worthy tweets with video media, reuses existing ContentMedia (skips download + transcription), pipeline pauses at `review_script`.
+- **Post to X button** — Creates draft XThread with output clips as ContentMedia (one tweet per clip), redirects to XThread designer. Architecture: XThread ↔ ContentMedia, not XThread ↔ VideoGen.
+- **Multi-chunk video upload to X** — `XApiService#upload_media` splits files >5MB into 5MB chunks for APPEND calls. 120s read timeout for video uploads.
+- **JsonExtractor concern** — Robust JSON extraction from LLM output using markdown fence detection + balanced brace matching. Replaces greedy regex in VideoResearchService and VideoScriptService.
+
+### Fixed
+- **MosaicSubmitService dedup guard** — Skips submission when `mosaic_run_id` already present (not a placeholder). Prevents double-submission from retry/webhook race.
+- **Mosaic credits check** — Hard gate before submission. Raises `MosaicClientError` (no retry) when credits <= 0.
+- **Transcription timeout scaling** — Timeout now scales by video duration (1.5x, clamped 300-1800s) instead of fixed 300s.
+- **Clip download partial failure tracking** — Tracks `clips_expected` vs `clips_downloaded` in metadata. Zero clips → `failed` state. Partial → Sentry warning.
+
 ## [1.21.0.0] - 2026-03-12
 
 ### Added
