@@ -1,0 +1,23 @@
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Candidate Bio Review" %>
+<% content_for :fullscreen_back, admin_election_path(@election) %>
+<div id="candidate_enrichment_reviewer"
+     data-react-component="CandidateEnrichmentReviewer"
+     data-enrichment-run="<%= {
+       id: @run.id,
+       status: @run.status,
+       total_count: @run.total_count,
+       generated_count: @run.generated_count,
+       skipped_count: @run.skipped_count,
+       approved_count: @run.approved_count,
+       created_at: @run.created_at.iso8601,
+       generation_started_at: @run.generation_started_at&.iso8601,
+       generation_completed_at: @run.generation_completed_at&.iso8601,
+       election_name: @election.name
+     }.to_json %>"
+     data-candidacies-url="<%= admin_election_enrichment_run_candidacy_enrichments_path(@election, @run, format: :json) %>"
+     data-status-url="<%= generation_status_admin_election_enrichment_run_path(@election, @run, format: :json) %>"
+     data-approve-all-url="<%= approve_all_admin_election_enrichment_run_path(@election, @run) %>"
+     data-csrf-token="<%= form_authenticity_token %>"
+     style="height: 100%;">
+</div>

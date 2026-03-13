@@ -578,6 +578,17 @@ Rails.application.routes.draw do
           post :generate_summary
         end
       end
+      resources :enrichment_runs, only: [:show, :create] do
+        member do
+          get :generation_status
+          post :approve_all
+        end
+        resources :candidacy_enrichments, only: [:index, :show, :update] do
+          member do
+            post :approve
+          end
+        end
+      end
     end
     resource :election_discovery, only: [:show], controller: "election_discovery"
     resources :ballotpedia_imports, only: [:index, :show, :create] do
