@@ -18,18 +18,26 @@ class ClipDownloadService
   end
 
   def download_clips!
-    # Dedup guard
-    if @video_gen.output_sources.any?
-      log "[ClipDownloadService] - skipping, output clips already exist"
-      return
-    end
+    # Atomic dedup guard — lock prevents webhook + poll job race
+    @video_gen.with_lock do
+      if @video_gen.output_sources.any?
+        log "[ClipDownloadService] - skipping, output clips already exist"
+        return
+      end
 
-    outputs = @video_gen.mosaic_metadata&.dig("outputs") || []
-    if outputs.empty?
-      log "[ClipDownloadService] - no outputs in mosaic_metadata"
-      return
-    end
+      outputs = @video_gen.mosaic_metadata&.dig("outputs") || []
+      if outputs.empty?
+        log "[ClipDownloadService] - no outputs in mosaic_metadata"
+        return
+      end
 
+      do_download(outputs)
+    end
+  end
+
+  private
+
+  def do_download(outputs)
     log "[ClipDownloadService].download_clips! - downloading #{outputs.length} clips"
 
     downloaded = 0
@@ -69,51 +77,65 @@ class ClipDownloadService
     end
   end
 
-  private
-
   def download_and_store(url, index)
-    # Create a content source for this clip
-    source = ContentSource.find_or_create_by!(source_url: url) do |s|
+    # Stable synthetic key — signed URLs change on every Mosaic run
+    stable_url = "mosaic://video_gen/#{@video_gen.id}/clip/#{index + 1}"
+    source = ContentSource.find_or_create_by!(source_url: stable_url) do |s|
       s.source_type = :article
       s.title = "#{@video_gen.topic} - Clip #{index + 1}"
       s.crawl_status = :crawl_complete
     end
 
-    # Download the video file from Mosaic's GCS signed URL
-    response = Faraday.get(url) do |req|
-      req.options.timeout = 120
-      req.options.open_timeout = 15
+    # Stream to tempfile instead of buffering entire video in memory
+    tempfile = Tempfile.new(["mosaic_clip_#{@video_gen.id}_#{index + 1}", ".mp4"], binmode: true)
+    content_type = nil
+
+    begin
+      conn = Faraday.new do |f|
+        f.adapter Faraday.default_adapter
+        f.options.timeout = 120
+        f.options.open_timeout = 15
+      end
+
+      response = conn.get(url) do |req|
+        req.options.on_data = proc do |chunk, _overall_received_bytes, _env|
+          tempfile.write(chunk)
+        end
+      end
+
+      unless response.success?
+        log "[ClipDownloadService] - clip #{index + 1}: HTTP #{response.status}, skipping"
+        return nil
+      end
+
+      content_type = response.headers["content-type"]
+      tempfile.rewind
+
+      if tempfile.size < 1000
+        log "[ClipDownloadService] - clip #{index + 1}: empty/tiny response (#{tempfile.size} bytes), skipping"
+        return nil
+      end
+
+      media = ContentMedia.create!(
+        content_source: source,
+        media_type: :video,
+        position: index + 1,
+        original_url: url,
+        processing_status: :complete
+      )
+
+      filename = "mosaic_clip_#{@video_gen.id}_#{index + 1}.mp4"
+      media.file.attach(
+        io: tempfile,
+        filename: filename,
+        content_type: content_type || "video/mp4"
+      )
+
+      log "[ClipDownloadService] - clip #{index + 1}: downloaded #{tempfile.size} bytes"
+      media
+    ensure
+      tempfile.close!
     end
-
-    unless response.success?
-      log "[ClipDownloadService] - clip #{index + 1}: HTTP #{response.status}, skipping"
-      return nil
-    end
-
-    body = response.body
-    if body.blank? || body.bytesize < 1000
-      log "[ClipDownloadService] - clip #{index + 1}: empty/tiny response (#{body&.bytesize} bytes), skipping"
-      return nil
-    end
-
-    # Create ContentMedia and attach the downloaded file
-    media = ContentMedia.create!(
-      content_source: source,
-      media_type: :video,
-      position: index + 1,
-      original_url: url,
-      processing_status: :complete
-    )
-
-    filename = "mosaic_clip_#{@video_gen.id}_#{index + 1}.mp4"
-    media.file.attach(
-      io: StringIO.new(body),
-      filename: filename,
-      content_type: response.headers["content-type"] || "video/mp4"
-    )
-
-    log "[ClipDownloadService] - clip #{index + 1}: downloaded #{body.bytesize} bytes"
-    media
   rescue Faraday::ResourceNotFound, Faraday::ForbiddenError => e
     # Expired URL (403/404) — Mosaic signed URLs have limited TTL
     log "[ClipDownloadService] - clip #{index + 1}: URL expired (#{e.class.name}), skipping"

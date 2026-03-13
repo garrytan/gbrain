@@ -58,7 +58,7 @@
               <td><%= link_to status_badge.call(vg.status), admin_video_gens_path(status: vg.status), style: "text-decoration: none;" %></td>
               <td><%= review_badge.call(vg.review_status) %></td>
               <td><%= vg.source_urls&.length || 0 %></td>
-              <td><%= vg.output_sources.count %></td>
+              <td><%= vg.output_sources.size %></td>
               <td class="admin-text-muted"><%= vg.created_by.display_name %></td>
               <td class="admin-text-muted"><%= time_ago_in_words(vg.created_at) %> ago</td>
               <td style="text-align: right;">

@@ -6,7 +6,7 @@ class Admin::VideoGensController < Admin::BaseController
   ]
 
   def index
-    video_gens = VideoGen.order(created_at: :desc).includes(:created_by)
+    video_gens = VideoGen.order(created_at: :desc).includes(:created_by, :output_sources)
     video_gens = video_gens.where(status: params[:status]) if params[:status].present?
     @pagy, @video_gens = pagy(video_gens, limit: 20)
   end
@@ -76,7 +76,10 @@ class Admin::VideoGensController < Admin::BaseController
   private
 
   def set_video_gen
-    @video_gen = VideoGen.find(params[:id])
+    @video_gen = VideoGen
+      .includes(input_sources: { content_media: { file_attachment: :blob } })
+      .includes(output_sources: { content_media: { file_attachment: :blob } })
+      .find(params[:id])
   end
 
   def video_gen_params

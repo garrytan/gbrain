@@ -23,7 +23,15 @@ class MosaicWebhooksController < ApplicationController
       Rails.logger.warn "[MosaicWebhooksController] Missing signature header"
       head :bad_request and return
     end
-    # If no webhook_secret configured (dev), skip verification
+    # If no webhook_secret configured: reject in production, warn in dev
+    if !webhook_secret.present? && !signature.present?
+      if Rails.env.production?
+        Rails.logger.error "[MosaicWebhooksController] webhook_secret not configured in production — rejecting"
+        head :unauthorized and return
+      else
+        Rails.logger.warn "[MosaicWebhooksController] webhook_secret not configured — skipping verification (dev only)"
+      end
+    end
 
     begin
       event = JSON.parse(payload)

@@ -27,7 +27,17 @@ class MosaicApiServiceTest < ActiveSupport::TestCase
     assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://mosaic.so/file.mp4") }
     assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://videos.mosaic.so/clip.mp4") }
     assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://cdn.mosaic.so/output.mp4") }
+  end
+
+  test "validate_mosaic_url! accepts GCS URLs with mosaic bucket prefix" do
     assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://storage.googleapis.com/mosaic-outputs/clip.mp4") }
+    assert_nothing_raised { MosaicApiService.validate_mosaic_url!("https://storage.googleapis.com/mosaic/some/clip.mp4") }
+  end
+
+  test "validate_mosaic_url! rejects GCS URLs with non-mosaic bucket" do
+    assert_raises(MosaicApiService::MosaicClientError) do
+      MosaicApiService.validate_mosaic_url!("https://storage.googleapis.com/some-other-bucket/file.mp4")
+    end
   end
 
   test "validate_mosaic_url! rejects non-mosaic domains" do

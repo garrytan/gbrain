@@ -19,8 +19,10 @@ class MosaicApiService
   OPEN_TIMEOUT = 10  # seconds
   READ_TIMEOUT = 30  # seconds
 
-  # Mosaic serves output videos from GCS signed URLs (storage.googleapis.com)
-  MOSAIC_ALLOWED_DOMAINS = %w[mosaic.so videos.mosaic.so cdn.mosaic.so storage.googleapis.com].freeze
+  # Mosaic serves output videos from GCS signed URLs
+  MOSAIC_ALLOWED_DOMAINS = %w[mosaic.so videos.mosaic.so cdn.mosaic.so].freeze
+  # GCS bucket prefix for Mosaic output videos
+  MOSAIC_GCS_BUCKET_PREFIXES = %w[/mosaic /mosaic-].freeze
 
   class MosaicApiError < StandardError
     attr_reader :status_code
@@ -62,11 +64,19 @@ class MosaicApiService
     get("/credits")
   end
 
-  # Validate that a URL points to an allowed Mosaic domain (SSRF protection)
+  # Validate that a URL points to an allowed Mosaic domain (SSRF protection).
+  # GCS URLs (storage.googleapis.com) are only allowed if the path starts with
+  # a known Mosaic bucket prefix — prevents open redirect to arbitrary GCS buckets.
   def self.validate_mosaic_url!(url)
     uri = URI.parse(url)
     host = uri.host&.downcase
-    unless host && MOSAIC_ALLOWED_DOMAINS.any? { |d| host == d || host.end_with?(".#{d}") }
+
+    if host == "storage.googleapis.com"
+      path = uri.path.to_s
+      unless MOSAIC_GCS_BUCKET_PREFIXES.any? { |prefix| path.start_with?(prefix) }
+        raise MosaicClientError.new("GCS URL not from Mosaic bucket: #{path}", status_code: 400)
+      end
+    elsif !(host && MOSAIC_ALLOWED_DOMAINS.any? { |d| host == d || host.end_with?(".#{d}") })
       raise MosaicClientError.new("URL not from Mosaic domain: #{host}", status_code: 400)
     end
   rescue URI::InvalidURIError => e
