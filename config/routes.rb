@@ -465,6 +465,9 @@ Rails.application.routes.draw do
         post :reject
         post :retry
         post :resubmit_mosaic
+        patch :update_script
+        post :submit_to_mosaic
+        post :post_to_x
         get :generation_status
       end
     end
