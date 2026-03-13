@@ -14,6 +14,8 @@
 class MosaicWebhookHandler
   def handle(payload)
     run_id = payload["run_id"]
+    return unless run_id.present?
+
     flag = payload["flag"]
 
     video_gen = VideoGen.find_by(mosaic_run_id: run_id)

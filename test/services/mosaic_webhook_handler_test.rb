@@ -10,6 +10,18 @@ class MosaicWebhookHandlerTest < ActiveSupport::TestCase
     @handler = MosaicWebhookHandler.new
   end
 
+  test "handle returns early when run_id is nil" do
+    assert_nothing_raised do
+      @handler.handle({ "run_id" => nil, "flag" => "RUN_FINISHED" })
+    end
+  end
+
+  test "handle returns early when run_id is blank" do
+    assert_nothing_raised do
+      @handler.handle({ "flag" => "RUN_FINISHED" })
+    end
+  end
+
   test "handle ignores unknown run_id" do
     assert_nothing_raised do
       @handler.handle({ "run_id" => "unknown_123", "flag" => "RUN_FINISHED" })

@@ -182,6 +182,23 @@ class MosaicSubmitServiceTest < ActiveSupport::TestCase
     assert_equal "mosaic_queued", vg.status
   end
 
+  test "submit! raises when API returns nil run_id" do
+    vg = create_video_gen_with_media
+
+    api = mock("mosaic_api")
+    api.expects(:run_agent).returns({ "status" => "ok" })
+    MosaicApiService.stubs(:new).returns(api)
+
+    service = MosaicSubmitService.new(vg)
+
+    assert_raises(RuntimeError, /no run_id/) do
+      service.submit!
+    end
+
+    vg.reload
+    assert_nil vg.mosaic_run_id
+  end
+
   test "submit! clears placeholder run_id on API failure" do
     vg = create_video_gen_with_media
 

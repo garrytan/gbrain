@@ -45,6 +45,8 @@ class MosaicSubmitService
       )
 
       run_id = result["run_id"]
+      raise "Mosaic API returned no run_id in response: #{result.inspect}" unless run_id.present?
+
       video_gen.update!(mosaic_run_id: run_id)
       video_gen.transition_to!("mosaic_queued")
 
