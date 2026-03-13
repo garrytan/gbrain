@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.4.0] - 2026-03-12
+
+### Added
+- **Tier selector & skip discovery on new post form** — admin AI post generation now has a model picker (Quick/Sonnet vs LFG/Opus) and a "Skip discovery" checkbox. Custom-styled radio pills and checkbox match existing form aesthetics.
+
+### Fixed
+- **LFG tier ignored for URL-based posts** — `PostCreationService` wasn't passing `thinking_mode` to `PostReingestJob`, silently downgrading LFG posts with URLs to standard/Sonnet. Now both job paths receive `thinking_mode` and `skip_discovery`.
+
 ## [1.20.3.0] - 2026-03-12
 
 ### Added
