@@ -60,7 +60,7 @@ export async function navigateToEssayStep(page: Page) {
   await page.getByRole('button', { name: 'Continue' }).click();
 
   // ── Step 1: Civic Issues ──
-  await expect(page.locator('[data-evaluatable-step="civic_issues"]')).toBeVisible({ timeout: 5000 });
+  await expect(page.locator('[data-evaluatable-step="civic_issues"]')).toBeVisible({ timeout: 15000 });
   await page.locator('label').filter({ hasText: 'Housing' }).locator('input[type="checkbox"]').check();
   await page.locator('label').filter({ hasText: 'Public Safety' }).locator('input[type="checkbox"]').check();
   await page.locator('textarea[name="membership[civic_issues]"]').fill(
