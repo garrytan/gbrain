@@ -46,6 +46,109 @@ class ElectionImportServiceTest < ActiveSupport::TestCase
     assert_equal "https://ballotpedia.org/SF_D2_2026", race.ballotpedia_url
   end
 
+  # ── OCD ID population ──
+
+  test "import_race sets ocd_id for supervisor race" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Board of Supervisors",
+      jurisdiction_code: "ca_sf",
+      district_number: 5,
+      status: "upcoming"
+    )
+
+    assert_equal "ocd-division/country:us/state:ca/county:san_francisco/council_district:5", race.ocd_id
+  end
+
+  test "import_race sets ocd_id for assembly race" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "State Assembly",
+      jurisdiction_code: "ca",
+      district_number: 17,
+      status: "upcoming"
+    )
+
+    assert_equal "ocd-division/country:us/state:ca/sldl:17", race.ocd_id
+  end
+
+  test "import_race sets ocd_id for citywide SF race" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Mayor",
+      jurisdiction_code: "ca_sf",
+      status: "upcoming"
+    )
+
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", race.ocd_id
+  end
+
+  test "import_race sets nil ocd_id for DCCC" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "DCCC Member",
+      jurisdiction_code: "ca_sf",
+      district_type: "dccc",
+      status: "upcoming"
+    )
+
+    assert_nil race.ocd_id
+  end
+
+  test "import_race backfills ocd_id on re-import" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Board of Supervisors",
+      jurisdiction_code: "ca_sf",
+      district_number: 3,
+      status: "upcoming"
+    )
+    race.update_columns(ocd_id: nil)
+
+    ElectionImportService.import_race(
+      election: @election,
+      office_title: "Board of Supervisors",
+      jurisdiction_code: "ca_sf",
+      district_number: 3,
+      status: "upcoming"
+    )
+
+    assert_equal "ocd-division/country:us/state:ca/county:san_francisco/council_district:3", race.reload.ocd_id
+  end
+
+  test "import_ballot_measure sets ocd_id for SF measure" do
+    measure = ElectionImportService.import_ballot_measure(
+      election: @election,
+      identifier: "Prop OCD",
+      title: "OCD Test Measure",
+      jurisdiction_code: "ca_sf"
+    )
+
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", measure.ocd_id
+  end
+
+  test "import_ballot_measure sets ocd_id for statewide measure" do
+    measure = ElectionImportService.import_ballot_measure(
+      election: @election,
+      identifier: "Prop State",
+      title: "State Measure",
+      jurisdiction_code: "ca"
+    )
+
+    assert_equal "ocd-division/country:us/state:ca", measure.ocd_id
+  end
+
+  test "import_ballot_measure sets nil ocd_id for national" do
+    measure = ElectionImportService.import_ballot_measure(
+      election: @election,
+      identifier: "National Q",
+      title: "National Measure",
+      jurisdiction_code: "us"
+    )
+
+    assert_nil measure.ocd_id
+  end
+
   # ── import_election ──
 
   test "import_election creates new election by date" do

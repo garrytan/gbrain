@@ -11,6 +11,7 @@ class Race < ApplicationRecord
 
   validates :name, presence: true
   validates :jurisdiction, presence: true
+  validates :ocd_id, format: { with: /\Aocd-division\/country:us/ }, allow_nil: true
 
   STATUSES = %w[filing_open upcoming counting completed certified canceled].freeze
   validates :status, inclusion: { in: STATUSES }, allow_nil: true

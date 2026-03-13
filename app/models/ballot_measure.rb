@@ -18,6 +18,7 @@ class BallotMeasure < ApplicationRecord
 
   validates :identifier, presence: true
   validates :title, presence: true
+  validates :ocd_id, format: { with: /\Aocd-division\/country:us/ }, allow_nil: true
 
   scope :verified, -> { where(verified: true) }
   scope :pending_review, -> { where(verified: false) }

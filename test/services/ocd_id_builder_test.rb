@@ -1,0 +1,107 @@
+require "test_helper"
+
+class OcdIdBuilderTest < ActiveSupport::TestCase
+  # ── Races ──
+
+  test "SF Mayor (citywide) maps to place:san_francisco" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_sf", district_type: "citywide", district_number: nil)
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", ocd_id
+  end
+
+  test "SF Supervisor D5 maps to county:san_francisco/council_district:5" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_sf", district_type: "supervisor", district_number: 5)
+    assert_equal "ocd-division/country:us/state:ca/county:san_francisco/council_district:5", ocd_id
+  end
+
+  test "CA Assembly D17 maps to sldl:17" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca", district_type: "assembly", district_number: 17)
+    assert_equal "ocd-division/country:us/state:ca/sldl:17", ocd_id
+  end
+
+  test "CA Senate D11 maps to sldu:11" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca", district_type: "senate", district_number: 11)
+    assert_equal "ocd-division/country:us/state:ca/sldu:11", ocd_id
+  end
+
+  test "US Congress CA-11 maps to cd:11 with state:ca" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "us", district_type: "congressional", district_number: 11)
+    assert_equal "ocd-division/country:us/state:ca/cd:11", ocd_id
+  end
+
+  test "CA statewide race maps to state:ca" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca", district_type: "citywide", district_number: nil)
+    assert_equal "ocd-division/country:us/state:ca", ocd_id
+  end
+
+  test "BART D7 maps to special_district:bart/district:7" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_sf", district_type: "bart", district_number: 7)
+    assert_equal "ocd-division/country:us/state:ca/special_district:bart/district:7", ocd_id
+  end
+
+  test "School Board D2 maps to school_district:san_francisco_unified/district:2" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_sf", district_type: "school_board", district_number: 2)
+    assert_equal "ocd-division/country:us/state:ca/school_district:san_francisco_unified/district:2", ocd_id
+  end
+
+  test "DCCC returns nil" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_sf", district_type: "dccc", district_number: nil)
+    assert_nil ocd_id
+  end
+
+  test "national/US jurisdiction returns nil" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "us", district_type: "citywide", district_number: nil)
+    assert_nil ocd_id
+  end
+
+  test "assembly without district_number falls back to jurisdiction base" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca", district_type: "assembly", district_number: nil)
+    assert_equal "ocd-division/country:us/state:ca", ocd_id
+  end
+
+  test "supervisor without district_number falls back to jurisdiction base" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_sf", district_type: "supervisor", district_number: nil)
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", ocd_id
+  end
+
+  test "BART without district_number returns nil" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_sf", district_type: "bart", district_number: nil)
+    assert_nil ocd_id
+  end
+
+  test "blank jurisdiction_code returns nil" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "", district_type: "assembly", district_number: 17)
+    assert_nil ocd_id
+  end
+
+  test "nil jurisdiction_code returns nil" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: nil, district_type: "assembly", district_number: 17)
+    assert_nil ocd_id
+  end
+
+  test "Oakland citywide maps to place:oakland" do
+    ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca_oak", district_type: "citywide", district_number: nil)
+    assert_equal "ocd-division/country:us/state:ca/place:oakland", ocd_id
+  end
+
+  # ── Ballot Measures ──
+
+  test "CA state prop maps to state:ca" do
+    ocd_id = OcdIdBuilder.for_ballot_measure(jurisdiction_code: "ca")
+    assert_equal "ocd-division/country:us/state:ca", ocd_id
+  end
+
+  test "SF local measure maps to place:san_francisco" do
+    ocd_id = OcdIdBuilder.for_ballot_measure(jurisdiction_code: "ca_sf")
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", ocd_id
+  end
+
+  test "Oakland measure maps to place:oakland" do
+    ocd_id = OcdIdBuilder.for_ballot_measure(jurisdiction_code: "ca_oak")
+    assert_equal "ocd-division/country:us/state:ca/place:oakland", ocd_id
+  end
+
+  test "national measure returns nil" do
+    ocd_id = OcdIdBuilder.for_ballot_measure(jurisdiction_code: "us")
+    assert_nil ocd_id
+  end
+end

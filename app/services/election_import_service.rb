@@ -35,6 +35,12 @@ class ElectionImportService
 
       resolved_district_type = district_type || office.district_type || (district ? district.district_type : nil) || infer_district_type(office_title)
 
+      ocd_id = OcdIdBuilder.for_race(
+        jurisdiction_code: jurisdiction_code,
+        district_type: resolved_district_type,
+        district_number: district_number
+      )
+
       race = Race.find_or_create_by!(find_attrs) do |r|
         r.name = district_number.present? ? "#{office_title} District #{district_number}" : office_title
         r.jurisdiction = jurisdiction.name
@@ -44,10 +50,12 @@ class ElectionImportService
         r.verified = verified
         r.ballotpedia_url = ballotpedia_url
         r.data_sources = data_sources
+        r.ocd_id = ocd_id
       end
 
       # Update existing race fields if data changed
       updates = {}
+      updates[:ocd_id] = ocd_id if ocd_id.present? && race.ocd_id.blank?
       updates[:ballotpedia_url] = ballotpedia_url if ballotpedia_url.present? && race.ballotpedia_url.blank?
       if data_sources.present?
         updates[:data_sources] = race.data_sources.merge(data_sources)
@@ -117,14 +125,18 @@ class ElectionImportService
     # verified: false for auto-discovery, true for manual admin imports.
     # data_sources: hash merged into measure.data_sources for provenance tracking.
     def import_ballot_measure(election:, identifier:, title:, jurisdiction_code: nil, summary: nil, result: nil, yes_votes: nil, no_votes: nil, yes_pct: nil, no_pct: nil, measure_type: nil, placed_by: nil, status: nil, ballotpedia_url: nil, scope_key: nil, scope_value: nil, verified: true, data_sources: {})
+      jcode = jurisdiction_code || "ca_sf"
+      ocd_id = OcdIdBuilder.for_ballot_measure(jurisdiction_code: jcode)
+
       measure = BallotMeasure.find_or_create_by!(
         election: election,
         identifier: identifier
       ) do |m|
         m.title = title
-        m.jurisdiction = Jurisdiction.find_by(code: jurisdiction_code || "ca_sf")
+        m.jurisdiction = Jurisdiction.find_by(code: jcode)
         m.verified = verified
         m.data_sources = data_sources
+        m.ocd_id = ocd_id
       end
 
       updates = {
@@ -141,6 +153,9 @@ class ElectionImportService
         scope_key: scope_key,
         scope_value: scope_value
       }.compact
+
+      # Backfill ocd_id on re-import if not already set
+      updates[:ocd_id] = ocd_id if ocd_id.present? && measure.ocd_id.blank?
 
       if data_sources.present?
         updates[:data_sources] = measure.data_sources.merge(data_sources)
