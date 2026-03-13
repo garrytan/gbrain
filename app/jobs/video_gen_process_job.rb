@@ -34,8 +34,12 @@ class VideoGenProcessJob < ApplicationJob
     step_3_research
     step_4_script
 
-    MosaicSubmitJob.perform_later(video_gen_id)
-    log "[VideoGenProcessJob] Pipeline complete, enqueued MosaicSubmitJob"
+    if @video_gen.reload.past_status?("mosaic_queued")
+      log "[VideoGenProcessJob] Pipeline complete, skipping MosaicSubmitJob — already #{@video_gen.status}"
+    else
+      MosaicSubmitJob.perform_later(video_gen_id)
+      log "[VideoGenProcessJob] Pipeline complete, enqueued MosaicSubmitJob"
+    end
   rescue => e
     @video_gen&.fail!(e.message)
     Rails.logger.error "[VideoGenProcessJob] Failed: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}"
