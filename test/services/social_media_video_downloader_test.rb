@@ -68,6 +68,8 @@ class SocialMediaVideoDownloaderTest < ActiveSupport::TestCase
       "--no-overwrites",
       "--output", File.join(tmpdir, "video.%(ext)s"),
       "--quiet",
+      "--socket-timeout", "30",
+      "--retries", "1",
       url
     ).returns(["", "", stub(success?: true)])
 
@@ -96,6 +98,8 @@ class SocialMediaVideoDownloaderTest < ActiveSupport::TestCase
       "--no-overwrites",
       "--output", File.join(tmpdir, "video.%(ext)s"),
       "--quiet",
+      "--socket-timeout", "30",
+      "--retries", "1",
       url
     ).returns(["", "ERROR: Video unavailable", stub(success?: false, exitstatus: 1)])
 
@@ -134,6 +138,8 @@ class SocialMediaVideoDownloaderTest < ActiveSupport::TestCase
       "--no-overwrites",
       "--output", File.join(tmpdir, "video.%(ext)s"),
       "--quiet",
+      "--socket-timeout", "30",
+      "--retries", "1",
       url
     ).returns(["", "", stub(success?: true)])
 
