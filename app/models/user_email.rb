@@ -43,6 +43,7 @@ class UserEmail < ApplicationRecord
   scope :event_invitations, -> { where(email_type: "event_invitation") }
   scope :event_ai_emails, -> { where(email_type: EVENT_EMAIL_TYPES) }
 
+  before_create :generate_reply_token
   after_create :set_conversation_id
 
   # Returns final subject if edited, otherwise generated subject
@@ -129,9 +130,15 @@ class UserEmail < ApplicationRecord
     (input_tokens * input_rate / 1_000_000.0) + (output_tokens * output_rate / 1_000_000.0)
   end
 
-  # Reply-to address for this email. Backward-compatible with old digest- prefix.
+  # Reply-to address for this email.
+  # Uses random token when available (new emails), falls back to sequential ID
+  # for backward compat (old emails created before token migration).
   def reply_to_address
-    "email-#{id}@#{AppConstants.reply_domain}"
+    if reply_token.present?
+      "email-#{reply_token}@#{AppConstants.reply_domain}"
+    else
+      "email-#{id}@#{AppConstants.reply_domain}"
+    end
   end
 
   # Get all messages in this conversation thread (emails + replies), sorted by time
@@ -168,6 +175,17 @@ class UserEmail < ApplicationRecord
   end
 
   private
+
+  # Generate a random 10-char alphanumeric token for non-enumerable reply-to addresses.
+  # Retries on uniqueness collision (extremely unlikely with 36^10 ≈ 3.6 quintillion combos).
+  def generate_reply_token
+    return if reply_token.present?
+
+    loop do
+      self.reply_token = SecureRandom.alphanumeric(10).downcase
+      break unless UserEmail.where(reply_token: reply_token).exists?
+    end
+  end
 
   def set_conversation_id
     update_column(:conversation_id, id) if conversation_id.nil?

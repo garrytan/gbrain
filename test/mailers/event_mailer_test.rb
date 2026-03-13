@@ -223,7 +223,8 @@ class EventMailerTest < ActionMailer::TestCase
 
     email = EventMailer.ai_event_email(user_email)
 
-    assert_equal ["event-email-#{user_email.id}@#{AppConstants.reply_domain}"], email.reply_to
+    # reply_to_address now uses random token (email-{token}@) instead of event-email-{id}@
+    assert_equal [user_email.reply_to_address], email.reply_to
   end
 
   test "ai_event_email renders HTML and text parts" do

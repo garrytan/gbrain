@@ -48,7 +48,7 @@ class EventMailer < ApplicationMailer
 
     mail(
       to: @user.email_address,
-      reply_to: "event-email-#{user_email.id}@#{AppConstants.reply_domain}",
+      reply_to: user_email.reply_to_address,
       subject: user_email.subject,
       template_name: template
     ) do |format|
