@@ -127,6 +127,7 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 ### Database
 - NEVER ad-hoc `rails runner` to modify data - use migrations or rake tasks
 - Seed data for new features (setting defaults, configuring known records) goes IN the migration that adds the column, not as a separate runner command
+- **If code references a record by key (FeatureFlag, Setting, config row), a migration MUST create that record.** Never rely on manual DB inserts for records that code depends on. This burned us: 10K LOC of conversational onboarding shipped without the `conversational_onboarding` feature flag in any migration — it only existed in the dev DB. The entire feature was dead on deploy.
 - Read-only queries OK (SELECT, .count), no UPDATE/DELETE
 - Tests over console experiments
 - Setup instructions must be `bin/rails db:migrate` — no manual steps
