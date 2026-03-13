@@ -2,6 +2,10 @@ class Admin::EnrichmentRunsController < Admin::BaseController
   before_action :set_election
   before_action :set_run, only: [:show, :generation_status, :approve_all]
 
+  def index
+    @runs = @election.enrichment_runs.order(created_at: :desc)
+  end
+
   def create
     candidacies = @election.candidacies.joins(:race)
       .where(races: { verified: true })

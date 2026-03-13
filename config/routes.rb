@@ -578,7 +578,7 @@ Rails.application.routes.draw do
           post :generate_summary
         end
       end
-      resources :enrichment_runs, only: [:show, :create] do
+      resources :enrichment_runs, only: [:index, :show, :create] do
         member do
           get :generation_status
           post :approve_all
