@@ -83,6 +83,7 @@ class Admin::VideoGensController < Admin::BaseController
       @video_gen.update!(script_prompt: params[:script_prompt], video_script: script)
     end
 
+    @video_gen.transition_to!("mosaic_queued")
     MosaicSubmitJob.perform_later(@video_gen.id)
     redirect_to admin_video_gen_path(@video_gen), notice: "Submitted to Mosaic."
   end
