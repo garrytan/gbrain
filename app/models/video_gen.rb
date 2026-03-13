@@ -58,19 +58,26 @@ class VideoGen < ApplicationRecord
 
   # ─── Idempotent state transitions ──────────────────────────
 
+  # Atomic: only one concurrent caller wins the transition
   def transition_to!(new_status)
     return if status == new_status
     return if past_status?(new_status) && new_status != "failed"
 
-    update!(status: new_status)
+    rows = self.class.where(id: id).where.not(status: new_status)
+                .update_all(status: new_status, updated_at: Time.current)
+    reload if rows > 0
+    rows > 0
   end
 
+  # Atomic: SQL increment avoids read-then-write race on error_count
   def fail!(error_message)
-    update!(
+    self.class.where(id: id).update_all(
       status: "failed",
       last_error: error_message,
-      error_count: error_count + 1
+      error_count: Arel.sql("error_count + 1"),
+      updated_at: Time.current
     )
+    reload
   end
 
   def past_status?(target)

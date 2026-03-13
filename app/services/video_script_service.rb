@@ -134,13 +134,15 @@ class VideoScriptService
     return default_script unless json_match
 
     parsed = JSON.parse(json_match[0])
+    return default_script unless parsed.is_a?(Hash)
+
     {
-      title: parsed["title"] || @video_gen.topic,
-      num_clips: parsed["num_clips"] || 3,
-      target_duration: parsed["target_duration"] || 60,
-      mosaic_prompt: parsed["mosaic_prompt"] || "",
-      rough_cut_prompt: parsed["rough_cut_prompt"],
-      key_moments: parsed["key_moments"] || []
+      title: parsed["title"].to_s.presence || @video_gen.topic,
+      num_clips: parsed["num_clips"].to_i.clamp(1, 10),
+      target_duration: parsed["target_duration"].to_i.clamp(15, 300),
+      mosaic_prompt: parsed["mosaic_prompt"].to_s.presence || "",
+      rough_cut_prompt: parsed["rough_cut_prompt"]&.to_s,
+      key_moments: Array.wrap(parsed["key_moments"])
     }
   rescue JSON::ParserError
     log "[VideoScriptService] - failed to parse script JSON"

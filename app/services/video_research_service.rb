@@ -159,11 +159,13 @@ class VideoResearchService
     return default_output unless json_match
 
     parsed = JSON.parse(json_match[0])
+    return default_output unless parsed.is_a?(Hash)
+
     {
-      key_moments: parsed["key_moments"] || [],
-      themes: parsed["themes"] || [],
-      narrative_arc: parsed["narrative_arc"] || "",
-      recommended_clips: parsed["recommended_clips"] || []
+      key_moments: Array.wrap(parsed["key_moments"]),
+      themes: Array.wrap(parsed["themes"]),
+      narrative_arc: parsed["narrative_arc"].to_s,
+      recommended_clips: Array.wrap(parsed["recommended_clips"])
     }
   rescue JSON::ParserError
     log "[VideoResearchService] - failed to parse research output JSON"
