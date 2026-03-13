@@ -1035,7 +1035,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
     PostReingestJob.stubs(:perform_later)
     # Expect lfg tier → max_thinking
-    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking").once
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking", skip_discovery: false).once
 
     post generate_from_idea_admin_inbox_index_path, params: {
       id: idea.id,

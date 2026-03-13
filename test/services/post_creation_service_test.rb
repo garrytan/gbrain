@@ -44,14 +44,14 @@ class PostCreationServiceTest < ActiveSupport::TestCase
 
   test "no-URL prompt uses standard thinking mode by default" do
     PostRegenerationJob.unstub(:perform_later)
-    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard").once
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: false).once
 
     PostCreationService.new(prompt: "Write about housing", author: @author).create!
   end
 
   test "lfg tier uses max_thinking mode" do
     PostRegenerationJob.unstub(:perform_later)
-    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking").once
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking", skip_discovery: false).once
 
     PostCreationService.new(prompt: "Write about housing", author: @author, tier: "lfg").create!
   end
@@ -201,9 +201,32 @@ class PostCreationServiceTest < ActiveSupport::TestCase
 
   test "defaults to quick tier" do
     PostRegenerationJob.unstub(:perform_later)
-    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard").once
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: false).once
 
     PostCreationService.new(prompt: "Write about housing", author: @author).create!
+  end
+
+  # ─── Skip discovery ───────────────────────────────────────
+
+  test "skip_discovery forwarded to RegenerationJob for no-URL prompt" do
+    PostRegenerationJob.unstub(:perform_later)
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: true).once
+
+    PostCreationService.new(prompt: "Write about housing", author: @author, skip_discovery: true).create!
+  end
+
+  test "skip_discovery forwarded to ReingestJob for URL prompt" do
+    PostReingestJob.unstub(:perform_later)
+    PostReingestJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: true).once
+
+    PostCreationService.new(prompt: "Write about housing https://example.com/article", author: @author, skip_discovery: true).create!
+  end
+
+  test "lfg tier with URLs passes max_thinking to ReingestJob" do
+    PostReingestJob.unstub(:perform_later)
+    PostReingestJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking", skip_discovery: false).once
+
+    PostCreationService.new(prompt: "Write about housing https://example.com/article", author: @author, tier: "lfg").create!
   end
 
   # ─── Outline-only mode ─────────────────────────────────────

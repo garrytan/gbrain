@@ -15,15 +15,15 @@
 #   └──────────────┬──────────────────┘
 #                  │
 #                  ▼
-#   PostReingestJob.perform_later(post.id)  ← if URLs present
-#   PostRegenerationJob.perform_later(...)  ← if no URLs
+#   PostReingestJob.perform_later(post.id, thinking_mode:, skip_discovery:)  ← if URLs present
+#   PostRegenerationJob.perform_later(post.id, thinking_mode:, skip_discovery:)  ← if no URLs
 #
 # Usage:
 #   post = PostCreationService.new(prompt: "Write about housing https://x.com/...", author: user).create!
 #   post = PostCreationService.new(prompt: "An idea without URLs", author: user, article_idea: idea, tier: "lfg").create!
 #
 class PostCreationService
-  def initialize(prompt:, author:, article_idea: nil, tier: "quick", outline_only: false, writing_voice: nil, writing_context: nil)
+  def initialize(prompt:, author:, article_idea: nil, tier: "quick", outline_only: false, writing_voice: nil, writing_context: nil, skip_discovery: false)
     @prompt = prompt.to_s.strip
     @author = author
     @article_idea = article_idea
@@ -31,6 +31,7 @@ class PostCreationService
     @outline_only = outline_only
     @writing_voice = writing_voice
     @writing_context = writing_context
+    @skip_discovery = skip_discovery
   end
 
   def create!
@@ -87,11 +88,11 @@ class PostCreationService
     # Enqueue job outside transaction so it only runs if commit succeeds
     begin
       urls = post.extract_urls_from_instructions
+      thinking_mode = @tier == "lfg" ? "max_thinking" : "standard"
       if urls.any?
-        PostReingestJob.perform_later(post.id)
+        PostReingestJob.perform_later(post.id, thinking_mode: thinking_mode, skip_discovery: @skip_discovery)
       else
-        thinking_mode = @tier == "lfg" ? "max_thinking" : "standard"
-        PostRegenerationJob.perform_later(post.id, thinking_mode: thinking_mode)
+        PostRegenerationJob.perform_later(post.id, thinking_mode: thinking_mode, skip_discovery: @skip_discovery)
       end
     rescue ActiveJob::EnqueueError, Errno::ECONNREFUSED => e
       Rails.logger.error("[PostCreationService] Job enqueue failed for Post##{post.id}: #{e.class}: #{e.message}")
