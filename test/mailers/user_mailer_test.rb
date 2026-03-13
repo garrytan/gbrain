@@ -300,6 +300,62 @@ class UserMailerTest < ActionMailer::TestCase
     refute_includes html, "color: red"
   end
 
+  # ─── Outreach email ─────────────────────────────────────────
+
+  test "outreach sends to user with correct from and reply-to" do
+    outreach = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "approved", generated_subject: "Hey - saw your profile",
+      generated_body: "What issues matter to you?\n\n-Garry"
+    )
+
+    mail = UserMailer.outreach(outreach)
+    assert_equal [@user.email_address], mail.to
+    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+    assert_equal "Hey - saw your profile", mail.subject
+    assert_includes mail.text_part.body.to_s, "What issues matter to you?"
+    assert_includes mail.html_part.body.to_s, "What issues matter to you?"
+  end
+
+  test "outreach In-Reply-To references most recent message, References includes root" do
+    outreach = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_2",
+      status: "approved", generated_subject: "Re: Hey",
+      generated_body: "Tell me more about yourself.\n\n-Garry",
+      conversation_id: @thread_root.id
+    )
+
+    mail = UserMailer.outreach(outreach)
+    # In-Reply-To: most recent message in thread (the inbound reply)
+    assert_equal "<reply-456@mail.example.com>", mail["In-Reply-To"].to_s
+    # References: root + most recent parent
+    assert_includes mail["References"].to_s, "<root-123@garryslist.org>"
+    assert_includes mail["References"].to_s, "<reply-456@mail.example.com>"
+  end
+
+  test "outreach omits threading headers when no conversation" do
+    outreach = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "approved", generated_subject: "Hey",
+      generated_body: "What issues do you care about?\n\n-Garry"
+    )
+
+    mail = UserMailer.outreach(outreach)
+    assert_nil mail["In-Reply-To"]
+    assert_nil mail["References"]
+  end
+
+  test "outreach does NOT include List-Unsubscribe header" do
+    outreach = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "approved", generated_subject: "Hey",
+      generated_body: "What issues do you care about?\n\n-Garry"
+    )
+
+    mail = UserMailer.outreach(outreach)
+    assert_nil mail["List-Unsubscribe"], "Outreach email should not have List-Unsubscribe"
+  end
+
   # ─── List-Unsubscribe header absence ──────────────────
 
   test "welcome does NOT include List-Unsubscribe header" do

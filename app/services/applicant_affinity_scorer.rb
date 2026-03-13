@@ -353,22 +353,41 @@ class ApplicantAffinityScorer
   # ─── Phase 0: Preprocessing ───
 
   def preprocess_web_context
-    return nil unless WebSearchService.available?
-
     memories = extract_memories_for_search
     queries = build_search_queries(memories)
     return nil if queries.empty?
 
-    max_searches = AppConstants.web_search[:max_preprocess_searches_per_applicant] || 2
-    queries.first(max_searches).each do |query|
-      result = WebSearchService.search(query, num_results: 3)
-      @preprocessing_results << { query: query, results: result[:results] } if result[:results].present?
+    # Google (existing)
+    if WebSearchService.available?
+      max_searches = AppConstants.web_search[:max_preprocess_searches_per_applicant] || 2
+      queries.first(max_searches).each do |query|
+        result = WebSearchService.search(query, num_results: 3)
+        @preprocessing_results << { query: query, source: "google", results: result[:results] } if result[:results].present?
+      end
     end
+
+    # Exa (complementary — different index, better for personal blogs/LinkedIn posts)
+    preprocess_exa_search(queries.first)
 
     format_preprocessing_results
   rescue => e
     Rails.logger.warn("[ApplicantAffinityScorer] Preprocessing failed: #{e.class} - #{e.message}")
     nil
+  end
+
+  def preprocess_exa_search(query)
+    return unless query.present?
+
+    exa = ExaService.new
+    results = exa.search(query: query, num_results: 3, category: nil)
+    if results.any?
+      formatted = results.map { |r| { title: r[:title], url: r[:url], content: r[:summary] || r[:text] } }
+      @preprocessing_results << { query: query, source: "exa", results: formatted }
+    end
+  rescue ExaService::ApiKeyMissingError
+    # Exa not configured — skip silently
+  rescue => e
+    Rails.logger.warn("[ApplicantAffinityScorer] Exa preprocessing failed: #{e.class} - #{e.message}")
   end
 
   def extract_memories_for_search
@@ -419,7 +438,8 @@ class ApplicantAffinityScorer
 
     parts = ["PUBLIC RECORD (auto-searched web results):"]
     @preprocessing_results.each do |search|
-      parts << "\nSearch: \"#{search[:query]}\""
+      source_label = search[:source] ? " [#{search[:source]}]" : ""
+      parts << "\nSearch#{source_label}: \"#{search[:query]}\""
       search[:results].each_with_index do |r, i|
         parts << "  #{i + 1}. #{r[:title] || 'Untitled'}"
         parts << "     #{r[:content].truncate(300)}" if r[:content].present?
@@ -522,7 +542,21 @@ class ApplicantAffinityScorer
       essay_parts << "Civic anger story: #{membership.civic_anger_story}" if membership.civic_anger_story.present?
       essay_parts << "Most broken thing: #{membership.most_broken}" if membership.most_broken.present?
       essay_parts << "Influential leader: #{membership.influential_leader}" if membership.influential_leader.present?
+      # v2 conversational onboarding: civic_issues is the short application text
+      essay_parts << "Civic issues statement: #{membership.civic_issues}" if membership.civic_issues.present? && essay_parts.empty?
       parts << "APPLICATION ESSAYS:\n#{essay_parts.join("\n")}" if essay_parts.any?
+    end
+
+    # Conversation thread from outreach (v2 conversational onboarding)
+    if membership&.outreach_conversation_id.present?
+      thread = membership.conversation_thread
+      if thread.any?
+        thread_text = thread.map do |msg|
+          label = msg[:type] == :outbound ? "GARRY (outbound)" : "APPLICANT (reply)"
+          "#{label}:\n#{msg[:body]}"
+        end.join("\n\n")
+        parts << "OUTREACH CONVERSATION:\n#{thread_text}"
+      end
     end
 
     # Web search context from preprocessing

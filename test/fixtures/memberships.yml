@@ -81,3 +81,19 @@ garry_tan_membership:
   approved_at: <%= 90.days.ago.to_fs(:db) %>
   activated_at: <%= 90.days.ago.to_fs(:db) %>
   activation_source: admin
+
+v2_applicant_membership:
+  user: v2_applicant
+  status: applied
+  membership_type: standard
+  membership_version: 2
+  location: "San Francisco, CA"
+  civic_issues: "Housing, Education"
+  why_join: "I want to connect with other civic-minded people in SF who are building real solutions."
+  grew_up: "I grew up in the Mission District watching the neighborhood change and became passionate about community engagement."
+  civic_anger_story: "When our local school lost funding for after-school programs, I organized parents to fight back and restore the budget."
+  most_broken: "The city's permitting process is absurdly slow. Three years for a simple renovation is unacceptable."
+  influential_leader: "London Breed inspired me to think about how executive leadership can drive change at the city level."
+  outreach_conversation_id: <%= ActiveRecord::FixtureSet.identify(:v2_outreach_step_1) %>
+  outreach_step: step_1
+  applied_at: <%= 2.days.ago.to_fs(:db) %>

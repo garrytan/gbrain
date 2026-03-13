@@ -1,0 +1,12 @@
+name: empty_pleasantry
+description: >
+  Tests that generic pleasantries produce zero memories.
+  "Thanks!" has no extractable facts.
+
+text: "Thanks! Great to hear from you."
+context: "outreach reply"
+sender_name: "Bob Smith"
+
+expectations:
+  - type: max_memories
+    value: 0

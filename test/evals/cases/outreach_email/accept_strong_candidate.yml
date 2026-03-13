@@ -1,0 +1,49 @@
+name: accept_strong_candidate
+step: accept
+description: >
+  Acceptance email for a strong candidate after conversational outreach.
+  Should be warm, personalized, reference their conversation. 150-300 words.
+
+applicant:
+  name: "David Park"
+  email: "david.park@techco.com"
+  affinity_score: 72
+  affinity_reasoning: "Strong YIMBY alignment, concrete civic engagement"
+  admin_summary: "YC founder, housing advocate, organized school board recall petition"
+  profile_snapshot:
+    linkedin:
+      headline: "Founder & CEO @ CityPlan | Former YC W22"
+      connections: 1400
+    x:
+      bio: "Building civic tech. YIMBY. Dad."
+      followers: 3200
+
+conversation_thread:
+  - type: outbound
+    body: "Hey David - just saw you signed up. Building civic tech is right up our alley. What issues are you most fired up about?"
+    step: step_1
+  - type: inbound
+    body: "Housing is my #1 - we're building tools to help cities process permits faster. I also helped organize the school board recall petition in SF last year. Got 40K signatures."
+  - type: outbound
+    body: "That's awesome. The school board recall was a watershed moment. Tell me more about your background - where'd you grow up, and what's the civic issue that makes you angriest?"
+    step: step_2
+  - type: inbound
+    body: "Grew up in Koreatown, LA. Parents ran a dry cleaning shop. Came to the Bay for Stanford, stayed for the energy. The thing that makes me angriest is that SF literally makes it illegal to build housing on most residential lots. My parents could never afford to live here. We need to change the rules."
+
+expectations:
+  - type: word_count_range
+    min: 100
+    max: 350
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear David"
+      - "Best regards"
+      - "delve"
+  - type: quality_check
+    criteria:
+      personalization: 0.6
+      voice_fidelity: 0.6
+      step_appropriateness: 0.6
+      brevity: 0.3
+      no_ai_tells: 0.6

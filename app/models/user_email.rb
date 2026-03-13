@@ -2,7 +2,7 @@ class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced].freeze
-  EMAIL_TYPES = %w[digest welcome response event_invitation event_initial_invite event_follow_up event_you_should_meet].freeze
+  EMAIL_TYPES = %w[digest welcome response outreach event_invitation event_initial_invite event_follow_up event_you_should_meet].freeze
   EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
@@ -15,7 +15,8 @@ class UserEmail < ApplicationRecord
     "event_invitation" => "EventMailer_drip",
     "event_initial_invite" => "EventMailer_ai_event_email",
     "event_follow_up" => "EventMailer_ai_event_email",
-    "event_you_should_meet" => "EventMailer_ai_ysm_email"
+    "event_you_should_meet" => "EventMailer_ai_ysm_email",
+    "outreach" => "UserMailer_outreach"
   }.freeze
 
   belongs_to :digest_run, optional: true
@@ -38,6 +39,7 @@ class UserEmail < ApplicationRecord
   scope :digests, -> { where(email_type: "digest") }
   scope :welcomes, -> { where(email_type: "welcome") }
   scope :responses, -> { where(email_type: "response") }
+  scope :outreach, -> { where(email_type: "outreach") }
   scope :event_invitations, -> { where(email_type: "event_invitation") }
   scope :event_ai_emails, -> { where(email_type: EVENT_EMAIL_TYPES) }
 

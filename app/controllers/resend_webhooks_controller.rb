@@ -100,11 +100,12 @@ class ResendWebhooksController < ApplicationController
   def handle_inbound_email(data)
     to_addresses = Array(data[:to])
 
-    # Only process inbound emails addressed to this environment's reply domain.
-    # Resend sends all inbound events to all webhook endpoints, so production
-    # must ignore replies to reply.garryslist.dev and vice versa.
+    # Only process inbound emails addressed to this environment's reply domain
+    # or apply@reply.garryslist.org. Resend sends all inbound events to all webhook
+    # endpoints, so production must ignore replies to reply.garryslist.dev and vice versa.
     expected_domain = AppConstants.reply_domain
-    unless to_addresses.any? { |addr| addr.to_s.include?("@#{expected_domain}") }
+    is_apply_email = to_addresses.any? { |addr| addr.to_s.match?(/\bapply@reply\.garryslist\.org\b/i) }
+    unless is_apply_email || to_addresses.any? { |addr| addr.to_s.include?("@#{expected_domain}") }
       Rails.logger.info("[ResendWebhook] Ignoring inbound email — to #{to_addresses.join(", ")} doesn't match #{expected_domain}")
       return
     end
@@ -218,6 +219,7 @@ class ResendWebhooksController < ApplicationController
     email_type = case mailer_class
     when "UserMailer_welcome" then "welcome"
     when "UserMailer_response" then "response"
+    when "UserMailer_outreach" then "outreach"
     end
     return unless email_type
 

@@ -1,0 +1,33 @@
+name: multi_exchange
+description: >
+  Three-exchange conversation that progressively reveals more about the applicant.
+  Should extract fields from across all exchanges, not just the latest.
+
+thread:
+  - type: outbound
+    body: "Hi Maria! What civic issues matter to you?"
+    step: step_1
+  - type: inbound
+    body: "Education mostly. I'm a teacher in San Jose."
+  - type: outbound
+    body: "That's great to hear! Where did you grow up, and what got you involved in education policy?"
+    step: step_2
+  - type: inbound
+    body: "I grew up in East San Jose — Alum Rock neighborhood. My parents couldn't afford private school so I went through SJUSD. The schools were underfunded then and they still are now. That's what made me become a teacher — I wanted to give kids what I didn't have."
+  - type: outbound
+    body: "That's a powerful story. Is there a political leader whose approach to education you admire?"
+    step: step_3
+  - type: inbound
+    body: "I really admire Assemblymember Ash Kalra. He actually listens to teachers and parents. His AB 1505 charter school accountability bill was exactly what we needed."
+
+expectations:
+  - type: has_field
+    field: occupation
+  - type: has_field
+    field: location
+  - type: has_field
+    field: grew_up
+  - type: has_field
+    field: influential_leader
+  - type: min_fields_filled
+    value: 5

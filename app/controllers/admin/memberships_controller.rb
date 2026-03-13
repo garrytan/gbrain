@@ -67,7 +67,8 @@ class Admin::MembershipsController < Admin::BaseController
             label: m.user.display_name,
             sub_label: m.user.email_address,
             status: derive_review_status(m, email_status),
-            score: m.user.applicant_screening&.affinity_score
+            score: m.user.applicant_screening&.affinity_score,
+            outreach_step: m.outreach_step
           }
         }
 
@@ -85,7 +86,7 @@ class Admin::MembershipsController < Admin::BaseController
   # GET /admin/memberships/:id/review_detail.json
   # Full detail for selected membership (essays, screening, welcome email bodies)
   def review_detail
-    membership = Membership.includes(user: [:applicant_screening, :social_connections])
+    membership = Membership.includes(user: [:applicant_screening, :social_connections, :user_emails])
       .find(params[:id])
 
     welcome_email = UserEmail.welcomes.where(user_id: membership.user_id).order(created_at: :desc).first
@@ -109,7 +110,46 @@ class Admin::MembershipsController < Admin::BaseController
       {}
     end
 
-    render json: serialize_for_review(membership, welcome_email, delivery_events, address_bounces)
+    # Outreach data
+    outreach_emails = membership.user.user_emails.outreach.order(created_at: :desc)
+    outreach_email = outreach_emails.first
+    conversation_thread = membership.conversation_thread if membership.outreach_conversation_id.present?
+
+    render json: serialize_for_review(membership, welcome_email, delivery_events, address_bounces).merge(
+      outreach: {
+        step: membership.outreach_step,
+        conversation_id: membership.outreach_conversation_id,
+        extracted_profile_data: membership.extracted_profile_data,
+        shared_personal_example: membership.shared_personal_example?,
+        score_history: membership.user.applicant_screening&.score_history,
+        conversation_thread: conversation_thread || [],
+        current_draft: outreach_email && outreach_email.status.in?(%w[generating generated]) ? {
+          id: outreach_email.id,
+          step: outreach_email.outreach_step,
+          status: outreach_email.status,
+          subject: outreach_email.subject,
+          body: outreach_email.body,
+          generated_subject: outreach_email.generated_subject,
+          generated_body: outreach_email.generated_body,
+          metadata: outreach_email.try(:metadata) || {}
+        } : nil,
+        drafts: outreach_emails.map { |e|
+          {
+            id: e.id,
+            step: e.outreach_step,
+            status: e.status,
+            subject: e.subject,
+            body: e.body,
+            generated_subject: e.generated_subject,
+            generated_body: e.generated_body,
+            final_subject: e.final_subject,
+            final_body: e.final_body,
+            sent_at: e.sent_at&.iso8601,
+            metadata: e.try(:metadata) || {}
+          }
+        }
+      }
+    )
   end
 
   # Approve flow: ownership check runs BEFORE approve! so a validation failure
@@ -228,7 +268,7 @@ class Admin::MembershipsController < Admin::BaseController
   end
 
   def batch_generate_welcome
-    memberships = Membership.applied.includes(:user)
+    memberships = Membership.applied.where(outreach_conversation_id: nil).includes(:user)
     user_ids = memberships.map(&:user_id)
     existing_user_ids = UserEmail.welcomes.where(user_id: user_ids).pluck(:user_id)
     missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }
@@ -236,6 +276,20 @@ class Admin::MembershipsController < Admin::BaseController
     missing.each do |m|
       UserEmail.create!(user: m.user, email_type: "welcome", status: "generating")
       WelcomeEmailGenerationJob.perform_later(m.user_id)
+    end
+    render json: { queued: missing.size }
+  end
+
+  def batch_generate_outreach
+    memberships = Membership.applied.includes(:user)
+      .where(outreach_conversation_id: nil)
+      .where(membership_version: Membership::VERSION_CONVERSATIONAL)
+    user_ids = memberships.map(&:user_id)
+    existing_user_ids = UserEmail.outreach.where(user_id: user_ids, outreach_step: "step_1").pluck(:user_id)
+    missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }
+
+    missing.each do |m|
+      OutreachEmailGenerationJob.perform_later(m.user_id, step: "step_1")
     end
     render json: { queued: missing.size }
   end
@@ -378,6 +432,14 @@ class Admin::MembershipsController < Admin::BaseController
     render json: { saved: true, edited: welcome.edited? }
   end
 
+  def save_outreach_edits
+    membership = Membership.find(params[:id])
+    email = membership.user.user_emails.outreach.find(params[:outreach_email_id])
+    email.update!(final_subject: params[:final_subject], final_body: params[:final_body])
+    email.compute_diff! if email.respond_to?(:compute_diff!)
+    render json: { saved: true }
+  end
+
   def rescore
     @membership = Membership.find(params[:id])
     user = @membership.user
@@ -422,6 +484,159 @@ class Admin::MembershipsController < Admin::BaseController
     redirect_to admin_membership_path(@membership), notice: "LinkedIn data resynced successfully."
   rescue => e
     redirect_to admin_membership_path(@membership), alert: "Resync failed: #{e.message.truncate(100)}"
+  end
+
+  # ─── Outreach actions ──────────────────────────────────────────
+
+  # POST /admin/memberships/:id/generate_outreach
+  # Generates an outreach email for the given step.
+  def generate_outreach
+    membership = Membership.find(params[:id])
+    step = params[:step]
+
+    unless step.present?
+      render json: { error: "step is required" }, status: :unprocessable_entity
+      return
+    end
+
+    # Clear existing unsent drafts for this step so regeneration produces fresh content,
+    # then create a "generating" placeholder so the frontend can poll for completion.
+    # (matches the regenerate_welcome pattern)
+    membership.user.user_emails
+      .where(email_type: "outreach", outreach_step: step)
+      .where.not(status: "sent")
+      .destroy_all
+
+    UserEmail.create!(
+      user: membership.user,
+      email_type: "outreach",
+      outreach_step: step,
+      status: "generating",
+      conversation_id: membership.outreach_conversation_id
+    )
+
+    OutreachEmailGenerationJob.perform_later(membership.user_id, step: step, corrections: params[:corrections])
+    AdminAuditEvent.log!(action: "generate_outreach", target: membership, metadata: { step: step })
+    render json: { status: "generating", step: step }
+  end
+
+  # POST /admin/memberships/:id/send_outreach
+  # Sends a generated outreach email. Saves edits if provided.
+  def send_outreach
+    membership = Membership.find(params[:id])
+    email = membership.user.user_emails.outreach.find(params[:outreach_email_id])
+
+    unless email.status == "generated"
+      render json: { error: "Email is #{email.status}, not generated" }, status: :unprocessable_entity
+      return
+    end
+
+    # Save edits if provided
+    if params[:final_body].present?
+      email.update!(final_subject: params[:final_subject], final_body: params[:final_body])
+      email.compute_diff! if email.respond_to?(:compute_diff!)
+    end
+
+    OutreachStepService.approve_and_queue!(email)
+
+    # Update outreach step on membership
+    if Membership.valid_outreach_step?(email.outreach_step)
+      membership.update!(outreach_step: email.outreach_step)
+    end
+
+    # Link conversation if first outreach
+    if membership.outreach_conversation_id.blank? && email.conversation_id.present?
+      membership.update!(outreach_conversation_id: email.conversation_id)
+    end
+    AdminAuditEvent.log!(action: "send_outreach", target: membership, metadata: { step: email.outreach_step, email_id: email.id })
+    render json: { status: "sending", email_id: email.id }
+  end
+
+  # POST /admin/memberships/:id/decide
+  # Accept or reject at any stage. Optionally generates/sends an email.
+  def decide
+    membership = Membership.find(params[:id])
+    decision = params[:decision]
+    with_email = params[:with_email] != "false" && params[:with_email] != false
+
+    case decision
+    when "accept"
+      OutreachStepService.accept!(membership, with_email: with_email, approved_by: current_user)
+      AdminAuditEvent.log!(action: "accept_membership", target: membership, metadata: { with_email: with_email })
+      render json: { status: "approved" }
+    when "reject"
+      OutreachStepService.reject!(membership, with_email: with_email)
+      AdminAuditEvent.log!(action: "reject_membership", target: membership, metadata: { with_email: with_email })
+      render json: { status: "rejected" }
+    else
+      render json: { error: "decision must be 'accept' or 'reject'" }, status: :unprocessable_entity
+    end
+  end
+
+  # POST /admin/memberships/:id/simulate_reply
+  # Dev-only: simulate an applicant replying to the latest outreach email.
+  def simulate_reply
+    unless Rails.env.local?
+      render json: { error: "Only available in development" }, status: :forbidden
+      return
+    end
+
+    membership = Membership.find(params[:id])
+    conversation_id = membership.outreach_conversation_id
+
+    unless conversation_id
+      render json: { error: "No outreach conversation" }, status: :unprocessable_entity
+      return
+    end
+
+    # Find the most recent sent outreach email in this conversation
+    last_email = UserEmail.where(conversation_id: conversation_id, status: "sent")
+                          .order(created_at: :desc).first
+
+    unless last_email
+      render json: { error: "No sent outreach email to reply to" }, status: :unprocessable_entity
+      return
+    end
+
+    body = params[:body].presence || "Thanks for reaching out! This is a simulated reply for testing."
+    user = membership.user
+
+    begin
+      reply = UserReply.create!(
+        user_email: last_email,
+        user: user,
+        conversation_id: conversation_id,
+        raw_body: body,
+        extracted_body: body,
+        from_email: user.email_address,
+        subject: "Re: #{last_email.subject}",
+        message_id: "<sim-#{SecureRandom.hex(8)}@dev.garryslist.org>",
+        in_reply_to: last_email.reply_to_address,
+        processing_status: "pending",
+        received_at: Time.current
+      )
+    rescue ActiveRecord::RecordInvalid => e
+      render json: { error: "Failed to create reply: #{e.message}" }, status: :unprocessable_entity
+      return
+    end
+
+    # Same entry point as the real Resend webhook path:
+    #   Resend webhook → InboundEmailHandler → ProcessUserReplyJob.perform_later
+    # The job chain handles the rest: ProcessUserReply → Rescorer → Intelligence → AutoDraft
+    ProcessUserReplyJob.perform_later(reply.id)
+    Rails.logger.info("[simulate_reply] Queued ProcessUserReplyJob for reply ##{reply.id}, user #{user.id}")
+
+    render json: {
+      id: reply.id,
+      conversation_id: conversation_id,
+      status: "queued",
+      reply: {
+        type: "inbound",
+        at: reply.created_at.iso8601,
+        body: reply.extracted_body || reply.raw_body,
+        from: reply.from_email
+      }
+    }
   end
 
   private
@@ -536,6 +751,7 @@ class Admin::MembershipsController < Admin::BaseController
         civic_anger_story: membership.civic_anger_story
       },
       status: membership.status,
+      membership_version: membership.membership_version,
       skipped_at: membership.skipped_at&.iso8601,
       applied_at: membership.applied_at&.iso8601,
       approved_at: membership.approved_at&.iso8601,

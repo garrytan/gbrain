@@ -1,0 +1,14 @@
+name: civic_passion
+description: >
+  Tests that substantive civic content yields issue/personal category memories.
+  Rich political opinion should produce multiple memory facts.
+
+text: "I've been fighting for housing reform in the Sunset district for 10 years. I'm a big supporter of SB 423 and YIMBY Action. The permitting system in SF is completely broken — it took my neighbor 3 years to build an ADU."
+context: "outreach reply"
+sender_name: "Jane Kim"
+
+expectations:
+  - type: has_category
+    value: "issue"
+  - type: min_memories
+    value: 2

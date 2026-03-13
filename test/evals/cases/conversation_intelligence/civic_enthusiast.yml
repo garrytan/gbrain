@@ -1,0 +1,23 @@
+name: civic_enthusiast
+description: >
+  Engaged applicant with detailed civic interests. Should extract multiple
+  civic fields from a rich response.
+
+thread:
+  - type: outbound
+    body: "Hi Sarah! What civic issues matter to you in the Bay Area?"
+    step: step_1
+  - type: inbound
+    body: "I'm a software engineer living in Oakland. I grew up in Fremont — my parents immigrated there in the 90s. The housing permitting system is completely broken. It took my neighbor 3 years and $200k in fees just to build a small ADU. I think Mayor Sheng Thao has been trying to fix this but facing huge resistance from the building department. I want to join because I think tech workers need to be more involved in local politics."
+
+expectations:
+  - type: has_field
+    field: occupation
+  - type: has_field
+    field: location
+  - type: has_field
+    field: grew_up
+  - type: has_field
+    field: most_broken
+  - type: min_fields_filled
+    value: 4

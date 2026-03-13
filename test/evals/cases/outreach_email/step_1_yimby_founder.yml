@@ -1,0 +1,38 @@
+name: step_1_yimby_founder
+step: step_1
+description: >
+  First outreach to a YIMBY tech founder. Should be warm, casual, reference their
+  LinkedIn headline, and ask 2-3 questions about civic engagement. 100-200 words.
+
+applicant:
+  name: "Jane Chen"
+  email: "jane@startupco.com"
+  affinity_score: 45
+  affinity_reasoning: "Tech founder, pro-housing signals from LinkedIn"
+  admin_summary: "Startup founder in Oakland, LinkedIn shows YIMBY interests"
+  profile_snapshot:
+    linkedin:
+      headline: "CEO @ GreenBuild | Building ADUs faster in Oakland"
+      connections: 850
+    x:
+      bio: "Housing advocate. Building things. Oakland."
+      followers: 2100
+
+expectations:
+  - type: word_count_range
+    min: 40
+    max: 200
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Jane"
+      - "Best regards"
+      - "delve"
+      - "here's the kicker"
+  - type: quality_check
+    criteria:
+      personalization: 0.3
+      voice_fidelity: 0.5
+      step_appropriateness: 0.4
+      brevity: 0.3
+      no_ai_tells: 0.5

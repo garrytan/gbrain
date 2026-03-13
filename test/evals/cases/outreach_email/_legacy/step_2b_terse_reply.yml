@@ -1,0 +1,44 @@
+name: step_2b_terse_reply
+step: step_2b
+description: >
+  Nudge after a terse step 2 reply. Should gently ask for more detail about
+  a specific point. 50-100 words.
+
+applicant:
+  name: "Sarah Kim"
+  email: "sarah.kim@gmail.com"
+  affinity_score: 40
+  affinity_reasoning: "Interested but low engagement so far"
+  admin_summary: "Tech worker, short replies, mentioned schools but no detail"
+  profile_snapshot:
+    linkedin:
+      headline: "Software Engineer @ Stripe"
+
+conversation_thread:
+  - type: outbound
+    body: "Hey Sarah - saw you signed up. What issues matter most to you in the Bay Area?"
+    step: step_1
+  - type: inbound
+    body: "Schools and public safety mostly."
+  - type: outbound
+    body: "Great - those are huge. Can you tell me more about what got you engaged on schools? Do you have kids in the system, or is it more of a civic interest? And what's your story - how'd you end up in the Bay?"
+    step: step_2
+  - type: inbound
+    body: "Yeah I have two kids in SFUSD. It's frustrating."
+
+expectations:
+  - type: word_count_range
+    min: 20
+    max: 130
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Sarah"
+      - "delve"
+  - type: quality_check
+    criteria:
+      personalization: 0.3
+      voice_fidelity: 0.5
+      step_appropriateness: 0.5
+      brevity: 0.3
+      no_ai_tells: 0.7

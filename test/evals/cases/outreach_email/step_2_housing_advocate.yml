@@ -1,0 +1,41 @@
+name: step_2_housing_advocate
+step: step_2
+description: >
+  Second outreach after a step 1 reply about housing issues. Should reference their
+  reply, ask 2 deeper questions about unfilled profile fields. 80-200 words.
+
+applicant:
+  name: "Marcus Rivera"
+  email: "marcus@oakland.org"
+  affinity_score: 55
+  affinity_reasoning: "Strong housing advocacy, community engagement"
+  admin_summary: "Oakland housing advocate, mentioned ADU permitting frustration in step 1 reply"
+  profile_snapshot:
+    linkedin:
+      headline: "Community Development | Oakland Housing Alliance"
+      connections: 620
+
+conversation_thread:
+  - type: outbound
+    body: "Hey Marcus - saw you just signed up for Garry's List. I noticed you work in community development in Oakland. What civic issues are top of mind for you right now?"
+    step: step_1
+  - type: inbound
+    body: "Thanks for reaching out! Housing is my big thing. The permitting process in Oakland is broken - took 18 months to get an ADU approved on my own property. I've been organizing neighbors to push for reform at city council."
+
+expectations:
+  - type: word_count_range
+    min: 70
+    max: 250
+  - type: has_signoff
+  - type: body_not_contains
+    patterns:
+      - "Dear Marcus"
+      - "Best regards"
+      - "delve"
+  - type: quality_check
+    criteria:
+      personalization: 0.5
+      voice_fidelity: 0.5
+      step_appropriateness: 0.4
+      brevity: 0.5
+      no_ai_tells: 0.6

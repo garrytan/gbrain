@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ProcessUserReplyJobTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     @reply = user_replies(:pending_reply)
     @user = @reply.user
@@ -146,6 +148,83 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
 
     memory = cold_reply.user.memories.last
     assert_equal "Is a housing advocate in Oakland", memory.content
+  end
+
+  # ─── Outreach reply branching ────────────────────────────────
+
+  test "outreach reply skips GenerateResponseJob and queues OutreachRescorerJob" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+
+    # Set up outreach parent email
+    outreach_email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_subject: "Hey", generated_body: "What issues?",
+      sent_at: 1.day.ago
+    )
+    @user.membership&.destroy
+    @user.reload
+    @user.create_membership!(status: "applied", applied_at: Time.current, membership_version: Membership::VERSION_CONVERSATIONAL, outreach_conversation_id: outreach_email.conversation_id)
+
+    outreach_reply = UserReply.create!(
+      user: @user, user_email: outreach_email,
+      raw_body: "I care about housing policy",
+      from_email: @user.email_address, subject: "Re: Hey",
+      message_id: "<outreach-reply@mail.example.com>",
+      processing_status: "pending", inbox_status: "needs_review",
+      received_at: Time.current, conversation_id: outreach_email.conversation_id
+    )
+
+    mock_response = { content: '[{"content":"Cares about housing policy","category":"issue","confidence":75}]' }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    GenerateResponseJob.expects(:perform_later).never
+
+    assert_enqueued_with(job: OutreachRescorerJob) do
+      ProcessUserReplyJob.perform_now(outreach_reply.id)
+    end
+
+    outreach_reply.reload
+    assert_equal "processed", outreach_reply.processing_status
+  end
+
+  test "cold inbound matching outreach conversation routes to outreach path" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+
+    # Set up an outreach conversation on the membership
+    outreach_email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_subject: "Hey", generated_body: "What issues?",
+      sent_at: 1.day.ago
+    )
+    @user.membership&.destroy
+    @user.reload
+    @user.create_membership!(status: "applied", applied_at: Time.current, membership_version: Membership::VERSION_CONVERSATIONAL, outreach_conversation_id: outreach_email.conversation_id)
+
+    # Cold inbound — no parent user_email, but same conversation_id
+    cold_reply = UserReply.create!(
+      user: @user,
+      raw_body: "I want to add more context about my background",
+      from_email: @user.email_address, subject: "More info",
+      message_id: "<cold-outreach@mail.example.com>",
+      processing_status: "pending", inbox_status: "needs_review",
+      received_at: Time.current, conversation_id: outreach_email.conversation_id
+    )
+
+    mock_response = { content: '[]' }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    GenerateResponseJob.expects(:perform_later).never
+
+    assert_enqueued_with(job: OutreachRescorerJob) do
+      ProcessUserReplyJob.perform_now(cold_reply.id)
+    end
+  end
+
+  test "non-outreach reply still goes through GenerateResponseJob" do
+    mock_response = { content: '[{"content":"Test","category":"personal","confidence":60}]' }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    assert_enqueued_with(job: GenerateResponseJob) do
+      ProcessUserReplyJob.perform_now(@reply.id)
+    end
   end
 
   test "LLM extraction error is caught and returns empty array" do

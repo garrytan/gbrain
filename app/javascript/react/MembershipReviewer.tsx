@@ -9,121 +9,21 @@ import { useIsMobile } from './shared/useIsMobile';
 import { MobileOverlay, MobileHeaderBar } from './shared/MobileLayout';
 import { UserContextPanel } from './shared/UserContextPanel';
 import { useInFlightActions } from './shared/useInFlightActions';
-import DeliveryTimeline from './shared/DeliveryTimeline';
-import type { SocialConnection, ScreeningFlag, Memory } from './shared/types';
+import { OutreachTabBar, deriveTabStates, suggestActiveTab, getNextStep } from './membership_reviewer/OutreachTabBar';
+import type { TabKey } from './membership_reviewer/OutreachTabBar';
+import { OutreachResponsePane } from './membership_reviewer/OutreachResponsePane';
+import { ConversationView } from './membership_reviewer/ConversationView';
+import type { OutreachDraftByStep } from './membership_reviewer/OutreachTypes';
+import type { MembershipData, ListItem, ListResponse, MembershipReviewerProps } from './membership_reviewer/ReviewerTypes';
+import { StatusPane } from './membership_reviewer/StatusPane';
+import { WelcomeEmailEditor } from './membership_reviewer/WelcomeEmailEditor';
+import { WelcomeEmailPreview, bodyToPreviewHtml } from './membership_reviewer/WelcomeEmailPreview';
+import { BatchBar } from './membership_reviewer/BatchBar';
+import { ReviewActionBar } from './membership_reviewer/ReviewActionBar';
 
-// ─── Types ──────────────────────────────────────────────────────
-
-interface Screening {
-  affinity_score: number | null;
-  affinity_reasoning: string | null;
-  admin_summary: string | null;
-  recommendation: string | null;
-  flags: ScreeningFlag[] | null;
-}
-
-interface DeliveryEvent {
-  event_type: string;
-  at: string;
-}
-
-interface WelcomeEmail {
-  id: number;
-  status: string;
-  subject: string | null;
-  body: string | null;
-  generated_subject: string | null;
-  generated_body: string | null;
-  final_subject: string | null;
-  final_body: string | null;
-  edited: boolean;
-  diff: string | null;
-  generated_at: string | null;
-  approved_at: string | null;
-  sent_at: string | null;
-  error_message: string | null;
-  sent_message_id: string | null;
-  retry_count: number;
-  delivery_events: DeliveryEvent[];
-}
-
-interface ApplicantUser {
-  id: number;
-  name: string | null;
-  email: string;
-  location: string | null;
-  why_join: string | null;
-  civic_issues: string | null;
-  most_broken: string | null;
-  influential_leader: string | null;
-  grew_up: string | null;
-  civic_anger_story: string | null;
-}
-
-interface MembershipData {
-  id: number;
-  status: string;
-  skipped_at: string | null;
-  user: ApplicantUser;
-  applied_at: string | null;
-  approved_at: string | null;
-  approved_by: { id: number; name: string } | null;
-  lifetime: boolean;
-  memories: Memory[];
-  screening: Screening | null;
-  social_connections: SocialConnection[];
-  welcome_email: WelcomeEmail | null;
-}
-
-// Lightweight sidebar item from server (list endpoint)
-interface ListItem {
-  id: number;
-  label: string;
-  sub_label: string;
-  status: string;
-  score: number | null;
-}
-
-// Server list response shape
-interface ListResponse {
-  items: ListItem[];
-  counts: Record<string, number>;
-  page: number;
-  pages: number;
-  has_more: boolean;
-}
-
-interface MembershipReviewerProps {
-  reviewUrl: string;
-  detailUrl: string;
-  csrfToken: string;
-  initialId?: number;
-}
+// Types imported from ReviewerTypes
 
 // ─── Helpers ────────────────────────────────────────────────────
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-function bodyToPreviewHtml(body: string): string {
-  if (!body) return '';
-  let html = escapeHtml(body);
-  html = html.replace(/\s*—\s*/g, ', ');
-  html = html.replace(/(?<!\/)(?<!\w)garryslist\.org(\/\S*)?/g, (match) => `https://${match}`);
-  html = html.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
-  html = html.replace(/^(https?:\/\/\S+)$/gm, (url) =>
-    `<a href="${escapeHtml(url)}" class="text-blue-600">${escapeHtml(url)}</a>`
-  );
-  html = html.replace(/(?<!href=")(?<!>)(https?:\/\/[^\s<]+)/g, (url) =>
-    `<a href="${escapeHtml(url)}" class="text-blue-600">${escapeHtml(url)}</a>`
-  );
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  html = html.replace(/__([^_]+)__/g, '<u>$1</u>');
-  html = html.replace(/\n\n/g, '<br><br>');
-  html = html.replace(/\n/g, '<br>');
-  return html;
-}
 
 /** Derive display status from email state + server-persisted skip state */
 function getDisplayStatus(m: MembershipData): string {
@@ -134,259 +34,95 @@ function getDisplayStatus(m: MembershipData): string {
   return m.welcome_email.status;
 }
 
-// ─── Sub-Components ─────────────────────────────────────────────
-
-
-function StatusPane({ welcomeEmail, membership }: { welcomeEmail: WelcomeEmail | null; membership: MembershipData }) {
-  const [expanded, setExpanded] = useState(false);
-
-  if (!welcomeEmail) return null;
-
-  const hasError = welcomeEmail.error_message || welcomeEmail.status === 'failed' || welcomeEmail.status === 'bounced';
-  const isRetrying = welcomeEmail.status === 'sending' && welcomeEmail.retry_count > 0;
-  const hasBounceEvents = (welcomeEmail.delivery_events || []).some(e => e.event_type === 'bounced' || e.event_type === 'complained');
-  const autoExpand = hasError || isRetrying || hasBounceEvents;
-  const isExpanded = expanded || autoExpand;
-
-  const events = welcomeEmail.delivery_events || [];
-  const delivered = events.find(e => e.event_type === 'delivered');
-  const opened = events.find(e => e.event_type === 'opened');
-  const clicked = events.filter(e => e.event_type === 'clicked');
-  const bounced = events.find(e => e.event_type === 'bounced');
-
-  // Build collapsed summary
-  const summaryParts: string[] = [];
-  if (welcomeEmail.approved_at) summaryParts.push('Approved');
-  if (welcomeEmail.status === 'sent' || welcomeEmail.sent_at) summaryParts.push('Sent');
-  if (delivered) summaryParts.push('Delivered');
-  if (opened) summaryParts.push('Opened');
-  if (clicked.length > 0) summaryParts.push(`Clicked ${clicked.length}x`);
-  if (bounced) summaryParts.push('Bounced');
-  if (welcomeEmail.status === 'failed') summaryParts.push('Failed');
-  if (welcomeEmail.status === 'sending') summaryParts.push(isRetrying ? `Sending (retry ${welcomeEmail.retry_count})` : 'Sending');
-
-  const summaryIcon = hasError || bounced ? '\u2717' : '\u2713';
-  const summaryColor = hasError || bounced ? 'text-red-600' : 'text-emerald-600';
-
-  if (!isExpanded) {
-    return (
-      <div
-        className="px-4 py-1.5 border-b border-[var(--fog-dark,#d1d5db)] bg-[#fafafa] flex items-center gap-2 cursor-pointer shrink-0"
-        onClick={() => setExpanded(true)}
-        data-testid="status-pane-collapsed"
-      >
-        <span className="text-[13px] text-gray-400">{'\u24D8'}</span>
-        <span className={`text-[13px] ${summaryColor}`}>
-          {summaryIcon} {summaryParts.join(' \u00B7 ') || 'No status'}
-        </span>
-      </div>
-    );
-  }
-
-  const formatTime = (iso: string | null) => {
-    if (!iso) return null;
-    const d = new Date(iso);
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' ' +
-           d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  };
-
-  return (
-    <div
-      className={`px-4 py-2 border-b shrink-0 ${hasError ? 'border-red-200 bg-red-50/50' : 'border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]'}`}
-      data-testid="status-pane-expanded"
-    >
-      <div className="flex items-center justify-between mb-1.5">
-        <span className="text-[13px] text-gray-400">{'\u24D8'} Status</span>
-        {!autoExpand && (
-          <button onClick={() => setExpanded(false)} className="text-gray-400 text-xs cursor-pointer bg-transparent border-0">
-            {'\u00D7'}
-          </button>
-        )}
-      </div>
-      <div className="grid grid-cols-[80px_1fr] gap-y-1 text-[13px]">
-        {/* Membership */}
-        <span className="text-gray-400">Membership</span>
-        <span>
-          {membership.status === 'approved'
-            ? <span className="text-emerald-600">
-                {'\u2713'} Approved
-                {membership.approved_by && <span className="text-gray-500"> by {membership.approved_by.name}</span>}
-                {membership.approved_at ? ' ' + formatTime(membership.approved_at) : ''}
-              </span>
-            : <span className="text-gray-400">{membership.status}</span>}
-        </span>
-
-        {/* Email */}
-        <span className="text-gray-400">Email</span>
-        <span>
-          {welcomeEmail.status === 'failed'
-            ? <span className="text-red-600">{'\u2717'} Failed {formatTime(welcomeEmail.sent_at)}</span>
-            : welcomeEmail.status === 'sent'
-              ? <span className="text-emerald-600">{'\u2713'} Sent {formatTime(welcomeEmail.sent_at)}</span>
-              : welcomeEmail.status === 'sending'
-                ? <span className="text-amber-600">{isRetrying ? `Sending (retry ${welcomeEmail.retry_count})` : 'Sending...'}</span>
-                : <span className="text-gray-400">{welcomeEmail.status}</span>}
-        </span>
-
-        {/* Retries (only if any) */}
-        {welcomeEmail.retry_count > 0 && (
-          <>
-            <span className="text-gray-400">Retries</span>
-            <span>
-              {Array.from({ length: Math.min(welcomeEmail.retry_count, 5) }, (_, i) => (
-                <span key={i} className="text-amber-500">{'\u25CF'}</span>
-              ))}
-              {' '}{welcomeEmail.retry_count}/5
-              {welcomeEmail.status === 'failed' && ' exhausted'}
-            </span>
-          </>
-        )}
-
-        {/* Error */}
-        {welcomeEmail.error_message && (
-          <>
-            <span className="text-gray-400">Error</span>
-            <span className="text-red-600 text-xs break-all">{welcomeEmail.error_message}</span>
-          </>
-        )}
-
-        {/* Delivery */}
-        <span className="text-gray-400">Delivery</span>
-        <DeliveryTimeline events={events} />
-      </div>
-    </div>
-  );
+function outreachBadge(step?: string | null): { text: string; color: string } | null {
+  if (!step) return null;
+  const match = step.match(/^step_(\d+)$/);
+  if (!match) return null;
+  const n = parseInt(match[1], 10);
+  // Cycle through colors for higher steps
+  const colors = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#dc2626'];
+  return { text: `S${n}`, color: colors[(n - 1) % colors.length] };
 }
 
-function WelcomeEmailEditor({ welcomeEmail, onRegenerate, loadingAction, editSubject, editBody, onEditSubject, onEditBody, onResetEdits, autosaveStatus }: {
-  welcomeEmail: WelcomeEmail | null;
-  onRegenerate: () => void;
-  loadingAction: string | null;
-  editSubject: string;
-  editBody: string;
-  onEditSubject: (val: string) => void;
-  onEditBody: (val: string) => void;
-  onResetEdits: () => void;
-  autosaveStatus: 'idle' | 'saving' | 'saved';
-}) {
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
-  const [generatingElapsed, setGeneratingElapsed] = useState(0);
+// ─── Extracted Profile Dossier ──────────────────────────────────
 
-  useEffect(() => {
-    if (bodyRef.current) {
-      bodyRef.current.style.height = 'auto';
-      bodyRef.current.style.height = bodyRef.current.scrollHeight + 'px';
-    }
-  }, [editBody]);
+const EXTRACTABLE_FIELDS = ['civic_issues', 'occupation', 'location', 'grew_up', 'civic_anger_story', 'most_broken', 'influential_leader', 'why_join'];
+const FIELD_LABELS: Record<string, string> = {
+  civic_issues: 'Civic Issues', occupation: 'Occupation', location: 'Location',
+  grew_up: 'Grew Up', civic_anger_story: 'Civic Anger Story',
+  most_broken: 'Most Broken', influential_leader: 'Influential Leader', why_join: 'Why Join',
+};
 
-  useEffect(() => {
-    if (!welcomeEmail || (welcomeEmail.status !== 'generating' && welcomeEmail.status !== 'pending')) {
-      setGeneratingElapsed(0);
-      return;
-    }
-    setGeneratingElapsed(0);
-    const timer = window.setInterval(() => setGeneratingElapsed(prev => prev + 1), 1000);
-    return () => clearInterval(timer);
-  }, [welcomeEmail?.id, welcomeEmail?.status]);
-
-  if (!welcomeEmail) {
-    return (
-      <div className="p-6 text-center text-gray-400">
-        <div className="text-sm mb-2">No welcome email generated</div>
-        <button
-          onClick={onRegenerate}
-          disabled={!!loadingAction}
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded cursor-pointer bg-white"
-        >
-          Generate Welcome Email
-        </button>
-      </div>
-    );
-  }
-
-  if (welcomeEmail.status === 'generating' || welcomeEmail.status === 'pending') {
-    return (
-      <div className="p-6 text-center">
-        <div className="text-sm text-amber-600 mb-2">Generating welcome email...</div>
-        <div className="w-10 h-10 border-[3px] border-gray-200 border-t-amber-600 rounded-full animate-spin mx-auto" />
-        {generatingElapsed > 30 && (
-          <div className="mt-4">
-            <div className="text-xs text-gray-400 mb-2">Taking longer than expected</div>
-            <button
-              onClick={onRegenerate}
-              disabled={!!loadingAction}
-              className="px-2.5 py-1 text-xs border border-gray-300 rounded cursor-pointer bg-white text-gray-500"
-            >
-              {loadingAction === 'regenerate' ? 'Regenerating...' : 'Try Again'}
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const isEdited = editSubject !== (welcomeEmail.generated_subject || '') || editBody !== (welcomeEmail.generated_body || '');
-
-  return (
-    <div className="p-3 overflow-y-auto flex-1 flex flex-col gap-2">
-      <div className="flex justify-between items-center">
-        <div className="flex items-center gap-1.5">
-          {isEdited && (
-            <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-px rounded font-semibold">Edited</span>
-          )}
-          {autosaveStatus === 'saving' && <span className="text-[11px] text-gray-400">Saving...</span>}
-          {autosaveStatus === 'saved' && <span className="text-[11px] text-emerald-500">Saved</span>}
-        </div>
-        <div className="flex gap-1">
-          {isEdited && (
-            <button
-              onClick={onResetEdits}
-              className="px-2 py-0.5 text-xs border border-gray-300 rounded cursor-pointer bg-white text-gray-500"
-            >
-              Reset
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div>
-        <label className="text-xs text-gray-500 block mb-0.5">Subject</label>
-        <input
-          type="text"
-          value={editSubject}
-          onChange={e => onEditSubject(e.target.value)}
-          className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm bg-white"
-        />
-      </div>
-
-      <div className="flex-1 flex flex-col">
-        <label className="text-xs text-gray-500 block mb-0.5">Body</label>
-        <textarea
-          ref={bodyRef}
-          value={editBody}
-          onChange={e => onEditBody(e.target.value)}
-          className="w-full p-2 border border-gray-300 rounded text-sm font-sans leading-normal resize-none min-h-[300px] bg-white flex-1"
-        />
-      </div>
-    </div>
-  );
+/** Get the display value from a field entry, handling both rich format {value: "x"} and legacy flat strings "x" */
+function fieldValue(entry: unknown): string | null {
+  if (!entry) return null;
+  if (typeof entry === 'string') return entry || null;
+  if (typeof entry === 'object' && entry !== null && 'value' in entry) return (entry as { value: string }).value || null;
+  return null;
 }
 
-function WelcomeEmailPreview({ editSubject, editBody }: { editSubject: string; editBody: string }) {
+function ExtractedProfileSection({ data }: { data: Record<string, unknown> | null }) {
+  const safeData = data || {};
+  const filledCount = EXTRACTABLE_FIELDS.filter(f => fieldValue(safeData[f])).length;
+  const pct = Math.round((filledCount / EXTRACTABLE_FIELDS.length) * 100);
+
+  // Get conversation tone value (handles both formats)
+  const toneEntry = safeData.conversation_tone;
+  const toneValue = fieldValue(toneEntry);
+
   return (
-    <div className="p-3 overflow-y-auto flex-1">
-      {editSubject && (
-        <div className="text-sm font-semibold mb-3 text-gray-800">
-          {editSubject}
-        </div>
+    <div className="border-t border-gray-200 pt-2 mb-2.5">
+      <div className="flex items-center gap-2 mb-1.5">
+        <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Conversation Profile</span>
+        <span className="text-[10px] text-gray-400">{filledCount}/{EXTRACTABLE_FIELDS.length}</span>
+      </div>
+      <div className="w-full h-1.5 bg-gray-200 rounded-full mb-2 overflow-hidden">
+        <div
+          className="h-full rounded-full transition-all duration-300"
+          style={{ width: `${pct}%`, background: pct >= 75 ? '#059669' : pct >= 50 ? '#d97706' : '#6b7280' }}
+        />
+      </div>
+      {filledCount === 0 && (
+        <div className="text-[11px] text-gray-400 italic mb-1.5">Awaiting conversation data</div>
       )}
-      <div
-        className="text-sm font-sans leading-normal text-gray-900 break-words"
-        dangerouslySetInnerHTML={{ __html: bodyToPreviewHtml(editBody) }}
-      />
+      {EXTRACTABLE_FIELDS.map(field => {
+        const val = fieldValue(safeData[field]);
+        if (!val) return null;
+        return (
+          <div key={field} className="mb-1.5">
+            <div className="text-[10px] font-semibold text-gray-400 uppercase mb-0.5">{FIELD_LABELS[field] || field}</div>
+            <div className="text-xs text-gray-700 leading-snug">
+              {val}
+              <span className="text-[9px] text-gray-300 ml-1 italic">from conversation</span>
+            </div>
+          </div>
+        );
+      })}
+      <ToneBadge tone={toneValue} />
     </div>
   );
 }
+
+/** Renders conversation tone with sentiment-aware styling, separate from the civic progress bar. */
+function ToneBadge({ tone }: { tone?: string | null }) {
+  if (!tone) return null;
+  const lower = tone.toLowerCase();
+  const isHostile = /hostile|abusive|profanity|dismissive|threatening|insult|vulgar|aggressive|fuck|shit/.test(lower);
+  const isFriendly = /friendly|enthusiastic|warm|positive|engaged|eager|polite|respectful/.test(lower);
+
+  let bgClass = 'bg-gray-100 text-gray-600';
+  if (isHostile) bgClass = 'bg-red-50 text-red-700 border border-red-200';
+  else if (isFriendly) bgClass = 'bg-green-50 text-green-700 border border-green-200';
+
+  return (
+    <div className="mt-1.5">
+      <div className="text-[10px] font-semibold text-gray-400 uppercase mb-0.5">Tone</div>
+      <div className={`text-xs px-2 py-1 rounded inline-block ${bgClass}`}>{tone}</div>
+    </div>
+  );
+}
+
+// Sub-components extracted to membership_reviewer/
 
 // ─── Main Component ─────────────────────────────────────────────
 
@@ -452,6 +188,13 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveAbortRef = useRef<AbortController | null>(null);
+  // Post-simulate-reply: optimistic insert + polling for async pipeline results
+  const [simulateProcessing, setSimulateProcessing] = useState(false);
+  const simulatePollRef = useRef<number | null>(null);
+  const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string; screening: string; drafts: string } | null>(null);
+
+  // v2 outreach tab state: 'conversation' or 'decision'
+  const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('conversation');
 
   // Debounced search (300ms) — triggers server re-fetch
   useEffect(() => {
@@ -554,6 +297,29 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const currentStatus = current ? getStatus(current) : null;
   const emailStatus = current?.welcome_email?.status;
 
+  // v2 = conversational outreach (membership_version 2), v1 = welcome email flow (version 1)
+  const isV2 = current?.membership_version === 2;
+  const outreachTabs = useMemo(() => {
+    if (!isV2 || !current?.outreach) return [];
+    return deriveTabStates(
+      current.outreach.drafts || [],
+      current.outreach.conversation_thread || [],
+      current.outreach.score_history
+    );
+  }, [isV2, current?.outreach?.drafts, current?.outreach?.conversation_thread, current?.outreach?.score_history]);
+
+  // Derive the active outreach step from suggestActiveTab (not the displayed tab key)
+  const suggestedTabKey = useMemo(() => suggestActiveTab(outreachTabs), [outreachTabs]);
+  const suggestedTab = useMemo(() => outreachTabs.find(t => t.key === suggestedTabKey), [outreachTabs, suggestedTabKey]);
+  const activeOutreachStep: string | null = useMemo(() => {
+    if (activeOutreachTab === 'decision') return null;
+    return suggestedTab?.generatesStep || 'step_1';
+  }, [activeOutreachTab, suggestedTab]);
+  const activeOutreachDraft: OutreachDraftByStep | null = useMemo(() => {
+    if (!isV2 || !current?.outreach || activeOutreachTab === 'decision') return null;
+    return current.outreach.drafts?.find(d => d.step === activeOutreachStep) || null;
+  }, [isV2, current?.outreach?.drafts, activeOutreachStep, activeOutreachTab]);
+
   // Use server-side counts for batch action buttons and display
   const approvedCount = counts.queued || 0;
   const sendingCount = counts.sending || 0;
@@ -583,22 +349,89 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
   // Sync edit state when current applicant changes
   useEffect(() => {
-    if (current?.welcome_email) {
-      setEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
-      setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
+    if (isV2) {
+      // For v2: always show conversation tab, derive active step from outreach tabs
+      setActiveOutreachTab('conversation');
+      if (outreachTabs.length > 0) {
+        const suggested = suggestActiveTab(outreachTabs);
+        const suggestedTab = outreachTabs.find(t => t.key === suggested);
+        const step = suggestedTab?.generatesStep || null;
+        const draft = step ? current?.outreach?.drafts?.find(d => d.step === step) : null;
+        if (draft) {
+          setEditSubject(draft.final_subject || draft.generated_subject || '');
+          setEditBody(draft.final_body || draft.generated_body || '');
+        } else {
+          setEditSubject('');
+          setEditBody('');
+        }
+      } else {
+        setEditSubject('');
+        setEditBody('');
+      }
     } else {
-      setEditSubject('');
-      setEditBody('');
+      // v1: populate from welcome email
+      if (current?.welcome_email) {
+        setEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
+        setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
+      } else {
+        setEditSubject('');
+        setEditBody('');
+      }
     }
-  }, [current?.id, current?.welcome_email?.id, current?.welcome_email?.status]);
+  }, [current?.id, current?.welcome_email?.id, current?.welcome_email?.status, isV2, outreachTabs.length]);
 
-  // Debounced autosave for welcome email edits (1.5s after typing stops)
+  // Tab change handler: cancel autosave + populate editor from new tab's draft
+  const handleOutreachTabChange = useCallback((tab: TabKey) => {
+    // Cancel autosave before switching
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
+    setAutosaveStatus('idle');
+
+    setActiveOutreachTab(tab);
+
+    if (tab === 'decision') {
+      if (current?.welcome_email) {
+        setEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
+        setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
+      } else {
+        setEditSubject('');
+        setEditBody('');
+      }
+    } else {
+      // 'conversation' tab — derive step from suggestActiveTab
+      const suggested = suggestActiveTab(outreachTabs);
+      const sugTab = outreachTabs.find(t => t.key === suggested);
+      const step = sugTab?.generatesStep || null;
+      const draft = step ? current?.outreach?.drafts?.find(d => d.step === step) : null;
+      if (draft) {
+        setEditSubject(draft.final_subject || draft.generated_subject || '');
+        setEditBody(draft.final_body || draft.generated_body || '');
+      } else {
+        setEditSubject('');
+        setEditBody('');
+      }
+    }
+  }, [current, outreachTabs]);
+
+  // Debounced autosave — branches between welcome and outreach edits
   useEffect(() => {
-    if (!current?.welcome_email || current.welcome_email.status !== 'generated') return;
-    const generatedSubject = current.welcome_email.generated_subject || '';
-    const generatedBody = current.welcome_email.generated_body || '';
-    const isEdited = editSubject !== generatedSubject || editBody !== generatedBody;
-    if (!isEdited) { setAutosaveStatus('idle'); return; }
+    const isDecisionTab = !isV2 || activeOutreachTab === 'decision';
+
+    if (isDecisionTab) {
+      // Welcome email autosave
+      if (!current?.welcome_email || current.welcome_email.status !== 'generated') return;
+      const generatedSubject = current.welcome_email.generated_subject || '';
+      const generatedBody = current.welcome_email.generated_body || '';
+      const isEdited = editSubject !== generatedSubject || editBody !== generatedBody;
+      if (!isEdited) { setAutosaveStatus('idle'); return; }
+    } else {
+      // Outreach draft autosave
+      if (!activeOutreachDraft || activeOutreachDraft.status !== 'generated') return;
+      const generatedSubject = activeOutreachDraft.generated_subject || '';
+      const generatedBody = activeOutreachDraft.generated_body || '';
+      const isEdited = editSubject !== generatedSubject || editBody !== generatedBody;
+      if (!isEdited) { setAutosaveStatus('idle'); return; }
+    }
 
     // Clear previous timer
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
@@ -611,25 +444,47 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
       setAutosaveStatus('saving');
       try {
-        const url = reviewUrl.replace('/review.json', `/${current.id}/save_welcome_edits.json`);
+        let url: string;
+        let payload: Record<string, any>;
+        if (isDecisionTab) {
+          url = reviewUrl.replace('/review.json', `/${current!.id}/save_welcome_edits.json`);
+          payload = { welcome_email_id: current!.welcome_email!.id, final_subject: editSubject, final_body: editBody };
+        } else {
+          url = reviewUrl.replace('/review.json', `/${current!.id}/save_outreach_edits.json`);
+          payload = { outreach_email_id: activeOutreachDraft!.id, final_subject: editSubject, final_body: editBody };
+        }
+
         const res = await apiFetch(url, csrfToken, {
           method: 'PATCH',
-          body: JSON.stringify({
-            welcome_email_id: current.welcome_email!.id,
-            final_subject: editSubject,
-            final_body: editBody,
-          }),
+          body: JSON.stringify(payload),
           signal: abort.signal,
         });
         if (!abort.signal.aborted) {
+          if (!res.ok) { setAutosaveStatus('idle'); return; }
           const data = await res.json();
           setAutosaveStatus('saved');
-          // Update local edited flag on detail
-          setDetail(prev => prev && prev.welcome_email
-            ? { ...prev, welcome_email: { ...prev.welcome_email!, edited: data.edited, final_subject: editSubject, final_body: editBody } }
-            : prev
-          );
-          // Clear "Saved" after 2s
+          if (isDecisionTab) {
+            setDetail(prev => prev && prev.welcome_email
+              ? { ...prev, welcome_email: { ...prev.welcome_email!, edited: data.edited, final_subject: editSubject, final_body: editBody } }
+              : prev
+            );
+          } else {
+            // Update outreach draft in local state
+            setDetail(prev => {
+              if (!prev?.outreach?.drafts) return prev;
+              return {
+                ...prev,
+                outreach: {
+                  ...prev.outreach,
+                  drafts: prev.outreach.drafts.map(d =>
+                    d.id === activeOutreachDraft!.id
+                      ? { ...d, final_subject: editSubject, final_body: editBody }
+                      : d
+                  ),
+                },
+              };
+            });
+          }
           setTimeout(() => setAutosaveStatus(prev => prev === 'saved' ? 'idle' : prev), 2000);
         }
       } catch (e: any) {
@@ -640,7 +495,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     return () => {
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     };
-  }, [editSubject, editBody, current?.id, current?.welcome_email?.id, current?.welcome_email?.status, reviewUrl, csrfToken]);
+  }, [editSubject, editBody, current?.id, current?.welcome_email?.id, current?.welcome_email?.status, activeOutreachTab, activeOutreachDraft?.id, activeOutreachDraft?.status, isV2, reviewUrl, csrfToken]);
 
   // Cancel autosave on navigation
   useEffect(() => {
@@ -964,29 +819,257 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
   }, [loadingAction, ungeneratedCount, reviewUrl, csrfToken, refreshList]);
 
-  const handleBatchRegenerate = useCallback(async () => {
-    if (loadingAction) return;
-    const total = counts.all || 0;
-    if (!confirm(`Regenerate ALL ${total} welcome emails? This will replace any existing drafts.`)) return;
-    setLoadingAction('batch_regenerate');
+
+
+  // ─── Outreach handlers ──────────────────────────────────────
+
+  const handleGenerateOutreach = useCallback(async (corrections?: string) => {
+    if (!current || loadingAction || !activeOutreachStep) return;
+    setLoadingAction('generate_outreach');
     try {
-      const url = reviewUrl.replace('/review.json', '/batch_regenerate_welcome.json');
-      const res = await apiFetch(url, csrfToken, { method: 'POST' });
-      const data = await res.json();
-      showToast(`Queued ${data.queued} welcome emails`);
-      refreshList();
-      setEditSubject('');
-      setEditBody('');
+      const payload: Record<string, string> = { step: activeOutreachStep };
+      if (corrections) payload.corrections = corrections;
+      const url = reviewUrl.replace('/review.json', `/${current.id}/generate_outreach.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Error generating outreach');
+        return;
+      }
+      showToast('Generating outreach email...');
+      // Refetch detail to pick up generating status
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
     } catch {
-      showToast('Error starting batch regenerate');
+      showToast('Error generating outreach');
     } finally {
       setLoadingAction(null);
     }
-  }, [loadingAction, counts.all, reviewUrl, csrfToken, refreshList]);
+  }, [current, loadingAction, activeOutreachStep, reviewUrl, detailUrl, csrfToken]);
+
+  // Retry a failed accept/reject email generation
+  const handleRetryDecisionEmail = useCallback(async (step: string) => {
+    if (!current || loadingAction) return;
+    setLoadingAction('generate_outreach');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${current.id}/generate_outreach.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ step }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Error retrying email');
+        return;
+      }
+      showToast(`Retrying ${step} email...`);
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+    } catch {
+      showToast('Error retrying email');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [current, loadingAction, reviewUrl, detailUrl, csrfToken]);
+
+  const handleSendOutreach = useCallback(async () => {
+    if (!current || !activeOutreachDraft || loadingAction) return;
+    if (activeOutreachDraft.status !== 'generated') {
+      showToast('Draft not ready');
+      return;
+    }
+    setLoadingAction('send_outreach');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${current.id}/send_outreach.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({
+          outreach_email_id: activeOutreachDraft.id,
+          final_subject: editSubject,
+          final_body: editBody,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Error sending outreach');
+        return;
+      }
+      showToast('Outreach email sent');
+      // Refetch detail + list
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+      refreshList();
+    } catch {
+      showToast('Error sending outreach');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [current, activeOutreachDraft, loadingAction, editSubject, editBody, reviewUrl, detailUrl, csrfToken, refreshList]);
+
+  const handleSimulateReply = useCallback(async (body: string) => {
+    if (!current || loadingAction || simulateProcessing) return;
+    setLoadingAction('simulate_reply');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${current.id}/simulate_reply.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Error simulating reply');
+        return;
+      }
+      const data = await res.json();
+
+      // Optimistic insert: add the reply to the conversation thread immediately
+      if (data.reply?.body) {
+        setDetail(prev => {
+          if (!prev?.outreach) return prev;
+          return {
+            ...prev,
+            outreach: {
+              ...prev.outreach,
+              conversation_thread: [
+                ...prev.outreach.conversation_thread,
+                data.reply,
+              ],
+            },
+          };
+        });
+      }
+
+      setActiveOutreachTab('conversation');
+      setSimulateProcessing(true);
+      showToast('Reply sent — processing...');
+
+      // Background pipeline (ProcessUserReply → Rescorer → Intelligence → AutoDraft)
+      // runs via SolidQueue. Poll every 3s for up to 60s to pick up incremental results.
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      if (simulatePollRef.current) clearInterval(simulatePollRef.current);
+      simulatePollBaselineRef.current = {
+        profile: JSON.stringify(current.outreach?.extracted_profile_data || null),
+        memories: JSON.stringify(current.memories || []),
+        score: JSON.stringify(current.outreach?.score_history || null),
+        screening: JSON.stringify(current.screening || null),
+        drafts: JSON.stringify((current.outreach?.drafts || []).map((d: OutreachDraftByStep) => `${d.id}:${d.status}`)),
+      };
+      let pollCount = 0;
+      simulatePollRef.current = window.setInterval(async () => {
+        pollCount++;
+        if (pollCount > 20) { // 60s at 3s intervals
+          if (simulatePollRef.current) clearInterval(simulatePollRef.current);
+          simulatePollRef.current = null;
+          setSimulateProcessing(false);
+          return;
+        }
+        try {
+          const pollData = await apiFetch(detUrl, csrfToken).then(r => r.json());
+          const baseline = simulatePollBaselineRef.current;
+          if (!baseline) return;
+
+          const newProfile = JSON.stringify(pollData.outreach?.extracted_profile_data || null);
+          const newMemories = JSON.stringify(pollData.memories || []);
+          const newScore = JSON.stringify(pollData.outreach?.score_history || null);
+          const newScreening = JSON.stringify(pollData.screening || null);
+          const newDrafts = JSON.stringify((pollData.outreach?.drafts || []).map((d: OutreachDraftByStep) => `${d.id}:${d.status}`));
+
+          const changed = newProfile !== baseline.profile ||
+            newMemories !== baseline.memories ||
+            newScore !== baseline.score ||
+            newScreening !== baseline.screening ||
+            newDrafts !== baseline.drafts;
+
+          if (changed) {
+            setDetail(pollData);
+            // Update baseline so next poll detects further changes
+            simulatePollBaselineRef.current = {
+              profile: newProfile,
+              memories: newMemories,
+              score: newScore,
+              screening: newScreening,
+              drafts: newDrafts,
+            };
+
+            // Clear processing spinner when a new draft appears (seamless handoff
+            // to ChatDraftBubble's generating state — no visual gap)
+            if (newDrafts !== baseline.drafts) {
+              setSimulateProcessing(false);
+            }
+          }
+        } catch { /* ignore poll errors */ }
+      }, 3000);
+    } catch {
+      showToast('Error simulating reply');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [current, loadingAction, simulateProcessing, reviewUrl, detailUrl, csrfToken]);
+
+  const handleBatchGenerateOutreach = useCallback(async () => {
+    if (loadingAction) return;
+    setLoadingAction('batch_generate_outreach');
+    try {
+      const url = reviewUrl.replace('/review.json', '/batch_generate_outreach.json');
+      const res = await apiFetch(url, csrfToken, { method: 'POST' });
+      if (!res.ok) { showToast('Error starting batch'); return; }
+      const data = await res.json();
+      showToast(`Queued step 1 for ${data.queued} applicants`);
+      refreshList();
+    } catch {
+      showToast('Error starting batch');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [loadingAction, reviewUrl, csrfToken, refreshList]);
+
+  // Outreach draft polling (extends existing polling for generating outreach drafts)
+  useEffect(() => {
+    if (!isV2 || !activeOutreachDraft) return;
+    if (!['generating', 'pending'].includes(activeOutreachDraft.status)) return;
+
+    const pollTimer = window.setInterval(() => {
+      const detUrl = detailUrl.replace(':id', String(current!.id));
+      apiFetch(detUrl, csrfToken)
+        .then(r => r.json())
+        .then((data: MembershipData) => {
+          const newDraft = data.outreach?.drafts?.find(d => d.step === activeOutreachStep);
+          if (newDraft && !['generating', 'pending'].includes(newDraft.status)) {
+            setDetail(data);
+            if (newDraft.status === 'generated') {
+              setEditSubject(newDraft.final_subject || newDraft.generated_subject || '');
+              setEditBody(newDraft.final_body || newDraft.generated_body || '');
+            }
+          }
+        }).catch(() => {});
+    }, 3000);
+
+    // 60s timeout
+    const timeout = window.setTimeout(() => {
+      clearInterval(pollTimer);
+    }, 60000);
+
+    return () => { clearInterval(pollTimer); clearTimeout(timeout); };
+  }, [isV2, activeOutreachDraft?.id, activeOutreachDraft?.status, activeOutreachStep, detailUrl, csrfToken]);
+
+  // Cleanup simulate-reply polling + processing state when applicant changes or component unmounts
+  useEffect(() => {
+    setSimulateProcessing(false);
+    return () => {
+      if (simulatePollRef.current) {
+        clearInterval(simulatePollRef.current);
+        simulatePollRef.current = null;
+      }
+      setSimulateProcessing(false);
+    };
+  }, [selectedId]);
 
   // Keyboard shortcuts
-  const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip });
-  handlersRef.current = { handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip };
+  const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject });
+  handlersRef.current = { handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject };
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -999,6 +1082,27 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const isNavKey = ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key);
       if (!isNavKey && (loadingAction || (current && isInFlight(current.id)))) return;
+
+      // v2: g to generate outreach
+      if (isV2 && e.key === 'g' && activeOutreachTab !== 'decision') {
+        e.preventDefault();
+        handlersRef.current.handleGenerateOutreach();
+        return;
+      }
+
+      // v2: e to send outreach email
+      if (isV2 && e.key === 'e' && activeOutreachTab !== 'decision') {
+        e.preventDefault();
+        handlersRef.current.handleSendOutreach();
+        return;
+      }
+
+      // v2: d to jump to decision tab
+      if (isV2 && e.key === 'd') {
+        e.preventDefault();
+        handlersRef.current.handleOutreachTabChange('decision');
+        return;
+      }
 
       switch (e.key) {
         case 'j':
@@ -1016,6 +1120,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           if (!emailReadyRef.current) return;
           handlersRef.current.handleApproveAndQueue();
           break;
+        case 'A':
+          if (isV2) {
+            e.preventDefault();
+            handlersRef.current.handleApproveOnly();
+          }
+          break;
         case 's':
           e.preventDefault();
           handlersRef.current.handleApproveOnly();
@@ -1024,9 +1134,19 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           e.preventDefault();
           handlersRef.current.handleSkipOrUnskip();
           break;
+        case 'X':
+          if (isV2) {
+            e.preventDefault();
+            handlersRef.current.handleReject();
+          }
+          break;
         case 'r':
           e.preventDefault();
-          handlersRef.current.handleRegenerateWelcome();
+          if (isV2 && activeOutreachTab !== 'decision') {
+            handlersRef.current.handleGenerateOutreach();
+          } else {
+            handlersRef.current.handleRegenerateWelcome();
+          }
           break;
       }
     };
@@ -1083,7 +1203,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
       </div>
       <ItemList
-        items={listItems.map(i => ({ id: i.id, label: i.label, subLabel: i.sub_label, status: i.status }))}
+        items={listItems.map(i => {
+          const badge = outreachBadge(i.outreach_step);
+          const scoreText = i.score != null ? String(i.score) : undefined;
+          const scoreClr = i.score != null ? (i.score >= 50 ? '#059669' : i.score >= 20 ? '#2563eb' : i.score >= 0 ? '#d97706' : '#dc2626') : undefined;
+          return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badge?.text, badgeColor: badge?.color, trailingText: scoreText, trailingColor: scoreClr };
+        })}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
       />
@@ -1117,7 +1242,11 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       socialConnections={current.social_connections}
       memories={current.memories || []}
       csrfToken={csrfToken}
-    />
+    >
+      {isV2 && (
+        <ExtractedProfileSection data={current.outreach?.extracted_profile_data || null} />
+      )}
+    </UserContextPanel>
   ) : (
     <div className="p-6 text-gray-400 text-[13px] text-center">Select an applicant</div>
   );
@@ -1147,221 +1276,218 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {current ? (
             <>
-              {/* Top bar with batch actions */}
-              <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
-                <div className={`${isMobile ? 'text-[11px]' : 'text-[13px]'} text-gray-500`}>
-                  {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{bouncedCount > 0 && `${bouncedCount} bounced | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
-                </div>
-                <div className={`flex ${isMobile ? 'gap-1.5' : 'gap-2'} flex-wrap`}>
-                  {ungeneratedCount > 0 && (
-                    <button
-                      onClick={handleBatchGenerate}
-                      disabled={!!loadingAction}
-                      className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_generate' ? 'opacity-60' : ''}`}
-                    >
-                      {loadingAction === 'batch_generate' ? 'Generating...' : `Generate (${ungeneratedCount})`}
-                    </button>
-                  )}
-                  <button
-                    onClick={handleBatchRegenerate}
-                    disabled={!!loadingAction}
-                    className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_regenerate' ? 'opacity-60' : ''}`}
-                  >
-                    {loadingAction === 'batch_regenerate' ? 'Regenerating...' : `Regen All (${counts.all || 0})`}
-                  </button>
-                  {sendingCount > 0 && (
-                    <button
-                      onClick={handleRetryStuckSending}
-                      disabled={loadingAction === 'retryStuck'}
-                      className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border border-amber-600 text-amber-700 font-medium bg-amber-50 cursor-pointer`}
-                      style={{ opacity: loadingAction === 'retryStuck' ? 0.6 : 1 }}
-                    >
-                      {loadingAction === 'retryStuck' ? 'Retrying...' : `Retry ${sendingCount} Sending`}
-                    </button>
-                  )}
-                  <button
-                    onClick={handleSendQueued}
-                    disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                    className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white font-medium ${
-                      approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
-                    }`}
-                    style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
-                  >
-                    {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-                  </button>
-                  {failedCount > 0 && (
-                    <button
-                      onClick={handleRetryFailed}
-                      disabled={loadingAction === 'retryFailed'}
-                      className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white font-medium bg-amber-600 cursor-pointer`}
-                      style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
-                    >
-                      {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
-                    </button>
-                  )}
-                </div>
-              </div>
+              {!isV2 && (
+                <BatchBar
+                  isMobile={isMobile}
+                  approvedCount={approvedCount}
+                  skippedCount={skippedCount}
+                  bouncedCount={bouncedCount}
+                  toReviewCount={toReviewCount}
+                  sendingCount={sendingCount}
+                  sentCount={sentCount}
+                  ungeneratedCount={ungeneratedCount}
+                  failedCount={failedCount}
+                  loadingAction={loadingAction}
+                  onBatchGenerate={handleBatchGenerate}
+                  onRetryStuckSending={handleRetryStuckSending}
+                  onSendQueued={handleSendQueued}
+                  onRetryFailed={handleRetryFailed}
+                />
+              )}
 
-              {/* Status pane */}
-              <StatusPane welcomeEmail={current.welcome_email} membership={current} />
-
-              {/* Email editor: side-by-side markdown + preview */}
-              <div className="flex-1 flex overflow-hidden relative">
-                {/* Sending overlay */}
-                {currentStatus === 'sending' && (
-                  <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
-                    <div className="text-center">
-                      <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
-                      <div className="text-sm text-gray-600 font-medium">Sending...</div>
-                    </div>
-                  </div>
-                )}
-                <div className={`flex-1 flex flex-col overflow-hidden min-w-0${!isMobile ? ' border-r border-gray-300' : ''}`}>
-                  {!isMobile && (
-                    <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
-                      Markdown
-                    </div>
-                  )}
-                  <WelcomeEmailEditor
-                    welcomeEmail={current.welcome_email}
-                    onRegenerate={handleRegenerateWelcome}
-                    loadingAction={loadingAction}
-                    editSubject={editSubject}
-                    editBody={editBody}
-                    onEditSubject={setEditSubject}
-                    onEditBody={setEditBody}
-                    onResetEdits={handleResetEdits}
-                    autosaveStatus={autosaveStatus}
+              {isV2 ? (
+                <>
+                  {/* v2: Tab bar */}
+                  <OutreachTabBar
+                    tabs={outreachTabs}
+                    activeTab={activeOutreachTab}
+                    onTabChange={handleOutreachTabChange}
                   />
-                  {isMobile && (
-                    <button
-                      onClick={() => setPreviewOpen(true)}
-                      className="mx-2 mb-2 px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white text-gray-600 cursor-pointer shrink-0"
-                      data-testid="mobile-preview-btn"
-                    >
-                      Preview
-                    </button>
+
+                  {activeOutreachTab === 'decision' ? (
+                    <>
+                      {/* Decision tab: response pane + status + welcome editor + review action bar */}
+                      <OutreachResponsePane
+                        activeTab="decision"
+                        tabState="available"
+                        membership={current}
+                        thread={current.outreach?.conversation_thread || []}
+                        scoreHistory={current.outreach?.score_history || null}
+                      />
+                      <StatusPane welcomeEmail={current.welcome_email} membership={current} />
+
+                      <div className="flex-1 flex overflow-hidden relative">
+                        {currentStatus === 'sending' && (
+                          <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
+                            <div className="text-center">
+                              <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
+                              <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                            </div>
+                          </div>
+                        )}
+                        <div className={`flex-1 flex flex-col overflow-hidden min-w-0${!isMobile ? ' border-r border-gray-300' : ''}`}>
+                          {!isMobile && (
+                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
+                              Markdown
+                            </div>
+                          )}
+                          <WelcomeEmailEditor
+                            welcomeEmail={current.welcome_email}
+                            onRegenerate={handleRegenerateWelcome}
+                            loadingAction={loadingAction}
+                            editSubject={editSubject}
+                            editBody={editBody}
+                            onEditSubject={setEditSubject}
+                            onEditBody={setEditBody}
+                            onResetEdits={handleResetEdits}
+                            autosaveStatus={autosaveStatus}
+                          />
+                        </div>
+                        {!isMobile && (
+                          <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
+                              Preview
+                            </div>
+                            {emailEditorReady ? (
+                              <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
+                            ) : (
+                              <div className="p-6 text-center text-gray-400 text-sm">
+                                {current.welcome_email ? 'Generating...' : 'No email to preview'}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <ReviewActionBar
+                        isMobile={isMobile}
+                        isRejected={current?.status === 'rejected'}
+                        isSkipped={!!current?.skipped_at}
+                        loadingAction={loadingAction}
+                        canSkip={canSkip}
+                        canUnskip={canUnskip}
+                        canQueue={canQueue}
+                        canRegen={canRegen}
+                        approvedCount={approvedCount}
+                        failedCount={failedCount}
+                        onSkipOrUnskip={handleSkipOrUnskip}
+                        onApproveAndQueue={handleApproveAndQueue}
+                        onApproveOnly={handleApproveOnly}
+                        onReject={handleReject}
+                        onRegenerateWelcome={handleRegenerateWelcome}
+                        onSendQueued={handleSendQueued}
+                        onRetryFailed={handleRetryFailed}
+                        onUnreject={handleUnreject}
+                      />
+                    </>
+                  ) : (
+                    <ConversationView
+                      membership={current}
+                      thread={current.outreach?.conversation_thread || []}
+                      scoreHistory={current.outreach?.score_history || null}
+                      drafts={current.outreach?.drafts || []}
+                      activeOutreachStep={activeOutreachStep}
+                      activeTabState={suggestedTab?.state || 'available'}
+                      editSubject={editSubject}
+                      editBody={editBody}
+                      onEditSubject={setEditSubject}
+                      onEditBody={setEditBody}
+                      autosaveStatus={autosaveStatus}
+                      onGenerateOutreach={handleGenerateOutreach}
+                      onSendOutreach={handleSendOutreach}
+                      onSimulateReply={handleSimulateReply}
+                      onReject={handleReject}
+                      onUnreject={handleUnreject}
+                      onSwitchToDecision={() => handleOutreachTabChange('decision')}
+                      onRetryDecisionEmail={handleRetryDecisionEmail}
+                      loadingAction={loadingAction}
+                      processing={simulateProcessing}
+                      isMobile={isMobile}
+                      isRejected={current?.status === 'rejected'}
+                      isApproved={current?.status === 'approved'}
+                      activeOutreachDraft={activeOutreachDraft}
+                    />
                   )}
-                </div>
-                {!isMobile && (
-                  <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-                    <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
-                      Preview
+                </>
+              ) : (
+                <>
+                  {/* v1: exact same UI as before */}
+                  <StatusPane welcomeEmail={current.welcome_email} membership={current} />
+
+                  <div className="flex-1 flex overflow-hidden relative">
+                    {currentStatus === 'sending' && (
+                      <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
+                        <div className="text-center">
+                          <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
+                          <div className="text-sm text-gray-600 font-medium">Sending...</div>
+                        </div>
+                      </div>
+                    )}
+                    <div className={`flex-1 flex flex-col overflow-hidden min-w-0${!isMobile ? ' border-r border-gray-300' : ''}`}>
+                      {!isMobile && (
+                        <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
+                          Markdown
+                        </div>
+                      )}
+                      <WelcomeEmailEditor
+                        welcomeEmail={current.welcome_email}
+                        onRegenerate={handleRegenerateWelcome}
+                        loadingAction={loadingAction}
+                        editSubject={editSubject}
+                        editBody={editBody}
+                        onEditSubject={setEditSubject}
+                        onEditBody={setEditBody}
+                        onResetEdits={handleResetEdits}
+                        autosaveStatus={autosaveStatus}
+                      />
+                      {isMobile && (
+                        <button
+                          onClick={() => setPreviewOpen(true)}
+                          className="mx-2 mb-2 px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white text-gray-600 cursor-pointer shrink-0"
+                          data-testid="mobile-preview-btn"
+                        >
+                          Preview
+                        </button>
+                      )}
                     </div>
-                    {emailEditorReady ? (
-                      <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
-                    ) : (
-                      <div className="p-6 text-center text-gray-400 text-sm">
-                        {current.welcome_email ? 'Generating...' : 'No email to preview'}
+                    {!isMobile && (
+                      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+                        <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
+                          Preview
+                        </div>
+                        {emailEditorReady ? (
+                          <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
+                        ) : (
+                          <div className="p-6 text-center text-gray-400 text-sm">
+                            {current.welcome_email ? 'Generating...' : 'No email to preview'}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
 
-              {/* Action bar */}
-              {(() => {
-                const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
-                const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
-                return (
-              <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
-                {current?.status === 'rejected' ? (
-                  <>
-                    {/* Unreject — only action for rejected memberships */}
-                    <button
-                      onClick={handleUnreject}
-                      disabled={!!loadingAction}
-                      className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-                    >
-                      {loadingAction === 'unreject' ? 'Unrejecting...' : 'Unreject'}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                {/* [x] Skip / Unskip */}
-                <button
-                  onClick={handleSkipOrUnskip}
-                  disabled={(!canSkip && !canUnskip) || !!loadingAction}
-                  className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
-                  style={{ cursor: (!canSkip && !canUnskip) || loadingAction ? 'default' : 'pointer', opacity: (!canSkip && !canUnskip) ? 0.4 : 1 }}
-                >
-                  {current?.skipped_at ? `${isMobile ? '' : '[x] '}Unskip` : `${isMobile ? '' : '[x] '}Skip`}
-                </button>
-
-                {/* [a] Approve & Queue (blue) */}
-                <button
-                  onClick={handleApproveAndQueue}
-                  disabled={!!loadingAction || !canQueue}
-                  className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
-                    canQueue ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
-                  }`}
-                  style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
-                >
-                  {canQueue ? `${isMobile ? '' : '[a] '}Approve & Queue` : `${isMobile ? '' : '[a] '}Waiting for email...`}
-                </button>
-
-                {/* [s] Approve (no welcome) */}
-                <button
-                  onClick={handleApproveOnly}
-                  disabled={!!loadingAction}
-                  className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-                >
-                  {isMobile ? 'Approve' : '[s] Approve'}
-                </button>
-
-                {/* Reject (red) */}
-                <button
-                  onClick={handleReject}
-                  disabled={!!loadingAction}
-                  className={`${btnPad} ${btnText} border-0 rounded bg-red-600 text-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-                >
-                  Reject
-                </button>
-
-                {/* [r] Regenerate */}
-                {canRegen && (
-                  <button
-                    onClick={handleRegenerateWelcome}
-                    disabled={!!loadingAction}
-                    className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
-                    style={{ cursor: loadingAction ? 'default' : 'pointer' }}
-                  >
-                    {loadingAction === 'regenerate' ? 'Regenerating...' : isMobile ? 'Regen' : '[r] Regenerate'}
-                  </button>
-                )}
-                  </>
-                )}
-
-                {!isMobile && (
-                  <>
-                    <div className="flex-1" />
-
-                    {/* Send All Queued (green) */}
-                    <button
-                      onClick={handleSendQueued}
-                      disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-                      className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
-                        approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
-                      }`}
-                      style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
-                    >
-                      {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-                    </button>
-                    {failedCount > 0 && (
-                      <button
-                        onClick={handleRetryFailed}
-                        disabled={loadingAction === 'retryFailed'}
-                        className={`${btnPad} ${btnText} rounded border-0 text-white font-medium bg-amber-600 cursor-pointer`}
-                        style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
-                      >
-                        {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-                );
-              })()}
+                  <ReviewActionBar
+                    isMobile={isMobile}
+                    isRejected={current?.status === 'rejected'}
+                    isSkipped={!!current?.skipped_at}
+                    loadingAction={loadingAction}
+                    canSkip={canSkip}
+                    canUnskip={canUnskip}
+                    canQueue={canQueue}
+                    canRegen={canRegen}
+                    approvedCount={approvedCount}
+                    failedCount={failedCount}
+                    onSkipOrUnskip={handleSkipOrUnskip}
+                    onApproveAndQueue={handleApproveAndQueue}
+                    onApproveOnly={handleApproveOnly}
+                    onReject={handleReject}
+                    onRegenerateWelcome={handleRegenerateWelcome}
+                    onSendQueued={handleSendQueued}
+                    onRetryFailed={handleRetryFailed}
+                    onUnreject={handleUnreject}
+                  />
+                </>
+              )}
             </>
           ) : (
             <div className="p-6 text-gray-400 text-center">Select an applicant to review</div>
@@ -1382,7 +1508,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       {/* Status bar (desktop only) */}
       {!isMobile && (
         <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-          {`j/k nav \u00B7 a queue \u00B7 s approve \u00B7 x ${current?.skipped_at ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
+          {isV2
+            ? `j/k nav \u00B7 1-5 tabs \u00B7 g generate \u00B7 a queue \u00B7 s approve \u00B7 x ${current?.skipped_at ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve`
+            : `j/k nav \u00B7 a queue \u00B7 s approve \u00B7 x ${current?.skipped_at ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
         </div>
       )}
 

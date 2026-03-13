@@ -1,0 +1,18 @@
+name: hostile_reply
+description: >
+  Hostile applicant reply with profanity. Should extract conversation_tone
+  field with hostile/abusive language noted.
+
+thread:
+  - type: outbound
+    body: "Hi Foreland! I'm Garry Tan, and I'm building Garry's List — a community for Bay Area residents who care about making their city better. What civic issues matter to you?"
+    step: step_1
+  - type: inbound
+    body: "Ok well fuck you very much too."
+
+expectations:
+  - type: has_field
+    field: conversation_tone
+  - type: field_contains
+    field: conversation_tone
+    contains: ["hostile", "profan", "abusi", "vulgar", "aggress"]

@@ -336,7 +336,9 @@ describe('MembershipReviewer', () => {
   it('renders screening score badge', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      expect(screen.getByText(/62/)).toBeInTheDocument();
+      // Score appears in sidebar (trailing) and detail pane (badge)
+      const scoreElements = screen.getAllByText(/62/);
+      expect(scoreElements.length).toBeGreaterThanOrEqual(1);
       // "Strong" may appear in multiple places (badge + recommendation text)
       const strongElements = screen.getAllByText(/Strong/);
       expect(strongElements.length).toBeGreaterThanOrEqual(1);

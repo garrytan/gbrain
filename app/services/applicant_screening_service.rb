@@ -35,8 +35,11 @@ class ApplicantScreeningService
 
     AdminMailer.new_applicant_screened(@user).deliver_later
 
-    # Queue welcome email generation for non-negative applicants
-    if @screening.affinity_score && @screening.affinity_score >= 0
+    # Queue welcome email generation for non-negative v1 applicants.
+    # v2 (conversational onboarding) gets outreach emails instead, triggered by
+    # Membership#auto_generate_first_outreach after_commit callback.
+    membership = @user.membership
+    if !membership&.v2? && @screening.affinity_score && @screening.affinity_score >= 0
       UserEmail.create!(user: @user, email_type: "welcome", status: "generating")
       WelcomeEmailGenerationJob.perform_later(@user.id)
     end
@@ -412,6 +415,17 @@ class ApplicantScreeningService
           admin_summary: result[:admin_summary],
           web_search_results: result[:web_search_results]
         )
+
+        # Seed score_history with initial entry for sparkline display
+        if result[:affinity_score] && (@screening.score_history.blank? || @screening.score_history.empty?)
+          @screening.update!(score_history: [{
+            "score" => result[:affinity_score],
+            "previous_score" => nil,
+            "delta" => nil,
+            "scored_at" => Time.current.iso8601,
+            "trigger" => "initial"
+          }])
+        end
 
         result
       rescue ApplicantAffinityScorer::Error => e

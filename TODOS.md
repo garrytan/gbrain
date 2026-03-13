@@ -111,6 +111,16 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P2: CSP violation analysis rake task** — `rake csp:report[logfile]` parses `[CSP Violation]` log entries. **Depends on:** CSP endpoint (shipped).
 - [ ] **P2: Remove unsafe_inline from CSP + add nonces** — Migrate ~18 inline scripts + ~40 inline styles. **Depends on:** CSP rake task.
 
+### Membership Review
+- [ ] **Stale data detection on MembershipReviewer tab switch** — When two admins review the same applicant, or a background rescore updates the draft, tab content can become stale. Fix: re-fetch detail on tab switch and diff against local state; show "Content updated" toast if changed. **Files:** `app/javascript/react/MembershipReviewer.tsx`. **Effort:** S. **Depends on:** Tab-based outreach UI shipped.
+- [ ] **Batch outreach generation** — Generate first outreach email for N applicants at once. Queue + progress bar. Critical for re-engaging thousands of lapsed signups. **Files:** New `BatchOutreachGenerateJob`, controller endpoint, React batch progress UI. **Effort:** M. **Depends on:** Dynamic outreach v2 shipped.
+- [ ] **Conversation analytics dashboard** — Which questions yield richest responses, avg exchanges to approval, field fill rates. Enables recursive self-improving prompts. **Files:** New admin view, aggregation queries over `extracted_profile_data` + `user_emails` + `user_replies`. **Effort:** M. **Depends on:** Dynamic outreach v2 shipped + enough conversation data.
+- [ ] **Re-engagement campaign for lapsed applicants** — Proactive outreach to users who started signup but never completed application. Uses batch outreach generation. **Files:** Rake task to identify lapsed users, `OutreachStepService` entry point. **Effort:** M. **Depends on:** Batch outreach generation.
+- [ ] **ActionCable subscription in MembershipReviewer** — Replace polling with push-based updates via `MembershipOutreachChannel`. Channel exists, frontend subscription not wired yet. **Files:** `MembershipReviewer.tsx` (add useOutreachChannel hook), `package.json` (add `@rails/actioncable`). **Effort:** S. **Depends on:** Dynamic outreach v2 shipped.
+- [ ] **Pre-fetch adjacent applicants** — When reviewing applicant N, pre-fetch N+1 and N-1 review_detail. Instant swap on j/k navigation. **Files:** `MembershipReviewer.tsx` (add useAdjacentPreFetch hook). **Effort:** S.
+- [ ] **Help overlay (`?` shortcut)** — Floating panel listing all keyboard shortcuts, grouped by context (navigation, outreach, decision). Dismiss with `?` again or `Escape`. **Files:** `MembershipReviewer.tsx`. **Effort:** S.
+- [ ] **ResizablePanes for outreach editor** — Drag handle between response pane and editor. Min heights 100px/200px. Desktop-only admin tool. **Files:** New `ResizablePanes.tsx` component, `MembershipReviewer.tsx`. **Effort:** S.
+
 ## Fact-Check
 
 - [ ] **P2: Perplexity in other pipelines** — Use PerplexityService in PostResearchService and chat tools for grounded fact-checking beyond the evidence blast. Perplexity now proven in source finder (v1.15). **Effort:** M.

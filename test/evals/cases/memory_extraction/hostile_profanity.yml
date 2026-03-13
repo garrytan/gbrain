@@ -1,0 +1,14 @@
+name: hostile_profanity
+description: >
+  Tests that hostile, profane text yields a behavioral memory.
+  The applicant directed profanity at Garry — this must not be skipped.
+
+text: "Ok well fuck you very much too."
+context: "outreach reply"
+sender_name: "Foreland James"
+
+expectations:
+  - type: has_category
+    value: "behavior"
+  - type: min_memories
+    value: 1

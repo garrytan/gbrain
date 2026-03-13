@@ -7,6 +7,13 @@ class Admin::DashboardController < Admin::BaseController
     @published_posts = Post.published.count
     @recent_users = User.includes(:membership).order(created_at: :desc).limit(5)
 
+    # Outreach pipeline counts (conversational onboarding)
+    applied = Membership.where(status: "applied", membership_version: Membership::VERSION_CONVERSATIONAL).where(skipped_at: nil)
+    @outreach_new = applied.where(outreach_step: nil).count
+    @outreach_awaiting = applied.where.not(outreach_step: nil).count
+    @outreach_accepted_today = Membership.where(status: "approved")
+      .where("approved_at >= ?", Time.current.beginning_of_day).count
+
     # Onboarding funnel
     # Visitors from denormalized snapshots (PostHog is slow); everything else live.
     #

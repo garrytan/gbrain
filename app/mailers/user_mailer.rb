@@ -29,6 +29,45 @@ class UserMailer < ApplicationMailer
     end
   end
 
+  def outreach(user_email)
+    @user_email = user_email
+    @magic_link_urls = build_magic_link_urls(user_email.user)
+    @body = user_email.body
+
+    # Build RFC 2822 threading headers for Gmail conversation grouping.
+    # References: full chain starting from thread root.
+    # In-Reply-To: most recent message in thread (email or reply), not the root.
+    headers = {}
+    thread_root = UserEmail.find_by(id: user_email.conversation_id)
+    root_msg_id = thread_root&.sent_message_id
+
+    # Find the most recent message in the conversation for In-Reply-To
+    last_sent = UserEmail.where(conversation_id: user_email.conversation_id, status: "sent")
+      .where.not(id: user_email.id)
+      .order(created_at: :desc).first
+    last_reply = UserReply.where(conversation_id: user_email.conversation_id)
+      .order(created_at: :desc).first
+    most_recent = [last_sent, last_reply].compact.max_by(&:created_at)
+    parent_msg_id = most_recent&.try(:sent_message_id) || most_recent&.try(:message_id) || root_msg_id
+
+    if parent_msg_id.present?
+      headers["In-Reply-To"] = parent_msg_id
+      refs = [root_msg_id, parent_msg_id].compact.uniq.join(" ")
+      headers["References"] = refs
+    end
+
+    mail(
+      to: user_email.user.email_address,
+      from: "Garry Tan <garry@garryslist.org>",
+      reply_to: user_email.reply_to_address,
+      subject: user_email.subject,
+      **headers
+    ) do |format|
+      format.html
+      format.text
+    end
+  end
+
   def response(user_email)
     @user_email = user_email
     @magic_link_urls = user_email.user ? build_magic_link_urls(user_email.user) : {}
