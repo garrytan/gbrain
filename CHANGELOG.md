@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.4.3] - 2026-03-13
+
+### Changed
+- **Update gstack to v0.3.1** — cookie import from real browsers, QA testing skill, team-aware retro, dialog handling, file upload, element state assertions, cursor-interactive snapshots, setup-browser-cookies skill
+
 ## [1.20.4.2] - 2026-03-12
 
 ### Fixed
