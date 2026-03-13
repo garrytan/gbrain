@@ -109,7 +109,7 @@ class VideoGenUrlProcessor
 
     indent { log "[VideoGenUrlProcessor].process_tweet - tweet #{tweet_id}" }
 
-    x_account = XAccount.find_by(username: "garrytan") || XAccount.first
+    x_account = XAccount.find_by(username: AppConstants.mosaic[:default_x_username]) || XAccount.first
     unless x_account
       indent { log "[VideoGenUrlProcessor].process_tweet - no X account available" }
       return

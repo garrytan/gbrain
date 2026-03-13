@@ -321,6 +321,7 @@ default: &default
     rough_cut_node_id: "07a7297a-1b2e-4df2-a425-d8e8cb2fd045"
     captions_node_id: "b7466107-0375-4ad8-a609-eff4b4629ad2"
     destination_node_id: "12fb4dbc-5e5c-4f6b-a626-76af2310bd51"
+    default_x_username: "garrytan"
 
 staging:
   <<: *default
