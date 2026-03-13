@@ -89,7 +89,7 @@
   <% end %>
 
   <%# ── Pending Review ── %>
-  <% if @pending_races.any? || @pending_measures.any? %>
+  <% if @pending_races.any? || @pending_measures.any? || @pending_change_alerts.any? %>
     <div class="card mb-6" style="border: 2px solid #d97706; background: #fffbeb;">
       <div style="padding: 12px 16px; display: flex; align-items: center; justify-content: space-between;">
         <div>
@@ -177,6 +177,38 @@
               <div style="display: flex; gap: 4px;">
                 <%= button_to "Approve", approve_admin_election_ballot_measure_path(@election, measure), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "..." } %>
                 <%= button_to "Reject", reject_admin_election_ballot_measure_path(@election, measure), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #dc2626; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "...", turbo_confirm: "Reject and delete this measure?" } %>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+
+      <% if @pending_change_alerts.any? %>
+        <div style="padding: 8px 16px;">
+          <p style="font-size: 12px; font-weight: 600; color: #92400e; margin-bottom: 6px;">Candidate Changes</p>
+          <% @pending_change_alerts.each do |alert| %>
+            <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #fde68a;">
+              <div>
+                <% if alert.withdrawal? %>
+                  <span style="font-size: 10px; background: #fecaca; color: #991b1b; padding: 1px 6px; border-radius: 3px; font-weight: 500;">Withdrawal</span>
+                <% else %>
+                  <span style="font-size: 10px; background: #bbf7d0; color: #166534; padding: 1px 6px; border-radius: 3px; font-weight: 500;">New Entry</span>
+                <% end %>
+                <span style="font-size: 13px; font-weight: 500; margin-left: 6px;"><%= alert.person_name %></span>
+                <span style="font-size: 11px; color: #78716c; margin-left: 6px;"><%= alert.race.name %></span>
+                <% if alert.confidence.present? %>
+                  <span style="font-size: 10px; background: #e5e7eb; padding: 1px 5px; border-radius: 3px; margin-left: 4px; color: #6b7280;"><%= alert.confidence %></span>
+                <% end %>
+                <% if alert.evidence_summary.present? %>
+                  <span style="font-size: 11px; color: #9ca3af; margin-left: 6px;"><%= alert.evidence_summary.truncate(120) %></span>
+                <% end %>
+                <% alert.source_urls.each do |url| %>
+                  <a href="<%= url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px; text-decoration: none; color: inherit;">source &#8599;</a>
+                <% end %>
+              </div>
+              <div style="display: flex; gap: 4px;">
+                <%= button_to "Approve", approve_admin_election_race_change_alert_path(@election, alert), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "..." } %>
+                <%= button_to "Dismiss", dismiss_admin_election_race_change_alert_path(@election, alert), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #6b7280; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "..." } %>
               </div>
             </div>
           <% end %>

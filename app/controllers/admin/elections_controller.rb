@@ -18,6 +18,7 @@ class Admin::ElectionsController < Admin::BaseController
     @jurisdictions = Jurisdiction.order(:name)
     @pending_races = @election.races.pending_review.includes(candidacies: :person).order(:name)
     @pending_measures = @election.ballot_measures.pending_review.by_identifier
+    @pending_change_alerts = @election.race_change_alerts.pending.includes(:race, :candidacy, :person)
   end
 
   def generate_all_bios

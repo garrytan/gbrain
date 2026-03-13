@@ -578,6 +578,12 @@ Rails.application.routes.draw do
           post :generate_summary
         end
       end
+      resources :race_change_alerts, only: [] do
+        member do
+          post :approve
+          post :dismiss
+        end
+      end
       resources :enrichment_runs, only: [:index, :show, :create] do
         member do
           get :generation_status
