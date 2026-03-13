@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.4.2] - 2026-03-12
+
+### Fixed
+- **Add missing feature flag migrations** — `conversational_onboarding` and `election_data` flags were referenced in code (PR #445, navbar) but never created in the database, making the features unreachable. Adds idempotent migration using `ON CONFLICT DO UPDATE` pattern.
+
 ## [1.20.4.1] - 2026-03-12
 
 ### Changed
