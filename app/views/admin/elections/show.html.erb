@@ -98,7 +98,7 @@
               method: :post,
               class: "btn btn-primary",
               style: "font-size: 12px; padding: 4px 12px;",
-              data: { turbo_submits_with: "Approving...", turbo_confirm: "Approve all #{@pending_races.size + @pending_measures.size} pending items? This will trigger AI enrichment." } %>
+              data: { turbo_submits_with: "Approving...", turbo_confirm: "Approve all #{@pending_races.size + @pending_measures.size} pending items?" } %>
       </div>
 
       <% if @pending_races.any? %>

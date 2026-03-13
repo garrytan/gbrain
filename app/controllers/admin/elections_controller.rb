@@ -92,19 +92,6 @@ class Admin::ElectionsController < Admin::BaseController
     race_count = @election.races.pending_review.update_all(verified: true)
     measure_count = @election.ballot_measures.pending_review.update_all(verified: true)
 
-    if race_count > 0
-      candidate_count = @election.candidacies.joins(:race).where(races: { verified: true })
-        .where("candidacies.bio IS NULL OR candidacies.bio = ''").count
-      @election.update_columns(
-        enrichment_status: "generating",
-        enrichment_started_at: Time.current,
-        enrichment_progress: "Generating content for #{race_count} approved races...",
-        candidates_enrichment_total: candidate_count,
-        candidates_enriched: 0
-      )
-      ElectionEnrichmentJob.perform_later(@election.id, "all")
-    end
-
     flash[:notice] = "Approved #{race_count} races and #{measure_count} measures."
     redirect_to admin_election_path(@election)
   end

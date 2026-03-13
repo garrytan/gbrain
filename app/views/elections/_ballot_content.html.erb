@@ -55,7 +55,7 @@
                   <span class="text-[11px] font-medium text-hills bg-fog px-1.5 py-0.5 rounded ml-1">Incumbent</span>
                 <% end %>
               </p>
-              <% endorsed_bio = endorsed.bio.presence || endorsed.person.bio %>
+              <% endorsed_bio = (endorsed.bio_visible? ? endorsed.bio : nil) || endorsed.person.bio %>
               <% if endorsed_bio.present? %>
                 <p class="text-sm text-hills mt-1"><%= endorsed_bio %></p>
               <% end %>
@@ -85,7 +85,7 @@
                       <span class="text-[11px] font-medium text-water bg-fog px-1.5 py-0.5 rounded ml-1 line-through">Withdrew</span>
                     <% end %>
                   </p>
-                  <% cand_bio = candidacy.bio.presence || candidacy.person.bio %>
+                  <% cand_bio = (candidacy.bio_visible? ? candidacy.bio : nil) || candidacy.person.bio %>
                   <% if cand_bio.present? %>
                     <p class="text-xs text-hills mt-0.5"><%= cand_bio %></p>
                   <% end %>

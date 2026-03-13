@@ -21,7 +21,7 @@
         <span>Current: <%= @person.current_office.office %></span>
       <% end %>
     </div>
-    <% candidate_bio = @candidacies&.find { |c| c.bio.present? }&.bio || @person.bio %>
+    <% candidate_bio = @candidacies&.find { |c| c.bio_visible? }&.bio || @person.bio %>
     <% if candidate_bio.present? %>
       <p class="text-earth mt-4 leading-relaxed"><%= candidate_bio %></p>
     <% end %>

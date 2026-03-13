@@ -581,6 +581,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **GroqClusterService** — Refactored to include GroqApiClient concern, removing duplicated API client code. Error class now `GroqApiClient::Error` (was `GroqClusterService::Error`).
 - **VoiceSampleIngester** — Sets `garrylist_worthy: true` on writing sample ContentSources.
 
+## [1.18.4.0] - 2026-03-13
+
+### Added
+- **Candidate Bio Enrichment Reviewer UI** — React-based reviewer (like DigestReviewer) for enriching and approving candidate bios. Admin clicks "Enrich N Unenriched Candidates" on election page → redirected to 2-panel review UI with candidate sidebar, editable bio textarea, approve/approve-all buttons, and real-time generation progress bar.
+- **EnrichmentRun model** — BatchRunLifecycle-compatible batch tracker for bio enrichment runs, with generation status polling and approve-all support.
+- **EnrichmentRunJob** — Background job for Ballotpedia scraping, Vote Smart data, and Haiku bio generation with failure tracking via skipped_count.
+- **bio_status gating on Candidacy** — Only approved (or legacy null-status) bios are visible to voters. Unapproved generated bios are hidden from voter-facing pages.
+
 ## [1.18.3.1] - 2026-03-10
 
 ### Fixed
