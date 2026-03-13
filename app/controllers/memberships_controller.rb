@@ -43,7 +43,7 @@ class MembershipsController < ApplicationController
     end
 
     # Conversational onboarding: lightweight signup (social connect only, no essays)
-    if params[:conversational_onboarding] == "1"
+    if params[:conversational_onboarding] == "1" && FeatureFlag.enabled?(:conversational_onboarding)
       return create_conversational
     end
 

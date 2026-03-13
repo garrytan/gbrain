@@ -8,9 +8,15 @@
 #   { type: "draft_ready", step: "step_2", email_id: 456 }
 class MembershipOutreachChannel < ApplicationCable::Channel
   def subscribed
-    reject unless current_user&.admin?
+    unless current_user&.admin?
+      reject
+      return
+    end
     membership = Membership.find_by(id: params[:membership_id])
-    reject unless membership
+    unless membership
+      reject
+      return
+    end
     stream_for membership
   end
 end

@@ -3,6 +3,7 @@
 #   INBOUND DISPATCH
 #
 #   blocked?       → :skipped  (auto-skip to inbox)
+#   apply_inbound? → :apply_inbound (rejected → skipped inside handler)
 #   rejected?      → :dropped
 #   known user     → :ai_response  (any membership status, cold or reply)
 #   unknown        → :cold_reply   (no user record)
@@ -56,6 +57,13 @@ class InboundEmailHandler
 
   def handle_apply_inbound!
     membership = @user&.membership
+
+    # Don't re-trigger pipeline for rejected applicants
+    if membership&.rejected?
+      @reply.update!(inbox_status: "skipped")
+      Rails.logger.info("[InboundEmailHandler] apply@ from rejected applicant #{@reply.from_email}, dropping")
+      return
+    end
 
     if membership
       # Link to existing outreach conversation or create one

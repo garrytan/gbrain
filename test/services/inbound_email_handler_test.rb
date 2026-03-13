@@ -204,7 +204,7 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
     assert_not_nil membership.outreach_conversation_id
   end
 
-  test "apply@ from rejected user still surfaces email (does not auto-unreject)" do
+  test "apply@ from rejected user drops reply and does not trigger pipeline" do
     user = users(:regular_user)
     user.membership&.destroy
     user.reload
@@ -212,10 +212,11 @@ class InboundEmailHandlerTest < ActiveSupport::TestCase
 
     reply = create_reply(user: user, to_addresses: ["apply@reply.garryslist.org"])
 
-    ProcessUserReplyJob.expects(:perform_later).with(reply.id).once
+    ProcessUserReplyJob.expects(:perform_later).never
     result = InboundEmailHandler.new(reply).handle!
 
     assert_equal :apply_inbound, result
+    assert_equal "skipped", reply.reload.inbox_status
     membership.reload
     assert membership.rejected? # NOT auto-unrejected
   end
