@@ -3,6 +3,9 @@ require "active_support/core_ext/integer/time"
 Rails.application.configure do
   # Settings specified here will take precedence over those in config/application.rb.
 
+  # Allow ngrok tunnels for webhook testing (e.g. Mosaic webhooks)
+  config.hosts << /.*\.ngrok-free\.dev\z/
+
   # Make code changes take effect immediately without server restart.
   config.enable_reloading = true
 
