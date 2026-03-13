@@ -1,10 +1,18 @@
 class Candidacy < ApplicationRecord
   belongs_to :race
   belongs_to :person
+  belongs_to :enrichment_run, optional: true
   has_one :election, through: :race
   has_one :office, through: :race
 
   validates :race_id, uniqueness: { scope: :person_id }
+
+  # Bio is visible to voters if:
+  # - bio_status is nil (legacy pre-reviewer data)
+  # - bio_status is "approved" (reviewed and approved)
+  def bio_visible?
+    bio.present? && (bio_status.nil? || bio_status == "approved")
+  end
 
   # GL endorsement levels
   enum :gl_endorsement, {

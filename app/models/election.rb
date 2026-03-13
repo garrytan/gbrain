@@ -5,6 +5,7 @@ class Election < ApplicationRecord
   has_many :ballot_measures, dependent: :destroy
   has_many :candidates, through: :races
   has_many :candidacies, through: :races
+  has_many :enrichment_runs, dependent: :destroy
 
   validates :name, presence: true
   validates :date, presence: true, uniqueness: true
