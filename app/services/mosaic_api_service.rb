@@ -22,7 +22,7 @@ class MosaicApiService
   # Mosaic serves output videos from GCS signed URLs
   MOSAIC_ALLOWED_DOMAINS = %w[mosaic.so videos.mosaic.so cdn.mosaic.so].freeze
   # GCS bucket prefix for Mosaic output videos
-  MOSAIC_GCS_BUCKET_PREFIXES = %w[/mosaic /mosaic-].freeze
+  MOSAIC_GCS_BUCKET_PREFIXES = %w[/mosaic/ /mosaic-].freeze
 
   class MosaicApiError < StandardError
     attr_reader :status_code

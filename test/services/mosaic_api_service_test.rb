@@ -40,6 +40,12 @@ class MosaicApiServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "validate_mosaic_url! rejects GCS URLs with mosaic-prefix-but-different-bucket" do
+    assert_raises(MosaicApiService::MosaicClientError) do
+      MosaicApiService.validate_mosaic_url!("https://storage.googleapis.com/mosaicattacker/steal.mp4")
+    end
+  end
+
   test "validate_mosaic_url! rejects non-mosaic domains" do
     assert_raises(MosaicApiService::MosaicClientError) do
       MosaicApiService.validate_mosaic_url!("https://evil.com/steal.mp4")
