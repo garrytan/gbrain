@@ -313,8 +313,13 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const suggestedTab = useMemo(() => outreachTabs.find(t => t.key === suggestedTabKey), [outreachTabs, suggestedTabKey]);
   const activeOutreachStep: string | null = useMemo(() => {
     if (activeOutreachTab === 'decision') return null;
+    // When viewing a sent email with reply or awaiting reply,
+    // the next action generates the FOLLOW-UP step, not the current one.
+    if (suggestedTab?.state === 'has_reply' || suggestedTab?.state === 'waiting') {
+      return getNextStep(current?.outreach?.drafts || []);
+    }
     return suggestedTab?.generatesStep || 'step_1';
-  }, [activeOutreachTab, suggestedTab]);
+  }, [activeOutreachTab, suggestedTab, current?.outreach?.drafts]);
   const activeOutreachDraft: OutreachDraftByStep | null = useMemo(() => {
     if (!isV2 || !current?.outreach || activeOutreachTab === 'decision') return null;
     return current.outreach.drafts?.find(d => d.step === activeOutreachStep) || null;
