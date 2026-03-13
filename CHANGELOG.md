@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.5.0] - 2026-03-13
+
+### Fixed
+- **Reply-to addresses are now non-enumerable** — new emails use random 10-char alphanumeric tokens instead of sequential IDs, preventing address enumeration/spoofing (36^10 ≈ 3.6 quintillion combinations). Old emails fall back to ID-based lookup for backward compatibility.
+- **Inbound reply sender resolution is now reply-to authoritative** — replies are always attributed to the original email recipient regardless of sender address. When someone replies from an alternate email, a UserMemory is created noting the alternate address. Fixes membership #3155 where replies from `me@garrytan.com` were attributed to the wrong user.
+- **Generate Email no longer creates duplicate step_1 after reply** — when an outreach email has been sent and a reply received, clicking "Generate Email" now correctly generates step_2 (the follow-up) instead of duplicating step_1.
+
+### Added
+- E2E test verifying reply token format on generated emails (backward compat + new token format)
+- `event-email-` prefix support in inbound reply-to parsing (previously silently dropped)
+
+### Changed
+- All mailers (welcome, digest, event) now use `reply_to_address` helper instead of hardcoded prefix formats
+
 ## [1.20.4.3] - 2026-03-13
 
 ### Changed
