@@ -60,6 +60,8 @@ class SocialMediaVideoDownloader
           "--no-overwrites",
           "--output", output_template,
           "--quiet",
+          "--socket-timeout", "30",  # child self-terminates on network idle (prevents orphan on Ruby Timeout)
+          "--retries", "1",          # minimal retries — we have our own timeout
           @url
         )
 
