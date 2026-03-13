@@ -3946,7 +3946,8 @@ CREATE TABLE public.user_emails (
     event_invitation_id bigint,
     event_email_run_id bigint,
     outreach_step character varying,
-    metadata jsonb DEFAULT '{}'::jsonb NOT NULL
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    reply_token character varying
 );
 
 
@@ -8802,6 +8803,13 @@ CREATE INDEX index_user_emails_on_in_response_to_reply_id ON public.user_emails 
 
 
 --
+-- Name: index_user_emails_on_reply_token; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_user_emails_on_reply_token ON public.user_emails USING btree (reply_token) WHERE (reply_token IS NOT NULL);
+
+
+--
 -- Name: index_user_emails_on_sent_message_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10844,6 +10852,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260313075047'),
 ('20260313031727'),
 ('20260312194913'),
 ('20260312082345'),
