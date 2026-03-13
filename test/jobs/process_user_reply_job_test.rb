@@ -238,4 +238,43 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     assert_equal "processed", @reply.processing_status
     assert_equal [], @reply.extracted_memories
   end
+
+  # ─── handle_outreach_reply uses original recipient (applicant) ────
+
+  test "outreach reply queues rescoring for applicant (user_email.user), not reply sender" do
+    FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
+
+    # Applicant with outreach email
+    applicant = users(:verified_user)
+    outreach_email = UserEmail.create!(
+      user: applicant, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_subject: "Hey", generated_body: "What issues?",
+      sent_at: 1.day.ago
+    )
+    applicant.membership&.destroy
+    applicant.reload
+    applicant.create_membership!(status: "applied", applied_at: Time.current, membership_version: Membership::VERSION_CONVERSATIONAL, outreach_conversation_id: outreach_email.conversation_id)
+
+    # Reply comes from a DIFFERENT user (sender mismatch scenario)
+    # but user_email points to the applicant's outreach email
+    sender = users(:regular_user)
+    outreach_reply = UserReply.create!(
+      user: sender, # wrong user — the sender, not the applicant
+      user_email: outreach_email, # points to applicant's outreach
+      raw_body: "I care about housing policy",
+      from_email: sender.email_address, subject: "Re: Hey",
+      message_id: "<applicant-attribution-test@mail.example.com>",
+      processing_status: "pending", inbox_status: "needs_review",
+      received_at: Time.current, conversation_id: outreach_email.conversation_id
+    )
+
+    mock_response = { content: '[{"content":"Test","category":"personal","confidence":60}]' }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    GenerateResponseJob.expects(:perform_later).never
+
+    # Should queue rescoring for the APPLICANT, not the sender
+    assert_enqueued_with(job: OutreachRescorerJob, args: [applicant.id]) do
+      ProcessUserReplyJob.perform_now(outreach_reply.id)
+    end
+  end
 end

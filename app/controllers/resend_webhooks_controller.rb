@@ -127,30 +127,33 @@ class ResendWebhooksController < ApplicationController
     # Handle missing body (Resend replay/some webhooks omit text/html)
     body = "(no body)" if body.blank?
 
-    # Extract user_email_id from reply-to address: email-{id}@ or digest-{id}@ (backward compat)
-    user_email_id = nil
+    # Extract token from reply-to address.
+    # Supports: email-{token}@, digest-{token}@, event-email-{token}@ (backward compat).
+    # Token is alphanumeric (new) or numeric-only (old sequential IDs).
+    reply_token = nil
     to_addresses.each do |addr|
-      if (match = addr.to_s.match(/(?:email|digest)-(\d+)@/))
-        user_email_id = match[1].to_i
+      if (match = addr.to_s.match(/(?:email|digest|event-email)-([a-z0-9]+)@/))
+        reply_token = match[1]
         break
       end
     end
 
-    user_email = if user_email_id
-      UserEmail.find_by(id: user_email_id)
+    # Look up UserEmail: try reply_token first, fall back to ID for old numeric tokens
+    user_email = if reply_token
+      UserEmail.find_by(reply_token: reply_token) ||
+        (reply_token.match?(/\A\d+\z/) ? UserEmail.find_by(id: reply_token.to_i) : nil)
     end
 
-    # Resolve the sender — may differ from the original email's recipient
-    # when a third party replies to the same thread.
+    # Resolve the sender.
     #
-    #   SENDER RESOLUTION
+    #   SENDER RESOLUTION (v2)
     #
-    #   user_email found?
-    #     ├─ NO  → fall back to sender lookup by from_email (existing behavior)
-    #     └─ YES → from_email matches original recipient?
-    #                ├─ YES → user = original recipient (normal reply)
-    #                └─ NO  → look up actual sender; never fall back to original
-    #                         recipient (prevents cross-user memory attribution)
+    #   user_email found via reply-to?
+    #     ├─ NO  → fall back to sender lookup by from_email
+    #     └─ YES → ALWAYS attribute to original recipient (user_email.user).
+    #              The reply-to address is the authoritative signal — people
+    #              reply from different email addresses (personal, work, etc.).
+    #              If sender differs, drop a UserMemory noting the alternate email.
     #
     sender_email = from_email&.strip&.downcase
     sender_mismatch = false
@@ -159,17 +162,11 @@ class ResendWebhooksController < ApplicationController
       # No reply-to match: fall back to sender lookup
       user = User.find_by(email_address: sender_email)
       user_email = user&.user_emails&.where(status: %w[sent sending])&.order(created_at: :desc)&.first
-    elsif sender_email.present? && user_email.user&.email_address&.downcase != sender_email
-      # Reply-to matched, but sender is NOT the original recipient — attribute to actual sender
-      sender_mismatch = true
-      user = User.find_by(email_address: sender_email) ||
-             ContactDiscoveryService.find_or_discover(sender_email, source: "inbox_sender")
+    else
+      # Reply-to matched → attribute to original recipient
+      user = user_email.user
+      sender_mismatch = sender_email.present? && user&.email_address&.downcase != sender_email
     end
-
-    # Default to original recipient ONLY when sender matches (or no reply-to match).
-    # When sender_mismatch is true, never fall back — avoids attributing one user's
-    # words/memories to another user.
-    user ||= user_email&.user unless sender_mismatch
 
     # Strip quoted reply text (lines starting with >) for extracted_body
     extracted_body = body.lines.reject { |line| line.start_with?(">") || line.strip == "--" }.join.strip
@@ -200,6 +197,23 @@ class ResendWebhooksController < ApplicationController
         filename: att[:filename] || att["filename"] || "attachment",
         content_type: att[:content_type] || att["content_type"] || "application/octet-stream"
       )
+    end
+
+    # Record alternate email as a UserMemory when sender differs from recipient.
+    # No bang — memory is supplementary, must not break inbound handling.
+    if sender_mismatch && user&.respond_to?(:memories)
+      begin
+        user.memories.create(
+          memory_type: "fact",
+          category: "personal",
+          content: "Also uses email address: #{sender_email}",
+          confidence: 90,
+          source_context: "reply_sender_mismatch:#{reply.id}"
+        )
+        Rails.logger.info("[ResendWebhook] Created alt-email memory for user #{user.id}: #{sender_email}")
+      rescue => e
+        Rails.logger.warn("[ResendWebhook] Failed to create alt-email memory: #{e.class}: #{e.message}")
+      end
     end
 
     discover_conversation_participants(reply)

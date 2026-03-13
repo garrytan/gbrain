@@ -189,9 +189,13 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "<inbound-test-1@mail.example.com>", reply.message_id
   end
 
-  test "inbound email from third-party sender attributes reply to sender, not original recipient" do
+  # ─── Sender resolution v2: reply-to is authoritative ─────────────
+  # When reply-to address matches a UserEmail, ALWAYS attribute to the
+  # original recipient. People reply from different email addresses.
+
+  test "inbound email from different sender attributes to original recipient via reply-to" do
     sent_email = user_emails(:sent_email)
-    third_party = users(:regular_user) # different from sent_email.user (admin_user)
+    third_party = users(:regular_user) # different from sent_email.user
 
     payload = {
       type: "email.received",
@@ -211,15 +215,14 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_response :ok
 
     reply = UserReply.find_by!(message_id: "<inbound-third-party-1@mail.example.com>")
-    # Reply should be attributed to the actual sender, not the original email's recipient
-    assert_equal third_party.id, reply.user_id
-    # But the thread link (user_email) should still point to the original email
+    # Reply-to is authoritative — attribute to original recipient, not sender
+    assert_equal sent_email.user_id, reply.user_id
     assert_equal sent_email.id, reply.digest_email_id
   end
 
-  test "inbound email from unknown third-party sender discovers sender" do
+  test "inbound from unknown sender attributes to original recipient and creates alt-email memory" do
     sent_email = user_emails(:sent_email)
-    unknown_email = "unknown-third-party-#{SecureRandom.hex(4)}@example.com"
+    unknown_email = "unknown-alt-#{SecureRandom.hex(4)}@example.com"
 
     payload = {
       type: "email.received",
@@ -233,24 +236,28 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     }
 
     assert_difference "UserReply.count", 1 do
-      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      assert_difference "UserMemory.count", 1 do
+        post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+      end
     end
 
     assert_response :ok
 
     reply = UserReply.find_by!(message_id: "<inbound-third-party-2@mail.example.com>")
-    # Reply should NOT be attributed to the original email's recipient
-    assert_not_equal sent_email.user_id, reply.user_id
-    # Should have discovered a user for the unknown sender
-    discovered = User.find_by(email_address: unknown_email)
-    assert discovered.present?
-    assert_equal discovered.id, reply.user_id
-    assert_equal "inbox_sender", discovered.discovered_via
+    # Attributed to original recipient (not sender)
+    assert_equal sent_email.user_id, reply.user_id
+
+    # Alt-email memory created on original recipient
+    memory = UserMemory.find_by(source_context: "reply_sender_mismatch:#{reply.id}")
+    assert memory.present?
+    assert_equal sent_email.user_id, memory.user_id
+    assert_includes memory.content, unknown_email
+    assert_equal "personal", memory.category
+    assert_equal 90, memory.confidence
   end
 
-  test "inbound email from undiscoverable third-party sender does not fall back to original recipient" do
+  test "inbound from garryslist.org sender still attributes to original recipient" do
     sent_email = user_emails(:sent_email)
-    # garryslist.org emails are skipped by ContactDiscoveryService
     internal_email = "staff-member@garryslist.org"
 
     payload = {
@@ -271,10 +278,8 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_response :ok
 
     reply = UserReply.find_by!(message_id: "<inbound-third-party-3@mail.example.com>")
-    # Must NOT fall back to the original recipient — that's the privacy bug
-    assert_not_equal sent_email.user_id, reply.user_id
-    # user should be nil since sender can't be discovered
-    assert_nil reply.user_id
+    # Reply-to is authoritative — attribute to original recipient
+    assert_equal sent_email.user_id, reply.user_id
   end
 
   test "inbound email strips quoted text for extracted_body" do
@@ -1206,6 +1211,83 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
     post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
     assert_response :ok
+  end
+
+  # ─── Reply token lookup (v2: alphanumeric tokens) ──────────────
+
+  test "inbound with alphanumeric token finds email by reply_token" do
+    sent_email = user_emails(:sent_email)
+    sent_email.update_column(:reply_token, "abc1234xyz")
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-abc1234xyz@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        text: "Token-based reply!",
+        message_id: "<token-lookup-test@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.find_by!(message_id: "<token-lookup-test@mail.example.com>")
+    assert_equal sent_email.id, reply.user_email_id
+    assert_equal sent_email.user_id, reply.user_id
+  end
+
+  test "inbound with numeric-only token falls back to find by id (backward compat)" do
+    sent_email = user_emails(:sent_email)
+    # Old emails have no reply_token — lookup falls back to ID
+    sent_email.update_column(:reply_token, nil)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Newsletter",
+        text: "Old-format reply!",
+        message_id: "<numeric-fallback-test@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.find_by!(message_id: "<numeric-fallback-test@mail.example.com>")
+    assert_equal sent_email.id, reply.user_email_id
+    assert_equal sent_email.user_id, reply.user_id
+  end
+
+  test "inbound with event-email prefix resolves correctly" do
+    sent_email = user_emails(:sent_email)
+    sent_email.update_column(:reply_token, nil)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: sent_email.user.email_address,
+        to: ["event-email-#{sent_email.id}@reply.garryslist.org"],
+        subject: "Re: Event invite",
+        text: "I'll be there!",
+        message_id: "<event-email-prefix@mail.example.com>"
+      }
+    }
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+    reply = UserReply.find_by!(message_id: "<event-email-prefix@mail.example.com>")
+    assert_equal sent_email.id, reply.user_email_id
   end
 
   test "signature verification failure triggers Sentry warning" do
