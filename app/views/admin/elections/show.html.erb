@@ -229,6 +229,18 @@
     </div>
   <% end %>
 
+  <%# ── Dedup Summary ── %>
+  <% dedup_data = @election.metadata&.dig("last_dedup") %>
+  <% if dedup_data && dedup_data["removed_duplicates"].present? %>
+    <div class="mb-4" style="font-size: 12px; color: #6b7280; padding: 8px 12px; background: #f3f4f6; border-radius: 4px;">
+      <span style="font-weight: 600;">Duplicates removed (<%= dedup_data["removed_duplicates"].size %>):</span>
+      <%= dedup_data["removed_duplicates"].map { |d| "#{d['duplicate']} (same as #{d['type'] == 'BallotMeasure' ? 'measure' : d['type'].downcase} #{d['survivor']})" }.join(", ") %>
+      <span style="color: #9ca3af; margin-left: 8px;">
+        &mdash; <%= Time.parse(dedup_data["ran_at"]).strftime("%-m/%-d %l:%M%P") rescue dedup_data["ran_at"] %>
+      </span>
+    </div>
+  <% end %>
+
   <%# ── Races & Candidacy Endorsements ── %>
   <div style="margin-bottom: 12px;">
     <h2 class="text-lg font-semibold">Races</h2>
