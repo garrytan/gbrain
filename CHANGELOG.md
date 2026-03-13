@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.20.4.1] - 2026-03-12
+
+### Changed
+- **Update gstack to v0.3.1** — simplified browse tool (removed dialog handling, upload, element state assertions, cursor-interactive snapshots), capped console/network buffers at 50k entries, fixed chain command error swallowing, fixed unbounded restart loop, added `/retro` skill
+
 ## [1.20.4.0] - 2026-03-12
 
 ### Added
