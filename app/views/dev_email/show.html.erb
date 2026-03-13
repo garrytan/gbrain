@@ -81,8 +81,6 @@
       padding: 20px 24px;
       box-shadow: 0 1px 2px rgba(0,0,0,0.04);
     }
-    .metadata-inner {
-    }
     .subject-line {
       font-family: 'Source Serif 4', Georgia, serif;
       font-size: 22px;
@@ -277,71 +275,69 @@
 
   <%# ── Metadata panel ── %>
   <div class="metadata">
-    <div class="metadata-inner">
-      <div class="subject-line"><%= @email[:subject] %></div>
-      <div class="fields">
-        <div class="field-label">From</div>
-        <div class="field-value"><span class="addr"><%= @email[:from] %></span></div>
+    <div class="subject-line"><%= @email[:subject] %></div>
+    <div class="fields">
+      <div class="field-label">From</div>
+      <div class="field-value"><span class="addr"><%= @email[:from] %></span></div>
 
-        <div class="field-label">To</div>
+      <div class="field-label">To</div>
+      <div class="field-value">
+        <% Array(@email[:to]).each do |addr| %>
+          <span class="addr"><%= addr %></span>
+        <% end %>
+      </div>
+
+      <% if Array(@email[:cc]).any? %>
+        <div class="field-label">CC</div>
         <div class="field-value">
-          <% Array(@email[:to]).each do |addr| %>
+          <% Array(@email[:cc]).each do |addr| %>
             <span class="addr"><%= addr %></span>
           <% end %>
         </div>
+      <% end %>
 
-        <% if Array(@email[:cc]).any? %>
-          <div class="field-label">CC</div>
-          <div class="field-value">
-            <% Array(@email[:cc]).each do |addr| %>
-              <span class="addr"><%= addr %></span>
-            <% end %>
-          </div>
-        <% end %>
-
-        <% if Array(@email[:bcc]).any? %>
-          <div class="field-label">BCC</div>
-          <div class="field-value">
-            <% Array(@email[:bcc]).each do |addr| %>
-              <span class="addr"><%= addr %></span>
-            <% end %>
-          </div>
-        <% end %>
-
-        <% if Array(@email[:reply_to]).any? %>
-          <div class="field-label">Reply-To</div>
-          <div class="field-value">
-            <% Array(@email[:reply_to]).each do |addr| %>
-              <span class="addr"><%= addr %></span>
-            <% end %>
-          </div>
-        <% end %>
-
-        <div class="divider"></div>
-
-        <div class="field-label">Date</div>
+      <% if Array(@email[:bcc]).any? %>
+        <div class="field-label">BCC</div>
         <div class="field-value">
-          <span class="timestamp"><%= Time.parse(@email[:sent_at]).strftime("%B %-d, %Y at %-I:%M %p") rescue @email[:sent_at] %></span>
+          <% Array(@email[:bcc]).each do |addr| %>
+            <span class="addr"><%= addr %></span>
+          <% end %>
         </div>
+      <% end %>
 
-        <% if Array(@email[:tags]).any? %>
-          <div class="field-label">Tags</div>
-          <div class="field-value">
-            <% Array(@email[:tags]).each do |t| %>
-              <span class="tag"><%= t[:name] %>: <%= t[:value] %></span>
-            <% end %>
-          </div>
-        <% end %>
+      <% if Array(@email[:reply_to]).any? %>
+        <div class="field-label">Reply-To</div>
+        <div class="field-value">
+          <% Array(@email[:reply_to]).each do |addr| %>
+            <span class="addr"><%= addr %></span>
+          <% end %>
+        </div>
+      <% end %>
 
-        <% if @email[:headers].present? %>
-          <div class="field-label">Headers</div>
-          <div class="field-value">
-            <% @email[:headers].each do |key, value| %>
-              <span class="tag"><%= key %>: <%= value %></span>
-            <% end %>
-          </div>
-        <% end %>
+      <div class="divider"></div>
+
+      <div class="field-label">Date</div>
+      <div class="field-value">
+        <span class="timestamp"><%= Time.parse(@email[:sent_at]).strftime("%B %-d, %Y at %-I:%M %p") rescue @email[:sent_at] %></span>
       </div>
+
+      <% if Array(@email[:tags]).any? %>
+        <div class="field-label">Tags</div>
+        <div class="field-value">
+          <% Array(@email[:tags]).each do |t| %>
+            <span class="tag"><%= t[:name] %>: <%= t[:value] %></span>
+          <% end %>
+        </div>
+      <% end %>
+
+      <% if @email[:headers].present? %>
+        <div class="field-label">Headers</div>
+        <div class="field-value">
+          <% @email[:headers].each do |key, value| %>
+            <span class="tag"><%= key %>: <%= value %></span>
+          <% end %>
+        </div>
+      <% end %>
     </div>
   </div>
 
