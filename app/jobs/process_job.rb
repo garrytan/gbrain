@@ -280,12 +280,18 @@ class ProcessJob < ApplicationJob
     garry_user = garry_account&.writer
     return unless garry_user
 
-    video_gen = VideoGen.create!(
-      instructions: @xpost.text.to_s.presence || "Auto-generated from tweet #{@xpost.tweet_id}",
-      created_by: garry_user,
-      x_post_id: @xpost.id,
-      status: "processing_urls"  # Skip step_1 — input sources already exist
-    )
+    begin
+      video_gen = VideoGen.create!(
+        instructions: @xpost.text.to_s.presence || "Auto-generated from tweet #{@xpost.tweet_id}",
+        created_by: garry_user,
+        x_post_id: @xpost.id,
+        status: "processing_urls"  # Skip step_1 — input sources already exist
+      )
+    rescue ActiveRecord::RecordNotUnique
+      # Unique index on x_post_id — concurrent ProcessJob already created one
+      ilog "VideoGen already exists for x_post #{@xpost.id} (concurrent create), skipping"
+      return
+    end
 
     # Link existing video media as inputs (skip re-download)
     video_media.each do |media|

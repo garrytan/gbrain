@@ -9235,10 +9235,10 @@ CREATE INDEX index_video_gens_on_status ON public.video_gens USING btree (status
 
 
 --
--- Name: index_video_gens_on_x_post_id; Type: INDEX; Schema: public; Owner: -
+-- Name: index_video_gens_on_x_post_id_unique; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX index_video_gens_on_x_post_id ON public.video_gens USING btree (x_post_id);
+CREATE UNIQUE INDEX index_video_gens_on_x_post_id_unique ON public.video_gens USING btree (x_post_id) WHERE (x_post_id IS NOT NULL);
 
 
 --
@@ -11095,6 +11095,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260313185424'),
 ('20260313174907'),
 ('20260313075047'),
 ('20260313031727'),
