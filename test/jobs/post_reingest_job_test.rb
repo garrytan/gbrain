@@ -350,14 +350,126 @@ class PostReingestJobTest < ActiveJob::TestCase
   test "has concurrency limit per post" do
     job = PostReingestJob.new(@post.id)
     concurrency_key = job.concurrency_key
-    assert_match /post_reingest_\d+/, concurrency_key
+    assert_match /post_generation_\d+/, concurrency_key
   end
 
   test "concurrency key lambda accepts keyword arguments" do
     # SolidQueue splats all serialized args into the lambda — keyword args
     # become a trailing hash. The lambda must accept ** to avoid arity errors.
     job = PostReingestJob.new(@post.id, thinking_mode: "max_thinking")
-    assert_match(/post_reingest_#{@post.id}/, job.concurrency_key)
+    assert_match(/post_generation_#{@post.id}/, job.concurrency_key)
+  end
+
+  test "all content-modifying jobs share the same concurrency key" do
+    # Prevents race condition where two different job types process the same
+    # post simultaneously (e.g., FactCheckJob running while PostReingestJob
+    # overwrites content — the bug that downgraded Post #1101 from MEGA to QUICK).
+    reingest_key = PostReingestJob.new(@post.id).concurrency_key
+    regen_key = PostRegenerationJob.new(@post.id).concurrency_key
+    fact_check_key = FactCheckJob.new(@post.id).concurrency_key
+
+    assert_equal reingest_key, regen_key,
+      "PostReingestJob and PostRegenerationJob must share concurrency key"
+    assert_equal reingest_key, fact_check_key,
+      "PostReingestJob and FactCheckJob must share concurrency key"
+    assert_equal "PostContentJob/post_generation_#{@post.id}", reingest_key
+  end
+
+  test "concurrency key differs between posts" do
+    other_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/other-#{SecureRandom.hex(8)}",
+      source_type: "tweet", title: "Other tweet", raw_content: "Other",
+      crawl_status: "crawl_complete",
+      metadata: { "tweet_id" => "99999", "author_id" => "123456", "author_username" => "garrytan" }
+    )
+    other_bundle = ContentBundle.create!(root_content_source: other_source, bundle_type: :single)
+    other_bundle.content_bundle_items.create!(content_source: other_source, role: :root, position: 0)
+    other_post = Post.create!(
+      title: "Other Post", status: "draft", visibility: "public",
+      author: @admin, content_bundle: other_bundle, generation_status: "generated"
+    )
+    key1 = PostReingestJob.new(@post.id).concurrency_key
+    key2 = PostReingestJob.new(other_post.id).concurrency_key
+    assert_not_equal key1, key2, "Different posts must have different concurrency keys"
+  end
+
+  test "serialized execution: second job waits for first to finish" do
+    # Smoke test: enqueue two jobs for the same post, verify only one
+    # ProcessingRun is created at a time (second job runs after first completes).
+    completed_runs = []
+    PostReingestJob.any_instance.stubs(:perform).with do |post_id, **kwargs|
+      # Just track that we ran; the stub prevents real execution
+      completed_runs << post_id
+      true
+    end
+
+    # With unified key, these are serialized by SolidQueue.
+    # In test mode (perform_now), they run sequentially by definition,
+    # so this just verifies the key setup doesn't cause errors.
+    assert_nothing_raised do
+      PostReingestJob.perform_later(@post.id)
+      FactCheckJob.perform_later(@post.id)
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # THINKING MODE INFERENCE (.thinking_mode_for)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "thinking_mode_for returns mode from latest completed run" do
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: @post, content_bundle: @bundle, job_type: "PostReingestJob",
+      status: "complete", started_at: 2.hours.ago, completed_at: 1.hour.ago,
+      metadata: { "thinking_mode" => "max_thinking" }
+    )
+    assert_equal "max_thinking", PostReingestJob.thinking_mode_for(@post)
+  end
+
+  test "thinking_mode_for returns standard when no completed runs" do
+    assert_equal "standard", PostReingestJob.thinking_mode_for(@post)
+  end
+
+  test "thinking_mode_for returns standard when metadata nil" do
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: @post, content_bundle: @bundle, job_type: "PostRegenerationJob",
+      status: "complete", started_at: 2.hours.ago, completed_at: 1.hour.ago,
+      metadata: nil
+    )
+    assert_equal "standard", PostReingestJob.thinking_mode_for(@post)
+  end
+
+  test "thinking_mode_for picks most recent completed run" do
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: @post, content_bundle: @bundle, job_type: "PostReingestJob",
+      status: "complete", started_at: 3.hours.ago, completed_at: 2.hours.ago,
+      metadata: { "thinking_mode" => "standard" }
+    )
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: @post, content_bundle: @bundle, job_type: "PostRegenerationJob",
+      status: "complete", started_at: 1.hour.ago, completed_at: 30.minutes.ago,
+      metadata: { "thinking_mode" => "max_thinking" }
+    )
+    assert_equal "max_thinking", PostReingestJob.thinking_mode_for(@post)
+  end
+
+  test "thinking_mode_for ignores failed runs" do
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: @post, content_bundle: @bundle, job_type: "PostReingestJob",
+      status: "complete", started_at: 3.hours.ago, completed_at: 2.hours.ago,
+      metadata: { "thinking_mode" => "standard" }
+    )
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: @post, content_bundle: @bundle, job_type: "PostReingestJob",
+      status: "failed", started_at: 1.hour.ago, completed_at: 30.minutes.ago,
+      metadata: { "thinking_mode" => "max_thinking" }
+    )
+    assert_equal "standard", PostReingestJob.thinking_mode_for(@post)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

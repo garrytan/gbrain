@@ -4,6 +4,17 @@ module PostGenerationCore
   extend ActiveSupport::Concern
   include LlmResponseParser
 
+  # Cooperative deadline check — raised at safe points between phases so jobs
+  # can time out cleanly without relying on Timeout.timeout thread interruption.
+  class DeadlineExceeded < StandardError; end
+
+  def check_deadline!
+    return unless @deadline
+    return if Time.current <= @deadline
+    overshoot = (Time.current - @deadline).round(1)
+    raise DeadlineExceeded, "exceeded deadline by #{overshoot}s"
+  end
+
   # Single source of truth for article type classification.
   # Referenced by PostResearchService (schema enum), PostPromptBuilder (type-specific instructions),
   # ContextClassifierService (reclassification), and eval judges (type-aware scoring).
@@ -86,7 +97,8 @@ module PostGenerationCore
       thinking_mode: @thinking_mode,
       prior_insights: prior_insights,
       synthesis_context: synth_ctx,
-      skip_discovery: @skip_discovery || false
+      skip_discovery: @skip_discovery || false,
+      deadline: @deadline
     )
     research = research_service.research!
 
@@ -120,6 +132,8 @@ module PostGenerationCore
       research_prompt: research[:research_prompt],
       research_response: research[:research_response]
     )
+
+    check_deadline!  # Safe point: after Phase 1 research
 
     # Outline comes from research phase (REQUIRED - all posts need planning)
     outline = research[:outline]
@@ -163,6 +177,8 @@ module PostGenerationCore
       end
       section_count = research_briefing&.dig("sections")&.length || 0
       log_info "Phase 1b: Research briefing generated (#{section_count} sections)"
+    rescue DeadlineExceeded
+      raise  # Don't swallow deadline checks
     rescue Timeout::Error => e
       log_warn "Phase 1b: Research briefing timed out after 300s (non-fatal)"
       Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id }) if defined?(Sentry)
@@ -170,6 +186,8 @@ module PostGenerationCore
       log_warn "Phase 1b: Research briefing failed (non-fatal): #{e.class}: #{e.message}"
       Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id, phase: "research_briefing" }) if defined?(Sentry)
     end
+
+    check_deadline!  # Safe point: after Phase 1b research briefing
 
     # ─────────────────────────────────────────────────────────────
     # OUTLINE-ONLY MODE: Skip Phase 2 (Write) and Phase 3 (Audit)
@@ -249,6 +267,8 @@ module PostGenerationCore
       generation_response: raw_response
     )
 
+    check_deadline!  # Safe point: after Phase 2 write
+
     # Post-process: apply tweet embed modes from outline
     if outline&.dig(:tweet_embeds).present? && structured[:body].present?
       structured[:body] = apply_tweet_embed_modes(structured[:body], outline[:tweet_embeds])
@@ -306,6 +326,8 @@ module PostGenerationCore
           structured[:source_audit] = audit_result&.dig(:audit) || {}
           @processing_run&.complete_phase_3!
         end
+      rescue DeadlineExceeded
+        raise  # Don't swallow deadline checks
       rescue => e
         log_info "[PostGenerationCore] Phase 3 failed (non-fatal): #{e.class}: #{e.message}"
         Sentry.capture_exception(e) if defined?(Sentry)

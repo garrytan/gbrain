@@ -17,10 +17,11 @@ class PostResearchService
     AppConstants.max_research_iterations || 5
   end
 
-  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil, synthesis_context: nil, skip_discovery: false)
+  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil, synthesis_context: nil, skip_discovery: false, deadline: nil)
     @bundle = bundle
     @post = post
     @processing_run = processing_run
+    @deadline = deadline
     @associated_bundles = associated_bundles || []
     @thinking_mode = thinking_mode
     @prior_insights = prior_insights
@@ -83,6 +84,8 @@ class PostResearchService
         Rails.logger.warn "[PostResearchService] Max iterations (#{max_iter}) exceeded"
         break
       end
+
+      check_deadline!  # Safe point: between agentic iterations
 
       Rails.logger.info "[PostResearchService] Iteration #{iterations}/#{max_iter}"
 
@@ -271,6 +274,14 @@ class PostResearchService
   attr_reader :tool_log
 
   private
+
+  # Cooperative deadline check — mirrors PostGenerationCore#check_deadline!
+  def check_deadline!
+    return unless @deadline
+    return if Time.current <= @deadline
+    overshoot = (Time.current - @deadline).round(1)
+    raise PostGenerationCore::DeadlineExceeded, "exceeded deadline by #{overshoot}s"
+  end
 
   def source_stats
     @source_stats ||= calculate_source_stats

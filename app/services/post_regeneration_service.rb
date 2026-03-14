@@ -8,7 +8,7 @@ class PostRegenerationService
     generation_status
   ].freeze
 
-  def initialize(post, llm: nil, processing_run: nil, thinking_mode: :standard, snapshot_trigger: "regeneration", synthesis_context: nil, preserve_async_fields: false, skip_discovery: false)
+  def initialize(post, llm: nil, processing_run: nil, thinking_mode: :standard, snapshot_trigger: "regeneration", synthesis_context: nil, preserve_async_fields: false, skip_discovery: false, deadline: nil)
     @post = post
     @bundle = post.content_bundle
     @original_status = post.status  # Preserve to restore after regeneration
@@ -17,6 +17,7 @@ class PostRegenerationService
     @synthesis_context = synthesis_context
     @preserve_async_fields = preserve_async_fields
     @skip_discovery = skip_discovery
+    @deadline = deadline
     model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
     @processing_run = processing_run

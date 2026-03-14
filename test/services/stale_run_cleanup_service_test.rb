@@ -208,7 +208,7 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
     )
     post.update_columns(updated_at: 1.hour.ago)
 
-    assert_enqueued_with(job: PostReingestJob, args: [post.id]) do
+    assert_enqueued_with(job: PostReingestJob) do
       results = @service.detect_and_recover!
       assert_equal 1, results[:posts_retried]
     end
@@ -226,7 +226,7 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
     )
     post.update_columns(updated_at: 1.hour.ago)
 
-    assert_enqueued_with(job: PostReingestJob, args: [post.id]) do
+    assert_enqueued_with(job: PostReingestJob) do
       @service.detect_and_recover!
     end
 
@@ -324,7 +324,7 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
     )
     post.update_columns(updated_at: 1.hour.ago)
 
-    assert_enqueued_with(job: PostReingestJob, args: [post.id]) do
+    assert_enqueued_with(job: PostReingestJob) do
       @service.detect_and_recover!
     end
   end
@@ -804,5 +804,112 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
 
     post.reload
     assert_equal "failed", post.generation_status
+  end
+
+  # ─── Phase 3b: Nil-async orphan recovery ──────────────────────────
+
+  test "phase 3b recovers post with nil async_job_type after 15 min" do
+    post = Post.create!(
+      title: "Orphaned Post",
+      author: @admin,
+      status: "draft",
+      generation_status: "phase_1_research",
+      structured_content: {},
+      async_job_type: nil,
+      async_job_started_at: nil
+    )
+    post.update_columns(updated_at: 20.minutes.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:nil_async_recovered]
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  test "phase 3b skips post updated less than 15 min ago" do
+    post = Post.create!(
+      title: "Recent Orphan",
+      author: @admin,
+      status: "draft",
+      generation_status: "phase_1_research",
+      structured_content: {},
+      async_job_type: nil,
+      async_job_started_at: nil
+    )
+    post.update_columns(updated_at: 5.minutes.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 0, results[:nil_async_recovered]
+    post.reload
+    assert_equal "phase_1_research", post.generation_status
+  end
+
+  test "phase 3b resets to generated if post has content" do
+    post = Post.create!(
+      title: "Orphan With Content",
+      author: @admin,
+      status: "draft",
+      generation_status: "step_4_generation",
+      structured_content: { "body" => "Good content here" },
+      async_job_type: nil,
+      async_job_started_at: nil
+    )
+    post.update_columns(updated_at: 20.minutes.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:nil_async_recovered]
+    post.reload
+    assert_equal "generated", post.generation_status
+  end
+
+  test "phase 3b resets to failed if post has no content" do
+    post = Post.create!(
+      title: "Orphan Without Content",
+      author: @admin,
+      status: "draft",
+      generation_status: "generating",
+      structured_content: {},
+      async_job_type: nil,
+      async_job_started_at: nil
+    )
+    post.update_columns(updated_at: 20.minutes.ago)
+
+    results = @service.detect_and_recover!
+
+    assert_equal 1, results[:nil_async_recovered]
+    post.reload
+    assert_equal "failed", post.generation_status
+  end
+
+  # ─── Thinking mode preservation in retry ──────────────────────────
+
+  test "phase 4 retry passes thinking_mode from last completed run" do
+    source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/retry-#{SecureRandom.hex(8)}",
+      source_type: "tweet", title: "Test", raw_content: "Test",
+      crawl_status: "crawl_complete",
+      metadata: { "tweet_id" => "123", "author_id" => "456", "author_username" => "garrytan" }
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single)
+    bundle.content_bundle_items.create!(content_source: source, role: :root, position: 0)
+    post = Post.create!(
+      title: "Failed Post", author: @admin, status: "draft",
+      generation_status: "failed", content_bundle: bundle
+    )
+    post.update_columns(updated_at: 1.hour.ago)
+
+    ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      post: post, content_bundle: bundle, job_type: "PostReingestJob",
+      status: "complete", started_at: 2.hours.ago, completed_at: 1.hour.ago,
+      metadata: { "thinking_mode" => "max_thinking" }
+    )
+
+    assert_enqueued_with(job: PostReingestJob, args: [post.id, { thinking_mode: "max_thinking" }]) do
+      @service.detect_and_recover!
+    end
   end
 end

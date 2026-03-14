@@ -33,7 +33,7 @@ class PostRegenerationJob < ApplicationJob
   include VerboseLogging
 
   queue_as :high
-  limits_concurrency to: 1, key: ->(post_id, **) { "post_regen_#{post_id}" }
+  limits_concurrency to: 1, key: ->(post_id, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   STANDARD_TIMEOUT = 10.minutes
   MAX_THINKING_TIMEOUT = 30.minutes
@@ -55,6 +55,7 @@ class PostRegenerationJob < ApplicationJob
     @skip_discovery = ActiveModel::Type::Boolean.new.cast(skip_discovery)
     timeout = @synthesis ? SYNTHESIS_TIMEOUT :
               @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
+    soft_deadline = Time.current + timeout - 30.seconds  # Cooperative check fires before hard timeout
 
     @post = Post.find(post_id)
     @bundle = @post.content_bundle
@@ -87,7 +88,8 @@ class PostRegenerationJob < ApplicationJob
         thinking_mode: @thinking_mode,
         synthesis_context: comparison,
         preserve_async_fields: @chain_next.present?,
-        skip_discovery: @skip_discovery
+        skip_discovery: @skip_discovery,
+        deadline: soft_deadline
       ).regenerate!
     end
 
@@ -102,6 +104,17 @@ class PostRegenerationJob < ApplicationJob
 
     # Auto fact-check after final regeneration (skip Part A of LFG→MEGA chain)
     enqueue_auto_fact_check! unless @chain_next == :mega
+
+  rescue PostGenerationCore::DeadlineExceeded => e
+    log "PostRegenerationJob hit cooperative deadline for Post##{@post&.id} (thinking_mode: #{@thinking_mode})"
+
+    Sentry.capture_message(
+      "PostRegenerationJob hit cooperative deadline (#{@thinking_mode})",
+      level: @thinking_mode == :max_thinking ? :error : :warning,
+      extra: { post_id: @post&.id, bundle_id: @bundle&.id, thinking_mode: @thinking_mode.to_s }
+    )
+
+    timeout_processing_run!(final_step: "timeout")
 
   rescue JobTimeout => e
     log "PostRegenerationJob timed out for Post##{@post&.id} (thinking_mode: #{@thinking_mode})"

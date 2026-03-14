@@ -15,6 +15,10 @@ class ProcessingRun < ApplicationRecord
   validates :job_id, presence: true, uniqueness: true
   validates :status, inclusion: { in: STATUSES }
 
+  # Diagnostic: log all timeout transitions with caller trace to identify
+  # the source of mystery 202-second timeouts.
+  before_save :log_timeout_transition, if: -> { status_changed? && status == "timeout" }
+
   scope :recent, ->(since = 24.hours.ago) { where("started_at > ?", since).order(started_at: :desc) }
   scope :running, -> { where(status: "running") }
   scope :failed, -> { where(status: "failed") }
@@ -229,5 +233,16 @@ class ProcessingRun < ApplicationRecord
   def calculate_duration_ms
     return nil unless started_at
     ((Time.current - started_at) * 1000).round(1)
+  end
+
+  def log_timeout_transition
+    elapsed = started_at ? ((Time.current - started_at).round(1)) : "unknown"
+    Rails.logger.warn "[ProcessingRun##{id}] status → timeout " \
+      "(elapsed: #{elapsed}s, final_step: #{final_step.inspect}, " \
+      "degraded_reason: #{degraded_reason.inspect})"
+    Sentry.capture_message("ProcessingRun timeout transition",
+      level: :info, extra: { run_id: id, elapsed_seconds: elapsed,
+        final_step: final_step, degraded_reason: degraded_reason,
+        caller_trace: caller.first(10) }) if defined?(Sentry)
   end
 end

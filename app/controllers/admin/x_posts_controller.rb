@@ -80,7 +80,7 @@ class Admin::XPostsController < Admin::BaseController
       return
     end
 
-    PostReingestJob.perform_later(post.id)
+    PostReingestJob.perform_later(post.id, thinking_mode: PostReingestJob.thinking_mode_for(post))
     redirect_back fallback_location: admin_x_posts_path, notice: "Post reingest queued for XPost ##{@x_post.id}"
   end
 

@@ -35,7 +35,7 @@ class PostReingestJob < ApplicationJob
   include VerboseLogging
 
   queue_as :high
-  limits_concurrency to: 1, key: ->(post_id, **) { "post_reingest_#{post_id}" }
+  limits_concurrency to: 1, key: ->(post_id, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   STANDARD_TIMEOUT = 10.minutes
   MAX_THINKING_TIMEOUT = 30.minutes
@@ -94,6 +94,7 @@ class PostReingestJob < ApplicationJob
 
     timeout = @synthesis ? SYNTHESIS_TIMEOUT :
               @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
+    @soft_deadline = Time.current + timeout - 30.seconds  # Cooperative check fires before hard timeout
     Timeout.timeout(timeout, JobTimeout) do
       @current_step = :process_pending
       @post.update!(generation_status: "step_1_urls")
@@ -129,6 +130,9 @@ class PostReingestJob < ApplicationJob
 
     # Auto fact-check after final reingest (skip Part A of LFG→MEGA chain)
     enqueue_auto_fact_check! unless @chain_next == :mega
+
+  rescue PostGenerationCore::DeadlineExceeded => e
+    handle_overall_timeout(e)
 
   rescue JobTimeout => e
     handle_overall_timeout(e)
@@ -229,7 +233,8 @@ class PostReingestJob < ApplicationJob
       snapshot_trigger: "reingest",
       synthesis_context: comparison,
       preserve_async_fields: @chain_next.present?,
-      skip_discovery: @skip_discovery
+      skip_discovery: @skip_discovery,
+      deadline: @soft_deadline
     ).regenerate!
     log "  Done"
   end
@@ -291,6 +296,17 @@ class PostReingestJob < ApplicationJob
       log "  Degraded regeneration failed: #{gen_error.message}"
       @post.update!(generation_status: "failed")
     end
+  end
+
+  # Infer the thinking_mode that was used for a post's most recent successful generation.
+  # Used by retry/reingest call sites to preserve quality tier (QUICK vs LFG vs MEGA).
+  def self.thinking_mode_for(post)
+    run = post.processing_runs
+      .where(status: "complete")
+      .where(job_type: %w[PostRegenerationJob PostReingestJob])
+      .order(completed_at: :desc)
+      .first
+    run&.metadata&.dig("thinking_mode") || "standard"
   end
 
   # Timing wrapper for logging

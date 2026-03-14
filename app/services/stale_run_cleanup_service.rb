@@ -20,6 +20,11 @@
 #   │       AND (no async_job_started_at OR async_job_started_at < 2h)
 #   │       └─► Reset → has content? "generated" : "failed"
 #   │
+#   ├── Phase 3b: Orphaned Posts (processing status + nil async_job = definitively stuck)
+#   │   └── generation_status IN STUCK_GENERATION_STATUSES AND async_job_type nil
+#   │       AND updated_at < 15min
+#   │       └─► Reset → has content? "generated" : "failed"
+#   │
 #   └── Phase 4: Retry failed posts
 #       └── Posts at "failed" > 30min cooldown → PostReingestJob
 #           ├ < max retries?
@@ -38,7 +43,7 @@ class StaleRunCleanupService
       .where("updated_at < ?", STALE_UPDATED_THRESHOLD.ago)
 
     results = { runs_recovered: 0, posts_reset: 0, xposts_recovered: 0,
-                 orphaned_posts_recovered: 0, posts_retried: 0 }
+                 orphaned_posts_recovered: 0, nil_async_recovered: 0, posts_retried: 0 }
 
     # Phase 1: Stale ProcessingRuns
     stale_runs.find_each do |run|
@@ -53,7 +58,11 @@ class StaleRunCleanupService
     # Phase 3: Stuck Posts in any processing status
     results[:orphaned_posts_recovered] = recover_stuck_posts!
 
-    # Phase 4: Retry failed posts (picks up newly-failed from phases 2+3)
+    # Phase 3b: Orphaned posts (processing status + nil async_job = definitively stuck)
+    # Faster recovery (15 min) for posts where the job clearly vanished.
+    results[:nil_async_recovered] = recover_nil_async_posts!
+
+    # Phase 4: Retry failed posts (picks up newly-failed from phases 2+3+3b)
     retry_results = retry_failed_posts!
     results[:posts_retried] = retry_results[:retried]
 
@@ -175,6 +184,34 @@ class StaleRunCleanupService
     count
   end
 
+  # Phase 3b: Posts with a processing generation_status BUT nil async_job_type are
+  # definitively orphaned — the job that should be running them is gone. Recover
+  # faster (15 min vs 2 hours) since no job will ever clear them.
+  ORPHAN_THRESHOLD = 15.minutes
+
+  def recover_nil_async_posts!
+    orphaned = Post.where(generation_status: Post::STUCK_GENERATION_STATUSES)
+      .where(async_job_type: nil)
+      .where("updated_at < ?", ORPHAN_THRESHOLD.ago)
+
+    count = 0
+    orphaned.find_each do |post|
+      has_content = post.structured_content.is_a?(Hash) &&
+                    post.structured_content["body"].present?
+      reset_to = has_content ? "generated" : "failed"
+
+      post.update!(generation_status: reset_to, async_job_type: nil, async_job_started_at: nil)
+
+      Sentry.capture_message(
+        "StaleRunCleanupService recovered orphaned post (nil async_job_type)",
+        level: :warning,
+        extra: { post_id: post.id, title: post.title&.truncate(80), reset_to: reset_to }
+      )
+      count += 1
+    end
+    count
+  end
+
   def retry_failed_posts!
     max_retries = AppConstants.max_retry_count
     failed_posts = Post.where(generation_status: "failed")
@@ -232,7 +269,7 @@ class StaleRunCleanupService
       async_job_type: nil,
       async_job_started_at: nil
     )
-    PostReingestJob.perform_later(post.id)
+    PostReingestJob.perform_later(post.id, thinking_mode: PostReingestJob.thinking_mode_for(post))
 
     Sentry.capture_message(
       "StaleRunCleanupService auto-retrying failed post",
@@ -272,6 +309,7 @@ class StaleRunCleanupService
     parts << "Recovered #{results[:runs_recovered]} stuck runs, reset #{results[:posts_reset]} posts" if results[:runs_recovered] > 0
     parts << "Recovered #{results[:xposts_recovered]} stuck XPosts" if results[:xposts_recovered] > 0
     parts << "Recovered #{results[:orphaned_posts_recovered]} orphaned stuck posts" if results[:orphaned_posts_recovered] > 0
+    parts << "Recovered #{results[:nil_async_recovered]} nil-async orphaned posts" if results[:nil_async_recovered] > 0
     parts << "Retried #{results[:posts_retried]} failed posts" if results[:posts_retried] > 0
     Rails.logger.warn("[StaleRunCleanup] #{parts.join('. ')}")
   end

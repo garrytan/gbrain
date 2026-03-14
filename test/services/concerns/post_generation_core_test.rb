@@ -1179,4 +1179,26 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_includes urls, "https://www.example.com/article"
     assert_includes urls, "https://example.com/other"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # check_deadline!
+  # ─────────────────────────────────────────────────────────
+
+  test "check_deadline! no-ops when deadline is nil" do
+    @harness.instance_variable_set(:@deadline, nil)
+    assert_nothing_raised { @harness.send(:check_deadline!) }
+  end
+
+  test "check_deadline! no-ops when before deadline" do
+    @harness.instance_variable_set(:@deadline, 10.minutes.from_now)
+    assert_nothing_raised { @harness.send(:check_deadline!) }
+  end
+
+  test "check_deadline! raises DeadlineExceeded when past deadline" do
+    @harness.instance_variable_set(:@deadline, 1.second.ago)
+    error = assert_raises(PostGenerationCore::DeadlineExceeded) do
+      @harness.send(:check_deadline!)
+    end
+    assert_match(/exceeded deadline by/, error.message)
+  end
 end

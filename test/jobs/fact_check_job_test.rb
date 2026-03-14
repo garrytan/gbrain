@@ -48,12 +48,12 @@ class FactCheckJobTest < ActiveJob::TestCase
   test "has concurrency limit per post" do
     job = FactCheckJob.new(@post.id)
     concurrency_key = job.concurrency_key
-    assert_match(/fact_check_\d+/, concurrency_key)
+    assert_match(/post_generation_\d+/, concurrency_key)
   end
 
   test "concurrency key lambda accepts keyword arguments" do
     job = FactCheckJob.new(@post.id, previous_status: "edited")
-    assert_match(/fact_check_#{@post.id}/, job.concurrency_key)
+    assert_match(/post_generation_#{@post.id}/, job.concurrency_key)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

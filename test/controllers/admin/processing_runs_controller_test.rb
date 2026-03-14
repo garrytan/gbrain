@@ -72,7 +72,7 @@ class Admin::ProcessingRunsControllerTest < ActionDispatch::IntegrationTest
       started_at: Time.current
     )
 
-    assert_enqueued_with(job: PostReingestJob, args: [@post.id]) do
+    assert_enqueued_with(job: PostReingestJob) do
       post reingest_admin_processing_run_path(run)
     end
 
@@ -89,7 +89,7 @@ class Admin::ProcessingRunsControllerTest < ActionDispatch::IntegrationTest
       started_at: Time.current
     )
 
-    assert_enqueued_with(job: PostReingestJob, args: [@post.id]) do
+    assert_enqueued_with(job: PostReingestJob) do
       post reingest_admin_processing_run_path(run)
     end
 

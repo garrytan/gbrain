@@ -128,7 +128,7 @@ class Admin::ProcessingRunsController < Admin::BaseController
       end
     when "PostReingestJob"
       if run.post
-        PostReingestJob.perform_later(run.post.id)
+        PostReingestJob.perform_later(run.post.id, thinking_mode: run.metadata&.dig("thinking_mode") || "standard")
         redirect_back fallback_location: admin_processing_runs_path, notice: "Re-queued PostReingestJob for Post ##{run.post_id}"
       else
         redirect_back fallback_location: admin_processing_runs_path, alert: "No Post associated with this run"
@@ -184,7 +184,7 @@ class Admin::ProcessingRunsController < Admin::BaseController
 
       when "PostReingestJob"
         if run.post
-          PostReingestJob.perform_later(run.post.id)
+          PostReingestJob.perform_later(run.post.id, thinking_mode: run.metadata&.dig("thinking_mode") || "standard")
           count += 1
         else
           skipped += 1
@@ -209,7 +209,7 @@ class Admin::ProcessingRunsController < Admin::BaseController
       return
     end
 
-    PostReingestJob.perform_later(post.id)
+    PostReingestJob.perform_later(post.id, thinking_mode: PostReingestJob.thinking_mode_for(post))
     redirect_back fallback_location: admin_processing_runs_path, notice: "Reingest queued for Post ##{post.id}"
   end
 end

@@ -14,7 +14,7 @@ class FactCheckJob < ApplicationJob
   include VerboseLogging
 
   queue_as :high
-  limits_concurrency to: 1, key: ->(post_id, **) { "fact_check_#{post_id}" }
+  limits_concurrency to: 1, key: ->(post_id, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   TIMEOUT = 15.minutes
 

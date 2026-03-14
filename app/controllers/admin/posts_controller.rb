@@ -118,7 +118,7 @@ class Admin::PostsController < Admin::BaseController
         async_job_started_at: Time.current,
         display_date: Time.current
       )
-      PostReingestJob.perform_later(post.id)
+      PostReingestJob.perform_later(post.id, thinking_mode: PostReingestJob.thinking_mode_for(post))
       count += 1
     end
 
@@ -968,8 +968,7 @@ class Admin::PostsController < Admin::BaseController
       on_stale: ->(p) {
         # Mark the stuck processing run as timed out
         stuck_run = p.processing_runs.where(status: "running").order(created_at: :desc).first
-        stuck_run&.update_columns(status: "timeout", completed_at: Time.current,
-                                  duration_ms: (Time.current - stuck_run.started_at) * 1000)
+        stuck_run&.timeout!(final_step: "admin_stale_sweep")
         # Clear async job metadata
         p.update_columns(async_job_type: nil, async_job_started_at: nil)
       })

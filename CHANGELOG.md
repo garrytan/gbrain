@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.2.1] - 2026-03-14
+
+### Fixed
+- **Unified concurrency key for post processing jobs** — PostReingestJob, PostRegenerationJob, and FactCheckJob now share the same SolidQueue concurrency key (`PostContentJob/post_generation_{id}`). Prevents race condition where different job types overwrite each other's content on the same post (e.g., Post #1101 MEGA content overwritten by standard reingest during fact-check).
+- **Preserve thinking_mode in all retry/reingest paths** — All 6 call sites that enqueue PostReingestJob now pass `thinking_mode:` inferred from the post's most recent completed processing run. Prevents quality tier downgrade (MEGA→QUICK) on retry.
+- **Cooperative deadline checks for reliable timeouts** — Added `DeadlineExceeded` exception and `check_deadline!` safe points between pipeline phases (research, briefing, write, source audit) and in the agentic research loop. Jobs now time out cleanly at safe points instead of relying on `Timeout.timeout` thread interruption, which was swallowed by inner `rescue => e` blocks.
+- **Admin stale sweep uses `timeout!` method** — `clear_stale_async_job!` in posts_controller now calls `ProcessingRun#timeout!` instead of `update_columns`, setting `final_step` and `degraded_reason` properly.
+
+### Added
+- **Faster orphan recovery (Phase 3b)** — StaleRunCleanupService now recovers posts stuck in processing status with nil `async_job_type` after 15 minutes (vs 2 hours for Phase 3). These are definitively orphaned — no job will ever clear them.
+- **ProcessingRun timeout diagnostics** — `before_save` callback logs all timeout transitions with caller trace to Sentry, helping identify the source of mystery 202-second timeouts.
+- `PostReingestJob.thinking_mode_for(post)` class method — Infers thinking_mode from latest completed processing run.
+
 ## [1.24.2.0] - 2026-03-14
 
 ### Fixed

@@ -53,14 +53,14 @@ class PostRegenerationJobTest < ActiveJob::TestCase
   test "has concurrency limit per post" do
     job = PostRegenerationJob.new(@post.id)
     concurrency_key = job.concurrency_key
-    assert_match(/post_regen_\d+/, concurrency_key)
+    assert_match(/post_generation_\d+/, concurrency_key)
   end
 
   test "concurrency key lambda accepts keyword arguments" do
     # SolidQueue splats all serialized args into the lambda — keyword args
     # become a trailing hash. The lambda must accept ** to avoid arity errors.
     job = PostRegenerationJob.new(@post.id, thinking_mode: "max_thinking")
-    assert_match(/post_regen_#{@post.id}/, job.concurrency_key)
+    assert_match(/post_generation_#{@post.id}/, job.concurrency_key)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -221,6 +221,25 @@ class PostRegenerationJobTest < ActiveJob::TestCase
     PostRegenerationService.any_instance.stubs(:regenerate!).raises(PostRegenerationJob::JobTimeout, "execution expired")
 
     # Should NOT re-raise (timeout is handled, not retried)
+    PostRegenerationJob.perform_now(@post.id)
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
+
+    run = ProcessingRun.where(post: @post).last
+    assert_equal "timeout", run.status
+    assert_equal "timeout", run.final_step
+  end
+
+  test "cooperative deadline exceeded triggers timeout handling" do
+    PostRegenerationService.any_instance.unstub(:regenerate!)
+    PostRegenerationService.any_instance.stubs(:regenerate!).raises(
+      PostGenerationCore::DeadlineExceeded, "exceeded deadline by 5.0s"
+    )
+
+    # Should NOT re-raise (deadline is handled like timeout)
     PostRegenerationJob.perform_now(@post.id)
 
     @post.reload
