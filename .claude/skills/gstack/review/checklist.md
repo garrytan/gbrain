@@ -37,6 +37,11 @@ Be terse. For each issue: one line describing the problem, one line with the fix
 - TOCTOU races: check-then-set patterns that should be atomic `WHERE` + `update_all`
 - `update_column`/`update_columns` bypassing validations on fields that have or should have constraints
 - N+1 queries: `.includes()` missing for associations used in loops/views (especially avatar, attachments)
+- New columns missing basics: `null: false` on required fields, `foreign_key: true` on references, `index: true` on columns used in queries/scopes, `default:` on status/counter columns
+
+#### Concurrency & Threading
+- `Thread.new` in application code (jobs, services, controllers) — use sequential calls, separate jobs, or `ActiveJob::Continuable` steps instead
+- Unbounded `rescue RecordNotUnique; retry` loops without an attempt counter
 
 #### Race Conditions & Concurrency
 - Read-check-write without uniqueness constraint or `rescue RecordNotUnique; retry` (e.g., `where(hash:).first` then `save!` without handling concurrent insert)

@@ -23,6 +23,46 @@ Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task inste
 4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
 5. **Is every service method called by this rake task covered by a test that verifies the correct method signature (constructor kwargs vs method kwargs)?** -> If no, **write that test before shipping**
 
+## No Threads in Application Code (CRITICAL)
+
+**NEVER use `Thread.new` in jobs, services, or controllers.** Ruby threads in app code fight the queue adapter's managed concurrency (Solid Queue), create zombie writes when killed mid-operation, and are nearly impossible to test correctly.
+
+**Instead:**
+- **Sequential calls** — if one API call takes <1s, just make it sequential
+- **Separate jobs** — if you need true parallelism, enqueue separate jobs
+- **`ActiveJob::Continuable`** (Rails 8.1) — for multi-step jobs with free restartability
+
+This burned us: `Thread.new` + `Timeout.timeout` + `Thread#kill` in enrichment jobs caused 3 separate review iterations due to zombie thread writes.
+
+## Multi-Step Jobs: Use ActiveJob::Continuable (Rails 8.1)
+
+For jobs that iterate over a collection or run multiple stages, use `ActiveJob::Continuable` instead of custom progress tracking:
+
+```ruby
+class MyPipelineJob < ApplicationJob
+  include ActiveJob::Continuable
+
+  def perform(run_id)
+    @run = MyRun.find(run_id)
+
+    step(:stage_one) do |step|
+      @run.items.find_each(start: step.cursor) do |item|
+        process(item)
+        step.advance! from: item.id  # checkpoint — resumes here on restart
+      end
+    end
+
+    step(:stage_two) do
+      finalize!
+    end
+  end
+end
+```
+
+If the app restarts mid-job, it re-enqueues and picks up from the last `advance!`. No custom state tracking, no threads, no timeouts.
+
+Docs: https://edgeapi.rubyonrails.org/classes/ActiveJob/Continuation.html
+
 ## Principles
 
 **Interruptible, Re-runnable, Observable**

@@ -261,6 +261,16 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 - **Calculate time estimates** - Before batch jobs, estimate total time so Garry can decide if worth it
 
 ### Code Preferences
+
+**Ruby style: classes encapsulate state, compose via dependency injection.** POODR is the style guide. Code should work in web apps, CLI tools, rake tasks, and other contexts.
+
+- **Classes encapsulate state** — a class exists to hold configuration, collaborators, or runtime data. If it has zero state (`class << self` with only class methods), make it a module instead.
+- **Compose classes** — pass collaborators in the constructor. `MyService.new(logger:, client:)` not `SomeService.new` hardcoded inside methods. This makes classes testable and reusable in different contexts.
+- **Singletons are fine when simple** — an instance assigned to a class variable (`self.instance = new(...)`) or a module with `extend self` are both OK. Avoid elaborate singleton patterns or global mutable state.
+- **≤4 parameters** — beyond that, use a parameter object or break the method into smaller pieces
+- **Polymorphism over case statements** — if 3+ methods switch on the same type symbol, put the behavior on the objects themselves
+- **Concerns for shared model behavior** — e.g., `MultiSourceEnrichable` for the "backfill blanks + merge data_sources" pattern shared across models
+- **No threads in application code** — use sequential calls, separate jobs, or `ActiveJob::Continuable` (Rails 8.1). See [docs/BATCH_PROCESSING.md](docs/BATCH_PROCESSING.md).
 - **Staged pipelines** - Break imports into stages (filter -> import -> enrich -> crawl -> bundle) that run independently
 - **Standalone tasks** - Each stage has own rake task for re-running without repeating earlier stages
 - **Progress persistence** - Write progress to JSON so crashed jobs can report what completed

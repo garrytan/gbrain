@@ -18,3 +18,15 @@ When storing collections of IDs, choose based on the data's purpose:
 - Answers: "what happened then?"
 
 **Rule of thumb:** If the data answers "what's true now?" use a join table. If it answers "what happened then?" use an array.
+
+## Schema Constraints
+
+Use what the Rails migration DSL gives you — no custom SQL:
+
+- **`null: false`** on columns that should always have a value (status columns, foreign keys, names)
+- **`foreign_key: true`** on all `belongs_to` references
+- **`index: true`** on columns you query/filter by (status columns used in scopes, foreign keys)
+- **`default:`** for columns with a sensible initial value (e.g., `status` columns, counters, empty JSONB `{}`)
+- **`dependent: :destroy`** (or `foreign_key: { on_delete: :cascade }`) when child records should be deleted with the parent — use when you're damn sure the associated data is meaningless without the parent record
+
+Don't over-constrain. Rails validations handle most business rules fine. DB constraints are for preventing data that would be hard to detect or recover from.
