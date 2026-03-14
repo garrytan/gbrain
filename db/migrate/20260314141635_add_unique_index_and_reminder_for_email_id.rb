@@ -1,13 +1,14 @@
 class AddUniqueIndexAndReminderForEmailId < ActiveRecord::Migration[8.1]
   def change
     # Clean up pre-existing duplicate active drafts before adding the unique index.
-    # Keeps the newest draft per reply_id, marks older duplicates as "skipped".
+    # Keeps the newest draft per reply_id, NULLs out in_response_to_reply_id on older dupes
+    # so they fall outside the partial index scope (which requires IS NOT NULL).
     # Production had 1 duplicate (reply_id=381, two generated drafts 12s apart).
     reversible do |dir|
       dir.up do
         execute <<~SQL
           UPDATE user_emails
-          SET status = 'skipped'
+          SET in_response_to_reply_id = NULL, status = 'skipped'
           WHERE id IN (
             SELECT id FROM (
               SELECT id,
