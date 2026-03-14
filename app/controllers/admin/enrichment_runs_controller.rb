@@ -7,6 +7,11 @@ class Admin::EnrichmentRunsController < Admin::BaseController
   end
 
   def create
+    if @election.enrichment_runs.where(status: %w[pending generating]).exists?
+      flash[:alert] = "An enrichment run is already in progress."
+      redirect_to admin_election_path(@election) and return
+    end
+
     candidacies = @election.candidacies.joins(:race)
       .where(races: { verified: true })
       .includes(:person)

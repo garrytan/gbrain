@@ -69,6 +69,7 @@ class EnrichmentRunJob < ApplicationJob
       EnrichmentRun.increment_counter(:generated_count, @run.id)
     end
   rescue Timeout::Error, StandardError => e
+    vs_thread&.kill
     candidacy.update_columns(bio_status: "failed")
     EnrichmentRun.increment_counter(:skipped_count, @run.id)
     Rails.logger.warn("[EnrichmentRunJob] Failed to enrich #{candidacy.person.name}: #{e.class}: #{e.message}")

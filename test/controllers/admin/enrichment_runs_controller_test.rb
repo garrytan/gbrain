@@ -8,6 +8,9 @@ class Admin::EnrichmentRunsControllerTest < ActionDispatch::IntegrationTest
     @election = elections(:november_2024)
     sign_in_as @admin
 
+    # Clear any active enrichment runs so the double-create guard doesn't block
+    @election.enrichment_runs.where(status: %w[pending generating]).update_all(status: "failed")
+
     # Clear bios so candidates are unenriched
     @election.candidacies.joins(:race).where(races: { verified: true }).each do |c|
       c.update_columns(bio: nil, bio_status: nil)
