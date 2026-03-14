@@ -8,6 +8,9 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
     @non_admin = users(:verified_user)
     sign_in_as @admin
     @election = elections(:november_2024)
+
+    # Clear active enrichment runs so the concurrent-run guard doesn't block
+    @election.enrichment_runs.where(status: %w[pending generating]).update_all(status: "failed")
   end
 
   # ── Access control ──

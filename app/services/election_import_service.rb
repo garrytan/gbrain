@@ -249,10 +249,14 @@ class ElectionImportService
       inferred_dt = district_type || infer_district_type(title)
       needs_classification = (inferred_dt == "citywide" && title.match?(/district|ward|seat/i))
 
-      Office.find_or_create_by!(title: title, jurisdiction: jurisdiction) do |o|
-        o.level = infer_office_level(jurisdiction.code)
-        o.district_type = inferred_dt
-        o.needs_classification = needs_classification
+      begin
+        Office.find_or_create_by!(title: title, jurisdiction: jurisdiction) do |o|
+          o.level = infer_office_level(jurisdiction.code)
+          o.district_type = inferred_dt
+          o.needs_classification = needs_classification
+        end
+      rescue ActiveRecord::RecordNotUnique
+        retry
       end
     end
 

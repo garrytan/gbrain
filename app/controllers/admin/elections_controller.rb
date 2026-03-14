@@ -28,6 +28,19 @@ class Admin::ElectionsController < Admin::BaseController
 
   def generate_all_bios
     @election = Election.find(params[:id])
+
+    # Auto-fail stale runs stuck in generating for >2 hours (process kill / OOM)
+    @election.enrichment_runs
+      .where(status: %w[pending generating])
+      .where("generation_started_at < ?", 2.hours.ago)
+      .update_all(status: "failed")
+
+    if @election.enrichment_runs.where(status: %w[pending generating]).exists? ||
+       @election.enrichment_status == "generating"
+      flash[:alert] = "An enrichment job is already in progress."
+      redirect_to admin_election_path(@election) and return
+    end
+
     missing_count = @election.candidacies.joins(:race).where(races: { verified: true })
       .includes(:person).select { |c| c.bio.blank? }.size
 
