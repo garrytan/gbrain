@@ -272,7 +272,7 @@ class ElectionDiscoveryService
   def scrape_ballotpedia_sources(stage_stats)
     # Scrape newly discovered (never checked) + due-for-recheck sources
     sources = DiscoverySource.where(source_type: "ballotpedia").active
-      .where("last_checked_at IS NULL OR last_checked_at < ?", 3.days.ago)
+      .where("last_checked_at IS NULL OR last_checked_at < ?", DiscoverySource::RECHECK_INTERVAL.ago)
     log "[Stage 2] Scraping #{sources.count} Ballotpedia sources"
 
     scraper = BallotpediaScraperService.new(verbose: verbose_logging)
@@ -443,8 +443,8 @@ class ElectionDiscoveryService
       else
         # No date available — fall back to general election
         general = Date.new(year, 11, 3)
-        election = Election.find_by(date: general)
-        election || Election.where("EXTRACT(YEAR FROM date) = ?", year).order(date: :asc).first
+        election = Election.find_by(date: general) ||
+                   Election.where("EXTRACT(YEAR FROM date) = ?", year).order(date: :asc).first
         election || ElectionImportService.import_election(
           jurisdiction_code: "ca", year: year, month: 11, day: 3,
           name: "#{year} General Election"

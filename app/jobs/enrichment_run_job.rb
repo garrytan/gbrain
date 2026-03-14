@@ -51,8 +51,10 @@ class EnrichmentRunJob < ApplicationJob
       service.enrich_person(candidacy.person, candidacy: candidacy, force: true)
     end
 
-    if result[:status] == :enriched
-      reject_if_low_quality!(candidacy, :bio)
+    if result[:status] == :enriched && reject_if_low_quality!(candidacy, :bio)
+      candidacy.update_columns(bio_status: "failed")
+      EnrichmentRun.increment_counter(:skipped_count, @run.id)
+      return
     end
 
     case result[:status]
@@ -97,11 +99,14 @@ class EnrichmentRunJob < ApplicationJob
 
   def reject_if_low_quality!(record, field)
     value = record.send(field)
-    return unless value.present?
+    return false unless value.present?
 
     if value.length < 50 || REFUSAL_PATTERNS.any? { |p| value.include?(p) }
       record.update!(field => nil)
       Rails.logger.warn("[EnrichmentRunJob] Rejected low-quality #{field} for #{record}: #{value.truncate(100)}")
+      true
+    else
+      false
     end
   end
 end
