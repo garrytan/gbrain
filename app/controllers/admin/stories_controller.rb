@@ -38,12 +38,10 @@ class Admin::StoriesController < Admin::BaseController
       .where("worthiness_score >= 80")
       .where("created_at > ?", 3.days.ago)
       .distinct.pluck(:story_id).to_set
-    ever_scanned_ids = NewsScan.complete.where(story_id: story_ids)
-      .distinct.pluck(:story_id).to_set
-    scanned_recently_ids = NewsScan.complete.where(story_id: story_ids)
-      .where("completed_at > ?", 7.days.ago)
-      .distinct.pluck(:story_id).to_set
-    @stale_story_ids = ever_scanned_ids - scanned_recently_ids
+    @stale_story_ids = NewsScan.complete.where(story_id: story_ids)
+      .group(:story_id)
+      .having("MAX(completed_at) < ?", 7.days.ago)
+      .pluck(:story_id).to_set
   end
 
   def show
@@ -279,11 +277,10 @@ class Admin::StoriesController < Admin::BaseController
   end
 
   def create_post_from_cluster
-    # Look up from story-targeted clusters OR channel-fallback clusters visible on this story
-    cluster = NewsScanCluster
-      .where(id: params[:cluster_id])
-      .where("story_id = ? OR channel_id IN (?)", @story.id, @story.channel_ids.presence || [0])
-      .first!
+    cluster = NewsScanCluster.find(params[:cluster_id])
+    unless cluster.story_id == @story.id || @story.channel_ids.include?(cluster.channel_id)
+      raise ActiveRecord::RecordNotFound
+    end
 
     # Build prompt from cluster evidence
     urls = Array(cluster.evidence_preview).filter_map { |e| e["url"] || e[:url] }

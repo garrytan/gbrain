@@ -299,6 +299,87 @@ class NewsScanServiceTest < ActiveSupport::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════
+  # supplement_with_captain (extracted helper)
+  # ═══════════════════════════════════════════════════════════════
+
+  test "supplement_with_captain appends Captain articles to array" do
+    stub_exa_empty
+    stub_llm_empty
+    stub_captain_available(results: [
+      { url: "https://washingtonpost.com/captain-article", title: "Captain Article", date: "2026-03-12", snippet: "Captain snippet" }
+    ])
+
+    scan = NewsScan.create!
+    articles = []
+
+    captain_added = @service.send(:supplement_with_captain,
+      scan: scan, query: "housing", articles: articles,
+      caller_context: "test_context",
+      article_attrs: { channel: @housing }
+    )
+
+    assert_equal 1, captain_added
+    assert_equal 1, articles.length
+    assert_equal "Captain Article", articles.first.title
+    assert_equal @housing, articles.first.channel
+  end
+
+  test "supplement_with_captain returns 0 when Captain unavailable" do
+    # CaptainService.available? is already stubbed false by test_helper
+    scan = NewsScan.create!
+    articles = []
+
+    captain_added = @service.send(:supplement_with_captain,
+      scan: scan, query: "housing", articles: articles,
+      caller_context: "test_context",
+      article_attrs: { channel: @housing }
+    )
+
+    assert_equal 0, captain_added
+    assert_empty articles
+  end
+
+  test "supplement_with_captain rescues CaptainService::Error and returns 0" do
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:within_daily_limit?).returns(true)
+    CaptainQueryOptimizer.stubs(:optimize_with_llm).returns("optimized")
+    CaptainService.stubs(:search_all).raises(CaptainService::Error.new("Service down"))
+
+    scan = NewsScan.create!
+    articles = []
+
+    captain_added = @service.send(:supplement_with_captain,
+      scan: scan, query: "housing", articles: articles,
+      caller_context: "test_context",
+      article_attrs: { channel: @housing }
+    )
+
+    assert_equal 0, captain_added
+    assert_empty articles
+  end
+
+  test "supplement_with_captain skips duplicate URLs already in articles" do
+    stub_captain_available(results: [
+      { url: "https://example.com/existing", title: "Dupe", date: "2026-03-12", snippet: "S" },
+      { url: "https://example.com/new-captain", title: "New", date: "2026-03-12", snippet: "S" }
+    ])
+
+    scan = NewsScan.create!
+    existing = scan.news_scan_articles.create!(channel: @housing, url: "https://example.com/existing", title: "Already Here")
+    articles = [existing]
+
+    captain_added = @service.send(:supplement_with_captain,
+      scan: scan, query: "housing", articles: articles,
+      caller_context: "test_context",
+      article_attrs: { channel: @housing }
+    )
+
+    assert_equal 1, captain_added
+    assert_equal 2, articles.length
+    assert_equal "New", articles.last.title
+  end
+
+  # ═══════════════════════════════════════════════════════════════
   # EXA_DELAY
   # ═══════════════════════════════════════════════════════════════
 
@@ -335,5 +416,12 @@ class NewsScanServiceTest < ActiveSupport::TestCase
       stop_reason: "end_turn",
       metadata: {}
     })
+  end
+
+  def stub_captain_available(results: [])
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:within_daily_limit?).returns(true)
+    CaptainQueryOptimizer.stubs(:optimize_with_llm).returns("optimized query")
+    CaptainService.stubs(:search_all).returns({ results: results, errors: [] })
   end
 end

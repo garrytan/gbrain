@@ -535,6 +535,57 @@ class Admin::StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to edit_admin_post_path(new_post)
   end
 
+  test "create_post_from_cluster works for channel-fallback cluster" do
+    channel = channels(:housing)
+    @story.story_channels.create!(channel: channel) unless @story.channels.include?(channel)
+
+    scan = NewsScan.create!(status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    cluster = scan.news_scan_clusters.create!(
+      channel: channel,
+      headline: "Channel Cluster",
+      worthiness_score: 80,
+      article_ids: [],
+      evidence_preview: [{ "url" => "https://example.com/ch1" }]
+    )
+
+    assert_difference "Post.count", 1 do
+      post create_post_from_cluster_admin_story_path(@story), params: { cluster_id: cluster.id }
+    end
+
+    assert_redirected_to edit_admin_post_path(Post.last)
+  end
+
+  test "create_post_from_cluster rejects cluster belonging to different story" do
+    other_story = Story.create!(title: "Other Story", status: "published")
+    scan = NewsScan.create!(story: other_story, status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    cluster = scan.news_scan_clusters.create!(
+      story: other_story,
+      headline: "Unauthorized Cluster",
+      worthiness_score: 90,
+      article_ids: []
+    )
+
+    post create_post_from_cluster_admin_story_path(@story), params: { cluster_id: cluster.id }
+    assert_redirected_to admin_story_path(@story)
+    assert_match "Cluster not found", flash[:alert]
+  end
+
+  test "create_post_from_cluster works when story has no channels but cluster matches story_id" do
+    channelless_story = Story.create!(title: "No Channels", status: "published")
+    scan = NewsScan.create!(story: channelless_story, status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    cluster = scan.news_scan_clusters.create!(
+      story: channelless_story,
+      headline: "Story Only Cluster",
+      worthiness_score: 85,
+      article_ids: [],
+      evidence_preview: [{ "url" => "https://example.com/s1" }]
+    )
+
+    assert_difference "Post.count", 1 do
+      post create_post_from_cluster_admin_story_path(channelless_story), params: { cluster_id: cluster.id }
+    end
+  end
+
   test "create_post_from_cluster redirects with alert when cluster not found" do
     post create_post_from_cluster_admin_story_path(@story), params: { cluster_id: 999_999 }
     assert_redirected_to admin_story_path(@story)

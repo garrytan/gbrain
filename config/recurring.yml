@@ -147,12 +147,12 @@ production:
     queue: low
     schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
 
-  # Story-targeted news scan - 8am PT (after story clustering at 7am)
+  # Story-targeted news scan - 9am PT (after story clustering at 7am, staggered from channel scan at 6am)
   # Searches Exa per story title for top 5 active stories, clusters by story relevance.
   story_news_scan_daily:
     class: StoryNewsScanJob
     queue: low
-    schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
+    schedule: "0 17 * * *"  # 9am PT = 17:00 UTC
 
   # Story Finder daily news scan - 6am PT
   # Searches Exa per channel, clusters with Sonnet, scores story pitches.

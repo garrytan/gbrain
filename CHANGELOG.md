@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.2.0] - 2026-03-14
+
+### Fixed
+- **Cron collision** — Staggered StoryNewsScanJob from 8am PT to 9am PT, resolving schedule collision with CronHealthReportJob and giving the channel scan a 3-hour buffer.
+- **`[0]` authorization hack** — Replaced SQL `channel_id IN ([0])` fallback in `create_post_from_cluster` with explicit find-then-validate pattern. Cleaner authorization, same behavior.
+- **Stale badge query efficiency** — Combined two separate queries + Ruby set subtraction into a single `GROUP BY / HAVING MAX()` query for the admin stories index stale badges.
+
+### Changed
+- **Captain supplement DRY** — Extracted `supplement_with_captain` helper from duplicated ~33-line blocks in `search_channel` and `search_story`. Fixed pre-existing bug: `channel.slug` → `channel.name` (Channel has no `slug` column).
+
 ## [1.24.1.0] - 2026-03-14
 
 ### Added
