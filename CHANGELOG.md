@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.21.2.0] - 2026-03-13
+
+### Added
+- **Multi-tenancy master plan** — 4-phase plan for outlets, newsroom model, feature gates, and system admin
+- **Dev toolbar outlet switcher** — Phase 1 plan addition for switching outlets in development
+
+### Changed
+- **Vendored gstack updated to v0.3.2** — Project-local state, diff-aware QA, Greptile integration, cookie picker improvements
+- **Gitignore `.gstack/` runtime state directory**
+
 ## [1.21.1.1] - 2026-03-13
 
 ### Fixed
