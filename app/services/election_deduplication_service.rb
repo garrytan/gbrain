@@ -186,10 +186,25 @@ class ElectionDeduplicationService
   end
 
   def deterministic_match?(group, entity_type)
-    # For deterministic grouping, all items already share the same normalized key
-    # (that's how they were grouped). So if there are 2+ items in a group,
-    # they're deterministic matches by definition.
-    true
+    keys = group.map { |record| dedup_key(record, entity_type) }.uniq
+    keys.size == 1
+  end
+
+  def dedup_key(record, entity_type)
+    case entity_type
+    when :race
+      office_title = record.office&.title || record.name
+      normalized = DiscoveryNormalizer.normalize_office_title(office_title)
+      norm_title = normalized[:office_title]&.downcase&.strip || office_title.downcase.strip
+      district = normalized[:district_number] || record.district_number
+      [norm_title, district]
+    when :measure
+      normalized = DiscoveryNormalizer.normalize_measure_id(record.identifier) || record.identifier
+      normalized.downcase.strip
+    when :person
+      normalized = DiscoveryNormalizer.normalize_candidate_name(record.name)
+      normalized[:normalized_name]&.downcase&.strip || record.name.downcase.strip
+    end
   end
 
   def pick_canonical(group, entity_type)

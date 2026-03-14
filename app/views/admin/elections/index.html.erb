@@ -52,7 +52,7 @@
 
   <%# ── Automated Jobs Status ── %>
   <div style="background: var(--fog-light, #F5F3F0); border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 6px; padding: 14px 16px; margin-bottom: 16px; font-size: 13px;">
-    <div style="font-weight: 600; color: var(--earth-dark, #2F2C27); margin-bottom: 8px;">Automated Jobs (every 3 days)</div>
+    <div style="font-weight: 600; color: var(--earth-dark, #2F2C27); margin-bottom: 8px;">Automated Jobs (every <%= DiscoverySource::RECHECK_INTERVAL.in_days.to_i %> days)</div>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
       <div>
         <span style="font-weight: 500; color: var(--earth-dark, #2F2C27);">Election Discovery</span>

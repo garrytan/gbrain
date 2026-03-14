@@ -72,11 +72,15 @@ class ElectionImportService
     # Import a person and their candidacy.
     # data_sources: hash merged into person.data_sources for provenance tracking.
     def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {}, ballotpedia_url: nil, vote_smart_id: nil, data_sources: {})
-      person = Person.find_or_create_by!(name: name) do |p|
-        p.party = party
-        p.ballotpedia_url = ballotpedia_url
-        p.vote_smart_id = vote_smart_id
-        p.data_sources = data_sources
+      person = begin
+        Person.find_or_create_by!(name: name) do |p|
+          p.party = party
+          p.ballotpedia_url = ballotpedia_url
+          p.vote_smart_id = vote_smart_id
+          p.data_sources = data_sources
+        end
+      rescue ActiveRecord::RecordNotUnique
+        retry
       end
 
       # Update existing person fields

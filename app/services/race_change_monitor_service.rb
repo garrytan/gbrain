@@ -237,6 +237,8 @@ class RaceChangeMonitorService
     candidacy = nil
     person = nil
 
+    return nil if change["person_name"].blank?
+
     if change["change_type"] == "withdrawal"
       candidacy = race.candidacies.active.includes(:person).detect { |c|
         names_match?(c.person.name, change["person_name"])

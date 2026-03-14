@@ -122,7 +122,7 @@ class OcdIdBuilder
 
     case scope_key
     when "state_exec"
-      state = scope_value&.downcase
+      state = scope_value.present? ? normalize_state_code(scope_value) : nil
       state ? "#{PREFIX}/state:#{state}" : nil
     when "local_exec"
       place = scope_value&.downcase&.gsub(/\s+/, "_")

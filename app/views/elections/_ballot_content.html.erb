@@ -12,13 +12,6 @@
   races_by_level = races.group_by { |r| r.office&.level || "other" }
 %>
 
-<style>
-  .race-collapse summary { list-style: none; cursor: pointer; }
-  .race-collapse summary::-webkit-details-marker { display: none; }
-  .race-collapse summary::marker { display: none; }
-  .race-collapse .chevron { transition: transform 0.15s ease; }
-  .race-collapse[open] .chevron { transform: rotate(90deg); }
-</style>
 
 <% if location.present? %>
   <p class="text-sm text-hills mb-6">

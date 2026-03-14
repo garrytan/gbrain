@@ -1,4 +1,6 @@
 class DiscoverySource < ApplicationRecord
+  RECHECK_INTERVAL = 3.days
+
   SOURCE_TYPES = %w[ballotpedia vote_smart sf_soda ca_sos].freeze
   STATUSES = %w[active inactive error].freeze
 
@@ -7,7 +9,7 @@ class DiscoverySource < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
 
   scope :active, -> { where(status: "active") }
-  scope :due_for_check, -> { where("last_checked_at IS NULL OR last_checked_at < ?", 3.days.ago) }
+  scope :due_for_check, -> { where("last_checked_at IS NULL OR last_checked_at < ?", RECHECK_INTERVAL.ago) }
 
   def checked!(metadata_updates = {})
     update!(
