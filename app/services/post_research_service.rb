@@ -495,6 +495,24 @@ class PostResearchService
 
       **IMPORTANT:** The goal is to avoid showing the same content twice in the post.
 
+      **EDITORIAL EMBED RULES (beyond media duplication):**
+
+      1. **Quote tweets with long quoted content → prefer compact.**
+         When a quote tweet's quoted content is much longer than the wrapper (quoted_chars > 500),
+         expanding it dumps a wall of tangential text into the article. Use compact UNLESS
+         the quoted content IS the central evidence for that section.
+         - Ask: "Is the quoted tweet's full text essential to the reader's understanding here?"
+         - If the wrapper tweet (Garry's commentary) is the point → compact
+         - If the quoted tweet contains data/argument the article depends on → expanded
+
+      2. **Final section / closing → prefer compact for remaining embeds.**
+         The article should BUILD TO A CRESCENDO that ends with powerful prose, not a tweet dump.
+         Use compact in the last section unless the tweet IS the climactic evidence.
+
+      3. **Relevance test → expand central evidence, compact tangential support.**
+         "Would removing this tweet's full text hurt the reader's understanding?"
+         YES → expanded. NO → compact.
+
       ## Featured Image Captions
 
       ALWAYS write a `featured_media_caption` for the featured image. Captions serve two purposes:
@@ -708,8 +726,9 @@ class PostResearchService
   def format_tweet_json(source)
     return nil unless source
     metrics = source.metadata&.dig("public_metrics") || {}
+    is_quote = source.metadata&.dig("referenced_tweets")&.any? { |rt| rt["type"] == "quoted" }
 
-    {
+    data = {
       author_username: source.metadata&.dig("author_username"),
       author_name: source.metadata&.dig("author_name"),
       text: source.raw_content,
@@ -718,9 +737,26 @@ class PostResearchService
       likes: metrics["like_count"],
       retweets: metrics["retweet_count"],
       replies: metrics["reply_count"],
-      is_quote_tweet: source.metadata&.dig("referenced_tweets")&.any? { |rt| rt["type"] == "quoted" },
+      is_quote_tweet: is_quote,
       is_repost: source.metadata&.dig("referenced_tweets")&.any? { |rt| rt["type"] == "retweeted" }
-    }.compact
+    }
+
+    # Surface quoted content length for quote tweets (helps LLM decide expand vs compact)
+    if is_quote
+      full_text = source.raw_content.to_s
+      quoted_match = full_text.match(TweetEmbedRenderer::QUOTE_TWEET_PATTERN)
+      if quoted_match
+        quoted_content = quoted_match[2].strip
+        main_text_only = full_text.sub(TweetEmbedRenderer::QUOTE_TWEET_PATTERN, "").strip
+        main_text_only = main_text_only.gsub(%r{https?://t\.co/\S+}, "").strip
+        data[:own_text_chars] = main_text_only.length
+        data[:quoted_username] = quoted_match[1]
+        data[:quoted_chars] = quoted_content.length
+        data[:total_rendered_chars] = main_text_only.length + quoted_content.length
+      end
+    end
+
+    data.compact
   end
 
   def format_linked_articles_json(linked_items)
@@ -1372,7 +1408,7 @@ class PostResearchService
                     mode: {
                       type: "string",
                       enum: ["expanded", "compact"],
-                      description: "Display mode: 'expanded' shows media cards (default), 'compact' hides media cards (use when tweet's media duplicates featured image or another embed)"
+                      description: "Display mode: 'expanded' shows full tweet with media (default), 'compact' hides media and truncates quoted tweets. Use compact when: (1) media duplicates featured/other embed, (2) quote tweet has long quoted content tangential to the section, (3) tweet is in closing section and prose should carry the crescendo, (4) tweet is supporting rather than central evidence"
                     },
                     rationale: {
                       type: "string",

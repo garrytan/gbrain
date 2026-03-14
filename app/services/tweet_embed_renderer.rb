@@ -102,7 +102,17 @@ class TweetEmbedRenderer
         tweet_data[:preloaded_quoted_ids] = preloaded_quoted_ids if preloaded_quoted_ids
       end
 
-      if tweet_data && tweet_data[:text].to_s.length > TWEET_TRUNCATION_THRESHOLD
+      # For expanded tweets with multiple media (photos/videos), prefer native
+      # Twitter widget — it handles carousels, video, and grids better than our
+      # custom card. Skip this for compact mode (which intentionally hides media).
+      if tweet_data && !compact && has_multiple_media?(tweet_data)
+        render_with_fallback_content(tweet_data, escaped_url, data_attrs)
+      elsif tweet_data && compact && is_quote_tweet?(tweet_data)
+        # Compact quote tweets → custom card with truncated quoted content.
+        # Native widget's data-cards="hidden" only hides media, not quoted text,
+        # so we route through our custom card where we can truncate.
+        render_full_blockquote(tweet_data, url, compact: true)
+      elsif tweet_data && tweet_data[:text].to_s.length > TWEET_TRUNCATION_THRESHOLD
         # Tier 2 or 3: render as X-style card (not Twitter widget)
         render_full_blockquote(tweet_data, url)
       elsif tweet_data
@@ -116,9 +126,9 @@ class TweetEmbedRenderer
 
     # Render tweet content as an X-style card. Used by both render_full_blockquote
     # (automatic for long tweets) and TweetBlockquoteRenderer (editorial excerpts).
-    def render_tweet_aside(text, tweet_data, url, truncated: false)
+    def render_tweet_aside(text, tweet_data, url, truncated: false, compact: false)
       # Split text into main body and optional quote tweet
-      main_text, quote_html = extract_quote_tweet(text.to_s, tweet_data: tweet_data)
+      main_text, quote_html = extract_quote_tweet(text.to_s, tweet_data: tweet_data, compact: compact)
 
       # Unwrap empty quote tweets: if the wrapper text is just a t.co URL or blank,
       # re-render the inner quoted tweet as a full card (the wrapper adds no value).
@@ -265,6 +275,12 @@ class TweetEmbedRenderer
       raw.sub(/^RT @\w+:\s*/, "").strip
     end
 
+    # Check if a tweet is a quote tweet (has a "quoted" referenced tweet)
+    def is_quote_tweet?(tweet_data)
+      refs = tweet_data[:referenced_tweets] || []
+      refs.any? { |r| r["type"] == "quoted" }
+    end
+
     # Render a static fallback card for deleted/unavailable tweets
     def render_fallback_card(tweet_data, url)
       text = ERB::Util.html_escape(tweet_data[:text] || "Tweet unavailable")
@@ -301,6 +317,40 @@ class TweetEmbedRenderer
     end
 
     private
+
+    # Check if a tweet (or its quoted tweet) has multiple media items.
+    # Used to decide whether to prefer native Twitter widget over custom card.
+    def has_multiple_media?(tweet_data)
+      # Check own media
+      media = tweet_data[:preloaded_media]
+      if media.nil? && tweet_data[:content_source_id]
+        media = ContentMedia.where(content_source_id: tweet_data[:content_source_id]).to_a rescue []
+      end
+      media ||= []
+      non_thumbnail = media.reject { |m| m.metadata&.dig("source") == "video_thumbnail" }
+      return true if non_thumbnail.length > 1
+
+      # Check quoted tweet media
+      refs = tweet_data[:referenced_tweets] || []
+      quoted_ref = refs.find { |r| r["type"] == "quoted" }
+      if quoted_ref
+        quoted_id = quoted_ref["id"]
+        preloaded_quoted = tweet_data[:preloaded_quoted_sources]
+        preloaded_media_by_source = tweet_data[:preloaded_media_by_source]
+
+        quoted_cs = preloaded_quoted&.dig(quoted_id)
+        quoted_cs ||= ContentSource.where("metadata->>'tweet_id' = ?", quoted_id).first unless preloaded_quoted
+
+        if quoted_cs
+          quoted_media = preloaded_media_by_source&.dig(quoted_cs.id)
+          quoted_media ||= ContentMedia.where(content_source_id: quoted_cs.id).to_a rescue []
+          quoted_non_thumbnail = (quoted_media || []).reject { |m| m.metadata&.dig("source") == "video_thumbnail" }
+          return true if quoted_non_thumbnail.length > 1
+        end
+      end
+
+      false
+    end
 
     # Linkify tweet text: expand t.co URLs and @mentions using X API entities.
     # Uses content-based matching (not character positions) because positions
@@ -390,7 +440,7 @@ class TweetEmbedRenderer
     # Extract [Quoting @username]: text from tweet body and render as nested card.
     # Returns [main_text_without_quote, quote_card_html_or_nil]
     # depth: current nesting depth (0 = parent tweet, capped at MAX_QUOTE_DEPTH)
-    def extract_quote_tweet(text, tweet_data: {}, depth: 0)
+    def extract_quote_tweet(text, tweet_data: {}, depth: 0, compact: false)
       match = text.match(QUOTE_TWEET_PATTERN)
       return [text, nil] unless match
 
@@ -401,6 +451,21 @@ class TweetEmbedRenderer
       # At max depth, render the inner quote as plain text (no card)
       if depth >= MAX_QUOTE_DEPTH
         return [main_text, nil]
+      end
+
+      # Compact mode: truncate long quoted text to ~2 sentences + ellipsis
+      if compact && quoted_text.length > TWEET_TRUNCATION_THRESHOLD
+        truncated = quoted_text[0..TWEET_TRUNCATION_THRESHOLD]
+        # Try to break at a sentence boundary
+        last_sentence = truncated.rindex(/[.!?]/)
+        if last_sentence && last_sentence > TWEET_TRUNCATION_THRESHOLD * 0.4
+          truncated = truncated[0..last_sentence]
+        else
+          # Fall back to last space
+          last_space = truncated.rindex(" ")
+          truncated = truncated[0...last_space] if last_space && last_space > TWEET_TRUNCATION_THRESHOLD * 0.4
+        end
+        quoted_text = truncated.strip + " \u2026"
       end
 
       # Recursively extract nested quotes from the quoted text
@@ -779,15 +844,15 @@ class TweetEmbedRenderer
     end
 
     # Tier 2/3: Render long tweet as X-style card (not Twitter widget)
-    def render_full_blockquote(tweet_data, url)
+    def render_full_blockquote(tweet_data, url, compact: false)
       text = tweet_data[:text].to_s
 
       if text.length > TWEET_FULL_BLOCKQUOTE_THRESHOLD
         # Tier 3: truncate at sentence boundary + expand/collapse
-        render_tweet_aside(text, tweet_data, url, truncated: true)
+        render_tweet_aside(text, tweet_data, url, truncated: true, compact: compact)
       else
         # Tier 2: show full text
-        render_tweet_aside(text, tweet_data, url)
+        render_tweet_aside(text, tweet_data, url, compact: compact)
       end
     end
 

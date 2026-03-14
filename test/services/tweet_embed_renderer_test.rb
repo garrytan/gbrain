@@ -1318,6 +1318,288 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     assert_includes result, "example.com/some/pa…"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Multi-media → native widget
+  # ─────────────────────────────────────────────────────────
+
+  test "expanded tweet with multiple media uses native Twitter widget" do
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/testuser/status/5001",
+      raw_content: "A long tweet with multiple photos that exceeds the 280 char threshold for tier 1. " * 5,
+      metadata: {
+        "tweet_id" => "5001",
+        "author_username" => "testuser",
+        "author_name" => "Test User"
+      }
+    )
+    photo1 = ContentMedia.create!(content_source: cs, media_type: "photo", original_url: "https://example.com/1.jpg", s3_key: "media/test1.jpg", metadata: {})
+    photo2 = ContentMedia.create!(content_source: cs, media_type: "photo", original_url: "https://example.com/2.jpg", s3_key: "media/test2.jpg", metadata: {})
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/testuser/status/5001",
+      preloaded_source: cs,
+      preloaded_media: [photo1, photo2]
+    )
+
+    # Should use native Twitter widget (blockquote), not custom card
+    assert_includes result, "twitter-tweet"
+    refute_includes result, "tweet-card"
+  ensure
+    ContentMedia.unscoped.where(content_source_id: cs&.id).delete_all
+    cs&.destroy
+  end
+
+  test "expanded tweet with single media uses custom card for long text" do
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/testuser/status/5002",
+      raw_content: "A long tweet with a single photo that exceeds the 280 char threshold. " * 5,
+      metadata: {
+        "tweet_id" => "5002",
+        "author_username" => "testuser",
+        "author_name" => "Test User"
+      }
+    )
+    photo1 = ContentMedia.create!(content_source: cs, media_type: "photo", original_url: "https://example.com/1.jpg", s3_key: "media/test1.jpg", metadata: {})
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/testuser/status/5002",
+      preloaded_source: cs,
+      preloaded_media: [photo1]
+    )
+
+    # Should use custom card (long text, single media)
+    assert_includes result, "tweet-card"
+  ensure
+    ContentMedia.unscoped.where(content_source_id: cs&.id).delete_all
+    cs&.destroy
+  end
+
+  test "compact tweet with multiple media still uses custom card" do
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/testuser/status/5003",
+      raw_content: "A long tweet in compact mode with multiple photos that needs to exceed the 280 character threshold. " * 4,
+      metadata: {
+        "tweet_id" => "5003",
+        "author_username" => "testuser",
+        "author_name" => "Test User"
+      }
+    )
+    photo1 = ContentMedia.create!(content_source: cs, media_type: "photo", original_url: "https://example.com/1.jpg", s3_key: "media/test1.jpg", metadata: {})
+    photo2 = ContentMedia.create!(content_source: cs, media_type: "photo", original_url: "https://example.com/2.jpg", s3_key: "media/test2.jpg", metadata: {})
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/testuser/status/5003",
+      compact: true,
+      preloaded_source: cs,
+      preloaded_media: [photo1, photo2]
+    )
+
+    # Compact mode should NOT switch to native widget — uses custom card for long text
+    assert_includes result, "tweet-card"
+    refute_includes result, "twitter-tweet"
+  ensure
+    ContentMedia.unscoped.where(content_source_id: cs&.id).delete_all
+    cs&.destroy
+  end
+
+  test "tweet with quoted tweet having multiple media uses native widget" do
+    # Parent tweet with no own media but a quoted tweet with multiple photos
+    parent_cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/parent/status/5004",
+      raw_content: "Check this out! https://t.co/abc\n\n[Quoting @quoted_user]:\nGreat event with photos! " * 4,
+      metadata: {
+        "tweet_id" => "5004",
+        "author_username" => "parent",
+        "author_name" => "Parent User",
+        "referenced_tweets" => [{ "type" => "quoted", "id" => "5005" }]
+      }
+    )
+    quoted_cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/quoted_user/status/5005",
+      raw_content: "Great event with photos!",
+      metadata: {
+        "tweet_id" => "5005",
+        "author_username" => "quoted_user",
+        "author_name" => "Quoted User"
+      }
+    )
+    qp1 = ContentMedia.create!(content_source: quoted_cs, media_type: "photo", original_url: "https://example.com/q1.jpg", s3_key: "media/q1.jpg", metadata: {})
+    qp2 = ContentMedia.create!(content_source: quoted_cs, media_type: "photo", original_url: "https://example.com/q2.jpg", s3_key: "media/q2.jpg", metadata: {})
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/parent/status/5004",
+      preloaded_source: parent_cs,
+      preloaded_media: [],
+      preloaded_quoted_sources: { "5005" => quoted_cs },
+      preloaded_media_by_source: { quoted_cs.id => [qp1, qp2] }
+    )
+
+    # Should use native widget because quoted tweet has multiple media
+    assert_includes result, "twitter-tweet"
+    refute_includes result, "tweet-card"
+  ensure
+    ContentMedia.unscoped.where(content_source_id: quoted_cs&.id).delete_all
+    quoted_cs&.destroy
+    parent_cs&.destroy
+  end
+
+  test "video thumbnail media is excluded from multi-media count" do
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/testuser/status/5006",
+      raw_content: "A tweet with a video. " * 20,
+      metadata: {
+        "tweet_id" => "5006",
+        "author_username" => "testuser",
+        "author_name" => "Test User"
+      }
+    )
+    video = ContentMedia.create!(content_source: cs, media_type: "video", original_url: "https://example.com/v.mp4", s3_key: "media/v.mp4", metadata: {})
+    thumb = ContentMedia.create!(content_source: cs, media_type: "photo", original_url: "https://example.com/thumb.jpg", s3_key: "media/thumb.jpg", metadata: { "source" => "video_thumbnail" })
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/testuser/status/5006",
+      preloaded_source: cs,
+      preloaded_media: [video, thumb]
+    )
+
+    # Video + its thumbnail = 1 effective media item, should use custom card
+    assert_includes result, "tweet-card"
+  ensure
+    ContentMedia.unscoped.where(content_source_id: cs&.id).delete_all
+    cs&.destroy
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Compact mode + quote tweet truncation
+  # ─────────────────────────────────────────────────────────
+
+  test "compact quote tweet truncates long quoted text in custom card" do
+    long_quoted = "This is a very long quoted tweet. " * 20  # ~680 chars
+    raw_content = "My short take on this\n\n[Quoting @longtweeter]: #{long_quoted.strip}"
+
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/garrytan/status/9001",
+      raw_content: raw_content,
+      metadata: {
+        "tweet_id" => "9001",
+        "author_username" => "garrytan",
+        "author_name" => "Garry Tan",
+        "referenced_tweets" => [{ "type" => "quoted", "id" => "9002" }]
+      }
+    )
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/garrytan/status/9001",
+      compact: true,
+      preloaded_source: cs
+    )
+
+    # Should render as custom card (not native widget)
+    assert_includes result, "tweet-card"
+    refute_includes result, "twitter-tweet"
+    # Quoted text should be truncated (ellipsis present)
+    assert_includes result, "\u2026"
+    # Full quoted text should NOT appear
+    refute_includes result, long_quoted.strip
+  ensure
+    cs&.destroy
+  end
+
+  test "compact short quote tweet routes to custom card instead of native widget" do
+    # Short wrapper text (<280 chars) would normally go to Tier 1 (native widget).
+    # With compact + quote tweet, it should route to custom card for truncation.
+    long_quoted = "Announcing our massive product launch with tons of details. " * 12  # ~720 chars
+    raw_content = "Wow cool\n\n[Quoting @launcher]: #{long_quoted.strip}"
+
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/garrytan/status/9003",
+      raw_content: raw_content,
+      metadata: {
+        "tweet_id" => "9003",
+        "author_username" => "garrytan",
+        "author_name" => "Garry Tan",
+        "referenced_tweets" => [{ "type" => "quoted", "id" => "9004" }]
+      }
+    )
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/garrytan/status/9003",
+      compact: true,
+      preloaded_source: cs
+    )
+
+    # Should be custom card, not native widget
+    assert_includes result, "tweet-card"
+    refute_includes result, "twitter-tweet"
+    # Quoted text should be truncated
+    assert_includes result, "\u2026"
+  ensure
+    cs&.destroy
+  end
+
+  test "expanded quote tweet renders full quoted text (regression)" do
+    long_quoted = "This is important evidence that supports the argument. " * 15
+    raw_content = "Key point here\n\n[Quoting @expert]: #{long_quoted.strip}"
+
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/garrytan/status/9005",
+      raw_content: raw_content,
+      metadata: {
+        "tweet_id" => "9005",
+        "author_username" => "garrytan",
+        "author_name" => "Garry Tan",
+        "referenced_tweets" => [{ "type" => "quoted", "id" => "9006" }]
+      }
+    )
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/garrytan/status/9005",
+      compact: false,
+      preloaded_source: cs
+    )
+
+    # Should NOT be truncated — full quoted text rendered
+    refute_includes result, "\u2026"
+    # Should contain the quoted text
+    assert_includes result, "important evidence that supports the argument"
+  ensure
+    cs&.destroy
+  end
+
+  test "compact non-quote tweet behavior unchanged" do
+    cs = ContentSource.create!(
+      source_type: "tweet",
+      source_url: "https://x.com/someone/status/9007",
+      raw_content: "Just a regular tweet with no quotes",
+      metadata: {
+        "tweet_id" => "9007",
+        "author_username" => "someone",
+        "author_name" => "Someone"
+      }
+    )
+
+    result = TweetEmbedRenderer.render(
+      "https://x.com/someone/status/9007",
+      compact: true,
+      preloaded_source: cs
+    )
+
+    # Short non-quote tweet with compact → native widget with data-cards="hidden"
+    assert_includes result, "twitter-tweet"
+    assert_includes result, 'data-cards="hidden"'
+  ensure
+    cs&.destroy
+  end
+
   test "linkify_tweet_text truncates display URL at 100 chars" do
     long_path = "a" * 120
     text = "Link https://t.co/abc"

@@ -29,7 +29,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.24.1.0] - 2026-03-14
 
+### Fixed
+- **Native X widget for multi-media tweet embeds** — Tweets with multiple photos/videos (including quoted tweets with multiple media) now automatically use the native Twitter widget instead of our custom HTML card. Native widget handles carousels, video players, and responsive media grids better.
+- **Compact mode now truncates quoted tweet content** — Previously, compact mode only added `data-cards="hidden"` on native widgets, which hid media but not quoted tweet text. Compact quote tweets are now routed through the custom card renderer where quoted text is truncated to ~2 sentences with ellipsis. Fixes the GPT-5.4 math problem post where a 50-char wrapper tweet quoting 2000+ chars overwhelmed the closing section.
+- **Response email evals 18/18** — Fixed judge rubric to recognize X/platform redirects as valid no-commitment responses. Fixed YAML `body_excludes` patterns to use word-boundary regex (no more false positives on "frustrating" containing "rating"). Removed brevity quality_check from negative tier cases.
+- **Skip/unskip/regenerate nil-safe for reminders** — Controllers handle nil `in_response_to_reply` gracefully. Regenerate returns 422 for reminder type.
+
 ### Added
+- **Quoted tweet metadata for LLM visibility** — `format_available_tweets` and `format_tweet_json` now surface `own_text_chars`, `quoted_username`, `quoted_chars`, and `total_rendered_chars` for quote tweets, so the LLM can see that a short wrapper quotes massive content.
+- **Editorial embed sizing guidance** — Phase 1 (research) and Phase 2 (writing) prompts now include rules for expand vs compact decisions: prefer compact for quote tweets with long quoted content tangential to the section, prefer compact in closing sections, and use a relevance test ("would the reader lose something important?").
 - **Defense-in-depth duplicate draft prevention** — Partial unique index on `in_response_to_reply_id` prevents duplicate response drafts at the DB level. Guards added at every layer: service (returns existing), job (skips), process job (skips queue). Controller returns 422 for duplicates.
 - **AI-generated reminder emails** — Admin can press `[m]` on sent conversations to generate a follow-up nudge. `GenerateReminderJob` reuses `ResponsePromptBuilder` with time-gap instructions. Full approve/send/skip workflow in the inbox editor.
 - **Reminder email model** — New `reminder` email type with `reminder_for_email_id` FK and partial unique index (one active draft per sent email). Reminders use the same `UserMailer.response` mailer.
@@ -39,10 +47,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Prompt timestamps** — Conversation thread timestamps now include time-of-day (`Mar 14 2:30pm` instead of `Mar 14`). Reply timestamps use `received_at` instead of `created_at`.
 - **Reply-all default_to** — Response and reminder drafts now prefer `user.email_address` over `reply.from_email` when the user is known.
 - **First-reply question mandate** — Strengthened prompt instructions with structural check and `is_first_reply` tool field to ensure questions on first contact.
-
-### Fixed
-- **Response email evals 18/18** — Fixed judge rubric to recognize X/platform redirects as valid no-commitment responses. Fixed YAML `body_excludes` patterns to use word-boundary regex (no more false positives on "frustrating" containing "rating"). Removed brevity quality_check from negative tier cases.
-- **Skip/unskip/regenerate nil-safe for reminders** — Controllers handle nil `in_response_to_reply` gracefully. Regenerate returns 422 for reminder type.
 
 ## [1.24.0.0] - 2026-03-14
 

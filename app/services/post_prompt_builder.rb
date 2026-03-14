@@ -297,6 +297,15 @@ class PostPromptBuilder
       - If this is a QUOTE TWEET: Embed the QUOTED tweet (the one being commented on)
       - If this is a THREAD: Embed the most important 1-2 tweets
 
+      **EDITORIAL EMBED SIZING — EXPAND vs COMPACT:**
+      - **Quote tweets with large quoted content (quoted_chars > 500):** Prefer compact unless the
+        quoted text IS the section's central evidence. A 2000-char quoted tweet inside a 50-char
+        wrapper will overwhelm the surrounding prose.
+      - **Tweets in the final section or closing:** Prefer compact. The crescendo should end with
+        YOUR most powerful prose, not an embedded tweet.
+      - **Relevance test:** Would the reader lose something important if they only saw the compact
+        version? If no → compact. If yes → expanded.
+
       **EMBEDDING @garrytan's OWN TWEETS - BE SPARING:**
       For posts generated from @garrytan's feed, be selective about embedding his own tweets:
       - **Fresh tweets (<1 month old):** Use sparingly or not at all. The prose should continue the argument naturally without needing to show the tweet. You ARE Garry - just write the argument.
@@ -1027,6 +1036,22 @@ class PostPromptBuilder
       data[:type] = "quote_tweet" if is_quote
       data[:type] = "reply" if is_reply && !is_quote
       data[:embed_note] = "LONG — renders as full blockquote automatically. Use {{blockquote:URL|text}} only to excerpt a specific segment." if is_long
+
+      # For quote tweets, surface quoted content length so LLM can make informed
+      # expand/compact decisions (a 50-char wrapper quoting 2000 chars of content
+      # will overwhelm surrounding prose if expanded)
+      if is_quote
+        quoted_match = full_text.match(TweetEmbedRenderer::QUOTE_TWEET_PATTERN)
+        if quoted_match
+          quoted_content = quoted_match[2].strip
+          main_text_only = full_text.sub(TweetEmbedRenderer::QUOTE_TWEET_PATTERN, "").strip
+          main_text_only = main_text_only.gsub(%r{https?://t\.co/\S+}, "").strip
+          data[:own_text_chars] = main_text_only.length
+          data[:quoted_username] = quoted_match[1]
+          data[:quoted_chars] = quoted_content.length
+          data[:total_rendered_chars] = main_text_only.length + quoted_content.length
+        end
+      end
 
       # Add age indicator for @garrytan tweets (helps LLM decide on embed usage)
       if username == "garrytan"
