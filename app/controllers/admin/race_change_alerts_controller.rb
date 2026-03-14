@@ -7,7 +7,6 @@ class Admin::RaceChangeAlertsController < Admin::BaseController
       @alert.candidacy.update!(withdrew: true, withdrew_date: Date.current)
     elsif @alert.new_entry?
       ElectionImportService.import_candidacy(
-        election: @alert.election,
         race: @alert.race,
         name: @alert.person_name,
         data_sources: { "exa_news" => { "source_urls" => @alert.source_urls, "detected_at" => @alert.detected_at&.iso8601 } }

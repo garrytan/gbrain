@@ -186,7 +186,7 @@ class ElectionDiscoveryService
 
     identifier = DiscoveryNormalizer.normalize_measure_id(title) || title
 
-    ElectionImportService.import_ballot_measure(
+    measure = ElectionImportService.import_ballot_measure(
       election: election,
       identifier: identifier,
       title: title,
@@ -196,8 +196,10 @@ class ElectionDiscoveryService
       verified: false,
       data_sources: { "vote_smart" => { discovered_at: Time.current.iso8601, measure_id: measure_data[:measure_id] } }
     )
-    stage_stats[:measures] += 1
-    @change_log << "New measure: #{identifier}" if stage_stats[:measures] > 0
+    if measure.previously_new_record?
+      stage_stats[:measures] += 1
+      @change_log << "New measure: #{identifier}"
+    end
   rescue => e
     log "[Stage 1] Error importing measure #{title}: #{e.class}: #{e.message}"
     @results[:errors] << "Vote Smart measure #{title}: #{e.message}"
@@ -291,6 +293,8 @@ class ElectionDiscoveryService
         stage_stats[:candidates] += candidates_created
         stage_stats[:measures] += measures_created
 
+        was_previously_checked = source.last_checked_at.present?
+
         source.checked!(
           races_found: result[:races]&.size || 0,
           candidates_found: candidates_created,
@@ -308,7 +312,7 @@ class ElectionDiscoveryService
 
         log "[Stage 2] Scraped #{source.url}: #{races_created} new races, #{candidates_created} new candidates, #{measures_created} new measures"
 
-        if source.last_checked_at.present?
+        if was_previously_checked
           stage_stats[:urls_rechecked] += 1
         end
       rescue => e
