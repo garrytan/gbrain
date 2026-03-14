@@ -1,0 +1,69 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <%# Header %>
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Duplicate Users</h1>
+    <div class="flex gap-1 flex-wrap items-center">
+      <%= link_to "All", admin_duplicates_path, class: "btn #{@signal.blank? ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Device", admin_duplicates_path(signal: :device_fingerprint), class: "btn #{@signal == :device_fingerprint ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "IP", admin_duplicates_path(signal: :registration_ip), class: "btn #{@signal == :registration_ip ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Email", admin_duplicates_path(signal: :email_prefix), class: "btn #{@signal == :email_prefix ? 'btn-tab-active' : 'btn-tab'}" %>
+    </div>
+  </div>
+
+  <% if @groups.empty? %>
+    <div class="card p-6 text-center text-muted">
+      No duplicate users detected<%= " for this signal" if @signal %>.
+    </div>
+  <% else %>
+    <p class="text-sm text-muted mb-4"><%= @groups.size %> potential duplicate group<%= @groups.size == 1 ? "" : "s" %> found.</p>
+
+    <% @groups.each do |group| %>
+      <div class="card mb-4" style="overflow: hidden;">
+        <%# Signal header %>
+        <div style="padding: 10px 16px; background: #f9fafb; border-bottom: 1px solid var(--fog);" class="flex items-center justify-between flex-wrap gap-2">
+          <div class="flex items-center gap-2">
+            <% case group[:confidence] %>
+            <% when :high %>
+              <span class="badge badge-danger">High</span>
+            <% when :medium %>
+              <span class="badge badge-warning">Medium</span>
+            <% when :low %>
+              <span class="badge badge-neutral">Low</span>
+            <% end %>
+            <span class="text-sm text-muted"><%= group[:detail] %></span>
+          </div>
+          <span class="text-xs text-muted"><%= group[:signal].to_s.humanize %></span>
+        </div>
+
+        <%# Users in this group %>
+        <% group[:users].each_with_index do |user, i| %>
+          <div style="padding: 12px 16px; <%= 'border-top: 1px solid var(--fog);' if i > 0 %>" class="flex items-center justify-between flex-wrap gap-3">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <%= link_to admin_user_path(user), class: "link font-medium", style: "text-decoration: none;" do %>
+                  <%= user.name || "No name" %>
+                <% end %>
+                <% if user.membership %>
+                  <% if user.membership.active? %>
+                    <span class="badge badge-success">Member</span>
+                  <% elsif user.membership.applied? %>
+                    <span class="badge badge-warning">Applied</span>
+                  <% elsif user.membership.approved? %>
+                    <span class="badge badge-info">Approved</span>
+                  <% else %>
+                    <span class="badge badge-neutral"><%= user.membership.status.capitalize %></span>
+                  <% end %>
+                <% end %>
+              </div>
+              <div class="text-xs text-muted"><%= user.email_address %> &middot; Joined <%= local_time_ago(user.created_at) %></div>
+            </div>
+            <div class="flex gap-2 items-center flex-shrink-0">
+              <%= link_to "View", admin_user_path(user), class: "admin-btn admin-btn--secondary" %>
+              <%= link_to "Merge", merge_admin_user_path(user), class: "admin-btn admin-btn--danger" %>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+</div>

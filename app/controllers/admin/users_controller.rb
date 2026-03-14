@@ -233,6 +233,39 @@ class Admin::UsersController < Admin::BaseController
     render partial: "summary", locals: { user: @user, summary: @user_summary }
   end
 
+  def merge
+    @user = User.find(params[:id])
+    if @user.admin?
+      redirect_to admin_user_path(@user), alert: "Cannot merge admin users. Remove admin status first."
+      return
+    end
+    redirect_to(admin_user_path(@user), alert: "This user has already been merged.") if @user.merged?
+  end
+
+  def merge_preview
+    @user = User.find(params[:id])
+    @target = User.find(params[:target_id])
+    service = AccountMergeService.new(source_user: @user, target_user: @target, performed_by: current_user)
+    @preview = service.preview
+    render partial: "merge_preview", locals: { preview: @preview, source: @user, target: @target }
+  rescue AccountMergeService::Error => e
+    render partial: "merge_preview_error", locals: { error: e.message }
+  end
+
+  def merge_execute
+    @user = User.find(params[:id])
+    @target = User.find(params[:target_id])
+    keep_membership = params[:keep_membership]&.to_sym
+    keep_membership = nil unless keep_membership.in?([:source, :target])
+
+    service = AccountMergeService.new(source_user: @user, target_user: @target, performed_by: current_user)
+    service.execute!(keep_membership: keep_membership)
+
+    redirect_to admin_user_path(@target), notice: "Successfully merged #{@user.email_address} into #{@target.email_address}."
+  rescue AccountMergeService::Error => e
+    redirect_to merge_admin_user_path(@user), alert: "Merge failed: #{e.message}"
+  end
+
   def edit
     @user = User.find(params[:id])
   end

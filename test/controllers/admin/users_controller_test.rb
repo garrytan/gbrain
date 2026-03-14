@@ -565,6 +565,83 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  # ─────────────────────────────────────────────────
+  # Merge
+  # ─────────────────────────────────────────────────
+
+  test "merge page renders for non-admin, non-merged user" do
+    user = users(:regular_user)
+    get merge_admin_user_path(user)
+    assert_response :success
+  end
+
+  test "merge page redirects for admin user" do
+    get merge_admin_user_path(@admin)
+    assert_redirected_to admin_user_path(@admin)
+    assert_match(/Cannot merge admin/, flash[:alert])
+  end
+
+  test "merge page redirects for already-merged user" do
+    user = users(:regular_user)
+    user.update!(merged_at: Time.current, merged_into: users(:verified_user))
+    get merge_admin_user_path(user)
+    assert_redirected_to admin_user_path(user)
+    assert_match(/already been merged/, flash[:alert])
+  end
+
+  test "merge_execute redirects to target on success" do
+    source = users(:regular_user)
+    target = users(:verified_user)
+
+    post merge_execute_admin_user_path(source), params: { target_id: target.id }
+
+    assert_redirected_to admin_user_path(target)
+    assert source.reload.merged?
+    assert_equal target.id, source.merged_into_id
+  end
+
+  test "merge_execute shows error flash on validation failure" do
+    source = users(:regular_user)
+    source.update!(merged_at: Time.current, merged_into: users(:verified_user))
+
+    post merge_execute_admin_user_path(source), params: { target_id: users(:verified_user).id }
+
+    assert_redirected_to merge_admin_user_path(source)
+    assert_match(/Merge failed/, flash[:alert])
+  end
+
+  test "merge_preview renders form targeting _top frame" do
+    source = users(:regular_user)
+    target = users(:verified_user)
+
+    post merge_preview_admin_user_path(source), params: { target_id: target.id }
+    assert_response :success
+    assert_select "form[data-turbo-frame='_top']"
+  end
+
+  test "show page has merge button for non-admin non-merged user" do
+    user = users(:regular_user)
+    get admin_user_path(user)
+    assert_response :success
+    assert_select "a[href='#{merge_admin_user_path(user)}']", text: /Merge/
+  end
+
+  test "show page hides merge button for admin user" do
+    get admin_user_path(@admin)
+    assert_response :success
+    assert_select "a[href='#{merge_admin_user_path(@admin)}']", false
+  end
+
+  test "show page shows merged banner for merged user" do
+    target = users(:verified_user)
+    source = users(:regular_user)
+    source.update!(merged_at: Time.current, merged_into: target)
+
+    get admin_user_path(source)
+    assert_response :success
+    assert_select "strong", text: "This account has been merged."
+  end
+
   private
 
   def sign_in_as(user)

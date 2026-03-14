@@ -1,0 +1,27 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="mb-4">
+    <%= link_to "← Back to #{@user.display_name}", admin_user_path(@user), class: "text-sm text-slate-500 hover:text-slate-700" %>
+  </div>
+
+  <h1 class="text-xl font-semibold mb-1">Merge User</h1>
+  <p class="text-sm text-slate-500 mb-6">
+    Merge <strong><%= @user.email_address %></strong> (<%= @user.display_name %>) into another user.
+    This is <strong>irreversible</strong> — all data will be transferred and this account will be locked.
+  </p>
+
+  <%# Target user search %>
+  <div class="card p-4 mb-4" data-controller="merge-search" data-merge-search-url-value="<%= search_admin_users_path %>" data-merge-search-preview-url-value="<%= merge_preview_admin_user_path(@user) %>">
+    <label class="block text-sm font-medium mb-2">Search for target user (survives)</label>
+    <input type="text"
+           class="form-input w-full max-w-md"
+           placeholder="Search by name or email..."
+           data-merge-search-target="input"
+           data-action="input->merge-search#search">
+    <div data-merge-search-target="results" class="mt-2"></div>
+  </div>
+
+  <%# Preview loads here via Turbo Frame %>
+  <%= turbo_frame_tag "merge_preview" do %>
+    <div class="text-sm text-slate-400">Select a target user above to see a preview of the merge.</div>
+  <% end %>
+</div>

@@ -68,6 +68,31 @@ class UserMailer < ApplicationMailer
     end
   end
 
+  # Notify the target (surviving) user that accounts were merged
+  def account_merged(target_user, source_email)
+    @target_user = target_user
+    @source_email = source_email
+    @login_email = target_user.email_address
+
+    mail(
+      to: target_user.email_address,
+      from: "Garry's List <noreply@garryslist.org>",
+      subject: "Your Garry's List accounts have been merged"
+    )
+  end
+
+  # Notify the source (absorbed) email that their account was merged
+  def account_merged_source(source_email, target_email)
+    @source_email = source_email
+    @target_email = target_email
+
+    mail(
+      to: source_email,
+      from: "Garry's List <noreply@garryslist.org>",
+      subject: "Your Garry's List account has been merged"
+    )
+  end
+
   def response(user_email)
     @user_email = user_email
     @magic_link_urls = user_email.user ? build_magic_link_urls(user_email.user) : {}

@@ -96,6 +96,7 @@ class User < ApplicationRecord
   }
 
   belongs_to :blocked_by, class_name: "User", optional: true
+  belongs_to :merged_into, class_name: "User", optional: true
 
   def self.garry_tan
     find_by(email_address: GARRY_TAN_EMAIL)
@@ -167,6 +168,10 @@ class User < ApplicationRecord
 
   def blocked?
     blocked_at.present?
+  end
+
+  def merged?
+    merged_at.present?
   end
 
   def discovered?

@@ -4232,7 +4232,9 @@ CREATE TABLE public.users (
     contributing_writer boolean DEFAULT false NOT NULL,
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
-    name_flagged_at timestamp(6) without time zone
+    name_flagged_at timestamp(6) without time zone,
+    merged_into_id bigint,
+    merged_at timestamp(6) without time zone
 );
 
 
@@ -9183,6 +9185,13 @@ CREATE INDEX index_users_on_last_sign_in_ip ON public.users USING btree (last_si
 
 
 --
+-- Name: index_users_on_merged_into_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_users_on_merged_into_id ON public.users USING btree (merged_into_id);
+
+
+--
 -- Name: index_users_on_primary_district_type_and_primary_district_code; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10352,6 +10361,14 @@ ALTER TABLE ONLY public.video_gen_sources
 
 
 --
+-- Name: users fk_rails_8270fec21b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT fk_rails_8270fec21b FOREIGN KEY (merged_into_id) REFERENCES public.users(id);
+
+
+--
 -- Name: memberships fk_rails_84e8ff2dbd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11167,6 +11184,7 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260314141635'),
+('20260314075613'),
 ('20260314073713'),
 ('20260314032814'),
 ('20260313200001'),

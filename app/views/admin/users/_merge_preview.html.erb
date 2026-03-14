@@ -1,0 +1,96 @@
+<%= turbo_frame_tag "merge_preview" do %>
+  <div class="card p-4">
+    <h2 class="text-sm font-semibold mb-3">Merge Preview</h2>
+
+    <div class="grid grid-cols-2 gap-4 mb-4">
+      <%# Source (will be absorbed) %>
+      <div class="p-3 rounded" style="background: #fef2f2;">
+        <div class="text-xs font-semibold mb-1" style="color: #991b1b;">SOURCE (will be absorbed)</div>
+        <div class="font-medium"><%= source.display_name %></div>
+        <div class="text-sm text-slate-500"><%= source.email_address %></div>
+        <div class="text-xs text-slate-400 mt-1"><%= preview[:source_total] %> records</div>
+      </div>
+
+      <%# Target (survives) %>
+      <div class="p-3 rounded" style="background: #f0fdf4;">
+        <div class="text-xs font-semibold mb-1" style="color: #166534;">TARGET (survives)</div>
+        <div class="font-medium"><%= target.display_name %></div>
+        <div class="text-sm text-slate-500"><%= target.email_address %></div>
+        <div class="text-xs text-slate-400 mt-1"><%= preview[:target_total] %> records</div>
+      </div>
+    </div>
+
+    <%# Membership conflict %>
+    <% if preview[:membership_conflict] %>
+      <div class="card p-3 mb-4" style="background: #fffbeb; border-color: #fde68a;">
+        <div class="text-xs font-semibold mb-2" style="color: #92400e;">Membership Conflict</div>
+        <div class="grid grid-cols-2 gap-4 text-sm">
+          <div>
+            <strong>Source:</strong> <%= preview[:membership_conflict][:source][:status] %>
+            (<%= preview[:membership_conflict][:source][:membership_type] %>)
+            <% if preview[:membership_conflict][:source][:activated_at] %>
+              <br><span class="text-xs text-slate-400">Activated: <%= preview[:membership_conflict][:source][:activated_at]&.strftime("%b %d, %Y") %></span>
+            <% end %>
+          </div>
+          <div>
+            <strong>Target:</strong> <%= preview[:membership_conflict][:target][:status] %>
+            (<%= preview[:membership_conflict][:target][:membership_type] %>)
+            <% if preview[:membership_conflict][:target][:activated_at] %>
+              <br><span class="text-xs text-slate-400">Activated: <%= preview[:membership_conflict][:target][:activated_at]&.strftime("%b %d, %Y") %></span>
+            <% end %>
+          </div>
+        </div>
+        <div class="text-xs text-slate-500 mt-2">
+          Default: keep <strong><%= preview[:membership_conflict][:default_keeper] %></strong> membership
+        </div>
+      </div>
+    <% end %>
+
+    <%# Record counts %>
+    <% if preview[:source_counts].any? %>
+      <div class="mb-4">
+        <h3 class="text-xs font-semibold mb-2 text-slate-500">Source records to transfer</h3>
+        <div class="grid grid-cols-3 gap-1 text-xs">
+          <% preview[:source_counts].sort_by { |_, v| -v }.each do |key, count| %>
+            <div class="flex justify-between p-1">
+              <span class="text-slate-600"><%= key.to_s.humanize %></span>
+              <span class="font-medium"><%= count %></span>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Warnings %>
+    <% if preview[:warnings].any? %>
+      <div class="mb-4">
+        <% preview[:warnings].each do |warning| %>
+          <div class="text-xs p-2 mb-1 rounded" style="background: #fffbeb; color: #92400e;"><%= warning %></div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# Execute form %>
+    <%= form_with url: merge_execute_admin_user_path(source), method: :post, class: "mt-4", data: { turbo_frame: "_top" } do |f| %>
+      <%= f.hidden_field :target_id, value: target.id %>
+
+      <% if preview[:membership_conflict] %>
+        <div class="mb-3">
+          <label class="block text-xs font-medium mb-1">Keep which membership?</label>
+          <select name="keep_membership" class="form-select text-sm">
+            <option value="">Default (<%= preview[:membership_conflict][:default_keeper] %>)</option>
+            <option value="source">Source (<%= preview[:membership_conflict][:source][:status] %>)</option>
+            <option value="target">Target (<%= preview[:membership_conflict][:target][:status] %>)</option>
+          </select>
+        </div>
+      <% end %>
+
+      <%= f.submit "Merge #{source.email_address} → #{target.email_address}",
+            class: "btn btn-danger",
+            data: {
+              turbo_submits_with: "Merging...",
+              turbo_confirm: "This will permanently merge #{source.email_address} into #{target.email_address}. This cannot be undone. Are you sure?"
+            } %>
+    <% end %>
+  </div>
+<% end %>

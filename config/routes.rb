@@ -233,6 +233,9 @@ Rails.application.routes.draw do
         post :mark_replies_read
         post :toggle_reply_read
         post :toggle_comment_approval
+        get :merge
+        post :merge_preview
+        post :merge_execute
       end
     end
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
@@ -566,6 +569,7 @@ Rails.application.routes.draw do
       get :summary, on: :member
       get :users_in_bounds, on: :member
     end
+    resources :duplicates, only: [:index]
     resources :feature_flags, only: [:index, :update]
 
     resource :captain, only: [:show], controller: "captain" do

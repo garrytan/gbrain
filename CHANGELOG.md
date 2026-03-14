@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.3.0] - 2026-03-14
+
+### Added
+- **Admin account merge** — Merge duplicate user accounts from the admin user show page. Transfers all data (comments, emails, memberships, sessions, social connections, etc.) from source to target in a single transaction. Source account is soft-deleted with email locked. Admin chooses which membership to keep when both users have one. Preview shows record counts before confirming. Notification emails sent to both accounts.
+- **Duplicate user detection** — New admin duplicates page (`/admin/duplicates`) detects potential duplicate accounts across 3 signals: shared device fingerprint (high confidence), same registration IP (medium), same email prefix (low). Tab filters by signal type. Each group shows users side-by-side with merge links.
+- **Drift detection test** — Ensures the merge service covers all foreign keys pointing to the users table. Fails if a new user-FK column is added without updating the merge service registry.
+
+### Fixed
+- **Merge form Turbo Frame redirect** — Merge execute form now targets `_top` frame to prevent "Content missing" after successful merge redirect.
+
 ## [1.24.2.1] - 2026-03-14
 
 ### Fixed
