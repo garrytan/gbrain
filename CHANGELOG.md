@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.21.1.1] - 2026-03-13
+
+### Fixed
+- **Fix stale dev port for Claude agents** — Claude now reads `$CONDUCTOR_PORT` (always current) instead of `.env` PORT (goes stale when Conductor reassigns ports). Falls back to `.env` then `3000` for non-Conductor setups.
+
 ## [1.21.1.0] - 2026-03-13
 
 ### Added
