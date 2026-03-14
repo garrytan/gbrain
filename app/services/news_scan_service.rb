@@ -29,6 +29,7 @@
 # Usage:
 #   NewsScanService.new(verbose: true).run!
 #   NewsScanService.new(verbose: true).run_for_channel!(channel)
+#   NewsScanService.new(verbose: true).run_for_story!(story)
 #
 class NewsScanService
   include VerboseLogging
@@ -103,6 +104,41 @@ class NewsScanService
         cluster_channel(scan, channel, articles)
       else
         log "  ⊘ #{channel.display_name}: #{articles.length} articles (need #{MIN_ARTICLES_FOR_CLUSTERING}+ for clustering)"
+      end
+
+      scan.complete!
+
+      log ""
+      log "✓ NEWS SCAN ##{scan.id} COMPLETE — #{scan.article_count} articles, #{scan.cluster_count} clusters"
+
+      scan
+    rescue => e
+      scan.failed!(e.message)
+      raise
+    end
+  end
+
+  # Run story-targeted search: Exa search by story title, cluster by story relevance.
+  # Pass scan: to reuse a pre-created NewsScan (for async job pattern).
+  def run_for_story!(story, scan: nil)
+    scan ||= NewsScan.create!(story: story)
+
+    log "═" * 60
+    log "▶ NEWS SCAN ##{scan.id} (story: #{story.title.truncate(40)})"
+    log "═" * 60
+
+    begin
+      scan.searching!
+
+      articles = search_story(scan, story)
+
+      scan.clustering!
+      scan.update!(channel_count: 0)
+
+      if articles.length >= MIN_ARTICLES_FOR_CLUSTERING
+        @clustering.cluster_for_story!(news_scan: scan, story: story, articles: articles)
+      else
+        log "  ⊘ #{story.title.truncate(40)}: #{articles.length} articles (need #{MIN_ARTICLES_FOR_CLUSTERING}+ for clustering)"
       end
 
       scan.complete!
@@ -224,6 +260,84 @@ class NewsScanService
     indent do
       captain_note = captain_added > 0 ? " + #{captain_added} Captain" : ""
       log "#{channel.display_name}: #{results.length} Exa#{captain_note} → #{articles.length} new articles"
+    end
+
+    articles
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Story-targeted search: Exa search by story title
+  # ─────────────────────────────────────────────────────────
+  def search_story(scan, story)
+    query = story.exa_search_query
+    log "  → Story: #{query.truncate(80)}"
+
+    results = @exa.search(
+      query: query,
+      num_results: 20,
+      category: "news",
+      start_date: 3.days.ago
+    )
+
+    articles = []
+    results.each do |result|
+      next if result[:url].blank?
+      next if NewsScanArticle.url_seen_recently?(result[:url])
+
+      article = scan.news_scan_articles.create!(
+        story: story,
+        url: result[:url],
+        title: result[:title],
+        author: result[:author],
+        published_date: result[:published_date],
+        image_url: result[:image],
+        exa_summary: result[:summary],
+        exa_text: result[:text]
+      )
+      articles << article
+    rescue ActiveRecord::RecordNotUnique
+      next
+    end
+
+    # Captain supplement for story search
+    captain_added = 0
+    if CaptainService.available? && CaptainService.within_daily_limit?
+      begin
+        optimized_query = CaptainQueryOptimizer.optimize_with_llm(query)
+        captain_result = CaptainService.search_all(
+          optimized_query,
+          limit_per_dataset: (AppConstants.captain[:news_scan_limit_per_dataset] || 2),
+          caller_name: "news_scan",
+          caller_context: "news_scan_#{scan.id}/story_#{story.id}",
+          metadata: { pre_optimization_query: query }
+        )
+        captain_result[:results].each do |r|
+          next if r[:url].blank?
+          next if NewsScanArticle.url_seen_recently?(r[:url])
+          next if articles.any? { |a| a.url == r[:url] }
+
+          article = scan.news_scan_articles.create!(
+            story: story,
+            url: r[:url],
+            title: r[:title],
+            author: nil,
+            published_date: r[:date],
+            exa_summary: r[:snippet],
+            exa_text: nil
+          )
+          articles << article
+          captain_added += 1
+        rescue ActiveRecord::RecordNotUnique
+          next
+        end
+      rescue CaptainService::Error => e
+        indent { log "Captain supplement failed: #{e.message}" }
+      end
+    end
+
+    indent do
+      captain_note = captain_added > 0 ? " + #{captain_added} Captain" : ""
+      log "Story '#{story.title.truncate(30)}': #{results.length} Exa#{captain_note} → #{articles.length} new articles"
     end
 
     articles

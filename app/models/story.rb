@@ -34,6 +34,9 @@ class Story < ApplicationRecord
   has_many :posts, through: :story_posts
   has_many :story_channels, dependent: :destroy
   has_many :channels, through: :story_channels
+  has_many :news_scans, dependent: :nullify
+  has_many :news_scan_clusters, dependent: :nullify
+  has_many :news_scan_articles, dependent: :nullify
 
   validates :title, presence: true
   validates :status, presence: true, inclusion: { in: STATUSES }
@@ -113,6 +116,17 @@ class Story < ApplicationRecord
   def display_date = latest_post_at
   def published_at = created_at
   def read_time_minutes = nil
+
+  # ─────────────────────────────────────────────────────────
+  # Story Finder (Exa search)
+  # ─────────────────────────────────────────────────────────
+
+  # Query string for Exa neural search — story title + truncated TLDR.
+  def exa_search_query
+    parts = [title]
+    parts << tldr.truncate(100, omission: "") if tldr.present?
+    parts.join(" ").squish
+  end
 
   # ─────────────────────────────────────────────────────────
   # Post Management

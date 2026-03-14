@@ -204,6 +204,101 @@ class NewsScanServiceTest < ActiveSupport::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════
+  # run_for_story! — story-targeted search
+  # ═══════════════════════════════════════════════════════════════
+
+  test "run_for_story! creates scan with story association" do
+    story = Story.create!(title: "SF Mayor Race", tldr: "The race heats up", status: "published")
+    ExaService.any_instance.stubs(:search).returns([])
+    stub_llm_empty
+
+    scan = @service.run_for_story!(story)
+
+    assert_equal "complete", scan.status
+    assert_equal story, scan.story
+    assert_equal 0, scan.channel_count
+  end
+
+  test "run_for_story! creates articles with story_id and no channel_id" do
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+    ExaService.any_instance.stubs(:search).returns([
+      { title: "Mayor Race Update", url: "https://example.com/mayor", text: "Full text", summary: "Sum" }
+    ])
+    stub_llm_empty
+
+    scan = @service.run_for_story!(story)
+
+    assert_equal 1, scan.article_count
+    article = scan.news_scan_articles.first
+    assert_equal story, article.story
+    assert_nil article.channel
+  end
+
+  test "run_for_story! deduplicates against recent articles" do
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+    old_scan = NewsScan.create!
+    old_scan.news_scan_articles.create!(url: "https://example.com/seen", story: story)
+
+    ExaService.any_instance.stubs(:search).returns([
+      { title: "Seen", url: "https://example.com/seen", text: "T" },
+      { title: "New", url: "https://example.com/new", text: "T" }
+    ])
+    stub_llm_empty
+
+    scan = @service.run_for_story!(story)
+    assert_equal 1, scan.article_count
+  end
+
+  test "run_for_story! clusters when 3+ articles found" do
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+    ExaService.any_instance.stubs(:search).returns([
+      { title: "A1", url: "https://example.com/s1", text: "T1" },
+      { title: "A2", url: "https://example.com/s2", text: "T2" },
+      { title: "A3", url: "https://example.com/s3", text: "T3" }
+    ])
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        id: "tool_1",
+        name: "produce_briefing",
+        input: { "clusters" => [{ "headline" => "Mayor Race", "worthiness_score" => 85, "article_ids" => [] }] }
+      }],
+      stop_reason: "tool_use",
+      metadata: {}
+    })
+
+    scan = @service.run_for_story!(story)
+    assert_equal "complete", scan.status
+    assert_equal 3, scan.article_count
+  end
+
+  test "run_for_story! accepts pre-created scan" do
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+    ExaService.any_instance.stubs(:search).returns([])
+    stub_llm_empty
+
+    pre_scan = NewsScan.create!(story: story)
+    result = @service.run_for_story!(story, scan: pre_scan)
+
+    assert_equal pre_scan.id, result.id
+    assert_equal "complete", result.status
+  end
+
+  test "run_for_story! marks scan failed on error" do
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+    ExaService.any_instance.stubs(:search).raises(RuntimeError, "Exa crash")
+
+    assert_raises(RuntimeError) do
+      @service.run_for_story!(story)
+    end
+
+    scan = NewsScan.last
+    assert_equal "failed", scan.status
+    assert_includes scan.error_message, "Exa crash"
+  end
+
+  # ═══════════════════════════════════════════════════════════════
   # EXA_DELAY
   # ═══════════════════════════════════════════════════════════════
 

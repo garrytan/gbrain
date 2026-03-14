@@ -166,6 +166,91 @@ class NewsScanClusteringServiceTest < ActiveSupport::TestCase
     assert_equal 0, clusters.second.worthiness_score
   end
 
+  # ═══════════════════════════════════════════════════════════════
+  # cluster_for_story! — story-targeted clustering
+  # ═══════════════════════════════════════════════════════════════
+
+  test "cluster_for_story! creates clusters with story association and no channel" do
+    story = Story.create!(title: "SF Mayor Race", tldr: "The race heats up", status: "published")
+
+    stub_llm_response(clusters: [
+      {
+        headline: "New Candidate Enters Race",
+        worthiness_score: 88,
+        article_ids: [@article1.id, @article2.id],
+        why_interesting: "Directly updates the mayor race narrative"
+      }
+    ])
+
+    clusters = @service.cluster_for_story!(news_scan: @scan, story: story, articles: [@article1, @article2])
+
+    assert_equal 1, clusters.length
+    cluster = clusters.first
+    assert_equal story, cluster.story
+    assert_nil cluster.channel
+    assert_equal "New Candidate Enters Race", cluster.headline
+    assert_equal 88, cluster.worthiness_score
+  end
+
+  test "cluster_for_story! auto-dismisses low-relevance clusters" do
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+
+    stub_llm_response(clusters: [
+      { headline: "Unrelated", worthiness_score: 25, article_ids: [@article1.id] }
+    ])
+
+    clusters = @service.cluster_for_story!(news_scan: @scan, story: story, articles: [@article1])
+    assert clusters.first.dismissed?
+  end
+
+  test "cluster_for_story! returns empty array when LLM returns no response" do
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "Can't cluster.", tool_use: nil, stop_reason: "end_turn", metadata: {}
+    })
+
+    clusters = @service.cluster_for_story!(news_scan: @scan, story: story, articles: [@article1, @article2, @article3])
+    assert_equal [], clusters
+  end
+
+  test "build_story_prompt includes story context and relevance scoring" do
+    story = Story.create!(title: "SF Mayor Race", tldr: "The race heats up", status: "published")
+
+    prompt = @service.send(:build_story_prompt, story, [@article1, @article2])
+
+    # Story context
+    assert_includes prompt, "SF Mayor Race"
+    assert_includes prompt, "The race heats up"
+
+    # Relevance scoring (not generic worthiness)
+    assert_includes prompt, "RELEVANCE TO THIS STORY"
+    assert_not_includes prompt, "Worthiness Criteria"
+
+    # Editorial voice still present
+    assert_includes prompt, "Editorial Voice"
+
+    # Article details
+    assert_includes prompt, "SF Board Approves Zoning Reform"
+    assert_includes prompt, "Article 1"
+  end
+
+  test "build_story_prompt includes existing post titles" do
+    author = users(:admin_user)
+    story = Story.create!(title: "SF Mayor Race", status: "published")
+    existing_post = Post.create!(title: "Early Poll Results", author: author, status: "published", visibility: "public")
+    story.add_post!(existing_post)
+
+    prompt = @service.send(:build_story_prompt, story, [@article1])
+
+    assert_includes prompt, "ALREADY COVERED"
+    assert_includes prompt, "Early Poll Results"
+  end
+
+  # ═══════════════════════════════════════════════════════════════
+  # build_prompt — channel-targeted (existing)
+  # ═══════════════════════════════════════════════════════════════
+
   test "build_prompt includes channel context and article details" do
     prompt = @service.send(:build_prompt, @channel, [@article1, @article2])
 

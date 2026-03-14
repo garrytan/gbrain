@@ -9,7 +9,8 @@ class Admin::StoriesController < Admin::BaseController
     :regenerate, :generation_status,
     :add_post, :remove_post,
     :set_representative, :merge,
-    :scan_channels, :scan_status
+    :scan_channels, :scan_story, :scan_status,
+    :create_post_from_cluster
   ]
 
   def index
@@ -30,6 +31,19 @@ class Admin::StoriesController < Admin::BaseController
       archived: Story.archived.count
     }
     @admin_edited_count = Story.active.where.not(admin_edited_at: nil).count
+
+    # Story Finder badges: "Developing" (80+ cluster in last 3 days) / "Stale" (no scan in 7+ days)
+    story_ids = @stories.map(&:id)
+    @developing_story_ids = NewsScanCluster.where(story_id: story_ids)
+      .where("worthiness_score >= 80")
+      .where("created_at > ?", 3.days.ago)
+      .distinct.pluck(:story_id).to_set
+    ever_scanned_ids = NewsScan.complete.where(story_id: story_ids)
+      .distinct.pluck(:story_id).to_set
+    scanned_recently_ids = NewsScan.complete.where(story_id: story_ids)
+      .where("completed_at > ?", 7.days.ago)
+      .distinct.pluck(:story_id).to_set
+    @stale_story_ids = ever_scanned_ids - scanned_recently_ids
   end
 
   def show
@@ -246,14 +260,47 @@ class Admin::StoriesController < Admin::BaseController
     redirect_to admin_story_path(@story), notice: "Scanning #{channel_ids.length} channels..."
   end
 
+  def scan_story
+    scan = NewsScan.create!(story: @story)
+    StoryNewsScanSingleJob.perform_later(scan.id, @story.id)
+    redirect_to admin_story_path(@story), notice: "Scanning for articles about \"#{@story.title.truncate(30)}\"..."
+  end
+
   def scan_status
-    active = NewsScan.where(status: %w[pending searching clustering]).count
+    active = NewsScan.where(story: @story).where(status: %w[pending searching clustering]).count
 
     if active > 0
       render json: { status: "scanning", active_count: active }
+    elsif (failed = NewsScan.where(story: @story, status: "failed").where("updated_at > ?", 1.hour.ago).last)
+      render json: { status: "failed", error_message: failed.error_message }
     else
       render json: { status: "complete" }
     end
+  end
+
+  def create_post_from_cluster
+    # Look up from story-targeted clusters OR channel-fallback clusters visible on this story
+    cluster = NewsScanCluster
+      .where(id: params[:cluster_id])
+      .where("story_id = ? OR channel_id IN (?)", @story.id, @story.channel_ids.presence || [0])
+      .first!
+
+    # Build prompt from cluster evidence
+    urls = Array(cluster.evidence_preview).filter_map { |e| e["url"] || e[:url] }
+    prompt_parts = ["Write about: #{cluster.headline}"]
+    prompt_parts << "Editorial direction: #{cluster.editorial_brief}" if cluster.editorial_brief.present?
+    prompt_parts << "Key context: #{cluster.why_interesting}" if cluster.why_interesting.present?
+    prompt_parts.concat(urls)
+
+    post = PostCreationService.new(
+      prompt: prompt_parts.join("\n\n"),
+      author: current_user
+    ).create!
+
+    @story.add_post!(post)
+    redirect_to edit_admin_post_path(post), notice: "Draft created from \"#{cluster.headline.truncate(30)}\" and linked to story."
+  rescue ActiveRecord::RecordNotFound
+    redirect_to admin_story_path(@story), alert: "Cluster not found."
   end
 
   private
@@ -332,15 +379,29 @@ class Admin::StoriesController < Admin::BaseController
     centroid.map! { |v| v / embeddings.size }
   end
 
-  # Load Story Finder clusters from the story's channels.
-  # Looks at the most recent scan per channel (different channels
-  # may have been scanned at different times).
+  # Load Story Finder clusters, preferring story-targeted scans over channel fallback.
+  #
+  #   Story-targeted scans exist? → show those (scored by story relevance)
+  #   Otherwise → fall back to channel-wide scan results (generic scoring)
+  #
   def load_story_finder
-    channel_ids = @story.channels.pluck(:id)
-    @story_active_scans = NewsScan.where(status: %w[pending searching clustering]).count
+    @story_active_scans = NewsScan.where(story: @story).where(status: %w[pending searching clustering]).count
 
+    # Prefer story-targeted scan results
+    story_scans = NewsScan.complete.for_story(@story).recent.limit(5)
+    if story_scans.any?
+      @story_scan_source = :story
+      @latest_story_scan = story_scans.first
+      @story_clusters = NewsScanCluster
+        .where(news_scan_id: story_scans.pluck(:id))
+        .by_score
+      return
+    end
+
+    # Fall back to channel-wide results
+    @story_scan_source = :channel
+    channel_ids = @story.channels.pluck(:id)
     if channel_ids.any?
-      # Get clusters from any recent complete scan that covers these channels
       recent_scan_ids = NewsScan.complete.recent.limit(20).pluck(:id)
       if recent_scan_ids.any?
         @story_clusters = NewsScanCluster

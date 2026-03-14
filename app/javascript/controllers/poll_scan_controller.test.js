@@ -365,6 +365,53 @@ describe("PollScanController", () => {
     expect(html).toContain("badge-success")
   })
 
+  // ── Minimal targets (Story Finder pages only have button + spinner) ──
+
+  it("connects without error when only button and spinner targets exist", async () => {
+    document.body.innerHTML = `
+      <div data-controller="poll-scan"
+           data-poll-scan-url-value="/admin/stories/1/scan_status"
+           data-poll-scan-active-value="false">
+        <span data-poll-scan-target="button">Scan Story</span>
+        <span data-poll-scan-target="spinner" class="hidden">Scanning...</span>
+      </div>
+    `
+    application = Application.start()
+    application.register("poll-scan", PollScanController)
+    await vi.advanceTimersByTimeAsync(0)
+
+    const el = document.querySelector('[data-controller="poll-scan"]')
+    const controller = application.getControllerForElementAndIdentifier(el, "poll-scan")
+    expect(controller).toBeTruthy()
+    expect(controller.failedTotal).toBe(0)
+    expect(controller.passedTotal).toBe(0)
+  })
+
+  it("reloads page on scan complete when no statusBadge target exists", async () => {
+    const reloadSpy = vi.fn()
+    Object.defineProperty(window, "location", {
+      value: { reload: reloadSpy },
+      writable: true,
+      configurable: true
+    })
+
+    global.fetch = mockFetchResponse({ status: "complete", results: [] })
+
+    document.body.innerHTML = `
+      <div data-controller="poll-scan"
+           data-poll-scan-url-value="/admin/stories/1/scan_status"
+           data-poll-scan-active-value="true">
+        <span data-poll-scan-target="button">Scan Story</span>
+        <span data-poll-scan-target="spinner" class="hidden">Scanning...</span>
+      </div>
+    `
+    application = Application.start()
+    application.register("poll-scan", PollScanController)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(reloadSpy).toHaveBeenCalled()
+  })
+
   // ── humanize via rendered output ──
 
   it("humanize converts snake_case status to Title Case in measure", async () => {

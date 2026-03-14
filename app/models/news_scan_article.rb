@@ -3,7 +3,8 @@
 # Deduped by URL within a 7-day window across scans.
 class NewsScanArticle < ApplicationRecord
   belongs_to :news_scan
-  belongs_to :channel
+  belongs_to :channel, optional: true  # nil for story-targeted search articles
+  belongs_to :story, optional: true    # set for story-targeted search articles
 
   validates :url, presence: true
   validates :url, uniqueness: { scope: :news_scan_id }

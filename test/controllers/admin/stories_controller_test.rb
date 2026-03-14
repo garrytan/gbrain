@@ -406,7 +406,7 @@ class Admin::StoriesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "scan_status returns scanning when active scans exist" do
-    NewsScan.create!(status: "searching", started_at: Time.current)
+    NewsScan.create!(story: @story, status: "searching", started_at: Time.current)
 
     get scan_status_admin_story_path(@story), as: :json
     assert_response :success
@@ -422,11 +422,22 @@ class Admin::StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "complete", data["status"]
   end
 
+  test "scan_status returns failed when recent scan failed" do
+    scan = NewsScan.create!(story: @story, status: "failed", started_at: 5.minutes.ago, error_message: "Exa API timeout")
+    scan.update_column(:updated_at, 5.minutes.ago)
+
+    get scan_status_admin_story_path(@story), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "failed", data["status"]
+    assert_equal "Exa API timeout", data["error_message"]
+  end
+
   # ─────────────────────────────────────────────────────────
   # Story Finder Tab (Wire Room on Story Show)
   # ─────────────────────────────────────────────────────────
 
-  test "show renders story finder tab with clusters" do
+  test "show renders story finder tab with channel clusters (fallback)" do
     channel = channels(:housing)
     @story.story_channels.create!(channel: channel) unless @story.channels.include?(channel)
 
@@ -448,6 +459,119 @@ class Admin::StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "Story Finder", response.body
     assert_match "Story Finder Test Cluster", response.body
+    assert_match "Channel results", response.body
+  end
+
+  test "show prefers story-targeted scan results over channel fallback" do
+    story = Story.create!(title: "Story Targeted Test", status: "published")
+
+    scan = NewsScan.create!(story: story, status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    article = scan.news_scan_articles.create!(
+      story: story,
+      url: "https://example.com/story-targeted",
+      title: "Story Targeted Article"
+    )
+    scan.news_scan_clusters.create!(
+      story: story,
+      headline: "Story Targeted Cluster",
+      worthiness_score: 85,
+      article_ids: [article.id]
+    )
+
+    get admin_story_path(story)
+    assert_response :success
+    assert_match "Story-targeted", response.body
+    assert_match "Story Targeted Cluster", response.body
+  end
+
+  test "show displays last scanned timestamp for story-targeted scans" do
+    story = Story.create!(title: "Timestamp Test", status: "published")
+    scan = NewsScan.create!(story: story, status: "complete", started_at: 2.hours.ago, completed_at: 1.hour.ago)
+    scan.news_scan_articles.create!(story: story, url: "https://example.com/ts")
+    scan.news_scan_clusters.create!(story: story, headline: "TS Cluster", worthiness_score: 80, article_ids: [])
+
+    get admin_story_path(story)
+    assert_response :success
+    assert_match "Last scanned", response.body
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Scan Story
+  # ─────────────────────────────────────────────────────────
+
+  test "scan_story creates scan and enqueues job" do
+    assert_enqueued_with(job: StoryNewsScanSingleJob) do
+      post scan_story_admin_story_path(@story)
+    end
+    assert_redirected_to admin_story_path(@story)
+    assert_match "Scanning", flash[:notice]
+
+    scan = NewsScan.last
+    assert_equal @story, scan.story
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Create Post from Cluster
+  # ─────────────────────────────────────────────────────────
+
+  test "create_post_from_cluster creates draft post and links to story" do
+    scan = NewsScan.create!(story: @story, status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    cluster = scan.news_scan_clusters.create!(
+      story: @story,
+      headline: "Breaking Story",
+      worthiness_score: 90,
+      article_ids: [],
+      why_interesting: "Very relevant",
+      editorial_brief: "Cover from this angle",
+      evidence_preview: [{ "title" => "Source 1", "url" => "https://example.com/source1" }]
+    )
+
+    assert_difference "Post.count", 1 do
+      post create_post_from_cluster_admin_story_path(@story), params: { cluster_id: cluster.id }
+    end
+
+    new_post = Post.last
+    assert_includes @story.reload.post_ids, new_post.id
+    assert_redirected_to edit_admin_post_path(new_post)
+  end
+
+  test "create_post_from_cluster redirects with alert when cluster not found" do
+    post create_post_from_cluster_admin_story_path(@story), params: { cluster_id: 999_999 }
+    assert_redirected_to admin_story_path(@story)
+    assert_match "Cluster not found", flash[:alert]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Index Badges (Developing / Stale)
+  # ─────────────────────────────────────────────────────────
+
+  test "index shows Developing badge for stories with high-scoring recent clusters" do
+    scan = NewsScan.create!(story: @story, status: "complete", started_at: 1.minute.ago, completed_at: Time.current)
+    scan.news_scan_clusters.create!(
+      story: @story,
+      headline: "Hot Lead",
+      worthiness_score: 85,
+      article_ids: []
+    )
+
+    get admin_stories_path
+    assert_response :success
+    assert_match "Developing", response.body
+  end
+
+  test "index shows Stale badge for stories scanned over 7 days ago" do
+    story = stories(:wealth_tax)
+    NewsScan.create!(story: story, status: "complete", completed_at: 10.days.ago, channel_count: 0)
+
+    get admin_stories_path
+    assert_response :success
+    assert_match "Stale", response.body
+  end
+
+  test "index does not show Stale badge for never-scanned stories" do
+    get admin_stories_path
+    assert_response :success
+    assert_no_match(/Stale/, response.body)
   end
 
   # ─────────────────────────────────────────────────────────

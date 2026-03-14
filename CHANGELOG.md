@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.0.0] - 2026-03-14
+
+### Added
+- **Story-targeted news scanning** — Story Finder now searches Exa by story title (not just channel topics), clusters results by relevance to THAT story, and scores accordingly. Top 5 active stories scanned daily at 8am PT.
+- **"Scan Story" button** — Admin story page's Story Finder tab has a one-click "Scan Story" button for on-demand story-targeted scans. Replaces the old "Scan Channels" flow.
+- **"Create draft post" from cluster** — One-click button on cluster cards creates a draft post from the cluster's evidence URLs and editorial brief, auto-linked to the story.
+- **"Developing" / "Stale" badges** — Admin stories index shows "Developing" (green) for stories with 80+ scoring clusters in the last 3 days, and "Stale" (gray) for stories with no scan in 7+ days.
+- **"Last scanned X ago" timestamp** — Story Finder tab shows when the story was last scanned and whether results are story-targeted vs channel fallback.
+- **StoryNewsScanJob** — Daily cron (8am PT) scanning top 5 published/on_deck stories. Per-story errors rescued.
+- **StoryNewsScanSingleJob** — Async job for admin-triggered single story scans.
+
+### Changed
+- **Story Finder prefers story-targeted results** — `load_story_finder` now checks for story-targeted scan results first, falling back to channel-wide results only when no story scans exist.
+- **NewsScanCluster channel is now optional** — Story-targeted clusters have no channel association (cross-channel by nature).
+- **NewsScanArticle channel is now optional** — Story-targeted articles have no channel association.
+
 ## [1.23.1.0] - 2026-03-13
 
 ### Fixed

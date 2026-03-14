@@ -64,6 +64,11 @@
                   <span class="inline-block text-amber-500 text-xs mr-1" title="Admin edited <%= local_time_ago(story.admin_edited_at) %>">&#x270E;</span>
                 <% end %>
                 <%= link_to story.title.truncate(60), admin_story_path(story), class: "text-slate-800 hover:text-rose-700 font-medium" %>
+                <% if @developing_story_ids.include?(story.id) %>
+                  <span class="inline-block ml-1 px-1.5 py-0.5 text-xs rounded font-medium" style="background: #dcfce7; color: #166534;">Developing</span>
+                <% elsif @stale_story_ids.include?(story.id) %>
+                  <span class="inline-block ml-1 px-1.5 py-0.5 text-xs rounded" style="background: #f1f5f9; color: #64748b;">Stale</span>
+                <% end %>
                 <% if story.tldr.present? %>
                   <p class="text-xs text-slate-500 mt-0.5"><%= story.tldr.truncate(80) %></p>
                 <% end %>

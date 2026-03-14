@@ -9,12 +9,14 @@
 #   evidence_preview (JSONB) — [{title, url, date, key_quote}] for quick scanning
 class NewsScanCluster < ApplicationRecord
   belongs_to :news_scan
-  belongs_to :channel
+  belongs_to :channel, optional: true  # nil for story-targeted (cross-channel) clusters
+  belongs_to :story, optional: true    # set for story-targeted clusters
   belongs_to :post, optional: true
 
   validates :headline, presence: true
 
   scope :for_channel, ->(channel) { where(channel: channel) }
+  scope :for_story, ->(story) { where(story: story) }
   scope :visible, -> { where(dismissed: false) }
   scope :by_score, -> { order(worthiness_score: :desc) }
 

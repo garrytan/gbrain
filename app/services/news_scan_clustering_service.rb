@@ -37,9 +37,25 @@ class NewsScanClusteringService
     persist_clusters(news_scan, channel, clusters_data, articles)
   end
 
+  # Cluster articles by relevance to a specific story.
+  # Scores reflect relevance to THIS story, not generic worthiness.
+  def cluster_for_story!(news_scan:, story:, articles:)
+    log "[NewsScanClusteringService].cluster_for_story! - story=#{story.title.truncate(40)}, articles=#{articles.length}"
+
+    prompt = build_story_prompt(story, articles)
+    clusters_data = call_clustering_llm(prompt: prompt)
+
+    unless clusters_data
+      log "[NewsScanClusteringService].cluster_for_story! - no clusters returned from LLM"
+      return []
+    end
+
+    persist_clusters(news_scan, nil, clusters_data, articles, story: story)
+  end
+
   private
 
-  def persist_clusters(news_scan, channel, clusters_data, articles)
+  def persist_clusters(news_scan, channel, clusters_data, articles, story: nil)
     article_id_set = articles.map(&:id).to_set
 
     clusters_data.filter_map do |data|
@@ -54,6 +70,7 @@ class NewsScanClusteringService
 
       cluster = news_scan.news_scan_clusters.create!(
         channel: channel,
+        story: story,
         headline: headline,
         angle: data[:angle].to_s.strip.presence,
         why_interesting: data[:why_interesting].to_s.strip.presence,
@@ -110,6 +127,59 @@ class NewsScanClusteringService
       Articles can appear in multiple clusters if genuinely relevant.
       Score ruthlessly — only truly newsworthy angles deserve 80+.
       A score below 40 means "not worth admin time" and will be auto-dismissed.
+
+      Use the produce_briefing tool to return your clusters.
+    PROMPT
+  end
+
+  def build_story_prompt(story, articles)
+    existing_posts = story.posts.published.order(published_at: :desc).limit(15)
+    existing_titles = if existing_posts.any?
+      titles = existing_posts.map { |p| "- #{p.title}" }.join("\n")
+      "ALREADY COVERED (existing posts in this story):\n#{titles}"
+    else
+      ""
+    end
+
+    <<~PROMPT
+      You are an editorial intelligence analyst for Garry's List, a civic
+      engagement platform. Your job is to evaluate search results for
+      relevance to a specific story we are actively covering.
+
+      ## Story Context
+
+      TITLE: #{story.title}
+      #{"SUMMARY: #{story.tldr}" if story.tldr.present?}
+
+      #{existing_titles}
+
+      #{abbreviated_voice}
+
+      ## New Articles from Today's Scan
+
+      #{format_articles(articles)}
+
+      ## Instructions
+
+      Cluster these articles by relevance to the story "#{story.title}".
+      Score each cluster 0-100 based on RELEVANCE TO THIS STORY:
+      - 80-100: Directly advances or updates the story. Must cover.
+      - 50-79: Related to the story's themes. Worth considering.
+      - 40-49: Tangentially related. Marginal value.
+      - <40: Not relevant to this story. Will be auto-dismissed.
+
+      For each cluster:
+      1. Score by relevance to THIS story (not generic newsworthiness)
+      2. Write "why_interesting" — how this cluster relates to or advances the story
+      3. Write "editorial_brief" — how these articles could be worked into the story:
+         - What new information they add
+         - How they connect to existing coverage
+         - What angle to pursue
+      4. Extract evidence_preview with key quotes
+      5. Include article_ids for articles in this cluster
+
+      Do NOT include articles that are unrelated to "#{story.title}".
+      Score ruthlessly by story relevance. Below 40 = auto-dismissed.
 
       Use the produce_briefing tool to return your clusters.
     PROMPT

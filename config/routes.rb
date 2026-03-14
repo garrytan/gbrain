@@ -407,7 +407,9 @@ Rails.application.routes.draw do
         patch :set_representative
         post :merge
         post :scan_channels
+        post :scan_story
         get :scan_status
+        post :create_post_from_cluster
       end
       collection do
         post :reingest_all

@@ -342,4 +342,25 @@ class StoryTest < ActiveSupport::TestCase
     assert_includes Story.on_deck, on_deck
     assert_not_includes Story.on_deck, pub
   end
+
+  # ─────────────────────────────────────────────────────────
+  # exa_search_query
+  # ─────────────────────────────────────────────────────────
+
+  test "exa_search_query returns title when no tldr" do
+    story = Story.create!(title: "SF Mayor Race", status: "draft")
+    assert_equal "SF Mayor Race", story.exa_search_query
+  end
+
+  test "exa_search_query includes truncated tldr" do
+    story = Story.create!(title: "SF Mayor Race", tldr: "A" * 200, status: "draft")
+    query = story.exa_search_query
+    assert_includes query, "SF Mayor Race"
+    assert query.length <= 115  # title + space + truncated tldr
+  end
+
+  test "exa_search_query squishes whitespace" do
+    story = Story.create!(title: "  SF   Mayor  Race  ", status: "draft")
+    assert_equal "SF Mayor Race", story.exa_search_query
+  end
 end

@@ -2638,7 +2638,7 @@ ALTER SEQUENCE public.memberships_id_seq OWNED BY public.memberships.id;
 CREATE TABLE public.news_scan_articles (
     id bigint NOT NULL,
     news_scan_id bigint NOT NULL,
-    channel_id bigint NOT NULL,
+    channel_id bigint,
     url character varying NOT NULL,
     title character varying,
     author character varying,
@@ -2647,7 +2647,8 @@ CREATE TABLE public.news_scan_articles (
     exa_summary text,
     exa_text text,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    story_id bigint
 );
 
 
@@ -2677,7 +2678,7 @@ ALTER SEQUENCE public.news_scan_articles_id_seq OWNED BY public.news_scan_articl
 CREATE TABLE public.news_scan_clusters (
     id bigint NOT NULL,
     news_scan_id bigint NOT NULL,
-    channel_id bigint NOT NULL,
+    channel_id bigint,
     headline character varying NOT NULL,
     angle character varying,
     why_interesting text,
@@ -2688,7 +2689,8 @@ CREATE TABLE public.news_scan_clusters (
     post_id bigint,
     dismissed boolean DEFAULT false NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    story_id bigint
 );
 
 
@@ -2729,7 +2731,8 @@ CREATE TABLE public.news_scans (
     cluster_count integer DEFAULT 0,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    channel_id bigint
+    channel_id bigint,
+    story_id bigint
 );
 
 
@@ -8045,6 +8048,13 @@ CREATE UNIQUE INDEX index_news_scan_articles_on_news_scan_id_and_url ON public.n
 
 
 --
+-- Name: index_news_scan_articles_on_story_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_articles_on_story_id ON public.news_scan_articles USING btree (story_id);
+
+
+--
 -- Name: index_news_scan_articles_on_url_and_created_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8087,6 +8097,13 @@ CREATE INDEX index_news_scan_clusters_on_post_id ON public.news_scan_clusters US
 
 
 --
+-- Name: index_news_scan_clusters_on_story_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scan_clusters_on_story_id ON public.news_scan_clusters USING btree (story_id);
+
+
+--
 -- Name: index_news_scan_clusters_on_worthiness_score; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8112,6 +8129,13 @@ CREATE INDEX index_news_scans_on_completed_at ON public.news_scans USING btree (
 --
 
 CREATE INDEX index_news_scans_on_status ON public.news_scans USING btree (status);
+
+
+--
+-- Name: index_news_scans_on_story_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_news_scans_on_story_id ON public.news_scans USING btree (story_id);
 
 
 --
@@ -9817,6 +9841,14 @@ ALTER TABLE ONLY public.post_notes
 
 
 --
+-- Name: news_scans fk_rails_2836444518; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scans
+    ADD CONSTRAINT fk_rails_2836444518 FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+
+--
 -- Name: incumbents fk_rails_29a7079de7; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10577,6 +10609,14 @@ ALTER TABLE ONLY public.article_ideas
 
 
 --
+-- Name: news_scan_articles fk_rails_adcf6b3fce; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_articles
+    ADD CONSTRAINT fk_rails_adcf6b3fce FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+
+--
 -- Name: post_notes fk_rails_ae5c22b6dc; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10905,6 +10945,14 @@ ALTER TABLE ONLY public.figures
 
 
 --
+-- Name: news_scan_clusters fk_rails_ed000d0a84; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.news_scan_clusters
+    ADD CONSTRAINT fk_rails_ed000d0a84 FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+
+--
 -- Name: x_threads fk_rails_ed508ac5ad; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11095,6 +11143,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260314073713'),
 ('20260313200001'),
 ('20260313200000'),
 ('20260313185424'),

@@ -1,6 +1,9 @@
-# Represents one cron run of the Story Finder pipeline.
-# Each scan searches Exa for all active channels, then has Sonnet
-# cluster results into scored story pitches with editorial briefs.
+# Represents one run of the Story Finder pipeline.
+#
+# Three scan types (discriminated by channel_id / story_id):
+#   channel_id nil, story_id nil  → cron scan (all channels)
+#   channel_id set, story_id nil  → single-channel admin scan
+#   channel_id nil, story_id set  → story-targeted scan
 #
 # State machine:
 #   pending → searching → clustering → complete
@@ -9,9 +12,10 @@
 #
 # "complete" means the scan finished (possibly with partial failures).
 # "failed" means the entire pipeline crashed.
-# Per-channel errors are logged in error_message but don't fail the scan.
+# Per-channel/story errors are logged in error_message but don't fail the scan.
 class NewsScan < ApplicationRecord
-  belongs_to :channel, optional: true  # nil = cron scan (all channels), set = single-channel admin scan
+  belongs_to :channel, optional: true  # set = single-channel admin scan
+  belongs_to :story, optional: true    # set = story-targeted scan
 
   has_many :news_scan_articles, dependent: :destroy
   has_many :news_scan_clusters, dependent: :destroy
@@ -27,6 +31,7 @@ class NewsScan < ApplicationRecord
   scope :not_stale, -> { where("created_at > ?", STALE_THRESHOLD.ago) }
   scope :active, -> { in_progress.not_stale }
   scope :for_channel, ->(channel) { where(channel: channel) }
+  scope :for_story, ->(story) { where(story: story) }
 
   def stale?
     status.in?(%w[pending searching clustering]) && created_at < STALE_THRESHOLD.ago

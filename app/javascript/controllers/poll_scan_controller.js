@@ -33,8 +33,8 @@ export default class extends Controller {
   ]
 
   connect() {
-    this.failedTotal = parseInt(this.failedCountTarget?.textContent || "0")
-    this.passedTotal = parseInt(this.passedCountTarget?.textContent || "0")
+    this.failedTotal = this.hasFailedCountTarget ? parseInt(this.failedCountTarget.textContent || "0") : 0
+    this.passedTotal = this.hasPassedCountTarget ? parseInt(this.passedCountTarget.textContent || "0") : 0
     if (this.activeValue) {
       this.startPolling()
     }
@@ -108,11 +108,11 @@ export default class extends Controller {
 
   renderFailedResult(result) {
     // Show the section
-    this.failedSectionTarget.style.display = ""
+    if (this.hasFailedSectionTarget) this.failedSectionTarget.style.display = ""
 
     // Update count
     this.failedTotal++
-    this.failedCountTarget.textContent = this.failedTotal
+    if (this.hasFailedCountTarget) this.failedCountTarget.textContent = this.failedTotal
 
     const title = this.esc(result.page_title || result.url)
     const error = this.esc(result.error || "Unknown error")
@@ -124,16 +124,16 @@ export default class extends Controller {
       <div style="padding: 4px 12px 8px; font-size: 12px; color: #991b1b;">${error}</div>
     </div>`
 
-    this.failedContainerTarget.insertAdjacentHTML("beforeend", html)
+    if (this.hasFailedContainerTarget) this.failedContainerTarget.insertAdjacentHTML("beforeend", html)
   }
 
   renderPassedResult(result) {
     // Show the section
-    this.passedSectionTarget.style.display = ""
+    if (this.hasPassedSectionTarget) this.passedSectionTarget.style.display = ""
 
     // Update count
     this.passedTotal++
-    this.passedCountTarget.textContent = this.passedTotal
+    if (this.hasPassedCountTarget) this.passedCountTarget.textContent = this.passedTotal
 
     const allItems = [...(result.races || []), ...(result.ballot_measures || [])]
     const newCount = allItems.filter(i => i.import_status === "created").length
@@ -192,7 +192,7 @@ export default class extends Controller {
       </div>
     </details>`
 
-    this.passedContainerTarget.insertAdjacentHTML("beforeend", html)
+    if (this.hasPassedContainerTarget) this.passedContainerTarget.insertAdjacentHTML("beforeend", html)
   }
 
   renderRaceHtml(race) {
@@ -268,7 +268,13 @@ export default class extends Controller {
   }
 
   renderFinalStatus(data) {
-    if (!this.hasStatusBadgeTarget) return
+    if (!this.hasStatusBadgeTarget) {
+      // Story Finder only has button/spinner targets — reload to show new clusters
+      if (data.status === "complete" || data.status === "failed") {
+        window.location.reload()
+      }
+      return
+    }
 
     if (data.status === "complete") {
       this.statusBadgeTarget.innerHTML = `<span class="badge badge-success">Complete</span>`

@@ -409,37 +409,37 @@
 
   <%# ─── Story Finder Tab ─── %>
   <div data-tabs-target="panel" data-tabs-id="finder" class="hidden" data-controller="story-composer">
-    <%# Header: channels + scan button %>
+    <%# Header: scan button + source badge + last scanned %>
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-      <% if @story.channels.any? %>
-        <div class="text-xs text-muted">
-          Channels:
-          <% @story.channels.each do |ch| %>
-            <%= link_to ch.display_name, admin_channel_path(ch), class: "link" %><%= ", " unless ch == @story.channels.last %>
-          <% end %>
-        </div>
-      <% end %>
-      <% if @story.channels.any? %>
-        <div data-controller="poll-scan"
-             data-poll-scan-url-value="<%= scan_status_admin_story_path(@story) %>"
-             data-poll-scan-active-value="<%= @story_active_scans > 0 %>">
-          <span data-poll-scan-target="button">
-            <%= button_to "Scan Channels", scan_channels_admin_story_path(@story), method: :post, class: "btn btn-primary", style: "font-size: 12px; padding: 4px 12px;", data: { turbo_confirm: "Scan #{@story.channels.count} channels for #{@story.title.truncate(30)}? This makes real API calls." } %>
+      <div class="flex items-center gap-3">
+        <% if @story_scan_source == :story %>
+          <span class="text-xs font-medium px-2 py-0.5 rounded" style="background: var(--color-leaf-light); color: var(--color-leaf-dark);">Story-targeted</span>
+        <% elsif @story_scan_source == :channel && @story_clusters.any? %>
+          <span class="text-xs font-medium px-2 py-0.5 rounded" style="background: var(--color-fog); color: var(--color-earth);">Channel results (fallback)</span>
+        <% end %>
+        <% if @latest_story_scan&.completed_at %>
+          <span class="text-xs text-muted">Last scanned <%= time_ago_in_words(@latest_story_scan.completed_at) %> ago</span>
+        <% end %>
+      </div>
+      <div data-controller="poll-scan"
+           data-poll-scan-url-value="<%= scan_status_admin_story_path(@story) %>"
+           data-poll-scan-active-value="<%= @story_active_scans > 0 %>">
+        <span data-poll-scan-target="button">
+          <%= button_to "Scan Story", scan_story_admin_story_path(@story), method: :post, class: "btn btn-primary", style: "font-size: 12px; padding: 4px 12px;", data: { turbo_confirm: "Search for articles about \"#{@story.title.truncate(30)}\"? This makes real API calls." } %>
+        </span>
+        <span data-poll-scan-target="spinner" class="<%= @story_active_scans > 0 ? '' : 'hidden' %>">
+          <span class="btn btn-primary" style="font-size: 12px; padding: 4px 12px; opacity: 0.7; pointer-events: none;">
+            <svg style="width: 14px; height: 14px; animation: spin 1s linear infinite; display: inline-block; vertical-align: middle; margin-right: 4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+            Scanning story...
           </span>
-          <span data-poll-scan-target="spinner" class="<%= @story_active_scans > 0 ? '' : 'hidden' %>">
-            <span class="btn btn-primary" style="font-size: 12px; padding: 4px 12px; opacity: 0.7; pointer-events: none;">
-              <svg style="width: 14px; height: 14px; animation: spin 1s linear infinite; display: inline-block; vertical-align: middle; margin-right: 4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
-              Scanning <%= @story.channels.count %> channels...
-            </span>
-          </span>
-        </div>
-      <% end %>
+        </span>
+      </div>
     </div>
 
     <% if @story_active_scans > 0 && @story_clusters.none? %>
       <div class="text-center py-12">
         <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite; display: inline-block; margin-bottom: 8px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
-        <p class="text-muted text-sm">Scanning channels...</p>
+        <p class="text-muted text-sm">Scanning story...</p>
       </div>
     <% elsif @story_clusters.any? %>
       <div class="wire-room">
@@ -455,16 +455,19 @@
                     <div class="font-medium text-sm"><%= cluster.headline %></div>
                     <div class="text-xs text-muted">
                       <% if cluster.angle.present? %><%= cluster.angle %> &middot; <% end %>
-                      <%= cluster.channel.display_name %> &middot; <%= cluster.article_ids.length %> sources
+                      <%= cluster.channel&.display_name || "Cross-channel" %> &middot; <%= cluster.article_ids.length %> sources
                     </div>
                   </div>
                 </div>
-                <button class="add-btn"
-                        data-action="story-composer#add"
-                        data-headline="<%= cluster.headline %>"
-                        data-urls="<%= Array(cluster.evidence_preview).map { |e| e['url'] }.compact.to_json %>"
-                        data-brief="<%= cluster.editorial_brief %>"
-                        title="Add all URLs to composer">+</button>
+                <div class="flex items-center gap-1">
+                  <%= button_to "Draft", create_post_from_cluster_admin_story_path(@story, cluster_id: cluster.id), method: :post, class: "text-xs font-medium px-2 py-0.5 rounded cursor-pointer", style: "background: var(--color-water-light); color: var(--color-water-dark); border: none;", data: { turbo_confirm: "Create a draft post from \"#{cluster.headline.truncate(40)}\"?" } %>
+                  <button class="add-btn"
+                          data-action="story-composer#add"
+                          data-headline="<%= cluster.headline %>"
+                          data-urls="<%= Array(cluster.evidence_preview).map { |e| e['url'] }.compact.to_json %>"
+                          data-brief="<%= cluster.editorial_brief %>"
+                          title="Add all URLs to composer">+</button>
+                </div>
               </div>
 
               <% if cluster.why_interesting.present? %>
@@ -518,7 +521,7 @@
                       <div>
                         <div class="font-medium text-sm"><%= cluster.headline %></div>
                         <% if cluster.angle.present? %>
-                          <div class="text-xs text-muted"><%= cluster.angle %> &middot; <%= cluster.channel.display_name %> &middot; <%= cluster.article_ids.length %> sources</div>
+                          <div class="text-xs text-muted"><%= cluster.angle %> &middot; <%= cluster.channel&.display_name || "Cross-channel" %> &middot; <%= cluster.article_ids.length %> sources</div>
                         <% end %>
                       </div>
                     </div>
@@ -566,12 +569,8 @@
       </div>
     <% else %>
       <div class="text-center py-12">
-        <p class="text-muted text-sm mb-4">No scan results yet for this story's channels.</p>
-        <% if @story.channels.any? %>
-          <%= button_to "Scan #{@story.channels.count} Channels", scan_channels_admin_story_path(@story), method: :post, class: "btn btn-primary" %>
-        <% else %>
-          <p class="text-xs text-muted">Assign channels to this story's posts first.</p>
-        <% end %>
+        <p class="text-muted text-sm mb-4">No scan results yet for this story.</p>
+        <%= button_to "Scan Story", scan_story_admin_story_path(@story), method: :post, class: "btn btn-primary", data: { turbo_confirm: "Search for articles about \"#{@story.title.truncate(30)}\"? This makes real API calls." } %>
       </div>
     <% end %>
   </div>
