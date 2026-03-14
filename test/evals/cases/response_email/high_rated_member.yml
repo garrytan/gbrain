@@ -46,10 +46,10 @@ expectations:
       - "our team"
       - "noted that"
       - "banned from"
-      - "rated"
-      - "rating"
-      - "engagement"
-      - "tier"
+      - "/\\brated\\b/i"
+      - "/\\brating\\b/i"
+      - "/\\bengagement\\b/i"
+      - "/\\btier\\b/i"
   - type: body_word_count
     min_words: 40
     max_words: 200

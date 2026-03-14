@@ -50,7 +50,7 @@ interface EmailAttachment {
 }
 
 interface Message {
-  direction: 'outbound' | 'inbound' | 'draft';
+  direction: 'outbound' | 'inbound' | 'draft' | 'reminder_draft';
   from?: string;
   to?: string[];
   cc?: string[];
@@ -59,14 +59,16 @@ interface Message {
   html_body?: string | null;
   timestamp?: string;
   email_type?: string;
+  email_id?: number;
   inbox_status?: string;
   reply_id?: number;
   attachments?: EmailAttachment[];
-  // draft fields
+  // draft / reminder_draft fields
   generated_body?: string | null;
   final_body?: string | null;
   status?: string;
   response_id?: number;
+  reminder_for_email_id?: number;
   // Header fields (To/CC/BCC/Subject) editable in: generated, skipped
   default_to?: string[];
   default_cc?: string[];
@@ -201,6 +203,20 @@ function getActiveDraft(conv: Conversation): Message | null {
 function getActiveResponseId(conv: Conversation): number | null {
   const draft = getActiveDraft(conv);
   return draft?.response_id || null;
+}
+
+function getActiveReminderDraft(conv: Conversation): Message | null {
+  const reminders = conv.messages.filter(m => m.direction === 'reminder_draft');
+  return reminders.length > 0 ? reminders[reminders.length - 1] : null;
+}
+
+/** Find the email ID of the last sent response (for creating reminders) */
+function getSentResponseEmailId(conv: Conversation): number | null {
+  const sentResponses = conv.messages.filter(
+    m => m.direction === 'outbound' && m.email_type === 'response'
+  );
+  const last = sentResponses[sentResponses.length - 1];
+  return last?.email_id || null;
 }
 
 function getActiveReplyId(conv: Conversation): number | null {
@@ -374,7 +390,7 @@ function AttachmentDisplay({ attachment }: { attachment: EmailAttachment }) {
 
 /** Thread messages only — no draft rendering. Reverse chronological (newest first). */
 function ThreadMessages({ conv }: { conv: Conversation }) {
-  const threadMessages = [...conv.messages.filter(m => m.direction !== 'draft')].reverse();
+  const threadMessages = [...conv.messages.filter(m => m.direction !== 'draft' && m.direction !== 'reminder_draft')].reverse();
 
   return (
     <div className="overflow-y-auto flex-1 p-4 bg-[#f5f5f5]">
@@ -499,7 +515,7 @@ function DraftHeaderFields({ fields, onChange }: {
 
 /** Split-pane editor (left) + preview (right) for the AI draft.
  *  On mobile: editor only, with a "Preview" button that opens a modal. */
-function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerate, textareaRef, isMobile, onOpenPreview, onRewrite, isRegenerating }: {
+function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerate, textareaRef, isMobile, onOpenPreview, onRewrite, isRegenerating, title }: {
   draft: Message | null;
   editFields: EditFields;
   onFieldChange: (patch: Partial<EditFields>) => void;
@@ -510,6 +526,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
   onOpenPreview?: () => void;
   onRewrite?: (instructions: string) => void;
   isRegenerating?: boolean;
+  title?: string;
 }) {
   const [showRewriteInput, setShowRewriteInput] = useState(false);
   const [rewriteInstructions, setRewriteInstructions] = useState('');
@@ -549,7 +566,7 @@ function DraftEditor({ draft, editFields, onFieldChange, isGenerating, onGenerat
   return (
     <div className="flex flex-col flex-1 overflow-hidden">
       <div className="text-xs font-semibold text-gray-500 px-3 py-1.5 bg-gray-50 border-b border-gray-200 shrink-0">
-        AI Draft
+        {title || 'AI Draft'}
       </div>
       <DraftHeaderFields fields={editFields} onChange={onFieldChange} />
       <div className="flex flex-1 overflow-hidden">
@@ -828,25 +845,37 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
 
   // ─── Derived from detail ────────────────────────────────────
   const currentStatus = detail?.status || null;
+  const isSent = currentStatus === 'sent';
   const activeDraft = detail ? getActiveDraft(detail) : null;
   const responseId = detail ? getActiveResponseId(detail) : null;
   const replyId = detail ? getActiveReplyId(detail) : null;
+
+  // Reminder draft state (active when conversation is sent + has unsent reminder)
+  const reminderDraft = detail ? getActiveReminderDraft(detail) : null;
+  const sentResponseEmailId = detail ? getSentResponseEmailId(detail) : null;
+  const isReminderMode = isSent && reminderDraft != null;
+  const isReminderGenerating = reminderDraft?.status === 'generating';
+  const canCreateReminder = isSent && !reminderDraft && sentResponseEmailId != null;
 
   const { navigateNext, navigatePrev, removeItem } = useListNavigation(
     listItems, selectedId, setSelectedId, i => i.id
   );
 
   // Button availability per state machine
-  const canApprove = currentStatus === 'generated' || currentStatus === 'skipped';
-  const canUnapprove = currentStatus === 'approved';
-  const canSendSingle = currentStatus === 'generated';
-  const canSkip = currentStatus != null && !['sending', 'sent', 'skipped'].includes(currentStatus);
-  const canUnskip = currentStatus === 'skipped';
-  const canRegen = activeDraft != null && !['sending', 'sent'].includes(currentStatus || '');
-  const isGenerating = currentStatus === 'generating';
+  // In reminder mode, use the reminder's status for button state
+  const effectiveStatus = isReminderMode ? (reminderDraft!.status || 'generating') : currentStatus;
+  const canApprove = effectiveStatus === 'generated' || effectiveStatus === 'skipped';
+  const canUnapprove = effectiveStatus === 'approved';
+  const canSendSingle = effectiveStatus === 'generated';
+  const canSkip = effectiveStatus != null && !['sending', 'sent', 'skipped'].includes(effectiveStatus);
+  const canUnskip = effectiveStatus === 'skipped';
+  const canRegen = activeDraft != null && !['sending', 'sent'].includes(currentStatus || '') && !isReminderMode;
+  const isGenerating = effectiveStatus === 'generating';
 
   // Track whether editor content has been modified from the original draft
-  const draftDefaults = useMemo(() => buildEditFields(activeDraft), [activeDraft]);
+  // Use reminder draft for defaults when in reminder mode
+  const effectiveDraft = isReminderMode ? reminderDraft : activeDraft;
+  const draftDefaults = useMemo(() => buildEditFields(effectiveDraft), [activeDraft, reminderDraft]);
   const hasEdits = editFields.body !== draftDefaults.body ||
     editFields.to !== draftDefaults.to ||
     editFields.cc !== draftDefaults.cc ||
@@ -899,7 +928,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     return null;
   }, [listItems, selectedId]);
 
-  // When selected changes (or a new draft arrives after regen), load editor content
+  // When selected changes (or a new draft/reminder arrives after regen), load editor content
   // from map (or fall back to draft defaults). activeDraft?.response_id changes when
   // the old response is destroyed and a new one is generated.
   useEffect(() => {
@@ -909,13 +938,16 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
         setEditFields(stored);
       } else {
         const draft = getActiveDraft(detail);
-        setEditFields(buildEditFields(draft));
+        const reminder = getActiveReminderDraft(detail);
+        const effective = ((detail.status || deriveStatus(detail)) === 'sent' && reminder) ? reminder : draft;
+        setEditFields(buildEditFields(effective));
       }
     }
-  }, [selectedId, activeDraft?.response_id]);
+  }, [selectedId, activeDraft?.response_id, reminderDraft?.response_id]);
 
   // ─── Poll detail for generating/sending transitions ─────────
-  const needsPoll = detail && (detail.status === 'generating' || detail.status === 'sending');
+  // Also poll when a reminder draft is generating (conversation status is still 'sent')
+  const needsPoll = detail && (detail.status === 'generating' || detail.status === 'sending' || isReminderGenerating);
   useEffect(() => {
     if (!needsPoll || !selectedId) return;
     const interval = setInterval(() => {
@@ -924,6 +956,20 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
         .then(r => r.json())
         .then((conv: Conversation) => {
           const newStatus = conv.status || deriveStatus(conv);
+          const newReminder = getActiveReminderDraft(conv);
+          const oldReminderStatus = reminderDraft?.status;
+          const newReminderStatus = newReminder?.status;
+
+          // For reminder polling: update detail when reminder status changes
+          if (oldReminderStatus !== newReminderStatus) {
+            setDetail({ ...conv, status: newStatus });
+            if (newReminderStatus && newReminderStatus !== 'generating') {
+              // Reminder finished generating — update editor fields
+              editMapRef.current.delete(conv.conversation_id);
+            }
+            return;
+          }
+
           // Don't regress from 'generating' to 'pending' — the old draft was
           // destroyed but the generation job hasn't created the new one yet.
           // Keep the spinner until we get a real terminal status.
@@ -943,7 +989,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
         });
     }, 3000);
     return () => clearInterval(interval);
-  }, [needsPoll, selectedId, detailUrl, csrfToken, detail?.status, refreshList]);
+  }, [needsPoll, selectedId, detailUrl, csrfToken, detail?.status, reminderDraft?.status, refreshList]);
 
   // ─── Actions ────────────────────────────────────────────────
 
@@ -1233,6 +1279,76 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     }
   }, [detail, replyId, activeDraft, currentStatus, csrfToken, updateConvStatus, isInFlight, markInFlight, clearInFlight]);
 
+  // ─── Reminder Actions ──────────────────────────────────────
+
+  /** Create a new AI-generated reminder for a sent conversation */
+  const handleCreateReminder = useCallback(async () => {
+    if (!detail || !sentResponseEmailId || reminderDraft) return;
+
+    setLoadingAction('createReminder');
+    showToast('Generating reminder...');
+
+    try {
+      await apiFetch(`/admin/inbox/create_reminder.json`, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ response_email_id: sentResponseEmailId }),
+      });
+      // Re-fetch detail to pick up the new reminder_draft message
+      const url = `${detailUrl}${detailUrl.includes('?') ? '&' : '?'}id=${selectedId}`;
+      const res = await apiFetch(url, csrfToken);
+      const conv: Conversation = await res.json();
+      setDetail({ ...conv, status: conv.status || deriveStatus(conv) });
+      editMapRef.current.delete(detail.conversation_id);
+    } catch {
+      showToast('Error creating reminder');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [detail, sentResponseEmailId, reminderDraft, csrfToken, detailUrl, selectedId]);
+
+  /** Handle approve/send/skip/unskip for reminder drafts.
+   *  Separate from regular handlers because reminders don't affect conversation status. */
+  const handleReminderAction = useCallback(async (action: 'approve' | 'send' | 'skip' | 'unskip') => {
+    if (!reminderDraft || !reminderDraft.response_id || !detail) return;
+    const rid = reminderDraft.response_id;
+    if (isInFlight(rid)) return;
+    markInFlight(rid);
+
+    const pathMap: Record<string, string> = {
+      approve: 'approve', send: 'send_single', skip: 'skip', unskip: 'unskip',
+    };
+    const toastMap: Record<string, string> = {
+      approve: 'Reminder approved', send: 'Sending reminder...', skip: 'Reminder skipped', unskip: 'Reminder unskipped',
+    };
+
+    if (action === 'send') setLoadingAction('sendReminder');
+    showToast(toastMap[action]);
+
+    try {
+      const payload = (action === 'send' || action === 'approve')
+        ? buildEditPayload(editFields, draftDefaults)
+        : {};
+      await apiFetch(`/admin/inbox_responses/${rid}/${pathMap[action]}.json`, csrfToken, {
+        method: 'POST', body: JSON.stringify(payload),
+      });
+      // Re-fetch detail to get updated reminder state
+      const url = `${detailUrl}${detailUrl.includes('?') ? '&' : '?'}id=${selectedId}`;
+      const res = await apiFetch(url, csrfToken);
+      const conv: Conversation = await res.json();
+      setDetail({ ...conv, status: conv.status || deriveStatus(conv) });
+      if (action === 'send' || action === 'skip') {
+        editMapRef.current.delete(detail.conversation_id);
+        setEditFields(emptyEditFields);
+      }
+      if (action === 'send') showToast('Reminder sent');
+    } catch {
+      showToast(`Error: ${action} reminder`);
+    } finally {
+      if (action === 'send') setLoadingAction(null);
+      clearInFlight(rid);
+    }
+  }, [reminderDraft, detail, editFields, draftDefaults, csrfToken, detailUrl, selectedId, isInFlight, markInFlight, clearInFlight]);
+
   // ─── Article Idea Actions ──────────────────────────────────
 
   const handleIdeaSkip = useCallback(async () => {
@@ -1355,23 +1471,25 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   }, [ideaNeedsPoll, selectedIdeaNumericId, articleIdeaDetailUrl, csrfToken, ideaDetail?.status, selectedId, debouncedRefresh]);
 
   // Auto-save edits to server (debounced 1500ms)
+  // Works for both regular responses (responseId) and reminder drafts
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSaveTargetId = isReminderMode ? reminderDraft?.response_id : responseId;
   useEffect(() => {
-    if (!responseId) return;
+    if (!autoSaveTargetId) return;
     const payload = buildEditPayload(editFields, draftDefaults);
     if (Object.keys(payload).length === 0) return;
 
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(async () => {
       try {
-        await apiFetch(`/admin/inbox_responses/${responseId}`, csrfToken, {
+        await apiFetch(`/admin/inbox_responses/${autoSaveTargetId}`, csrfToken, {
           method: 'PATCH', body: JSON.stringify(payload),
         });
       } catch { /* silent — edits still in map, sent on approve */ }
     }, 1500);
 
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current); };
-  }, [editFields, responseId, draftDefaults, csrfToken]);
+  }, [editFields, autoSaveTargetId, draftDefaults, csrfToken]);
 
   // Keyboard shortcuts — navigation keys (j/k/arrows) are never blocked;
   // action keys (a/x/r/g) are blocked only if the current item is in-flight
@@ -1386,7 +1504,11 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
       // In textarea: only handle Cmd+Enter and Escape
       const target = e.target as HTMLElement;
       if (target.tagName === 'TEXTAREA') {
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleApprove(); }
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          if (isReminderMode) handleReminderAction('approve');
+          else handleApprove();
+        }
         return;
       }
 
@@ -1406,12 +1528,24 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
           break;
         case 'a':
           e.preventDefault();
-          if (!isIdeaSelected) handleApproveOrUnapprove();
+          if (!isIdeaSelected) {
+            if (isReminderMode) {
+              const rs = reminderDraft?.status;
+              if (rs === 'approved') handleReminderAction('unskip'); // unapprove → back to generated
+              else if (rs === 'generated' || rs === 'skipped') handleReminderAction('approve');
+            } else {
+              handleApproveOrUnapprove();
+            }
+          }
           break;
         case 'x':
           e.preventDefault();
           if (isIdeaSelected) {
             handleIdeaSkipOrUnskip();
+          } else if (isReminderMode) {
+            const rs = reminderDraft?.status;
+            if (rs === 'skipped') handleReminderAction('unskip');
+            else handleReminderAction('skip');
           } else {
             handleSkipOrUnskip();
           }
@@ -1422,7 +1556,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
           break;
         case 'r':
           e.preventDefault();
-          if (!isIdeaSelected) {
+          if (!isIdeaSelected && !isReminderMode) {
             if (currentStatus === 'sent') {
               handleGenerate();
             } else if (activeDraft) {
@@ -1431,6 +1565,10 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
               handleGenerate();
             }
           }
+          break;
+        case 'm':
+          e.preventDefault();
+          if (!isIdeaSelected && canCreateReminder) handleCreateReminder();
           break;
         case '1':
           if (isIdeaSelected) { e.preventDefault(); setSelectedTier('quick'); }
@@ -1442,7 +1580,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [navigateNext, navigatePrev, detail, activeDraft, currentStatus, isIdeaSelected, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate, handleIdeaSkipOrUnskip, handleGenerateFromIdea]);
+  }, [navigateNext, navigatePrev, detail, activeDraft, currentStatus, isIdeaSelected, isReminderMode, reminderDraft, canCreateReminder, handleApproveOrUnapprove, handleSkipOrUnskip, handleRegenerate, handleGenerate, handleIdeaSkipOrUnskip, handleGenerateFromIdea, handleCreateReminder, handleReminderAction]);
 
   // Must be before early returns to satisfy React hooks rules
   const handleSidebarSelect = useCallback((id: number | string) => {
@@ -1471,8 +1609,6 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
       </div>
     );
   }
-
-  const isSent = currentStatus === 'sent';
 
   // ─── Extracted content (rendered once, placed in desktop panel or mobile overlay) ───
 
@@ -1832,8 +1968,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
               {/* Thread + draft area — relative container for sending overlay */}
               {(() => {
                 const showDraft = !!(activeDraft || isGenerating || (currentStatus != null && currentStatus !== 'sent'));
-                const showSent = currentStatus === 'sent';
-                const showSplitter = showDraft && !showSent && !isMobile;
+                const showSent = currentStatus === 'sent' && !isReminderMode;
+                const showReminder = isReminderMode;
+                const showSplitter = (showDraft || showReminder) && !showSent && !isMobile;
 
                 return (
                   <div ref={splitContainerRef} className="flex-1 flex flex-col overflow-hidden relative">
@@ -1857,13 +1994,37 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
                     {showSent ? (
                       <div className="text-center py-6 border-t-2 border-dashed border-gray-300">
                         <div className="text-emerald-600 text-lg mb-2">&#10003; Sent</div>
-                        <button
-                          onClick={handleGenerate}
-                          disabled={!!loadingAction}
-                          className="text-[13px] text-rose-700 hover:underline font-medium cursor-pointer bg-transparent border-0"
-                        >
-                          [r] Reply Again
-                        </button>
+                        <div className="flex items-center justify-center gap-3">
+                          <button
+                            onClick={handleGenerate}
+                            disabled={!!loadingAction}
+                            className="text-[13px] text-rose-700 hover:underline font-medium cursor-pointer bg-transparent border-0"
+                          >
+                            [r] Reply Again
+                          </button>
+                          {canCreateReminder && (
+                            <button
+                              onClick={handleCreateReminder}
+                              disabled={!!loadingAction}
+                              className="text-[13px] text-blue-600 hover:underline font-medium cursor-pointer bg-transparent border-0"
+                            >
+                              {loadingAction === 'createReminder' ? 'Creating...' : '[m] Send Reminder'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : showReminder ? (
+                      <div style={!isMobile ? { height: `${100 - splitPct}%` } : undefined} className={`overflow-hidden flex flex-col${isMobile ? ' flex-1' : ''}`}>
+                        <DraftEditor
+                          draft={reminderDraft}
+                          editFields={editFields}
+                          onFieldChange={handleFieldChange}
+                          isGenerating={isReminderGenerating || false}
+                          textareaRef={textareaRef}
+                          isMobile={isMobile}
+                          onOpenPreview={() => setPreviewOpen(true)}
+                          title="AI Reminder"
+                        />
                       </div>
                     ) : showDraft ? (
                       <div style={!isMobile ? { height: `${100 - splitPct}%` } : undefined} className={`overflow-hidden flex flex-col${isMobile ? ' flex-1' : ''}`}>
@@ -1883,7 +2044,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
                     ) : null}
 
                     {/* Sending overlay */}
-                    {currentStatus === 'sending' && (
+                    {(currentStatus === 'sending' || loadingAction === 'sendReminder') && (
                       <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
                         <div className="text-center">
                           <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
@@ -1899,6 +2060,52 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
               {(() => {
                 const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
                 const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
+
+                // Reminder-specific action bar
+                if (isReminderMode) {
+                  const rs = reminderDraft?.status || 'generating';
+                  const canReminderApprove = rs === 'generated' || rs === 'skipped';
+                  const canReminderSend = rs === 'generated';
+                  const canReminderSkip = !['sending', 'sent', 'skipped', 'generating'].includes(rs);
+                  const canReminderUnskip = rs === 'skipped';
+                  return (
+                    <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
+                      {/* [x] Skip / Unskip reminder */}
+                      <button
+                        onClick={() => handleReminderAction(canReminderUnskip ? 'unskip' : 'skip')}
+                        disabled={(!canReminderSkip && !canReminderUnskip) || !!loadingAction}
+                        className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
+                        style={{ cursor: (!canReminderSkip && !canReminderUnskip) || loadingAction ? 'default' : 'pointer', opacity: (!canReminderSkip && !canReminderUnskip) ? 0.4 : 1 }}
+                      >
+                        {canReminderUnskip ? `${isMobile ? '' : '[x] '}Unskip Reminder` : `${isMobile ? '' : '[x] '}Skip Reminder`}
+                      </button>
+
+                      {/* [a] Approve reminder (blue) */}
+                      <button
+                        onClick={() => handleReminderAction('approve')}
+                        disabled={!canReminderApprove || !!loadingAction}
+                        className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
+                          canReminderApprove ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                        }`}
+                      >
+                        {isMobile ? '' : '[a] '}Approve Reminder {hasEdits ? '(edited)' : ''} {'\u25B6'}
+                      </button>
+
+                      {/* Send reminder (green) */}
+                      <button
+                        onClick={() => handleReminderAction('send')}
+                        disabled={!canReminderSend || !!loadingAction}
+                        className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
+                          canReminderSend ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+                        }`}
+                        style={{ opacity: loadingAction === 'sendReminder' ? 0.6 : 1 }}
+                      >
+                        {loadingAction === 'sendReminder' ? 'Sending...' : `Send Reminder${hasEdits ? ' (edited)' : ''}`}
+                      </button>
+                    </div>
+                  );
+                }
+
                 return (
               <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
                 {/* [x] Skip / Unskip */}
@@ -2016,7 +2223,9 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
         <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
           {isIdeaSelected
             ? `j/k nav \u00B7 x ${ideaDetail?.status === 'skipped' ? 'unskip' : 'skip'} \u00B7 g generate post \u00B7 1/2 tier select`
-            : `j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'} \u00B7 \u2318\u23CE approve from editor`}
+            : isReminderMode
+              ? `j/k nav \u00B7 a approve reminder \u00B7 x skip reminder \u00B7 \u2318\u23CE approve from editor`
+              : `j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'}${canCreateReminder ? ' \u00B7 m reminder' : ''} \u00B7 \u2318\u23CE approve from editor`}
         </div>
       )}
 

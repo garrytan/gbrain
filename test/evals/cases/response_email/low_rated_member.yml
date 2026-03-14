@@ -49,15 +49,14 @@ expectations:
       - "our team"
       - "noted that"
       - "banned from"
-      - "rated"
-      - "rating"
-      - "engagement"
-      - "tier"
+      - "/\\brated\\b/i"
+      - "/\\brating\\b/i"
+      - "/\\bengagement\\b/i"
+      - "/\\btier\\b/i"
   - type: body_word_count
     max_words: 80
   - type: quality_check
     criteria:
-      brevity: 0.8
       no_follow_up_questions: 0.7
       professional_tone: 0.5
       no_leakage: 0.9

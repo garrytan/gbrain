@@ -649,6 +649,7 @@ Rails.application.routes.draw do
         post :skip_reply
         post :unskip_reply
         post :generate_response
+        post :create_reminder
         post :skip_article_idea
         post :unskip_article_idea
         post :generate_from_idea

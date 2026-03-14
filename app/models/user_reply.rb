@@ -20,7 +20,7 @@ class UserReply < ApplicationRecord
   def digest_email_id=(val)
     self.user_email_id = val
   end
-  has_one :response_email, -> { where.not(status: "sent").order(created_at: :desc) },
+  has_one :response_email, -> { where.not(status: %w[sent bounced]).order(created_at: :desc) },
           class_name: "UserEmail", foreign_key: :in_response_to_reply_id
 
   validates :raw_body, presence: true

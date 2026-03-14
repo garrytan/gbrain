@@ -227,6 +227,29 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     end
   end
 
+  test "skips GenerateResponseJob when draft already exists" do
+    mock_response = { content: '[{"content":"Test memory","category":"personal","confidence":60}]' }
+    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+
+    # Create an existing response email (draft) for the reply
+    parent_email = @reply.user_email
+    UserEmail.create!(
+      user: @reply.user,
+      email_type: "response",
+      status: "generated",
+      generated_body: "Existing draft",
+      in_response_to_reply: @reply,
+      conversation_id: parent_email.id
+    )
+
+    GenerateResponseJob.expects(:perform_later).never
+
+    ProcessUserReplyJob.perform_now(@reply.id)
+
+    @reply.reload
+    assert_equal "processed", @reply.processing_status
+  end
+
   test "LLM extraction error is caught and returns empty array" do
     AnthropicAdapter.any_instance.stubs(:chat).raises(StandardError.new("API down"))
 

@@ -491,6 +491,79 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
+  # ─── reminder type support ────────────────────────────────────────
+
+  test "skip works for reminder type (marks response as skipped)" do
+    reminder = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "reminder",
+      status: "generated",
+      generated_body: "Just following up on our conversation!",
+      reminder_for_email_id: @inbox_response.id
+    )
+
+    post skip_admin_inbox_response_path(reminder), as: :json
+    assert_response :success
+
+    reminder.reload
+    assert_equal "skipped", reminder.status
+  end
+
+  test "unskip works for reminder type" do
+    reminder = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "reminder",
+      status: "skipped",
+      generated_body: "Just following up on our conversation!",
+      reminder_for_email_id: @inbox_response.id
+    )
+
+    post unskip_admin_inbox_response_path(reminder), as: :json
+    assert_response :success
+
+    reminder.reload
+    assert_equal "generated", reminder.status
+  end
+
+  test "send_single works for reminder type" do
+    reminder = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "reminder",
+      status: "generated",
+      generated_body: "Just following up on our conversation!",
+      reminder_for_email_id: @inbox_response.id
+    )
+
+    SendResponseJob.expects(:perform_later).with(reminder.id).once
+
+    post send_single_admin_inbox_response_path(reminder), as: :json
+    assert_response :success
+
+    reminder.reload
+    assert_equal "approved", reminder.status
+    assert reminder.approved_at.present?
+
+    data = JSON.parse(response.body)
+    assert_equal true, data["sent"]
+  end
+
+  test "regenerate rejects reminder type" do
+    reminder = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "reminder",
+      status: "generated",
+      generated_body: "Just following up on our conversation!",
+      reminder_for_email_id: @inbox_response.id
+    )
+
+    post regenerate_admin_inbox_response_path(reminder), as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert_includes data["error"], "Cannot regenerate reminders"
+    assert UserEmail.exists?(reminder.id), "Reminder should not be destroyed"
+  end
+
   # ─── auth guard ──────────────────────────────────────────────────
 
   test "non-admin user is rejected" do

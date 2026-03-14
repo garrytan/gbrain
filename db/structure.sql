@@ -3952,7 +3952,8 @@ CREATE TABLE public.user_emails (
     event_email_run_id bigint,
     outreach_step character varying,
     metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
-    reply_token character varying
+    reply_token character varying,
+    reminder_for_email_id bigint
 );
 
 
@@ -8944,10 +8945,10 @@ CREATE INDEX index_user_emails_on_event_invitation_id ON public.user_emails USIN
 
 
 --
--- Name: index_user_emails_on_in_response_to_reply_id; Type: INDEX; Schema: public; Owner: -
+-- Name: index_user_emails_on_reminder_for_email_id; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX index_user_emails_on_in_response_to_reply_id ON public.user_emails USING btree (in_response_to_reply_id);
+CREATE INDEX index_user_emails_on_reminder_for_email_id ON public.user_emails USING btree (reminder_for_email_id);
 
 
 --
@@ -8983,6 +8984,20 @@ CREATE INDEX index_user_emails_on_user_id_and_email_type_and_outreach_step ON pu
 --
 
 CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING btree (user_id, status, sent_at DESC);
+
+
+--
+-- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+
+
+--
+-- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
 
 
 --
@@ -10913,6 +10928,14 @@ ALTER TABLE ONLY public.x_posts
 
 
 --
+-- Name: user_emails fk_rails_e93b6dffd6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_e93b6dffd6 FOREIGN KEY (reminder_for_email_id) REFERENCES public.user_emails(id);
+
+
+--
 -- Name: user_emails fk_rails_e990cb2563; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11143,6 +11166,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260314141635'),
 ('20260314073713'),
 ('20260313200001'),
 ('20260313200000'),

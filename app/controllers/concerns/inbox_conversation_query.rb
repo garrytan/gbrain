@@ -180,7 +180,7 @@ module InboxConversationQuery
       messages = []
 
       conv_emails.each do |email|
-        next if email.email_type == "response" && email.status != "sent"
+        next if email.email_type.in?(%w[response reminder]) && email.status != "sent"
 
         msg = {
           direction: "outbound",
@@ -189,7 +189,8 @@ module InboxConversationQuery
           subject: email.subject,
           body: email.body,
           timestamp: email.created_at.iso8601,
-          email_type: email.email_type
+          email_type: email.email_type,
+          email_id: email.id
         }
 
         if email.sent_message_id.present?
@@ -241,7 +242,7 @@ module InboxConversationQuery
             final_body: resp.final_body.present? ? UserEmail.resolve_signoff_in(resp.final_body, admin_name) : nil,
             status: resp.status,
             response_id: resp.id,
-            default_to: [reply.from_email].compact,
+            default_to: [user&.email_address || reply.from_email].compact,
             default_cc: reply.other_recipients,
             default_subject: "Re: #{reply.subject}",
             final_to: resp.final_to.presence,
@@ -250,6 +251,29 @@ module InboxConversationQuery
             final_subject: resp.final_subject
           }
         end
+      end
+
+      # Inject active reminder drafts (not yet sent/bounced/skipped)
+      conv_emails.select { |e| e.email_type == "reminder" && !e.status.in?(%w[sent bounced skipped]) }.each do |reminder|
+        admin_name = current_user.first_name
+        cold_from = conv_replies.first&.from_email
+        messages << {
+          direction: "reminder_draft",
+          body: UserEmail.resolve_signoff_in(reminder.body, admin_name),
+          generated_body: UserEmail.resolve_signoff_in(reminder.generated_body, admin_name),
+          final_body: reminder.final_body.present? ? UserEmail.resolve_signoff_in(reminder.final_body, admin_name) : nil,
+          status: reminder.status,
+          response_id: reminder.id,
+          reminder_for_email_id: reminder.reminder_for_email_id,
+          default_to: reminder.final_to.presence || [user&.email_address || cold_from].compact,
+          default_cc: reminder.final_cc.presence || [],
+          default_subject: reminder.final_subject.presence || "Re: #{conv_replies.last&.subject || conv_emails.first&.subject}",
+          final_to: reminder.final_to.presence,
+          final_cc: reminder.final_cc.presence,
+          final_bcc: reminder.final_bcc.presence,
+          final_subject: reminder.final_subject,
+          timestamp: reminder.created_at.iso8601
+        }
       end
 
       messages.sort_by! { |m| m[:timestamp] || "" }

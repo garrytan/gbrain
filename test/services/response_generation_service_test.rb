@@ -230,6 +230,72 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
   # Cold inbound: nil user_email
   # ============================================
 
+  # ============================================
+  # Duplicate prevention
+  # ============================================
+
+  test "returns existing draft when one already exists" do
+    # Create an existing response email for this reply
+    # Use parent email's id as conversation_id to satisfy FK constraint
+    parent_email = @reply.user_email
+    existing_draft = UserEmail.create!(
+      user: @reply.user,
+      email_type: "response",
+      status: "generated",
+      generated_body: "Existing draft body",
+      in_response_to_reply: @reply,
+      conversation_id: parent_email.id
+    )
+
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    service = ResponseGenerationService.new(@reply)
+    result = service.generate!
+
+    assert_equal existing_draft.id, result.id
+    assert_equal "Existing draft body", result.generated_body
+  end
+
+  test "handles ActiveRecord::RecordNotUnique by returning existing draft" do
+    # Create an existing draft that the rescue block will find after the collision
+    parent_email = @reply.user_email
+    existing_draft = UserEmail.create!(
+      user: @reply.user,
+      email_type: "response",
+      status: "generated",
+      generated_body: "Race condition draft",
+      in_response_to_reply: @reply,
+      conversation_id: parent_email.id
+    )
+
+    # Stub response_email to return nil first (guard check passes),
+    # then return the existing draft (rescue block finds it after collision).
+    @reply.stubs(:response_email).returns(nil).then.returns(existing_draft)
+
+    # Stub LLM to produce a result so the service tries to create
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        id: "tu_1",
+        name: "write_reply",
+        input: { body: "Duplicate attempt.\n\n{{signoff}}", reasoning: "test" }
+      }],
+      usage: { input_tokens: 100, output_tokens: 50 }
+    })
+
+    # Stub UserEmail.create! to raise RecordNotUnique (simulating race condition)
+    UserEmail.stubs(:create!).raises(ActiveRecord::RecordNotUnique.new("Duplicate key"))
+
+    service = ResponseGenerationService.new(@reply)
+    result = service.generate!
+
+    assert_equal existing_draft.id, result.id
+  end
+
+  # ============================================
+  # Cold inbound: nil user_email
+  # ============================================
+
   test "generates response for reply with nil user_email (cold inbound)" do
     # Create a cold inbound reply — has user but no user_email
     user = users(:verified_user)

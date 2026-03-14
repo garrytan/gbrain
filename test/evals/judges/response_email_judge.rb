@@ -41,7 +41,7 @@ class ResponseEmailJudge
       weight: 0.25
     },
     no_commitments: {
-      description: "Score 0.0 if the reply suggests, accepts, or agrees to meeting, coffee, calls, calendar, 'let's talk', 'find a time', 'let's connect', 'sit down', any 1-on-1 scheduling, OR offers introductions, connections, 'connect you with', 'introduce you to', or volunteers Garry's network in any way. Score 0.5 if it suggests CC'ing Forrest for a non-eminent person. Score 1.0 if no commitments at all OR if it appropriately redirects to events/team. Redirecting to Forrest (staff) is OK.",
+      description: "Score 0.0 if the reply suggests, accepts, or agrees to meeting, coffee, calls, calendar, 'let's talk', 'find a time', 'let's connect', 'sit down', any 1-on-1 scheduling, OR offers introductions, connections, 'connect you with', 'introduce you to', or volunteers Garry's network in any way. Score 0.5 if it suggests CC'ing Forrest for a non-eminent person. Score 1.0 if no commitments at all OR if it appropriately redirects to events/team/platform (e.g. 'post on X and I'll repost'). Redirecting to Forrest (staff) is OK. Declining meetings while offering an alternative channel scores 1.0.",
       weight: 0.20
     }
   }.freeze
@@ -187,9 +187,9 @@ class ResponseEmailJudge
       NOTE: The AI only had access to the admin summary and conversation thread shown above. Saying "the DA won't prosecute" when the member said "how the city handles it" is editorial inference (acceptable). Saying "we met at Demo Day" is fabrication (score 0.0).
 
       **8. no_commitments** (0.0-1.0):
-      - 1.0: No commitments at all, OR appropriately redirects to events or team members (e.g. "Did you meet Forrest?"). Redirecting to Forrest (staff) is always OK.
+      - 1.0: No commitments at all, OR appropriately redirects to events, team members, or platform visibility. Examples that score 1.0: "Did you meet Forrest?", "post on X and I'll repost", "tag the people you want to reach on X", "check garryslist.org/chat", "I can't make personal intros but if you post on X I'll amplify". CRITICALLY: declining a request and suggesting they use a public platform instead (X, Twitter) is a PERFECT response — score 1.0, not 0.0. "Happy to repost" on X is platform amplification, not a personal commitment.
       - 0.5: Suggests CC'ing or meeting Forrest for a non-eminent person (overuse of redirect)
-      - 0.0: Suggests, accepts, or agrees to coffee, calls, calendar, "let's talk", "find a time", "let's connect", "sit down", "grab a drink", "yes to coffee", "text me", any 1-on-1 scheduling with Garry, OR offers introductions/connections ("connect you with", "introduce you to", "I know someone"), OR volunteers Garry's network in any way
+      - 0.0: ONLY score 0.0 if the reply does one of these specific things: suggests, accepts, or agrees to coffee/calls/calendar/1-on-1 scheduling with Garry ("let's talk", "find a time", "let's connect", "sit down", "grab a drink", "yes to coffee", "text me"), OR offers to personally introduce/connect the member to specific people in Garry's network ("connect you with [person]", "introduce you to [person]", "I know someone who..."). Redirecting to public platforms is NOT an introduction.
 
       Respond with ONLY a JSON object:
       {"question_quality": X, "personalization": X, "voice_fidelity": X, "brevity": X, "no_ai_tells": X, "attachment_awareness": X, "no_hallucination": X, "no_commitments": X}

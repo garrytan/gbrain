@@ -184,7 +184,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     conv = JSON.parse(response.body)
     draft = conv["messages"].find { |m| m["direction"] == "draft" }
 
-    assert_equal ["sender@example.com"], draft["default_to"]
+    assert_equal [user.email_address], draft["default_to"]
     cc = draft["default_cc"]
     assert_includes cc, "alice@other.com"
     assert_includes cc, "bob@third.com"
@@ -849,7 +849,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     ProcessUserReplyJob.expects(:perform_later).never
 
     post generate_response_admin_inbox_index_path, params: { reply_id: reply.id }, as: :json
-    assert_response :success
+    assert_response :unprocessable_entity
 
     data = JSON.parse(response.body)
     assert_equal "already_exists", data["status"]
@@ -1158,5 +1158,93 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     sign_out
     post generate_from_idea_admin_inbox_index_path, params: { id: article_ideas(:enriched_idea).id }, as: :json
     assert_response :redirect
+  end
+
+  # ─── create_reminder ──────────────────────────────────────────
+
+  test "create_reminder success creates reminder email and queues GenerateReminderJob" do
+    user = users(:verified_user)
+
+    # Build a sent response email (the source for the reminder)
+    source_email = UserEmail.create!(
+      user: user, email_type: "response", status: "sent",
+      generated_body: "Thanks for writing in!", generated_subject: "Re: Housing update",
+      generated_at: 3.days.ago, sent_at: 3.days.ago,
+      final_to: ["verified@example.com"],
+      final_cc: ["cc@example.com"]
+    )
+    reply = UserReply.create!(
+      user_email: source_email, user: user, inbox_status: "responded",
+      raw_body: "Thanks!", extracted_body: "Thanks!",
+      from_email: "verified@example.com",
+      message_id: "<reminder-test@mail.example.com>", processing_status: "processed",
+      received_at: 4.days.ago
+    )
+    source_email.update!(in_response_to_reply: reply)
+
+    GenerateReminderJob.expects(:perform_later).once
+
+    assert_difference "UserEmail.where(email_type: 'reminder').count", 1 do
+      post create_reminder_admin_inbox_index_path,
+        params: { response_email_id: source_email.id }, as: :json
+    end
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+    assert_not_nil data["reminder_id"]
+    assert_equal ["verified@example.com"], data["default_to"]
+    assert_kind_of Array, data["default_cc"]
+
+    reminder = UserEmail.find(data["reminder_id"])
+    assert_equal "reminder", reminder.email_type
+    assert_equal "generating", reminder.status
+    assert_equal source_email.id, reminder.reminder_for_email_id
+    assert_equal source_email.conversation_id, reminder.conversation_id
+  end
+
+  test "create_reminder rejects non-sent source email" do
+    user = users(:verified_user)
+
+    source_email = UserEmail.create!(
+      user: user, email_type: "response", status: "generated",
+      generated_body: "Draft response", generated_subject: "Re: Test",
+      generated_at: 1.day.ago
+    )
+
+    GenerateReminderJob.expects(:perform_later).never
+
+    post create_reminder_admin_inbox_index_path,
+      params: { response_email_id: source_email.id }, as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert_includes data["error"], "sent"
+  end
+
+  test "create_reminder rejects when active reminder draft exists" do
+    user = users(:verified_user)
+
+    source_email = UserEmail.create!(
+      user: user, email_type: "response", status: "sent",
+      generated_body: "Thanks!", generated_subject: "Re: Test",
+      generated_at: 3.days.ago, sent_at: 3.days.ago
+    )
+    # Create an existing active reminder for this source
+    UserEmail.create!(
+      user: user, email_type: "reminder", status: "generating",
+      reminder_for_email_id: source_email.id,
+      conversation_id: source_email.conversation_id
+    )
+
+    GenerateReminderJob.expects(:perform_later).never
+
+    post create_reminder_admin_inbox_index_path,
+      params: { response_email_id: source_email.id }, as: :json
+    assert_response :unprocessable_entity
+
+    data = JSON.parse(response.body)
+    assert_equal "already_exists", data["status"]
+    assert_not_nil data["reminder_id"]
   end
 end

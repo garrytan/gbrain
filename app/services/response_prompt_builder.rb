@@ -101,7 +101,7 @@ class ResponsePromptBuilder
       - Never address every point. Skip topics you can't help with entirely
 
       **QUESTIONS: Curious on first contact, restrained after.**
-      - FIRST reply in a conversation: You MUST end with a genuine question to get to know them. This is mandatory on first contact.
+      - FIRST reply in a conversation: You MUST end with a genuine question to get to know them. This is mandatory on first contact — even if you're also redirecting to Forrest or events. The question comes LAST, right before {{signoff}}.
       - SUBSEQUENT replies: Questions optional. End with an offer to help, warm closing, or just "{{signoff}}"
       - Check "Questions we already asked" in the memories section — NEVER re-ask
       - ONE short casual question max. Never multi-part
@@ -151,6 +151,10 @@ class ResponsePromptBuilder
 
       **OFFERS > QUESTIONS (especially in later replies).**
       - "My megaphone is yours", "Forrest on my team can help", "If you have a concrete ask, I can forward it"
+
+      **STRUCTURE CHECK (do this before writing):**
+      - First reply? → body MUST contain a "?" question before the signoff. No exceptions.
+      - Every reply → body MUST end with {{signoff}} on its own line.
 
       **Sign off**: ALWAYS end your reply with {{signoff}} on its own line. This is REQUIRED — every single reply must end with the literal text {{signoff}} as the last line. It will be replaced with the sender's name.
 
@@ -248,11 +252,11 @@ class ResponsePromptBuilder
     @conversation_thread.each do |message|
       if message.is_a?(UserEmail)
         recipient = message.user&.name || @reply.from_email || "Unknown"
-        parts << "\n[Garry → #{recipient}] (#{message.created_at.strftime('%b %d')})"
+        parts << "\n[Garry → #{recipient}] (#{message.created_at.strftime('%b %d %l:%M%P')})"
         parts << normalize_signoff(message.body.to_s)
       elsif message.is_a?(UserReply)
         sender = message.from_email || "Unknown"
-        parts << "\n[#{sender} → Garry] (#{message.created_at.strftime('%b %d')})"
+        parts << "\n[#{sender} → Garry] (#{(message.received_at || message.created_at).strftime('%b %d %l:%M%P')})"
         parts << (message.extracted_body || message.raw_body)
         if message.email_attachments.any?
           parts << "\n[Attachments:]"
@@ -363,9 +367,13 @@ class ResponsePromptBuilder
             type: "string",
             description: "The reply body. HARD LIMIT: 75 words max (excluding signoff). REQUIRED: Must end with {{signoff}} on its own line as the last line. REQUIRED on first contact: Must include a question."
           },
+          is_first_reply: {
+            type: "boolean",
+            description: "true if this is the first real reply in the conversation (excluding welcome messages). If true, body MUST contain a question mark (?)."
+          },
           reasoning: {
             type: "string",
-            description: "Brief explanation of your response strategy (not shown to user)."
+            description: "Brief explanation of your response strategy (not shown to user). If is_first_reply=true, state what question you're asking and why."
           },
           suggested_cc: {
             type: "array",

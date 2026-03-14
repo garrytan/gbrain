@@ -2,7 +2,7 @@ class Admin::InboxController < Admin::BaseController
   include InboxConversationQuery
 
   after_action :bust_nav_cache, only: %i[skip_reply unskip_reply send_queued retry_failed generate_response
-                                         skip_article_idea unskip_article_idea generate_from_idea]
+                                         create_reminder skip_article_idea unskip_article_idea generate_from_idea]
 
   def index
     @filter = params[:filter] || "needs_review"
@@ -133,7 +133,7 @@ class Admin::InboxController < Admin::BaseController
     reply = UserReply.find(params[:reply_id])
 
     if reply.response_email.present?
-      render json: { status: "already_exists", response_id: reply.response_email.id }
+      render json: { status: "already_exists", response_id: reply.response_email.id }, status: :unprocessable_entity
       return
     end
 
@@ -151,6 +151,57 @@ class Admin::InboxController < Admin::BaseController
     end
 
     render json: { status: "generating" }
+  end
+
+  # Create an AI-generated reminder for a sent conversation (follow-up nudge)
+  def create_reminder
+    source_email = UserEmail.find(params[:response_email_id])
+
+    unless source_email.status == "sent"
+      render json: { error: "Can only create reminders for sent emails" }, status: :unprocessable_entity
+      return
+    end
+
+    # Guard: one active reminder draft per sent email
+    existing = UserEmail.reminders
+      .where(reminder_for_email_id: source_email.id)
+      .where.not(status: %w[sent bounced])
+      .first
+    if existing.present?
+      render json: { status: "already_exists", reminder_id: existing.id }, status: :unprocessable_entity
+      return
+    end
+
+    # Pre-populate recipient defaults from source email + reply CCs
+    reply = source_email.in_response_to_reply
+    default_to = source_email.final_to.presence || [source_email.user&.email_address].compact
+    default_cc = ((source_email.final_cc || []) | (reply&.other_recipients || [])).compact.uniq
+
+    reminder = UserEmail.create!(
+      email_type: "reminder",
+      status: "generating",
+      reminder_for_email_id: source_email.id,
+      conversation_id: source_email.conversation_id,
+      user: source_email.user,
+      edited_by: current_user,
+      final_to: default_to,
+      final_cc: default_cc
+    )
+
+    GenerateReminderJob.perform_later(reminder.id)
+
+    render json: {
+      status: "generating",
+      reminder_id: reminder.id,
+      default_to: default_to,
+      default_cc: default_cc
+    }
+  rescue ActiveRecord::RecordNotUnique
+    existing = UserEmail.reminders
+      .where(reminder_for_email_id: source_email.id)
+      .where.not(status: %w[sent bounced])
+      .first!
+    render json: { status: "already_exists", reminder_id: existing.id }, status: :unprocessable_entity
   end
 
   # ─── Article Idea Actions ───

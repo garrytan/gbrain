@@ -70,10 +70,14 @@ class Admin::InboxResponsesController < Admin::BaseController
     return render_immutable_guard! if @response.status.in?(%w[sending sent])
 
     reply = @response.in_response_to_reply
-    reply.update!(inbox_status: "skipped", admin_read_at: Time.current)
-
-    # Reset approved response back to generated since we're skipping
-    @response.update!(status: "generated", approved_at: nil) if @response.status == "approved"
+    if reply
+      reply.update!(inbox_status: "skipped", admin_read_at: Time.current)
+      # Reset approved response back to generated since we're skipping
+      @response.update!(status: "generated", approved_at: nil) if @response.status == "approved"
+    else
+      # Reminder: mark the response itself as skipped (no reply to update)
+      @response.mark_skipped!
+    end
 
     render json: { status: "skipped" }
   end
@@ -96,20 +100,31 @@ class Admin::InboxResponsesController < Admin::BaseController
   # Reverse a skip — sets reply back to needs_review, response back to generated
   def unskip
     reply = @response.in_response_to_reply
-    reply.update!(inbox_status: "needs_review")
-
-    @response.update!(status: "generated", approved_at: nil) if @response.status == "approved"
+    if reply
+      reply.update!(inbox_status: "needs_review")
+      @response.update!(status: "generated", approved_at: nil) if @response.status == "approved"
+    else
+      # Reminder: mark back to generated
+      @response.mark_generated!
+    end
 
     render json: { status: "unskipped" }
   end
 
   # State guard: reject sending/sent (can regenerate generated/approved/failed)
+  # Reminders cannot be regenerated — create a new one instead.
   def regenerate
     return render_immutable_guard! if @response.status.in?(%w[sending sent])
+
+    if @response.email_type == "reminder"
+      render json: { error: "Cannot regenerate reminders — create a new one instead" }, status: :unprocessable_entity
+      return
+    end
 
     reply = @response.in_response_to_reply
     instructions = params[:instructions].presence
     @response.destroy!
+    reply.update!(inbox_status: "generating")
     GenerateResponseJob.perform_later(reply.id, instructions: instructions)
     render json: { status: "regenerating" }
   end
@@ -117,7 +132,7 @@ class Admin::InboxResponsesController < Admin::BaseController
   private
 
   def set_response
-    @response = UserEmail.responses.find(params[:id])
+    @response = UserEmail.where(email_type: %w[response reminder]).find(params[:id])
   end
 
   def render_immutable_guard!

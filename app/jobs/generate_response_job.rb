@@ -5,6 +5,13 @@ class GenerateResponseJob < ApplicationJob
 
   def perform(reply_id, instructions: nil)
     reply = UserReply.find(reply_id)
+
+    # Guard: skip if draft already exists (prevents duplicate generation on retry/race)
+    if reply.response_email.present?
+      Rails.logger.info "[GenerateResponseJob] Draft already exists for reply #{reply_id}, skipping"
+      return
+    end
+
     reply.update!(inbox_status: "generating") unless reply.inbox_status == "generating"
     ResponseGenerationService.new(reply).generate!(instructions: instructions)
   rescue ActiveRecord::RecordNotFound

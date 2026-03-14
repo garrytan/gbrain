@@ -341,14 +341,15 @@ class ResponseEmailEvalRunner
   # Ephemeral UserReply (inbound)
   class EphemeralUserReply
     attr_accessor :raw_body, :extracted_body, :from_email, :created_at,
-                  :conversation_id, :email_attachments
+                  :received_at, :conversation_id, :email_attachments
 
     def initialize(raw_body:, from_email:, created_at:, extracted_body: nil,
-                   conversation_id: nil, email_attachments: [])
+                   received_at: nil, conversation_id: nil, email_attachments: [])
       @raw_body = raw_body
       @extracted_body = extracted_body
       @from_email = from_email
       @created_at = created_at
+      @received_at = received_at || created_at
       @conversation_id = conversation_id
       @email_attachments = email_attachments
     end

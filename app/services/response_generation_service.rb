@@ -11,6 +11,12 @@
 #   RESPONSE GENERATION FLOW
 #
 #   ┌──────────────────────────────────────┐
+#   │ Duplicate guard:                     │
+#   │ reply.response_email exists?         │
+#   │ YES → return existing, skip LLM     │
+#   └──────────────┬───────────────────────┘
+#                  │ NO
+#   ┌──────────────▼───────────────────────┐
 #   │ Build system prompt + messages       │
 #   │ (conversation thread, user context,  │
 #   │  PRE-LOADED MEMBER MEMORIES)         │
@@ -95,6 +101,13 @@ class ResponseGenerationService
   end
 
   def generate!(instructions: nil)
+    # Guard: return existing draft if one already exists (prevents duplicate generation)
+    existing = @reply.response_email
+    if existing.present?
+      Rails.logger.info "[ResponseGenerationService] Draft already exists for reply #{@reply.id} (email #{existing.id}), skipping"
+      return existing
+    end
+
     original_email = @reply.user_email
     thread = if original_email
       original_email.conversation_thread
@@ -181,6 +194,10 @@ class ResponseGenerationService
     SaveAskedQuestionsJob.perform_later(response_email.id)
 
     response_email
+  rescue ActiveRecord::RecordNotUnique => e
+    Rails.logger.info "[ResponseGenerationService] Duplicate draft prevented by DB constraint for reply #{@reply.id}"
+    @reply.reload
+    @reply.response_email
   rescue StandardError => e
     Rails.logger.warn "[ResponseGenerationService] Error generating response for reply #{@reply.id}: #{e.class}: #{e.message}"
     @reply&.update_column(:inbox_status, "needs_review")

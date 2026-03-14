@@ -47,8 +47,12 @@ class ProcessUserReplyJob < ApplicationJob
       # Outreach reply: skip auto-response, queue rescoring instead
       handle_outreach_reply(reply)
     else
-      # Standard reply: queue AI response generation
-      GenerateResponseJob.perform_later(reply.id)
+      # Standard reply: queue AI response generation (if no draft already exists)
+      if reply.response_email.blank?
+        GenerateResponseJob.perform_later(reply.id)
+      else
+        Rails.logger.info "[ProcessUserReplyJob] Draft already exists for reply #{reply.id}, skipping generation"
+      end
 
       # Extract follow-up prompts for re-engagement (idempotent — cron job also catches these)
       begin

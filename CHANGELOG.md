@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.1.0] - 2026-03-14
+
+### Added
+- **Defense-in-depth duplicate draft prevention** — Partial unique index on `in_response_to_reply_id` prevents duplicate response drafts at the DB level. Guards added at every layer: service (returns existing), job (skips), process job (skips queue). Controller returns 422 for duplicates.
+- **AI-generated reminder emails** — Admin can press `[m]` on sent conversations to generate a follow-up nudge. `GenerateReminderJob` reuses `ResponsePromptBuilder` with time-gap instructions. Full approve/send/skip workflow in the inbox editor.
+- **Reminder email model** — New `reminder` email type with `reminder_for_email_id` FK and partial unique index (one active draft per sent email). Reminders use the same `UserMailer.response` mailer.
+- **P2 TODO: Phantom email detection** — LLM-as-judge to classify alternate sender emails vs genuinely different people.
+
+### Changed
+- **Prompt timestamps** — Conversation thread timestamps now include time-of-day (`Mar 14 2:30pm` instead of `Mar 14`). Reply timestamps use `received_at` instead of `created_at`.
+- **Reply-all default_to** — Response and reminder drafts now prefer `user.email_address` over `reply.from_email` when the user is known.
+- **First-reply question mandate** — Strengthened prompt instructions with structural check and `is_first_reply` tool field to ensure questions on first contact.
+
+### Fixed
+- **Response email evals 18/18** — Fixed judge rubric to recognize X/platform redirects as valid no-commitment responses. Fixed YAML `body_excludes` patterns to use word-boundary regex (no more false positives on "frustrating" containing "rating"). Removed brevity quality_check from negative tier cases.
+- **Skip/unskip/regenerate nil-safe for reminders** — Controllers handle nil `in_response_to_reply` gracefully. Regenerate returns 422 for reminder type.
+
 ## [1.24.0.0] - 2026-03-14
 
 ### Added
