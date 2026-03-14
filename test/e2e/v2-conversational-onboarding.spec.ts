@@ -62,6 +62,43 @@ test.describe('V2 conversational onboarding reviewer', () => {
     await expect(page.getByRole('button', { name: /Send Simulated Reply/ })).toBeVisible();
   });
 
+  test('Space queues existing draft via queue_outreach, does NOT re-generate', async ({ page }) => {
+    await selectV2Applicant(page);
+
+    // Wait for the step_2 draft to be visible (it's in 'generated' status)
+    await expect(page.locator('text=Hey V2 - saw you care about housing and education')).toBeVisible({ timeout: 10000 });
+
+    // Blur any focused element so keyboard shortcut reaches the handler
+    await page.locator('#membership-reviewer').click({ position: { x: 1, y: 1 } });
+
+    // Track which endpoints get hit
+    let generateHit = false;
+    page.on('request', req => {
+      if (req.url().includes('/generate_outreach') && req.method() === 'POST') generateHit = true;
+    });
+
+    // Intercept queue_outreach to prevent DB mutation (keeps fixture state clean for later tests)
+    await page.route('**/queue_outreach.json', route =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'approved' }) })
+    );
+
+    // Press Space — should queue the existing step_2 generated draft
+    const queueRequest = page.waitForRequest(
+      req => req.url().includes('/queue_outreach') && req.method() === 'POST'
+    );
+    await page.keyboard.press('Space');
+
+    // Verify queue_outreach was called
+    const req = await queueRequest;
+    expect(req.url()).toContain('/queue_outreach');
+
+    // Verify generate_outreach was NOT called (the core regression check)
+    expect(generateHit).toBe(false);
+
+    // Toast should confirm queuing
+    await expect(page.locator('text=Queued for sending')).toBeVisible({ timeout: 5000 });
+  });
+
   // This test MUST be last — it modifies the v2 applicant's status irreversibly
   test('reject v2 applicant — API succeeds, no email sent', async ({ page }) => {
     page.on('dialog', dialog => dialog.accept());

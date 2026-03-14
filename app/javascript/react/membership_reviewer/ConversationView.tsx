@@ -38,12 +38,15 @@ function stepToLabel(step: string | null): string {
   return match ? `Email ${match[1]}` : step;
 }
 
-/** Find the sent_at timestamp for the last sent outreach email */
-function findLastSentAt(drafts: OutreachDraftByStep[]): string | null {
+/** Find the most recent timestamp for a sent/sending/approved outreach email.
+ *  Uses approved_at as fallback when sent_at hasn't been set yet (async job gap). */
+export function findLastSentAt(drafts: OutreachDraftByStep[]): string | null {
   let lastSent: string | null = null;
   for (const d of drafts) {
-    if (d.sent_at && (!lastSent || d.sent_at > lastSent)) {
-      lastSent = d.sent_at;
+    const timestamp = d.sent_at ||
+      (['approved', 'sending', 'sent'].includes(d.status) ? d.approved_at : null);
+    if (timestamp && (!lastSent || timestamp > lastSent)) {
+      lastSent = timestamp;
     }
   }
   return lastSent;

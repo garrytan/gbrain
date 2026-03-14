@@ -1715,4 +1715,104 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     json = JSON.parse(response.body)
     assert_equal "step_1", json.dig("outreach", "step")
   end
+
+  # ============================================
+  # queue_outreach
+  # ============================================
+
+  test "queue_outreach marks generated email as approved without sending" do
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "generated", generated_subject: "Hey", generated_body: "What issues matter?\n\n-Garry",
+      generated_at: Time.current
+    )
+
+    assert_no_enqueued_jobs(only: OutreachMailJob) do
+      post queue_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    end
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "approved", json["status"]
+
+    email.reload
+    assert_equal "approved", email.status
+    assert_not_nil email.approved_at
+    assert_equal "Hey", email.final_subject
+    assert_equal "What issues matter?\n\n-Garry", email.final_body
+
+    @membership.reload
+    assert_equal "step_1", @membership.outreach_step
+  end
+
+  test "queue_outreach rejects non-generated email" do
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_subject: "Hey", generated_body: "Body"
+    )
+    post queue_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "queue_outreach saves edits when provided" do
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "generated", generated_subject: "Hey", generated_body: "Original body",
+      generated_at: Time.current
+    )
+
+    post queue_outreach_admin_membership_path(@membership), params: {
+      outreach_email_id: email.id,
+      final_subject: "Edited subject",
+      final_body: "Edited body"
+    }, as: :json
+    assert_response :success
+
+    email.reload
+    assert_equal "Edited subject", email.final_subject
+    assert_equal "Edited body", email.final_body
+  end
+
+  # ============================================
+  # send_queued_outreach
+  # ============================================
+
+  test "send_queued_outreach batch sends approved outreach emails" do
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "approved", approved_at: Time.current,
+      generated_subject: "Hey", generated_body: "Body",
+      final_subject: "Hey", final_body: "Body"
+    )
+
+    Resend::Emails.stubs(:send).returns({ "id" => "re_123" })
+
+    post send_queued_outreach_admin_memberships_path, as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal 1, json["sent"]
+  end
+
+  test "send_queued_outreach returns zero when no approved outreach" do
+    post send_queued_outreach_admin_memberships_path, as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal 0, json["sent"]
+  end
+
+  test "review_detail includes approved_at in outreach drafts" do
+    @membership.update!(outreach_step: "step_1", outreach_conversation_id: nil)
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "approved", approved_at: 1.hour.ago,
+      generated_subject: "Hey", generated_body: "Body",
+      final_subject: "Hey", final_body: "Body"
+    )
+
+    get review_detail_admin_membership_path(@membership), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    draft = json.dig("outreach", "drafts")&.find { |d| d["id"] == email.id }
+    assert_not_nil draft
+    assert_not_nil draft["approved_at"]
+  end
 end

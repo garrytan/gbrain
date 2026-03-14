@@ -67,13 +67,13 @@ export function ReviewActionBar({
             {canQueue ? `${isMobile ? '' : '[a] '}Approve & Queue` : `${isMobile ? '' : '[a] '}Waiting for email...`}
           </button>
 
-          {/* [s] Approve (no welcome) */}
+          {/* [S] Approve (no welcome) */}
           <button
             onClick={onApproveOnly}
             disabled={!!loadingAction}
             className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
           >
-            {isMobile ? 'Approve' : '[s] Approve'}
+            {isMobile ? 'Approve' : '[S] Approve'}
           </button>
 
           {/* Reject (red) */}

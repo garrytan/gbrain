@@ -20,6 +20,9 @@ import { WelcomeEmailEditor } from './membership_reviewer/WelcomeEmailEditor';
 import { WelcomeEmailPreview, bodyToPreviewHtml } from './membership_reviewer/WelcomeEmailPreview';
 import { BatchBar } from './membership_reviewer/BatchBar';
 import { ReviewActionBar } from './membership_reviewer/ReviewActionBar';
+import { useKeyboardShortcuts, type KeyboardHandlers } from './membership_reviewer/useKeyboardShortcuts';
+import { HelpOverlay } from './membership_reviewer/HelpOverlay';
+import { useAdjacentPreFetch } from './membership_reviewer/useAdjacentPreFetch';
 
 // Types imported from ReviewerTypes
 
@@ -186,6 +189,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [reviewedCount, setReviewedCount] = useState(0);
   const autosaveTimerRef = useRef<number | null>(null);
   const autosaveAbortRef = useRef<AbortController | null>(null);
   // Post-simulate-reply: optimistic insert + polling for async pipeline results
@@ -217,8 +221,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     return url.pathname + url.search;
   }, [reviewUrl, activeFilter, debouncedSearch, page]);
 
-  // Reset page when filter/search changes
-  useEffect(() => { setPage(1); }, [activeFilter, debouncedSearch]);
+  // Reset page + progress counter when filter/search changes
+  useEffect(() => { setPage(1); setReviewedCount(0); }, [activeFilter, debouncedSearch]);
 
   // Refetch counts from server (called after actions)
   const refetchCounts = useCallback(() => {
@@ -280,9 +284,22 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       });
   }, [listUrl, refreshKey]);
 
-  // Fetch detail when selection changes
+  // Pre-fetch adjacent applicants for instant j/k navigation
+  const prefetchCache = useAdjacentPreFetch(listItems, selectedId, detail, detailUrl, csrfToken);
+
+  // Fetch detail when selection changes (checks pre-fetch cache first)
   useEffect(() => {
     if (!selectedId) { setDetail(null); return; }
+    // Use pre-fetched data if available
+    const cached = prefetchCache.get(selectedId);
+    if (cached) {
+      setDetail(cached);
+      setListItems(prev => prev.map(item =>
+        item.id === cached.id ? { ...item, status: getDisplayStatus(cached) } : item
+      ));
+      prefetchCache.delete(selectedId);
+      return;
+    }
     const detUrl = detailUrl.replace(':id', String(selectedId));
     apiFetch(detUrl, csrfToken).then(r => r.json()).then((data: MembershipData) => {
       setDetail(data);
@@ -592,6 +609,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       ? { ...prev, skipped_at: null, welcome_email: { ...prev.welcome_email!, status: 'approved' } }
       : prev
     );
+    setReviewedCount(c => c + 1);
     showToast('Queued for sending');
     const next = findNextToReview();
     if (next) setSelectedId(next);
@@ -639,6 +657,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     if (!confirm(`Reject ${current.user.name || current.user.email}?`)) return;
     const id = current.id;
     setLoadingAction('reject');
+    setReviewedCount(c => c + 1);
     showToast('Rejected');
     removeAndAdvance(id);
 
@@ -688,6 +707,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       if (next) setSelectedId(next);
     }
     setDetail(prev => prev ? { ...prev, skipped_at: new Date().toISOString() } : prev);
+    setReviewedCount(c => c + 1);
     showToast('Skipped');
     try {
       const url = reviewUrl.replace('/review.json', `/${id}/skip.json`);
@@ -1072,92 +1092,136 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     };
   }, [selectedId]);
 
-  // Keyboard shortcuts
-  const handlersRef = useRef({ handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject });
-  handlersRef.current = { handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome, handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange, handleUnreject };
+  // ─── Queue outreach draft (v2) ─────────────────────────────
+  // Space/a generates ONLY when no draft exists at all.
+  // If a draft already exists in any state, it never re-generates (prevents dupes).
+  const handleQueueOutreach = useCallback(async () => {
+    if (!current || loadingAction) return;
+    if (isInFlight(current.id)) return;
 
+    // No draft at all — kick off generation
+    if (!activeOutreachDraft) {
+      handleGenerateOutreach();
+      return;
+    }
+
+    // Draft exists but not ready to queue
+    if (activeOutreachDraft.status !== 'generated') {
+      const status = activeOutreachDraft.status;
+      if (status === 'generating') {
+        showToast('Still generating...');
+      } else if (status === 'approved' || status === 'sending' || status === 'sent') {
+        showToast('Already queued');
+      } else {
+        showToast('Draft not ready');
+      }
+      return;
+    }
+
+    markInFlight(current.id);
+    const capturedId = current.id;
+    const draftId = activeOutreachDraft.id;
+
+    // Optimistic: mark as approved, advance to next
+    updateListItemStatus(capturedId, 'approved');
+    setReviewedCount(c => c + 1);
+    showToast('Queued for sending');
+    const next = findNextToReview();
+    if (next) setSelectedId(next);
+
+    try {
+      const url = reviewUrl.replace('/review.json', `/${capturedId}/queue_outreach.json`);
+      await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({
+          outreach_email_id: draftId,
+          final_subject: editSubject,
+          final_body: editBody,
+        }),
+      });
+      refetchCounts();
+    } catch {
+      updateListItemStatus(capturedId, 'generated');
+      showToast('Error queuing outreach');
+    } finally {
+      clearInFlight(capturedId);
+    }
+  }, [current, loadingAction, activeOutreachDraft, isInFlight, markInFlight, clearInFlight,
+      handleGenerateOutreach, updateListItemStatus, findNextToReview, reviewUrl, csrfToken,
+      editSubject, editBody, refetchCounts]);
+
+  // ─── Send all queued (unified v1 welcome + v2 outreach) ───
+  const outreachQueuedCount = counts.outreach_queued || 0;
+
+  const handleSendAllQueued = useCallback(async () => {
+    const total = approvedCount + outreachQueuedCount;
+    if (!total || !confirm(`Send ${total} queued emails?`)) return;
+    setLoadingAction('sendAllQueued');
+    let sentSoFar = 0;
+    let failedSoFar = 0;
+    showToast(`Sending 0 of ${total}...`);
+
+    // Send welcome emails (independent)
+    if (approvedCount > 0) {
+      try {
+        const url = reviewUrl.replace('/review.json', '/send_queued_welcomes.json');
+        const res = await apiFetch(url, csrfToken, { method: 'POST' });
+        const data = await res.json();
+        sentSoFar += data.sent || 0;
+        failedSoFar += data.failed || 0;
+        showToast(`Sent ${sentSoFar} of ${total}...`);
+      } catch { failedSoFar += approvedCount; showToast('Welcome send failed, continuing...'); }
+    }
+
+    // Send outreach emails (independent)
+    if (outreachQueuedCount > 0) {
+      try {
+        const url = reviewUrl.replace('/review.json', '/send_queued_outreach.json');
+        const res = await apiFetch(url, csrfToken, { method: 'POST' });
+        const data = await res.json();
+        sentSoFar += data.sent || 0;
+        failedSoFar += data.failed || 0;
+      } catch { failedSoFar += outreachQueuedCount; }
+    }
+
+    showToast(failedSoFar > 0 ? `Sent ${sentSoFar}, ${failedSoFar} failed` : `Sent ${sentSoFar} emails`);
+    setSelectedId(null);
+    refreshList();
+    setLoadingAction(null);
+  }, [approvedCount, outreachQueuedCount, reviewUrl, csrfToken, refreshList]);
+
+  // Keyboard shortcuts (extracted hook)
+  const [helpOverlayOpen, setHelpOverlayOpen] = useState(false);
+
+  const handlersRef = useRef<KeyboardHandlers>({
+    handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome,
+    handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange,
+    handleUnreject, handleQueueOutreach, handleSendAllQueued,
+  });
+  handlersRef.current = {
+    handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome,
+    handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange,
+    handleUnreject, handleQueueOutreach, handleSendAllQueued,
+  };
+
+  useKeyboardShortcuts({
+    handlersRef, navigateNext, navigatePrev, loadingAction,
+    current, isInFlight, isV2, activeOutreachTab, emailReadyRef,
+    helpOverlayOpen, setHelpOverlayOpen,
+  });
+
+  // Auto-generate outreach on navigate (v2 only)
+  // Fires when detail loads for a v2 applicant with no draft for the active step.
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') {
-        if (e.key === 'Escape') { e.preventDefault(); (target as HTMLElement).blur(); }
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handlersRef.current.handleApproveAndQueue(); }
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const isNavKey = ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key);
-      if (!isNavKey && (loadingAction || (current && isInFlight(current.id)))) return;
-
-      // v2: g to generate outreach
-      if (isV2 && e.key === 'g' && activeOutreachTab !== 'decision') {
-        e.preventDefault();
-        handlersRef.current.handleGenerateOutreach();
-        return;
-      }
-
-      // v2: e to send outreach email
-      if (isV2 && e.key === 'e' && activeOutreachTab !== 'decision') {
-        e.preventDefault();
-        handlersRef.current.handleSendOutreach();
-        return;
-      }
-
-      // v2: d to jump to decision tab
-      if (isV2 && e.key === 'd') {
-        e.preventDefault();
-        handlersRef.current.handleOutreachTabChange('decision');
-        return;
-      }
-
-      switch (e.key) {
-        case 'j':
-        case 'ArrowDown':
-          e.preventDefault();
-          navigateNext();
-          break;
-        case 'k':
-        case 'ArrowUp':
-          e.preventDefault();
-          navigatePrev();
-          break;
-        case 'a':
-          e.preventDefault();
-          if (!emailReadyRef.current) return;
-          handlersRef.current.handleApproveAndQueue();
-          break;
-        case 'A':
-          if (isV2) {
-            e.preventDefault();
-            handlersRef.current.handleApproveOnly();
-          }
-          break;
-        case 's':
-          e.preventDefault();
-          handlersRef.current.handleApproveOnly();
-          break;
-        case 'x':
-          e.preventDefault();
-          handlersRef.current.handleSkipOrUnskip();
-          break;
-        case 'X':
-          if (isV2) {
-            e.preventDefault();
-            handlersRef.current.handleReject();
-          }
-          break;
-        case 'r':
-          e.preventDefault();
-          if (isV2 && activeOutreachTab !== 'decision') {
-            handlersRef.current.handleGenerateOutreach();
-          } else {
-            handlersRef.current.handleRegenerateWelcome();
-          }
-          break;
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [navigateNext, navigatePrev, loadingAction]);
+    if (!isV2 || !detail || !activeOutreachStep) return;
+    if (loadingAction === 'generate_outreach') return;
+    const hasDraft = detail.outreach?.drafts?.some(
+      d => d.step === activeOutreachStep && ['generating', 'generated', 'approved', 'sending', 'sent'].includes(d.status)
+    );
+    if (!hasDraft) {
+      handleGenerateOutreach();
+    }
+  }, [detail, isV2, activeOutreachStep]);
 
   // Mobile layout state (hooks must be before early returns)
   const isMobile = useIsMobile();
@@ -1210,7 +1274,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       <ItemList
         items={listItems.map(i => {
           const badge = outreachBadge(i.outreach_step);
-          const scoreText = i.score != null ? String(i.score) : undefined;
+          const recommended = i.score != null && i.score >= 70;
+          const scoreText = i.score != null ? (recommended ? `\u2605 ${i.score}` : String(i.score)) : undefined;
           const scoreClr = i.score != null ? (i.score >= 50 ? '#059669' : i.score >= 20 ? '#2563eb' : i.score >= 0 ? '#d97706' : '#dc2626') : undefined;
           return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badge?.text, badgeColor: badge?.color, trailingText: scoreText, trailingColor: scoreClr };
         })}
@@ -1281,24 +1346,23 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {current ? (
             <>
-              {!isV2 && (
-                <BatchBar
-                  isMobile={isMobile}
-                  approvedCount={approvedCount}
-                  skippedCount={skippedCount}
-                  bouncedCount={bouncedCount}
-                  toReviewCount={toReviewCount}
-                  sendingCount={sendingCount}
-                  sentCount={sentCount}
-                  ungeneratedCount={ungeneratedCount}
-                  failedCount={failedCount}
-                  loadingAction={loadingAction}
-                  onBatchGenerate={handleBatchGenerate}
-                  onRetryStuckSending={handleRetryStuckSending}
-                  onSendQueued={handleSendQueued}
-                  onRetryFailed={handleRetryFailed}
-                />
-              )}
+              <BatchBar
+                isMobile={isMobile}
+                approvedCount={approvedCount + outreachQueuedCount}
+                skippedCount={skippedCount}
+                bouncedCount={isV2 ? 0 : bouncedCount}
+                toReviewCount={toReviewCount}
+                sendingCount={isV2 ? 0 : sendingCount}
+                sentCount={sentCount}
+                ungeneratedCount={isV2 ? 0 : ungeneratedCount}
+                failedCount={isV2 ? 0 : failedCount}
+                loadingAction={loadingAction}
+                onBatchGenerate={handleBatchGenerate}
+                onRetryStuckSending={handleRetryStuckSending}
+                onSendQueued={handleSendAllQueued}
+                onRetryFailed={handleRetryFailed}
+                onBatchGenerateOutreach={isV2 ? handleBatchGenerateOutreach : undefined}
+              />
 
               {isV2 ? (
                 <>
@@ -1510,14 +1574,24 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         )}
       </div>
 
-      {/* Status bar (desktop only) */}
+      {/* Status bar (desktop only) — dynamic hints based on current state */}
       {!isMobile && (
         <div className="px-4 py-1 bg-[var(--earth-dark,#374151)] text-white/70 text-[11px] shrink-0 flex items-center gap-1">
-          {isV2
-            ? `j/k nav \u00B7 1-5 tabs \u00B7 g generate \u00B7 a queue \u00B7 s approve \u00B7 x ${current?.skipped_at ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve`
-            : `j/k nav \u00B7 a queue \u00B7 s approve \u00B7 x ${current?.skipped_at ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`}
+          <span className="text-white/50">{reviewedCount} of {toReviewCount + reviewedCount}</span>
+          <span className="mx-1">&middot;</span>
+          {isV2 ? (() => {
+            const draftStatus = activeOutreachDraft?.status;
+            if (loadingAction === 'generate_outreach') return 'generating... \u00B7 x skip \u00B7 X reject \u00B7 ? help';
+            if (draftStatus === 'generated') return 'space to queue \u00B7 x skip \u00B7 X reject \u00B7 r regen \u00B7 ? help';
+            if (draftStatus === 'approved') return 'queued \u2713 \u00B7 j/k next \u00B7 s send all \u00B7 ? help';
+            if (draftStatus === 'sent' || draftStatus === 'sending') return 'awaiting reply \u00B7 r follow up \u00B7 x skip \u00B7 ? help';
+            return 'space to generate \u00B7 x skip \u00B7 X reject \u00B7 ? help';
+          })() : `j/k nav \u00B7 a queue \u00B7 S approve \u00B7 x ${current?.skipped_at ? 'unskip' : 'skip'} \u00B7 r regen \u00B7 s send all \u00B7 ? help`}
         </div>
       )}
+
+      {/* Help overlay */}
+      <HelpOverlay open={helpOverlayOpen} onClose={() => setHelpOverlayOpen(false)} isV2={isV2} />
 
       {/* Mobile overlays */}
       {isMobile && (

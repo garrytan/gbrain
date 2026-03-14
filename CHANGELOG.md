@@ -7,10 +7,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.21.2.0] - 2026-03-13
 
 ### Added
+- **Keyboard triage station for membership review** — Full keyboard-first workflow: Space/a to queue, x to skip, X to reject, r to regenerate, s to send all queued, ? for help overlay, j/k to navigate. Dynamic status bar hints change based on current applicant state. Progress counter shows "N of M" as you work through the queue.
+- **Batch queue + send for v2 outreach** — V2 conversational outreach now uses queue-then-batch-send workflow (matching v1). New `queue_outreach` and `send_queued_outreach` endpoints. `s` key sends all queued emails (both v1 welcome + v2 outreach) with independent error handling per type.
+- **BatchBar restored for v2** — Top bar with queue counts and batch action buttons now visible for both v1 and v2 membership versions, with unified counts.
+- **Auto-generate on navigate** — When navigating to a v2 applicant with no draft, outreach generation starts immediately for zero-wait experience.
+- **Pre-fetch adjacent applicants** — `useAdjacentPreFetch` hook pre-fetches review_detail for N+1/N-1 items, enabling instant j/k navigation.
+- **Help overlay** — Press `?` to see all keyboard shortcuts, grouped by context (navigation, review, batch). Version-aware: shows v1 or v2 shortcuts as appropriate.
+- **Score recommendation badge** — Applicants with affinity score >= 70 show a star indicator in the sidebar for at-a-glance recommendation.
 - **Multi-tenancy master plan** — 4-phase plan for outlets, newsroom model, feature gates, and system admin
 - **Dev toolbar outlet switcher** — Phase 1 plan addition for switching outlets in development
 
+### Fixed
+- **"Awaiting reply" time bug** — After sending an outreach email, the UI showed stale "14h ago" because `findLastSentAt()` only checked `sent_at` (set async by background job). Now uses `approved_at` as fallback for approved/sending/sent status, showing the correct time immediately.
+- **N+1 query in `send_queued_welcomes`** — Added `.includes(:user)` to avoid N+1 when `ResendBatchSender` accesses user for each email.
+- **Duplicate generation on Space** — Space bar no longer triggers a second `generate_outreach` when a draft already exists in any state. Only generates when there is genuinely no draft for the current step.
+
 ### Changed
+- **Keyboard shortcut reassignment** — `s` now sends all queued (was approve-only for v1). `S` (uppercase) is v1 approve-only.
+- **Extracted `useKeyboardShortcuts` hook** — Keyboard handler extracted from `MembershipReviewer.tsx` into `membership_reviewer/useKeyboardShortcuts.ts` for maintainability.
 - **Vendored gstack updated to v0.3.2** — Project-local state, diff-aware QA, Greptile integration, cookie picker improvements
 - **Gitignore `.gstack/` runtime state directory**
 

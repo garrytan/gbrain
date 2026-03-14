@@ -145,6 +145,7 @@ class Admin::MembershipsController < Admin::BaseController
             final_subject: e.final_subject,
             final_body: e.final_body,
             sent_at: e.sent_at&.iso8601,
+            approved_at: e.approved_at&.iso8601,
             metadata: e.try(:metadata) || {}
           }
         }
@@ -295,10 +296,25 @@ class Admin::MembershipsController < Admin::BaseController
   end
 
   def send_queued_welcomes
-    welcomes = UserEmail.welcomes.where(status: "approved")
+    welcomes = UserEmail.welcomes.where(status: "approved").includes(:user)
     results = ResendBatchSender.new.send_batch!(welcomes,
       mailer_method: ->(email) { UserMailer.welcome(email) }
     )
+    render json: results
+  end
+
+  def send_queued_outreach
+    outreach = UserEmail.outreach.where(status: "approved").includes(:user)
+    results = ResendBatchSender.new.send_batch!(outreach,
+      mailer_method: ->(email) { UserMailer.outreach(email) },
+      on_sent: ->(email) {
+        if email.outreach_step&.start_with?("step_")
+          membership = email.user&.membership
+          membership&.update!(shared_personal_example: true) unless membership&.shared_personal_example?
+        end
+      }
+    )
+    Rails.logger.info "[send_queued_outreach] Batch result: #{results.inspect}"
     render json: results
   end
 
@@ -552,6 +568,47 @@ class Admin::MembershipsController < Admin::BaseController
     render json: { status: "sending", email_id: email.id }
   end
 
+  # POST /admin/memberships/:id/queue_outreach
+  # Queue a generated outreach email for batch sending (no immediate send).
+  def queue_outreach
+    membership = Membership.find(params[:id])
+    email = membership.user.user_emails.outreach.find(params[:outreach_email_id])
+
+    unless email.status == "generated"
+      render json: { error: "Email is #{email.status}, not generated" }, status: :unprocessable_entity
+      return
+    end
+
+    # Save edits if provided
+    if params[:final_body].present?
+      email.update!(final_subject: params[:final_subject], final_body: params[:final_body])
+      email.compute_diff! if email.respond_to?(:compute_diff!)
+    end
+
+    # Queue only — no OutreachMailJob
+    email.update!(
+      status: "approved",
+      approved_at: Time.current,
+      final_subject: email.final_subject || email.generated_subject,
+      final_body: email.final_body || email.generated_body
+    )
+
+    # Update outreach step on membership
+    if Membership.valid_outreach_step?(email.outreach_step)
+      membership.update!(outreach_step: email.outreach_step)
+    end
+
+    # Link conversation if first outreach
+    if membership.outreach_conversation_id.blank? && email.conversation_id.present?
+      membership.update!(outreach_conversation_id: email.conversation_id)
+    end
+
+    AdminAuditEvent.log!(action: "queue_outreach", target: membership, metadata: { step: email.outreach_step, email_id: email.id })
+    render json: { status: "approved", email_id: email.id }
+  rescue ActiveRecord::RecordInvalid => e
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
   # POST /admin/memberships/:id/decide
   # Accept or reject at any stage. Optionally generates/sends an email.
   def decide
@@ -728,7 +785,8 @@ class Admin::MembershipsController < Admin::BaseController
     {
       to_review: tab_to_review, skipped: tab_skipped, sent: tab_sent, all: base.size,
       queued: queued, skipped_only: skipped_only, bounced: bounced,
-      sending: sending, failed: failed, ungenerated: ungenerated
+      sending: sending, failed: failed, ungenerated: ungenerated,
+      outreach_queued: UserEmail.outreach.where(status: "approved").count
     }
   end
 

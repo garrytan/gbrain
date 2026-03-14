@@ -38,6 +38,7 @@ export interface OutreachDraftByStep {
   final_subject: string | null;
   final_body: string | null;
   sent_at: string | null;
+  approved_at: string | null;
   metadata?: Record<string, string> | null;
 }
 

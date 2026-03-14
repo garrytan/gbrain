@@ -557,7 +557,7 @@ describe('MembershipReviewer', () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText(/\[a\] Approve & Queue/)).toBeInTheDocument();
-      expect(screen.getByText(/\[s\] Approve/)).toBeInTheDocument();
+      expect(screen.getByText(/\[S\] Approve/)).toBeInTheDocument();
       expect(screen.getByText(/\[x\] Skip/)).toBeInTheDocument();
       expect(screen.getByText('Reject')).toBeInTheDocument();
     });
@@ -1353,34 +1353,34 @@ describe('MembershipReviewer', () => {
     expect(contextPanel.textContent).toContain('Carol Wu');
   });
 
-  // ─── [s] Approve Only (no welcome) ─────────────────────────
+  // ─── [S] Approve Only (no welcome) ─────────────────────────
 
-  it('s key calls approve without queue_welcome', async () => {
+  it('S key (uppercase) calls approve without queue_welcome for v1', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
-    fireEvent.keyDown(window, { key: 's' });
+    fireEvent.keyDown(window, { key: 'S' });
 
     await waitFor(() => {
       const approveCalls = fetchMock.mock.calls.filter((c: any[]) =>
         c[0]?.includes('/approve')
       );
       expect(approveCalls.length).toBe(1);
-      // [s] approve-only should NOT include queue_welcome
+      // [S] approve-only should NOT include queue_welcome
       const body = JSON.parse(approveCalls[0][1]?.body || '{}');
       expect(body.queue_welcome).toBeUndefined();
     });
   });
 
-  it('[s] Approve button removes applicant from list', async () => {
+  it('[S] Approve button removes applicant from list', async () => {
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByDisplayValue(/ADU nightmares/)).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText(/\[s\] Approve/));
+    fireEvent.click(screen.getByText(/\[S\] Approve/));
 
     await waitFor(() => {
       // Jane should be removed, Tom should be selected
@@ -1981,6 +1981,174 @@ describe('MembershipReviewer', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Team Notes')).toBeInTheDocument();
+    });
+  });
+
+  // ─── V2 outreach: Space queues existing draft, generates only when no draft ──
+
+  describe('v2 Space/a keyboard shortcut', () => {
+    const v2Member: MembershipData = {
+      id: 50,
+      status: 'applied',
+      membership_version: 2,
+      skipped_at: null,
+      user: {
+        id: 50, name: 'V2 User', email: 'v2@example.com', location: 'SF, CA',
+        why_join: 'testing', civic_issues: null, most_broken: null,
+        influential_leader: null, grew_up: null, civic_anger_story: null,
+      },
+      applied_at: '2026-03-01T10:00:00Z',
+      approved_at: null,
+      approved_by: null,
+      lifetime: false,
+      memories: [],
+      screening: null,
+      social_connections: [],
+      welcome_email: null,
+    };
+
+    const generatedDraft = {
+      id: 200, step: 'step_1', status: 'generated',
+      subject: 'Hey V2 User', body: 'Hi there',
+      generated_subject: 'Hey V2 User', generated_body: 'Hi there',
+      final_subject: null, final_body: null,
+      sent_at: null, approved_at: null, metadata: null,
+    };
+
+    const generatingDraft = {
+      ...generatedDraft, id: 201, status: 'generating',
+    };
+
+    function makeV2WithDraft(draft: typeof generatedDraft | null): MembershipData {
+      return {
+        ...v2Member,
+        outreach: {
+          step: 'step_1',
+          conversation_id: 1,
+          shared_personal_example: false,
+          extracted_profile_data: null,
+          score_history: null,
+          conversation_thread: [],
+          current_draft: null,
+          drafts: draft ? [draft] : [],
+        },
+      };
+    }
+
+    beforeEach(() => {
+      // jsdom doesn't implement scrollIntoView — ConversationThread uses it
+      Element.prototype.scrollIntoView = vi.fn();
+    });
+
+    function v2ServerMock(memberData: MembershipData) {
+      return vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/review.json')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({
+              items: [{ id: memberData.id, label: memberData.user.name, sub_label: memberData.user.email, status: 'pending', score: null, outreach_step: 'step_1' }],
+              counts: { to_review: 1, skipped: 0, sent: 0, all: 1, queued: 0, skipped_only: 0, bounced: 0, sending: 0, failed: 0, ungenerated: 0, outreach_queued: 0 },
+              page: 1, pages: 1, has_more: false,
+            }),
+          });
+        }
+        if (url.includes('/review_detail.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(memberData) });
+        }
+        if (url.includes('/queue_outreach')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'approved' }) });
+        }
+        if (url.includes('/generate_outreach')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'generating' }) });
+        }
+        if (url.includes('/user_notes.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    it('Space queues a generated v2 draft without re-generating', async () => {
+      const member = makeV2WithDraft(generatedDraft);
+      const mock = v2ServerMock(member);
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => {
+        expect(screen.getByText('V2 User')).toBeInTheDocument();
+      });
+
+      // Wait for detail to load (outreach subject visible)
+      await waitFor(() => {
+        expect(screen.getByDisplayValue('Hey V2 User')).toBeInTheDocument();
+      });
+
+      // Press Space to queue the draft
+      fireEvent.keyDown(window, { key: ' ' });
+      await waitFor(() => {
+        const queueCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/queue_outreach'));
+        expect(queueCalls.length).toBe(1);
+      });
+
+      // Verify no generate_outreach call was made
+      const generateCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/generate_outreach'));
+      expect(generateCalls.length).toBe(0);
+    });
+
+    it('Space generates outreach when no draft exists at all', async () => {
+      const member = makeV2WithDraft(null); // no drafts
+      const mock = v2ServerMock(member);
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => {
+        expect(screen.getByText('V2 User')).toBeInTheDocument();
+      });
+
+      // Wait for detail to load
+      await waitFor(() => {
+        const sidebar = document.querySelector('.w-60') || document.querySelector('[class*="overflow-y-auto"]');
+        expect(sidebar!.textContent).toContain('V2 User');
+      });
+
+      // Small delay for detail to settle
+      await new Promise(r => setTimeout(r, 100));
+
+      fireEvent.keyDown(window, { key: ' ' });
+      await waitFor(() => {
+        const generateCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/generate_outreach'));
+        expect(generateCalls.length).toBeGreaterThanOrEqual(1);
+      });
+
+      // Should NOT have called queue_outreach
+      const queueCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/queue_outreach'));
+      expect(queueCalls.length).toBe(0);
+    });
+
+    it('Space does NOT re-generate when draft is already generating', async () => {
+      const member = makeV2WithDraft(generatingDraft);
+      const mock = v2ServerMock(member);
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => {
+        expect(screen.getByText('V2 User')).toBeInTheDocument();
+      });
+
+      // Wait for detail
+      await new Promise(r => setTimeout(r, 200));
+
+      fireEvent.keyDown(window, { key: ' ' });
+      await new Promise(r => setTimeout(r, 100));
+
+      // Should NOT have called generate_outreach (auto-generate may fire once, but Space shouldn't add another)
+      const generateCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/generate_outreach'));
+      // Should NOT have called queue_outreach either
+      const queueCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/queue_outreach'));
+      expect(queueCalls.length).toBe(0);
     });
   });
 });

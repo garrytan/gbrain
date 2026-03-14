@@ -318,6 +318,7 @@ Rails.application.routes.draw do
         post :retry_failed_welcomes
         post :retry_stuck_sending
         post :batch_generate_outreach
+        post :send_queued_outreach
       end
       member do
         get :review_detail
@@ -336,6 +337,7 @@ Rails.application.routes.draw do
         patch :save_outreach_edits
         post :generate_outreach
         post :send_outreach
+        post :queue_outreach
         post :decide
         post :simulate_reply
       end
