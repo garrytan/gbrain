@@ -151,4 +151,53 @@ class RaceTest < ActiveSupport::TestCase
     race = Race.new(name: "Redistricting Commission", district_number: 3)
     assert_equal "Redistricting Commission - District 3", race.to_s
   end
+
+  # ── for_user_ballot excludes unverified ──
+
+  test "for_user_ballot excludes unverified races" do
+    election = elections(:november_2026)
+    unverified = election.races.create!(
+      name: "Unverified Test Race",
+      jurisdiction: "San Francisco",
+      verified: false,
+      office: offices(:sf_mayor)
+    )
+
+    races = Race.for_user_ballot(election, nil)
+    refute_includes races, unverified
+  ensure
+    unverified&.destroy
+  end
+
+  # ── state_group / place_group (OCD-based grouping) ──
+
+  test "state_group returns California for CA OCD ID" do
+    race = Race.new(ocd_id: "ocd-division/country:us/state:ca/sldl:17")
+    assert_equal "California", race.state_group
+  end
+
+  test "state_group returns United States for federal OCD ID without state" do
+    race = Race.new(ocd_id: "ocd-division/country:us")
+    assert_equal "United States", race.state_group
+  end
+
+  test "state_group returns jurisdiction when no OCD ID" do
+    race = Race.new(ocd_id: nil, jurisdiction: "San Francisco")
+    assert_equal "San Francisco", race.state_group
+  end
+
+  test "state_group returns Other when no OCD ID and no jurisdiction" do
+    race = Race.new(ocd_id: nil, jurisdiction: nil)
+    assert_equal "Other", race.state_group
+  end
+
+  test "place_group returns San Francisco for SF OCD ID" do
+    race = Race.new(ocd_id: "ocd-division/country:us/state:ca/place:san_francisco")
+    assert_equal "San Francisco", race.place_group
+  end
+
+  test "place_group returns nil for state-level OCD ID" do
+    race = Race.new(ocd_id: "ocd-division/country:us/state:ca/sldl:17")
+    assert_nil race.place_group
+  end
 end

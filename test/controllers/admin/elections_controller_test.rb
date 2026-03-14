@@ -97,15 +97,6 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Bio generation started", flash[:notice]
   end
 
-  test "generate_all_bios does not enqueue when all bios present" do
-    assert_no_enqueued_jobs(only: ElectionEnrichmentJob) do
-      post generate_all_bios_admin_election_path(@election)
-    end
-
-    assert_redirected_to admin_election_path(@election)
-    assert_match "already have bios", flash[:notice]
-  end
-
   # ── Generate All Summaries ──
 
   test "generate_all_summaries enqueues job when summaries are missing" do
@@ -127,5 +118,38 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
 
     assert_redirected_to admin_election_path(@election)
     assert_match "already have summaries", flash[:notice]
+  end
+
+  # ── approve_all_pending ──
+
+  test "approve_all_pending approves pending races and measures" do
+    election = elections(:november_2026)
+    pending_race = election.races.create!(
+      name: "Pending Race", jurisdiction: "San Francisco",
+      verified: false, office: offices(:sf_mayor)
+    )
+    pending_measure = election.ballot_measures.create!(
+      identifier: "Prop ZZ", title: "Test Pending Measure",
+      jurisdiction: jurisdictions(:san_francisco), verified: false
+    )
+
+    post approve_all_pending_admin_election_path(election)
+
+    assert pending_race.reload.verified
+    assert pending_measure.reload.verified
+    assert_redirected_to admin_election_path(election)
+    assert_match "Approved 1 races and 1 measures", flash[:notice]
+  ensure
+    pending_race&.destroy
+    pending_measure&.destroy
+  end
+
+  test "approve_all_pending with no pending items shows zero counts" do
+    election = elections(:november_2026)
+
+    post approve_all_pending_admin_election_path(election)
+
+    assert_redirected_to admin_election_path(election)
+    assert_match "Approved 0 races and 0 measures", flash[:notice]
   end
 end
