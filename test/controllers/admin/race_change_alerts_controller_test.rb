@@ -50,7 +50,6 @@ class Admin::RaceChangeAlertsControllerTest < ActionDispatch::IntegrationTest
     )
 
     ElectionImportService.expects(:import_candidacy).once.with(
-      election: @election,
       race: @race,
       name: "Brand New Candidate",
       data_sources: has_key("exa_news")
