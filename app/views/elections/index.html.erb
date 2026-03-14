@@ -78,11 +78,13 @@
         <span class="text-hills">Election Day</span>
         <span class="font-medium text-earth-dark"><%= @election.date.strftime("%A, %B %-d, %Y") %></span>
       </div>
+      <%# 15 days before election per California state law %>
       <% reg_deadline = @election.date - 15.days %>
       <div class="flex justify-between py-2 border-b border-fog-dark/40">
         <span class="text-hills">Registration Deadline</span>
         <span class="font-medium text-earth-dark"><%= reg_deadline.strftime("%B %-d, %Y") %></span>
       </div>
+      <%# 29 days before election per California state law %>
       <% early_voting = @election.date - 29.days %>
       <div class="flex justify-between py-2">
         <span class="text-hills">Early Voting Begins</span>
