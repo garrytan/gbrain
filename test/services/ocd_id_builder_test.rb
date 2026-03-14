@@ -104,4 +104,91 @@ class OcdIdBuilderTest < ActiveSupport::TestCase
     ocd_id = OcdIdBuilder.for_ballot_measure(jurisdiction_code: "us")
     assert_nil ocd_id
   end
+
+  # ── from_scope (legacy ballot measure backfill) ──
+
+  test "from_scope state_exec maps to state OCD ID" do
+    ocd_id = OcdIdBuilder.from_scope(scope_key: "state_exec", scope_value: "ca")
+    assert_equal "ocd-division/country:us/state:ca", ocd_id
+  end
+
+  test "from_scope local_exec maps to place OCD ID" do
+    ocd_id = OcdIdBuilder.from_scope(scope_key: "local_exec", scope_value: "San Francisco")
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", ocd_id
+  end
+
+  test "from_scope national_exec maps to country" do
+    ocd_id = OcdIdBuilder.from_scope(scope_key: "national_exec")
+    assert_equal "ocd-division/country:us", ocd_id
+  end
+
+  test "from_scope blank key returns nil" do
+    assert_nil OcdIdBuilder.from_scope(scope_key: nil)
+    assert_nil OcdIdBuilder.from_scope(scope_key: "")
+  end
+
+  # ── from_cicero_districts (legacy user backfill) ──
+
+  test "from_cicero_districts maps us_congress to cd OCD ID" do
+    districts = { "us_congress" => "11" }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts, state: "California")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/cd:11"
+  end
+
+  test "from_cicero_districts maps assembly to sldl OCD ID" do
+    districts = { "ca_assembly" => "17" }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts, state: "ca")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/sldl:17"
+  end
+
+  test "from_cicero_districts maps senate to sldu OCD ID" do
+    districts = { "ca_senate" => "11" }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts, state: "California")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/sldu:11"
+  end
+
+  test "from_cicero_districts maps sf_supervisor with SF city" do
+    districts = { "sf_supervisor" => "5" }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts, city: "San Francisco", state: "California")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/county:san_francisco/council_district:5"
+  end
+
+  test "from_cicero_districts skips sf_supervisor for non-SF city" do
+    districts = { "sf_supervisor" => "5" }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts, city: "Oakland", state: "California")
+    assert_empty ocd_ids
+  end
+
+  test "from_cicero_districts returns empty for blank districts" do
+    assert_equal [], OcdIdBuilder.from_cicero_districts(nil)
+    assert_equal [], OcdIdBuilder.from_cicero_districts({})
+  end
+
+  test "from_cicero_districts returns empty when state cannot be resolved" do
+    districts = { "us_congress" => "11" }
+    assert_equal [], OcdIdBuilder.from_cicero_districts(districts, state: nil)
+  end
+
+  test "from_cicero_districts deduplicates results" do
+    districts = { "us_senate" => "1", "state_exec" => "Governor" }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts, state: "California")
+    # Both map to state:ca — should appear only once
+    assert_equal ocd_ids, ocd_ids.uniq
+  end
+
+  # ── normalize_state_code ──
+
+  test "normalize_state_code resolves full state name" do
+    assert_equal "ca", OcdIdBuilder.normalize_state_code("California")
+    assert_equal "ny", OcdIdBuilder.normalize_state_code("New York")
+  end
+
+  test "normalize_state_code passes through 2-letter codes" do
+    assert_equal "ca", OcdIdBuilder.normalize_state_code("ca")
+    assert_equal "tx", OcdIdBuilder.normalize_state_code("TX")
+  end
+
+  test "normalize_state_code falls back to district keys" do
+    assert_equal "ny", OcdIdBuilder.normalize_state_code(nil, { "ny_assembly" => "1" })
+  end
 end
