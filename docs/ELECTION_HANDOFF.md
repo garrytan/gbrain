@@ -221,7 +221,7 @@ app/services/election_discovery_service  4-stage orchestrator
         |
 app/services/election_import_service.rb  Idempotent DB writes (verified: false)
         |
-Admin approval (/admin/election_discovery, chat tool)
+Admin approval (/admin/elections, chat tool)
         |
 app/jobs/election_enrichment_job.rb      AI bios + summaries (post-approval)
 ```
@@ -236,7 +236,6 @@ app/jobs/election_enrichment_job.rb      AI bios + summaries (post-approval)
 | `app/controllers/ballots_controller.rb`           | Ballot measures                           |
 | `app/controllers/elections_controller.rb`          | Voter guide + ballot                      |
 | `app/controllers/admin/elections_controller.rb`    | Admin election management + approval      |
-| `app/controllers/admin/election_discovery_controller.rb` | Admin discovery dashboard           |
 | `app/services/election_discovery_service.rb`      | 4-stage discovery orchestrator            |
 | `app/services/election_import_service.rb`         | Idempotent DB import (verified gate)      |
 | `app/services/vote_smart_service.rb`              | Vote Smart REST API client (JWT auth)     |

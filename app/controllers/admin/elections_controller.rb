@@ -8,6 +8,11 @@ class Admin::ElectionsController < Admin::BaseController
     @endorsement_counts = Candidacy.where(gl_endorsement: :endorsed).joins(:race).group("races.election_id").count
     @pending_race_counts = Race.pending_review.group(:election_id).count
     @pending_measure_counts = BallotMeasure.pending_review.group(:election_id).count
+
+    @cron_runs = {
+      discovery: CronLog.where(task_key: "election-discovery").order(started_at: :desc).first,
+      change_monitor: CronLog.where(task_key: "race-change-monitor").order(started_at: :desc).first
+    }
   end
 
   def show

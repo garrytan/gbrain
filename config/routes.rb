@@ -596,7 +596,6 @@ Rails.application.routes.draw do
         end
       end
     end
-    resource :election_discovery, only: [:show], controller: "election_discovery"
     resources :ballotpedia_imports, only: [:index, :show, :create] do
       member { get :import_status }
     end

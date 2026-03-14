@@ -73,7 +73,7 @@ bin/rails election_data:status
 ### Admin Approval Flow
 
 1. Discovery imports data as `verified: false`
-2. Admins review at `/admin/election_discovery`
+2. Admins review at `/admin/elections`
 3. Approve/reject individual items or bulk-approve per election
 4. Approved items trigger `ElectionEnrichmentJob` for AI content generation
 5. Only `verified: true` items appear in the voter guide
@@ -181,7 +181,7 @@ Output shows `[PASS]` or `[API CHANGE DETECTED]` with specific key differences.
 └───────────┬──────────────┘
             │
 ┌───────────▼──────────────┐
-│  Admin Review            │  /admin/election_discovery
+│  Admin Review            │  /admin/elections
 │  (approve/reject)        │  chat tool, bulk actions
 └───────────┬──────────────┘
             │
@@ -217,4 +217,4 @@ Output shows `[PASS]` or `[API CHANGE DETECTED]` with specific key differences.
 4. **CA SOS returns nothing:** Normal between elections. `fetch_status` returns `reporting_pct: nil`.
 5. **SODA rate limited:** Increase delay or add app token (free registration at data.sfgov.org).
 6. **Discovery finds duplicates:** Check `DiscoveryNormalizer` — fuzzy office matching may need tuning.
-7. **Pending items piling up:** Check `/admin/election_discovery` for bulk approval.
+7. **Pending items piling up:** Check `/admin/elections` for bulk approval.
