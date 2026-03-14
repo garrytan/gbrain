@@ -11,7 +11,8 @@
 3. **Single shared layout** — `application.html.erb` uses `Current.outlet.*` for branding
 4. **Outlet-aware navbar/footer** — partials reference `Current.outlet` instead of hardcoded strings
 5. **Current.outlet** set per-request
-6. **OutletTestHelper** — test infrastructure for outlet switching
+6. **Dev toolbar outlet switcher** — dropdown in dev toolbar to switch outlets via session
+7. **OutletTestHelper** — test infrastructure for outlet switching
 
 ## Outlet Modules
 
@@ -141,18 +142,56 @@ GL-specific nav links are already gated by `FeatureFlag` — works as-is for Pha
 
 ## Dev Routing
 
-`Outlets::Hosted.for_host` falls back to `Outlets::GarrysList` for unknown hosts.
+No hostname hacking. Outlet switching in dev uses a **session override via the dev toolbar**.
 
-- `localhost` → GL (default fallback)
-- `rootaccess.localhost:PORT` → RA (browsers resolve `*.localhost` to 127.0.0.1)
+### Dev toolbar outlet switcher
 
-To test RA locally, browse to `http://rootaccess.localhost:PORT` (read PORT from `.env`).
+Same pattern as the existing role switcher dropdown. Add an outlet dropdown next to the DEV badge:
 
-RA outlet needs to match `rootaccess.localhost` in `for_host`. Options:
-- Simplest: hardcode `rootaccess.localhost` in a check inside `for_host`
-- Or: add a `dev_hosts` method on outlets, check in dev mode only
+```erb
+<%# In shared/_dev_toolbar.html.erb %>
+<form action="<%= dev_set_outlet_path %>" method="post" style="display:inline-flex; align-items:center;">
+  <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
+  <select name="outlet" onchange="this.form.submit()" class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer text-water-light">
+    <% Outlets::Hosted.all.each do |o| %>
+      <option value="<%= o.name.demodulize %>" <%= Current.outlet == o ? 'selected' : '' %>>
+        <%= o.site_name %>
+      </option>
+    <% end %>
+  </select>
+</form>
+```
 
-Decide during implementation — keep it simple.
+### Dev route
+
+```ruby
+# config/routes.rb (inside dev-only block)
+post "dev/set_outlet", to: "dev#set_outlet"
+```
+
+```ruby
+# app/controllers/dev_controller.rb
+def set_outlet
+  session[:dev_outlet] = params[:outlet]
+  redirect_back fallback_location: root_path
+end
+```
+
+### Controller priority
+
+Session override takes priority over hostname in dev:
+
+```ruby
+def set_current_outlet
+  if Rails.env.development? && session[:dev_outlet].present?
+    Current.outlet = "Outlets::#{session[:dev_outlet]}".constantize
+  else
+    Current.outlet = Outlets::Hosted.for_host(request.host)
+  end
+end
+```
+
+Production always uses hostname. Dev defaults to GL (fallback) until you pick an outlet from the toolbar.
 
 ## Test Infrastructure
 
@@ -232,9 +271,12 @@ end
 | File | Change |
 |------|--------|
 | `app/models/current.rb` | Add `outlet` attribute |
-| `app/controllers/application_controller.rb` | Add `set_current_outlet` before_action |
+| `app/controllers/application_controller.rb` | Add `set_current_outlet` before_action (with dev session override) |
+| `app/controllers/dev_controller.rb` | Add `set_outlet` action |
+| `config/routes.rb` | Add `dev/set_outlet` route |
 | `app/views/layouts/application.html.erb` | Replace hardcoded GL branding with `Current.outlet.*` |
 | `app/views/shared/_navbar.html.erb` | Replace hardcoded logo with `Current.outlet.logo` |
+| `app/views/shared/_dev_toolbar.html.erb` | Add outlet switcher dropdown |
 | `test/test_helper.rb` | Include `OutletTestHelper` |
 
 ## Open Questions
